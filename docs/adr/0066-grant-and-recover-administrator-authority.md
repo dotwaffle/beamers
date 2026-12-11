@@ -1,6 +1,8 @@
 # Grant and recover Administrator authority
 
-Status: accepted, not yet implemented.
+Status: draft, not yet implemented.
+The owner made the decision.
+The guarantee, the limits and the open points await review.
 Amends ADR-0011, ADR-0013 and ADR-0054.
 
 A host command grants Administrator authority to an Account and recovers an installation in which no Administrator can sign in.

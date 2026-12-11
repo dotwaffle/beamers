@@ -1,6 +1,8 @@
 # Warn on plaintext and offer a self-signed mode
 
-Status: accepted, not yet implemented.
+Status: draft, not yet implemented.
+The owner made the decision.
+The guarantee, the limits and the open points await review.
 Amends ADR-0030.
 
 Beamers continues to accept Account sign-in, registration, recovery, Voting, and uploads over plain HTTP on the public interfaces.

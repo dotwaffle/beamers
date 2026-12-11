@@ -1,6 +1,8 @@
 # Serve programmatic interfaces as plain JSON
 
-Status: accepted, not yet implemented.
+Status: draft, not yet implemented.
+The owner made the decision.
+The guarantee, the limits and the open points await review.
 Supersedes ADR-0037.
 
 Beamers stops using ConnectRPC and Protocol Buffer contracts.
@@ -29,7 +31,7 @@ A future external consumer needs a new decision.
 ## Limits
 
 A live action that has only an RPC today has no interface after the removal until it gets a browser control.
-Those actions include Result Reveal, Pull Forward, Live Detail Correction, Stage Message Presets, Session Deletion, and Draft discard.
+Those actions include Result Reveal, Pull Forward, Live Detail Correction, Session Deletion, and Draft discard.
 The removal must not land before each such action has a browser control or an explicit decision to drop it.
 The tests and the capacity generator that call RPCs must move to the HTML and JSON interfaces.
 

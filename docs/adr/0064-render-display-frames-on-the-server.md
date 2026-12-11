@@ -1,6 +1,8 @@
 # Render Display frames on the server
 
-Status: accepted, not yet implemented.
+Status: draft, not yet implemented.
+The owner made the decision.
+The guarantee, the limits and the open points await review.
 Amends ADR-0006, ADR-0039 and ADR-0048.
 
 The server renders each Display frame with templ, and the Display client inserts that markup.
@@ -10,7 +12,8 @@ Two renderers exist today.
 The templ Display page renders a frame, and the JavaScript client then replaces it with markup that the client builds from the JSON snapshot.
 Viewers see only the output of the client.
 The two have drifted: the client omits the class that keeps line breaks in Override text.
-The second renderer is about 500 lines of JavaScript and constrains each change to a View to be made twice.
+The Display client is 1,220 lines of JavaScript, against about 250 lines of templ for the same Views.
+Each change to a View must be made twice.
 
 ## Guarantee
 

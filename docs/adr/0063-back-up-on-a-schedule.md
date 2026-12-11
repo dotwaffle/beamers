@@ -1,6 +1,8 @@
 # Back up on a schedule
 
-Status: accepted, not yet implemented.
+Status: draft, not yet implemented.
+The owner made the decision.
+The guarantee, the limits and the open points await review.
 Supersedes ADR-0041.
 
 Beamers removes the embedded Litestream replication adapter.

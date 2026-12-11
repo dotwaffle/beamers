@@ -76,7 +76,7 @@ They are invoked from 19 call sites inside 16 exported entrypoints, across 5 sou
 Every other one of the 238 exported store entrypoints enforces no Capability and no scope: it trusts its caller for those.
 
 "No Capability and no scope" is the precise claim, and it is narrower than "no checks".
-Several store entrypoints outside these 16 do enforce **ownership or eligibility** (that the acting Account owns the thing being changed, or that policy admits it) for example `accountOwnsUploadTarget` in `internal/store/attachments.go`, `ErrCompetitionSubmitterRequired` and `ErrCompetitionSubmissionIneligible` in `internal/store/competition.go`, `ErrPresentationSubmitterRequired` in `internal/store/presentation_submissions.go`, and `ErrVotingIneligible` in `internal/store/ballots.go`.
+Several store entrypoints outside these 16 do enforce **ownership or eligibility** (that the acting Account owns the thing being changed, or that policy admits it), for example `accountOwnsUploadTarget` in `internal/store/attachments.go`, `ErrCompetitionSubmitterRequired` and `ErrCompetitionSubmissionIneligible` in `internal/store/competition.go`, `ErrPresentationSubmitterRequired` in `internal/store/presentation_submissions.go`, and `ErrVotingIneligible` in `internal/store/ballots.go`.
 Those are not Capability checks and do not consult an Event Grant, which is why they stay in the store as domain invariants rather than becoming table rows.
 
 The 16 entrypoints that enforce a Capability or a scope are:
@@ -206,7 +206,7 @@ The table must preserve it, and the type-enforced pairing ADR 0061 describes mak
 
 All 238 exported entrypoints are grouped by source file below.
 The per-file entrypoint counts sum to 238 and the per-file `systemContext` counts sum to 203, so every site is accounted for and every site lives in `internal/store`.
-Two of the rows carry `systemContext` sites but export no entrypoint at all (`commands.go` (2) and `prizegiving_reveal_pause.go` (1)) and one of the 2 sites attributed to `sqlite.go` is the declaration of `systemContext` itself rather than a use of it.
+Two of the rows carry `systemContext` sites but export no entrypoint at all (`commands.go` (2) and `prizegiving_reveal_pause.go` (1)), and one of the 2 sites attributed to `sqlite.go` is the declaration of `systemContext` itself rather than a use of it.
 
 Actor classes are determined by tracing callers, not by inspecting the entrypoint.
 The classes are the ones ADR 0061 names (viewer, Display, public visitor, Backup, migration, replication, command replay, host maintenance) with one addition the read forced: **account holder**, an authenticated visitor acting on their own submissions or profile on a public surface rather than as crew.
@@ -589,7 +589,7 @@ None of these is normalized silently.
 Entries marked **behavior change** cannot be justified by parity tests alone, because the current behavior is the thing being changed; each needs an explicit decision before Stage 2 encodes it.
 
 Every entry below is resolved.
-The behavior changes were each decided explicitly and landed as proposed (D3 scopes Program Channel commands to the consuming Displays' Display Groups, D4 Lane-scopes the live Entry actions, D5 restores Reinstate's Lane scope and admits Operators, D6 resolves indirect Override targets to real Display Groups) and the ADR 0061 "As landed" addendum records the outcomes, including the two places the mechanism deviated from this document's proposal (no allow decision is minted anywhere, and UploadAttachment takes one row serving both callers through TargetCapabilities).
+The behavior changes were each decided explicitly and landed as proposed (D3 scopes Program Channel commands to the consuming Displays' Display Groups, D4 Lane-scopes the live Entry actions, D5 restores Reinstate's Lane scope and admits Operators, D6 resolves indirect Override targets to real Display Groups), and the ADR 0061 "As landed" addendum records the outcomes, including the two places the mechanism deviated from this document's proposal (no allow decision is minted anywhere, and UploadAttachment takes one row serving both callers through TargetCapabilities).
 
 ### D1: One rule, twenty-two sentinels
 
