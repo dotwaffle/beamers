@@ -299,7 +299,13 @@ func TestOperatorStartsPublishedSessionDurably(t *testing.T) {
 		state.GetLiveStateRevision() != 1 || state.GetActualStart() == nil || state.GetActualEnd() != nil {
 		t.Errorf("started Session state = %+v", state)
 	}
-	wantActualStart := state.GetActualStart().AsTime().In(time.FixedZone("CEST", 2*60*60)).Format(time.RFC3339)
+	// Actual Start comes from the wall clock, so the Event timezone offset
+	// depends on the date of the test run.
+	eventLocation, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatalf("load Event timezone: %v", err)
+	}
+	wantActualStart := state.GetActualStart().AsTime().In(eventLocation).Format(time.RFC3339)
 	public := get(t, authenticatedClient(t), server.address, "/events/beamconf-2099/schedule")
 	publicBody, readErr := io.ReadAll(public.Body)
 	closeErr := public.Body.Close()
