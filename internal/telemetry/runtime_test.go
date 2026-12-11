@@ -14,7 +14,10 @@ import (
 	"testing"
 	"time"
 
+	otelattribute "go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	collectorpb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
+	tracecollectorpb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -105,6 +108,65 @@ func TestRuntimeExportsAllSignalsAndKeepsStderrAuthoritative(t *testing.T) {
 	}
 	if !foundError {
 		t.Error("bounded error attribute was not exported")
+	}
+}
+
+func TestRuntimeExportsSpansWithoutQueryString(t *testing.T) {
+	var (
+		mu           sync.Mutex
+		traceRequest tracecollectorpb.ExportTraceServiceRequest
+	)
+	collector := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		body, _ := io.ReadAll(request.Body)
+		_ = request.Body.Close()
+		if request.URL.Path == "/v1/traces" {
+			mu.Lock()
+			_ = proto.Unmarshal(body, &traceRequest)
+			mu.Unlock()
+		}
+		response.WriteHeader(http.StatusOK)
+	}))
+	defer collector.Close()
+
+	runtime, err := New(t.Context(), Config{
+		Endpoint: collector.URL, ServiceVersion: "test", Stderr: io.Discard,
+		SampleRatio: 1, ExportTimeout: time.Second,
+	})
+	if err != nil {
+		t.Fatalf("create telemetry runtime: %v", err)
+	}
+	_, span := runtime.TracerProvider().Tracer("test").Start(
+		t.Context(),
+		"GET /federation/callback",
+		trace.WithAttributes(
+			otelattribute.String("url.path", "/federation/callback"),
+			otelattribute.String("url.query", "code=sign-in-code&state=sign-in-state"),
+		),
+	)
+	span.End()
+	shutdownContext, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err = runtime.Shutdown(shutdownContext); err != nil {
+		t.Fatalf("shutdown telemetry: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	exported := make(map[string]string)
+	for _, resourceSpans := range traceRequest.GetResourceSpans() {
+		for _, scopeSpans := range resourceSpans.GetScopeSpans() {
+			for _, exportedSpan := range scopeSpans.GetSpans() {
+				for _, keyValue := range exportedSpan.GetAttributes() {
+					exported[keyValue.GetKey()] = keyValue.GetValue().GetStringValue()
+				}
+			}
+		}
+	}
+	if exported["url.path"] != "/federation/callback" {
+		t.Fatalf("exported span attributes = %v, want url.path", exported)
+	}
+	if query, found := exported["url.query"]; found {
+		t.Errorf("exported span carries url.query = %q", query)
 	}
 }
 

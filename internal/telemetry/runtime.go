@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -132,7 +133,7 @@ func New(ctx context.Context, config Config) (*Runtime, error) {
 		sdktrace.WithResource(identity),
 		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(config.SampleRatio))),
 		sdktrace.WithSpanProcessor(sdktrace.NewBatchSpanProcessor(
-			traceExporter,
+			queryRedactingExporter{SpanExporter: traceExporter},
 			sdktrace.WithMaxQueueSize(queueSize),
 			sdktrace.WithMaxExportBatchSize(batchSize),
 			sdktrace.WithExportTimeout(config.ExportTimeout),
@@ -339,3 +340,45 @@ func truncateRunes(value string, maxRunes int) string {
 	}
 	return string(runes[:maxRunes]) + "…(truncated)"
 }
+
+// urlQueryKey is the semantic-convention attribute for a request query string.
+const urlQueryKey = attribute.Key("url.query")
+
+// queryRedactingExporter drops the request query string from each span before
+// export. HTTP instrumentation records it on server spans and has no option
+// to turn that off. Query strings here carry sign-in codes, Enrollment codes,
+// and Override text, which must not leave the installation.
+type queryRedactingExporter struct {
+	sdktrace.SpanExporter
+}
+
+// ExportSpans exports spans without their url.query attribute.
+func (exporter queryRedactingExporter) ExportSpans(ctx context.Context, spans []sdktrace.ReadOnlySpan) error {
+	redacted := make([]sdktrace.ReadOnlySpan, len(spans))
+	for index, span := range spans {
+		redacted[index] = withoutQuery(span)
+	}
+	return exporter.SpanExporter.ExportSpans(ctx, redacted)
+}
+
+// queryRedactedSpan is a span that reports a filtered attribute list.
+type queryRedactedSpan struct {
+	sdktrace.ReadOnlySpan
+
+	attributes []attribute.KeyValue
+}
+
+func (span queryRedactedSpan) Attributes() []attribute.KeyValue { return span.attributes }
+
+func withoutQuery(span sdktrace.ReadOnlySpan) sdktrace.ReadOnlySpan {
+	attributes := span.Attributes()
+	if !slices.ContainsFunc(attributes, isQueryAttribute) {
+		return span
+	}
+	return queryRedactedSpan{
+		ReadOnlySpan: span,
+		attributes:   slices.DeleteFunc(slices.Clone(attributes), isQueryAttribute),
+	}
+}
+
+func isQueryAttribute(keyValue attribute.KeyValue) bool { return keyValue.Key == urlQueryKey }
