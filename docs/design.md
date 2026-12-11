@@ -737,8 +737,8 @@ An optional integration is a gate only if that integration ships.
 ### Authority, identity, and consistency
 
 - [ADR 0010: Run live authority at the venue](adr/0010-run-live-authority-at-the-venue.md)
-- [ADR 0011: Store live state in SQLite (amended by ADR 0066)](adr/0011-store-live-state-in-sqlite.md)
-- [ADR 0012: Use one active service](adr/0012-use-one-active-service.md)
+- [ADR 0011: Store live state in SQLite (amended by ADR 0063 and ADR 0066)](adr/0011-store-live-state-in-sqlite.md)
+- [ADR 0012: Use one active service (amended by ADR 0063)](adr/0012-use-one-active-service.md)
 - [ADR 0013: Identify Crew Members individually (amended by ADR 0066)](adr/0013-identify-crew-members-individually.md)
 - [ADR 0014: Stage structural edits](adr/0014-stage-structural-edits.md)
 - [ADR 0028: Reject stale live commands](adr/0028-reject-stale-live-commands.md)
@@ -754,10 +754,10 @@ An optional integration is a gate only if that integration ships.
 ### Application architecture
 
 - [ADR 0034: Use Ent with pure-Go SQLite](adr/0034-use-ent-with-pure-go-sqlite.md)
-- [ADR 0035: Export vendor-neutral telemetry](adr/0035-export-vendor-neutral-telemetry.md)
+- [ADR 0035: Export vendor-neutral telemetry (amended by ADR 0062)](adr/0035-export-vendor-neutral-telemetry.md)
 - [ADR 0036: Apply resilience at outbound boundaries](adr/0036-apply-resilience-at-outbound-boundaries.md)
 - [ADR 0037: Use Connect for typed Interfaces (superseded by ADR 0062)](adr/0037-use-connect-for-typed-apis.md)
-- [ADR 0038: Stream revisioned state with SSE](adr/0038-stream-revisioned-state-with-sse.md)
+- [ADR 0038: Stream revisioned state with SSE (amended by ADR 0062)](adr/0038-stream-revisioned-state-with-sse.md)
 - [ADR 0039: Render server-owned HTML with templ (amended by ADR 0064)](adr/0039-render-server-owned-html-with-templ.md)
 - [ADR 0040: Center writes on a command module](adr/0040-center-writes-on-a-command-module.md)
 - [ADR 0041: Replicate SQLite optionally with Litestream (superseded by ADR 0063)](adr/0041-replicate-sqlite-optionally-with-litestream.md)
@@ -769,12 +769,12 @@ An optional integration is a gate only if that integration ships.
 - [ADR 0031: Set the version-one capacity envelope (superseded by ADR 0052)](adr/0031-set-v1-capacity-envelope.md)
 - [ADR 0052: Calibrate capacity around Event profiles](adr/0052-calibrate-capacity-around-event-profiles.md)
 - [ADR 0043: Fail closed on startup storage errors](adr/0043-fail-closed-on-startup-storage-errors.md)
-- [ADR 0044: Separate liveness, readiness, and diagnostics](adr/0044-separate-liveness-readiness-and-diagnostics.md)
-- [ADR 0045: Adapt shutdown to the platform budget](adr/0045-adapt-shutdown-to-the-platform-budget.md)
+- [ADR 0044: Separate liveness, readiness, and diagnostics (amended by ADR 0063)](adr/0044-separate-liveness-readiness-and-diagnostics.md)
+- [ADR 0045: Adapt shutdown to the platform budget (amended by ADR 0063)](adr/0045-adapt-shutdown-to-the-platform-budget.md)
 - [ADR 0046: Support AMD64 native and Compose deployments](adr/0046-support-amd64-native-and-compose-deployments.md)
 - [ADR 0047: Keep upgrades explicit and offline-capable (superseded by ADR 0051)](adr/0047-keep-upgrades-explicit-and-offline-capable.md)
 - [ADR 0049: Gate releases on system behavior](adr/0049-gate-releases-on-system-behavior.md)
-- [ADR 0051: Coordinate maintenance inside Beamers](adr/0051-coordinate-maintenance-inside-beamers.md)
+- [ADR 0051: Coordinate maintenance inside Beamers (amended by ADR 0063)](adr/0051-coordinate-maintenance-inside-beamers.md)
 
 ## Supporting research
 

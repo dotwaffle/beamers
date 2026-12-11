@@ -1,5 +1,7 @@
 # Adapt shutdown to the platform budget
 
+Status: amended by ADR-0063
+
 Beamers honors the hosting platform's normal graceful-stop budget rather than requiring a longer one.
 Official deployment configuration tells the process its available budget because a termination signal carries no deadline.
 Docker uses its ten-second Linux default; Kubernetes uses its thirty-second default.

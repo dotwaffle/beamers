@@ -1,6 +1,6 @@
 # Store live state in SQLite
 
-Status: amended by ADR-0066
+Status: amended by ADR-0066 and ADR-0063
 
 The venue-local service stores authoritative Event configuration and live state in SQLite.
 Its transactional single-file database fits a single active service and supports straightforward local backup and restart without requiring an external database at the Venue.

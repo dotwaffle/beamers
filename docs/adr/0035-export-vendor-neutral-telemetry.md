@@ -1,5 +1,7 @@
 # Export vendor-neutral telemetry
 
+Status: amended by ADR-0062
+
 Version one instruments the service with OpenTelemetry traces and metrics and supports optional OTLP export.
 The service starts and remains fully operational without a collector or telemetry backend.
 Health and readiness endpoints are independent from telemetry export.

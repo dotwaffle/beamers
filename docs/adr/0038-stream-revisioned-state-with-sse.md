@@ -1,5 +1,7 @@
 # Stream revisioned state with SSE
 
+Status: amended by ADR-0062
+
 Version one uses server-sent events to notify Displays and Crew consoles about authoritative state changes.
 ConnectRPC remains responsible for commands, Display acknowledgments, and complete state snapshots.
 ADR 0053 extends the same invalidation and recovery model to public and signed-in Frontend browsers.

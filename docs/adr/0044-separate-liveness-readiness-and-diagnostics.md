@@ -1,5 +1,7 @@
 # Separate liveness, readiness, and diagnostics
 
+Status: amended by ADR-0063
+
 Beamers exposes a coarse unauthenticated liveness probe that reports whether the process can respond without consulting dependencies.
 It remains healthy in storage-degraded and local recovery modes so a supervisor does not turn a recoverable fault into a restart loop.
 

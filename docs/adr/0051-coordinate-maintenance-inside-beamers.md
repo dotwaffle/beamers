@@ -1,5 +1,7 @@
 # Coordinate maintenance inside Beamers
 
+Status: amended by ADR-0063
+
 Beamers uses one executable for serving, Backup, Restore, migration, and host-authorized recovery; it does not ship a separate administrative utility whose version may drift from the deployment.
 While healthy storage can authenticate an Administrator, Backup and Restore preparation are available through an administrative maintenance surface.
 When storage cannot authenticate safely, equivalent guarded subcommands of the same executable use host operating-system authority.
