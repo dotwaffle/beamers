@@ -33,9 +33,11 @@ Beamers does not get or renew public certificates itself.
 The operator must install the local authority on each Crew device and Display.
 A public certificate from a DNS-01 challenge needs a public domain name and internet access at issue and renewal, and none during the Event.
 The insecure modes are host flags, not Administrator settings as ADR 0030 says.
+A full-fidelity Backup includes the private key of the local authority, so a restored server keeps the trust of its devices.
+A Sanitized Backup omits it.
 
 ## Open points
 
-- Where the local authority and its private key live, and whether a Backup includes them.
+- Where the local authority and its private key live.
 - The lifetime of the generated certificates and how Beamers reports their expiry.
 - Whether the session cookie carries the Secure attribute when a request arrives over HTTPS on a listener that also accepts plaintext.
