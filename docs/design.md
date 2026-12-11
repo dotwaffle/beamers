@@ -5,7 +5,7 @@
 This document records the shared product and system design for Beamers version one.
 It is the overview from which implementation planning may proceed.
 
-The [domain glossary](../CONTEXT.md) defines the project's accepted language.
+The [domain glossary](../GLOSSARY.md) defines the project's accepted language.
 The [architecture decision records](#decision-index) preserve the detailed decisions and their rationale.
 If this overview is ambiguous, use the glossary for terminology and the relevant ADR for behavior.
 
