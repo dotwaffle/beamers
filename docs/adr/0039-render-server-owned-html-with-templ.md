@@ -1,5 +1,7 @@
 # Render server-owned HTML with templ
 
+Status: amended by ADR-0064
+
 Version one renders public, enrollment, Crew, and control pages with templ.
 Components produce both complete documents and reusable partial responses.
 Handlers call application services directly and never expose Ent entities as view models.

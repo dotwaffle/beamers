@@ -1,5 +1,7 @@
 # Identify Crew Members individually
 
+Status: amended by ADR-0066
+
 ADR 0054 extends Accounts to optional attendee participation and brings WebAuthn, federation, recovery, and Account-bound submissions into version one.
 This decision's individual Crew identity and Event Grant model remain in force.
 

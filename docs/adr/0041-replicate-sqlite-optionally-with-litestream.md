@@ -1,5 +1,7 @@
 # Replicate SQLite optionally with Litestream
 
+Status: superseded by ADR-0063
+
 Beamers may embed Litestream as an optional, disabled-by-default continuous replication adapter for its authoritative SQLite database.
 The default server and Display builds remain CGo-free, and embedded replication uses the same `modernc.org/sqlite` driver as the application.
 Litestream's library API is pinned and isolated behind the replication module because it is not yet a stable application interface.
