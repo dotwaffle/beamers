@@ -12,8 +12,8 @@ import (
 
 // entrypointActor names one actor class an exported store entrypoint accepts.
 // The set closes over the authenticated viewer identity, the account
-// holder — an authenticated visitor acting on their own submissions or
-// profile rather than as crew — and every named System Actor from
+// holder (an authenticated visitor acting on their own submissions or
+// profile rather than as crew) and every named System Actor from
 // internal/systemactor. actorNone declares that an entrypoint accepts no
 // external caller at all.
 type entrypointActor uint8
@@ -25,7 +25,7 @@ const (
 	// actorAccountHolder is an authenticated visitor acting on their own
 	// submissions or profile on a public surface, not as crew. The store
 	// cannot tell an account holder from a Crew Member by actor class alone
-	// — both carry a viewer.Identity — so this class admits the same
+	// (both carry a viewer.Identity), so this class admits the same
 	// context as actorViewer, and the ownership check that distinguishes
 	// them stays where it already is, inside the entrypoint.
 	actorAccountHolder

@@ -71,7 +71,7 @@ function adopt(next) {
 }
 
 function itemLabel(item) {
-  if (!item) return "—";
+  if (!item) return "–";
   return item.title || item.kind.replace("PROGRAM_ITEM_KIND_", "").toLowerCase();
 }
 

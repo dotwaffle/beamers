@@ -158,7 +158,7 @@ templ Administration(page AdministrationPage) {
 											for _, account := range page.Accounts {
 												<tr>
 													<th scope="row" id={ administrationAccountRowID(account.ID) }>
-														#{ strconv.Itoa(account.ID) } <strong>{ "@" + account.Handle }</strong> — { account.Name }
+														#{ strconv.Itoa(account.ID) } <strong>{ "@" + account.Handle }</strong> – { account.Name }
 														if account.Administrator {
 															@Badge("crew", "Administrator")
 														}
@@ -314,7 +314,7 @@ templ Administration(page AdministrationPage) {
 										<option
 											value={ strconv.Itoa(account.ID) }
 											selected?={ page.selected("grant", 0, "account_id", strconv.Itoa(account.ID), "") }
-										>{ "@" + account.Handle } — { account.Name }</option>
+										>{ "@" + account.Handle } – { account.Name }</option>
 									}
 								</select>
 							</label>

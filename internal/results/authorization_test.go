@@ -132,8 +132,8 @@ func TestRefusedResultsCommandsLeaveEvidence(t *testing.T) {
 // TestManageResultsGrantSufficesWithoutProducerRole covers the D13
 // resolution: the Results actions that layered a CanProduceEvent floor over
 // their ManageResults rows lost that floor, so a Crew Member holding a
-// ManageResults grant — here an Operator, the weakest role that can carry
-// one — is admitted where previously only a Producer was. A Producer keeps
+// ManageResults grant (here an Operator, the weakest role that can carry
+// one) is admitted where previously only a Producer was. A Producer keeps
 // access through role expansion, which the fixture's own setup exercises.
 func TestManageResultsGrantSufficesWithoutProducerRole(t *testing.T) {
 	storage, producer, eventID, _ := openPrizegivingApplicationTest(t)

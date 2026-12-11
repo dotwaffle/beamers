@@ -2438,7 +2438,7 @@ func FinalFiles(page FinalFilesPage) templ.Component {
 				return templ_7745c5c3_Err
 			}
 			if file.EntryID == 0 {
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 240, "<td>—</td><td>—</td>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 240, "<td>–</td><td>–</td>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}

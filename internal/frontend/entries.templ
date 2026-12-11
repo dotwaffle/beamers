@@ -243,7 +243,7 @@ templ ReopenWindows(
 		if window.ClosedAt.IsZero() && window.ExpiresAt.After(now) {
 			<p>
 				<strong>Active Reopen Window:</strong>
-				{ owner } — open until
+				{ owner } – open until
 				@EventTime(window.ExpiresAt, timezone, locale)
 				: { window.Reason }
 			</p>
@@ -503,7 +503,7 @@ templ CompetitionEntries(page CompetitionEntriesPage) {
 												id={ WorkflowFieldID("configure-order", 0, 0, 0, "manual_entry_ids_"+strconv.Itoa(index)) }
 												name="manual_entry_ids"
 											>
-												<option value="">— unranked —</option>
+												<option value="">– unranked –</option>
 												for _, entry := range page.State.Entries {
 													<option
 														value={ strconv.Itoa(entry.ID) }
@@ -635,7 +635,7 @@ templ CompetitionEntries(page CompetitionEntriesPage) {
 														<option
 															value={ strconv.Itoa(account.ID) }
 															selected?={ page.value("assign-submitter", entry.ID, 0, 0, "account_id", "") == strconv.Itoa(account.ID) }
-														>{ "@" + account.Handle + " — " + account.Name }</option>
+														>{ "@" + account.Handle + " – " + account.Name }</option>
 													}
 											</select>
 											@FieldError(page.Errors, WorkflowFieldID("assign-submitter", entry.ID, 0, 0, "account_id"))
@@ -773,7 +773,7 @@ templ CompetitionEntries(page CompetitionEntriesPage) {
 								}
 								for _, version := range entryAttachmentVersions(page.Attachments.Versions, entry.ID) {
 									<section>
-										<h5>{ version.Name } — Version { strconv.Itoa(version.Version) }</h5>
+										<h5>{ version.Name } – Version { strconv.Itoa(version.Version) }</h5>
 										<p>
 											<a href={ templ.SafeURL(entryVersionPath(page.State.EventID, version.ID)) }>
 												{ version.OriginalFilename }

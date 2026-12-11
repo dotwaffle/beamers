@@ -47,8 +47,8 @@ The rated objectives are:
 | --- | ---: | ---: | ---: | ---: |
 | Durable live-command acknowledgment | 100 ms | 250 ms | 500 ms | 2 s |
 | Commit to decoded Display Snapshot | 250 ms | 500 ms | 1 s | 2 s |
-| Operator command to decoded Display Snapshot | — | 750 ms | — | — |
-| Public freshness after commit | 7 s | 13 s | — | 15 s |
+| Operator command to decoded Display Snapshot | - | 750 ms | - | - |
+| Public freshness after commit | 7 s | 13 s | - | 15 s |
 
 Online Stage Timer skew must remain at or below 250 milliseconds.
 Public freshness timing begins after the mutation commits.

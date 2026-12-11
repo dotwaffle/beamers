@@ -228,7 +228,7 @@ func resultsEventEntries(
 		for _, entry := range page.Entries {
 			options = append(options, resultsAwardRecipientOption{
 				ID: entry.Entry.ID,
-				Label: entry.Entry.Name + " — " + page.Session.Title +
+				Label: entry.Entry.Name + " – " + page.Session.Title +
 					" (#" + strconv.Itoa(entry.Entry.ID) + ")",
 			})
 			seen[entry.Entry.ID] = struct{}{}

@@ -655,9 +655,9 @@ func (service *Service) canOperateDegradedEmergencyLocked(
 
 // degradedTargetScopeLocked mirrors DisplayOverrideTargetScope from in-memory
 // snapshot state: a Lane target is judged by Lane grant, a Program Channel
-// target by the Display Group keys of the snapshots currently consuming it —
-// collapsing to none when any consuming snapshot carries no key, exactly as
-// the durable resolution fails closed — and every other target by the same
+// target by the Display Group keys of the snapshots currently consuming it
+// (collapsing to none when any consuming snapshot carries no key, exactly as
+// the durable resolution fails closed) and every other target by the same
 // literal or synthetic key the durable rule builds.
 func (service *Service) degradedTargetScopeLocked(eventID int, target Target) authz.Facts {
 	switch target.Type {

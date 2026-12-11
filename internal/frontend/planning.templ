@@ -436,7 +436,7 @@ templ planningDraftIDSelect(
 		name={ field }
 		{ page.Errors.Attributes(PlanningFieldID("draft", 0, field))... }
 	>
-		<option value="" selected?={ page.draftValue("draft", 0, field, "") == "" }>— none —</option>
+		<option value="" selected?={ page.draftValue("draft", 0, field, "") == "" }>– none –</option>
 		for _, option := range options {
 			<option
 				value={ strconv.Itoa(option.ID) }
@@ -618,7 +618,7 @@ templ Planning(page PlanningPage) {
 										) }>
 											Manage { session.Title }
 										</a>
-										— Submission Deadline
+										– Submission Deadline
 										@EventTime(session.SubmissionDeadline, page.Event.Timezone, page.Event.EventLocale)
 									</li>
 								}
@@ -630,7 +630,7 @@ templ Planning(page PlanningPage) {
 										) }>
 											Manage { session.Title }
 										</a>
-										— Presentation Submitter and Attachments
+										– Presentation Submitter and Attachments
 									</li>
 								}
 							}

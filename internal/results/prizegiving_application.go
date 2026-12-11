@@ -28,7 +28,7 @@ var (
 	ErrPrizegivingPreflightRequired = errors.New("Prizegiving Preflight is required")
 )
 
-const prizegivingPreviewWatermark = "PREVIEW — NOT PROGRAM OUTPUT"
+const prizegivingPreviewWatermark = "PREVIEW – NOT PROGRAM OUTPUT"
 
 // PrizegivingPlan is one editable or Preflight-locked release plan.
 type PrizegivingPlan struct {

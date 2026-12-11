@@ -93,7 +93,7 @@ templ Submissions(page SubmissionsPage) {
 					} else {
 						for _, ballot := range page.Ballots {
 							<p>
-								{ ballot.EventName } — { ballot.Title }:
+								{ ballot.EventName } – { ballot.Title }:
 								<a href={ templ.SafeURL("/voting/" + strconv.Itoa(ballot.SessionID) + "?event_id=" + strconv.Itoa(ballot.EventID)) }>Vote</a>
 							</p>
 						}
@@ -106,7 +106,7 @@ templ Submissions(page SubmissionsPage) {
 				}
 				for _, found := range page.Presentations {
 					<section id={ "presentation-" + strconv.Itoa(found.SessionID) }>
-						<h3>{ found.EventName } — { found.SessionTitle }</h3>
+						<h3>{ found.EventName } – { found.SessionTitle }</h3>
 						if slug := page.EventSlugs[found.EventID]; slug != "" {
 							<p><a href={ templ.SafeURL("/events/" + slug + "/schedule/sessions/" + strconv.Itoa(found.SessionID)) }>View Presentation</a></p>
 						}
@@ -188,7 +188,7 @@ templ Submissions(page SubmissionsPage) {
 						}
 						for _, version := range submittedVersions(page.Attachments.Versions, attachments.TargetPresentation, found.SessionID) {
 							<p>
-								{ version.Name } — Version { strconv.Itoa(version.Version) }:
+								{ version.Name } – Version { strconv.Itoa(version.Version) }:
 								{ version.OriginalFilename } · SHA-256 { version.SHA256 }
 							</p>
 						}
@@ -208,7 +208,7 @@ templ Submissions(page SubmissionsPage) {
 				}
 				for _, found := range page.Competitions {
 					<section id={ "competition-" + strconv.Itoa(found.SessionID) }>
-						<h3>{ found.EventName } — { found.SessionTitle }</h3>
+						<h3>{ found.EventName } – { found.SessionTitle }</h3>
 						if slug := page.EventSlugs[found.EventID]; slug != "" {
 							<p><a href={ templ.SafeURL("/events/" + slug + "/competitions/" + strconv.Itoa(found.SessionID)) }>View Competition</a></p>
 						}
@@ -322,7 +322,7 @@ templ Submissions(page SubmissionsPage) {
 								}
 								for _, version := range submittedVersions(page.Attachments.Versions, attachments.TargetEntry, entry.ID) {
 									<p>
-										{ version.Name } — Version { strconv.Itoa(version.Version) }:
+										{ version.Name } – Version { strconv.Itoa(version.Version) }:
 										{ version.OriginalFilename } · SHA-256 { version.SHA256 }
 									</p>
 								}

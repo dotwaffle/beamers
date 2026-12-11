@@ -1184,8 +1184,8 @@ func sessionRejection(
 
 // sessionAuthorizationRejections translates the Capability Table's refusals for
 // live Session control back into this package's sentinels. It names the codes
-// the imperative guards produce today — the Operator check in each Apply, the
-// Producer check on Reinstate, and the Lane scope check in the store — so an
+// the imperative guards produce today (the Operator check in each Apply, the
+// Producer check on Reinstate, and the Lane scope check in the store) so an
 // evaluated refusal returns the error the imperative refusal returns, and the
 // codes a scope load can fail with before either runs.
 //

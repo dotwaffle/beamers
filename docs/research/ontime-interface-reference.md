@@ -37,7 +37,7 @@ The separation lets each role see the same event data at an appropriate informat
 - Manual scrolling temporarily disengages automatic following; a visible follow control returns the operator to the live item.
   That makes the automatic behavior recoverable instead of trapping the user.
   [follow behavior](https://github.com/cpvalente/ontime/blob/master/apps/client/src/features/operator/Operator.tsx#L44-L105) [follow control](https://github.com/cpvalente/ontime/blob/master/apps/client/src/features/operator/Operator.tsx#L239-L242)
-- Rows expose direct operational states—`LIVE`, `DONE`, `DUE`, or time until expected start—beside cue, schedule, duration, delay, and subscribed fields.
+- Rows expose direct operational states (`LIVE`, `DONE`, `DUE`, or time until expected start) beside cue, schedule, duration, delay, and subscribed fields.
   [row source](https://github.com/cpvalente/ontime/blob/master/apps/client/src/features/operator/operator-event/OperatorEvent.tsx#L89-L142) [state labels](https://github.com/cpvalente/ontime/blob/master/apps/client/src/features/operator/operator-event/OperatorEvent.tsx#L155-L201)
 - The full Editor screenshot uses three simultaneous work areas: transport and timer/message controls, rundown navigation, and selected-event details.
   The lighter Operator view removes editing chrome while retaining live context and departmental fields.

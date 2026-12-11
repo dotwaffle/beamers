@@ -469,9 +469,9 @@ templ ProfilePage(
 										<span> ({ credential.Attachment })</span>
 									}
 									if credential.Revoked {
-										<span> — revoked</span>
+										<span> – revoked</span>
 									} else {
-										<span> — active</span>
+										<span> – active</span>
 										<form method="post" action="/profile">
 											<input type="hidden" name="csrf_token" value={ csrfToken }/>
 											<input type="hidden" name="action" value="revoke-webauthn"/>

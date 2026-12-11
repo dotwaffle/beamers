@@ -7,11 +7,11 @@ Every store entrypoint separately declares which actor classes may reach it: a v
 A completeness check asserts that every registered command action has exactly one row and every named capability belongs to the closed enum.
 
 Rows speak only capabilities.
-Roles expand to capability sets at evaluation time — Producer to every Event capability, Operator to scoped operation plus explicit grants, Observer to viewing plus a granted ViewResults — so the table has one requirement kind and adding a role never rewrites rows.
+Roles expand to capability sets at evaluation time (Producer to every Event capability, Operator to scoped operation plus explicit grants, Observer to viewing plus a granted ViewResults), so the table has one requirement kind and adding a role never rewrites rows.
 Event Grants keep storing roles, and the grantable capability set stays exactly EmergencyAlert, ViewResults, and ManageResults; finer grantable capabilities are a product decision deferred until the table shows a need.
 A mixed vocabulary of role floors and capabilities was rejected because it preserves two evaluation branches and leaks the grant model into every row that names a role.
 
-A row declares its scope dimension — none, Event-wide, Lanes of the target, or Display Groups of the target — and the command's plan phase, which already loads the target inside the transaction, supplies the concrete lane or display-group facts.
+A row declares its scope dimension (none, Event-wide, Lanes of the target, or Display Groups of the target) and the command's plan phase, which already loads the target inside the transaction, supplies the concrete lane or display-group facts.
 The pairing is type-enforced so a scoped row cannot evaluate without its facts.
 Letting the evaluator load facts itself was rejected because it duplicates reads the plan already performs and can disagree with the plan's view of the target.
 
@@ -19,7 +19,7 @@ Because the evaluator sits inside `command.Execute`, every capability and scope 
 The evaluator runs after the receipt lookup, so replaying a duplicate command returns its recorded outcome without re-evaluating authorization; a receipt is the durable truth of a command that already happened, and revocation affects new commands only.
 Read entrypoints reuse the evaluator but refuse with plain domain errors, because only state-changing commands leave receipts.
 
-The blanket store-side allow decision is replaced by a closed set of System Actors — Display, public visitor, Backup, migration, replication, command replay, host maintenance — minted once where each caller enters the system by the sole constructor permitted to create the Ent allow decision.
+The blanket store-side allow decision is replaced by a closed set of System Actors (Display, public visitor, Backup, migration, replication, command replay, host maintenance) minted once where each caller enters the system by the sole constructor permitted to create the Ent allow decision.
 The ADR 0059 tripwire tightens accordingly: it accepts a viewer identity or a named System Actor and nothing else, so an unmediated allow decision fails closed and the anonymous bypass idiom cannot quietly return.
 
 The imperative checks scattered through store methods and the duplicate pre-command service checks are deleted area by area once rejection-code parity with the table is proven, leaving exactly one authority; keeping them as defense in depth was rejected as the dual-authority state ADR 0059 exists to end.
@@ -35,7 +35,7 @@ The program shipped in tickets 234 through 242, and two mechanisms deviate from 
 
 First, no allow decision is minted anywhere.
 The plan to route every system caller through one constructor wrapping `privacy.DecisionContext` was dropped, because Ent evaluates an explicit context decision before any policy rule, so a bare allow decision would wave past the tripwire it exists to serve.
-Instead `internal/systemactor` names the actor in the context, and the tripwire enforces naming from three independent positions — the privacy policy, an unconditional mutation hook, and a query interceptor — so neither queries nor mutations can proceed unnamed, and a walking test holds `privacy.DecisionContext` to zero call sites.
+Instead `internal/systemactor` names the actor in the context, and the tripwire enforces naming from three independent positions (the privacy policy, an unconditional mutation hook, and a query interceptor), so neither queries nor mutations can proceed unnamed, and a walking test holds `privacy.DecisionContext` to zero call sites.
 Every exported store entrypoint declares the actor classes it accepts in one hand-maintained map checked at the boundary.
 
 Second, `UploadAttachment` did not stay split.
