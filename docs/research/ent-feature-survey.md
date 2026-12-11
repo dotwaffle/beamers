@@ -13,7 +13,7 @@ External webhooks, recording control, and DMX control need a durable post-commit
 
 ### Schema, constraints, and indexes
 
-- Use small mixins for genuinely universal concerns: timestamps, immutable IDs, Event ownership, and the default-deny policy.
+- Use small mixins for universal concerns: timestamps, immutable IDs, Event ownership, and the default-deny policy.
   A mixin can contribute fields, edges, indexes, hooks, policies, and annotations; mixin hooks and policies run before schema-specific ones.
   Keep domain-specific fields out of mixins to avoid hidden coupling.
   [Mixin](https://entgo.io/docs/schema-mixin/)

@@ -10,7 +10,7 @@ It does not guess whether the operator's original intent remains safe.
 
 Every live command also has a unique command identity.
 Retrying that exact command returns its original outcome rather than applying its effect again.
-This makes transport retries and repeated clicks idempotent while preserving the explicit corrective-action model for genuinely new operator intent.
+This makes transport retries and repeated clicks idempotent while preserving the explicit corrective-action model for new operator intent.
 
 The client generates the Command ID before its first attempt.
 The service commits a Command Receipt containing that ID, a canonical payload hash, and outcome metadata atomically with the state change and Audit Entry.

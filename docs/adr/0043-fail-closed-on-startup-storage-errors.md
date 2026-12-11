@@ -4,7 +4,7 @@ If the authoritative database is corrupt, unreadable, incompatible, or otherwise
 It exposes bounded diagnostics and permits only an explicit restore whose source passes integrity and compatibility validation.
 It never creates a replacement at an existing database path or restores from a backup or replica automatically.
 
-First-run setup is available only when the data directory is genuinely uninitialized.
+First-run setup is available only when the data directory is uninitialized.
 Existing installation markers, database artifacts, replication metadata, or other owned state make an absent database a recovery condition, not a new installation.
 Recovery preserves the suspect state for diagnosis and never overwrites it without a separately confirmed administrative action.
 

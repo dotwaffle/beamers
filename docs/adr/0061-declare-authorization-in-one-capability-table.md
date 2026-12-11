@@ -20,7 +20,7 @@ The evaluator runs after the receipt lookup, so replaying a duplicate command re
 Read entrypoints reuse the evaluator but refuse with plain domain errors, because only state-changing commands leave receipts.
 
 The blanket store-side allow decision is replaced by a closed set of System Actors (Display, public visitor, Backup, migration, replication, command replay, host maintenance) minted once where each caller enters the system by the sole constructor permitted to create the Ent allow decision.
-The ADR 0059 tripwire tightens accordingly: it accepts a viewer identity or a named System Actor and nothing else, so an unmediated allow decision fails closed and the anonymous bypass idiom cannot quietly return.
+The ADR 0059 tripwire tightens accordingly: it accepts a viewer identity or a named System Actor and nothing else, so an unmediated allow decision fails closed and the anonymous bypass idiom cannot return.
 
 The imperative checks scattered through store methods and the duplicate pre-command service checks are deleted area by area once rejection-code parity with the table is proven, leaving exactly one authority; keeping them as defense in depth was rejected as the dual-authority state ADR 0059 exists to end.
 Append-only guarantees for published versions and Results Publications are an invariant rather than an authorization concern, and are enforced separately by an Ent mutation hook that denies updates and deletions outright.

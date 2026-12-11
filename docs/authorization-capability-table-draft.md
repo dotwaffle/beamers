@@ -650,11 +650,11 @@ Whether Operators gain Reinstate is a product decision: the table's consistent a
 ### D6 (Indirect Override targets are judged by a synthetic key instead of by the Displays they reach) **behavior change**
 
 `displayOverrideTargetKey` (`internal/store/display_overrides.go:772`) maps Location, Program Channel, and Display targets to synthetic keys of the form `programchannel:12`, and `canOperateOverrideTarget` then asks `CanOperateDisplayGroup` with that string.
-The target is never resolved to the Display Groups of the Displays that actually consume it, which is what user story 4 requires.
+The target is never resolved to the Display Groups of the Displays that consume it, which is what user story 4 requires.
 
 It would be wrong to say those targets are unreachable for non-Producers.
 `validDisplayGroupKey` (`internal/store/display_overrides.go:1268`) explicitly permits `:` in a key, and `GrantEventAccess` stores whatever Display Group keys it is given after shape validation only, so an Administrator can grant the literal string `programchannel:12` and thereby authorize that one target.
-The defect is subtler than unreachability: authority over an indirect target is expressed as a grant of an opaque string that happens to encode a database identifier, rather than as a grant over the Displays the Override will actually disturb.
+The defect is subtler than unreachability: authority over an indirect target is expressed as a grant of an opaque string that happens to encode a database identifier, rather than as a grant over the Displays the Override will disturb.
 An Operator granted the Display Group that a Program Channel feeds still cannot target that Channel, and an Operator granted `programchannel:12` keeps that authority even after the Channel is repointed at Displays they do not operate.
 
 **Resolution.**
@@ -680,7 +680,7 @@ The degraded refusal is also decided in memory with no durable evidence, and onl
 **Resolution.**
 One evaluator, called by both paths.
 The degraded path evaluates once at capture time and persists the outcome (including a refusal) as a Command Receipt on recovery, which is consistent with the replay semantics ADR 0061 sets out.
-This also settles the three double rows counted in the draft Capability Table: `ActivateEmergencyAlert` and `ClearDisplayOverride` collapse to one row each once both paths share the evaluator, and `UploadAttachment` stays split because its two callers are genuinely different actors, crew and account holder.
+This also settles the three double rows counted in the draft Capability Table: `ActivateEmergencyAlert` and `ClearDisplayOverride` collapse to one row each once both paths share the evaluator, and `UploadAttachment` stays split because its two callers are different actors, crew and account holder.
 
 ### D9: Twenty-four state-changing actions leave no evidence when refused
 

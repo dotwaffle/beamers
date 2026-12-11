@@ -12,7 +12,7 @@ If this overview is ambiguous, use the glossary for terminology and the relevant
 ## Product overview
 
 Beamers is a venue-local application for operating a live Event and communicating its actual state.
-It owns the authoritative Rundown after optional one-way import, rather than merely displaying a timetable owned elsewhere.
+It owns the authoritative Rundown after optional one-way import, rather than displaying a timetable owned elsewhere.
 
 Crew Members use it to publish a Schedule, progress Sessions, adjust live timing, control stage and Competition output, issue temporary Overrides, collect account-bound file submissions, and release reviewed results.
 Attendees browse the public Frontend without an Account.
@@ -20,7 +20,7 @@ Signing in adds Favorite Sessions, Competition Entry submission, voting when eli
 Speakers receive a Stage Timer and discreet Stage Messages.
 
 The central promise is that every surface reflects what the crew says is happening now.
-A Session does not become Live or Ended merely because its Planned Time has passed.
+A Session does not become Live or Ended only because its Planned Time has passed.
 An authorized Crew Member normally makes that transition explicitly, and the committed state then reaches all relevant surfaces.
 
 The service remains useful on an isolated venue network without internet access.
