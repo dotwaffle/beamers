@@ -23,8 +23,8 @@ const (
 	ChakraRegularPath     = "/assets/chakra-petch-regular.ttf"
 	ChakraBoldPath        = "/assets/chakra-petch-bold.ttf"
 	OpenSansPath          = "/assets/open-sans.ttf"
-	HTMXPath              = "/assets/htmx-4.0.0.min.js"
-	SSEPath               = "/assets/htmx-sse-4.0.0.min.js"
+	HTMXPath              = "/assets/htmx-4.0.2.min.js"
+	SSEPath               = "/assets/htmx-sse-4.0.2.min.js"
 	EventTimePath         = "/assets/event-time.js"
 	WebAuthnPath          = "/assets/webauthn-v1.js"
 )
@@ -74,9 +74,9 @@ func Asset(path string) ([]byte, error) {
 	case OpenSansPath:
 		return fontassets.Asset(fontassets.OpenSans)
 	case HTMXPath:
-		name = "vendor/htmx-4.0.0.min.js"
+		name = "vendor/htmx-4.0.2.min.js"
 	case SSEPath:
-		name = "vendor/htmx-sse-4.0.0.min.js"
+		name = "vendor/htmx-sse-4.0.2.min.js"
 	case EventTimePath:
 		name = "vendor/event-time.js"
 	case WebAuthnPath:

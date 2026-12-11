@@ -392,8 +392,8 @@ func TestPublicScheduleSupportsCacheableSnapshotsAndLiveInvalidation(t *testing.
 		`hx-trigger="schedule from:body"`,
 		`id="schedule-location"`,
 		`id="schedule-status" role="status" aria-live="polite"`,
-		`src="/assets/htmx-4.0.0.min.js"`,
-		`src="/assets/htmx-sse-4.0.0.min.js"`,
+		`src="/assets/htmx-4.0.2.min.js"`,
+		`src="/assets/htmx-sse-4.0.2.min.js"`,
 	} {
 		if !bytes.Contains(initialBody, []byte(want)) {
 			t.Errorf("initial public Schedule missing %q", want)
