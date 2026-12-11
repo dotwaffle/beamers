@@ -613,11 +613,16 @@ func (application *application) buildHandler(
 			case errors.Is(startupErr, operations.ErrUnsupportedSchema):
 				storage = "unsupported_schema"
 			}
-			response.Header().Set("Cache-Control", "no-store")
-			response.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(response).Encode(map[string]string{
+			body, err := json.Marshal(map[string]string{
 				"mode": "recovery", "storage": storage, "detail": detail,
 			})
+			if err != nil {
+				http.Error(response, "diagnostics unavailable", http.StatusInternalServerError)
+				return
+			}
+			response.Header().Set("Cache-Control", "no-store")
+			response.Header().Set("Content-Type", "application/json")
+			_, _ = response.Write(append(body, '\n'))
 		})
 		// Recovery mode deliberately exposes only local diagnostics and stable probes.
 		return mux, nil //nolint:nilerr // StartupError selects the restricted handler.
