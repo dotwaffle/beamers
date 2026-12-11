@@ -56,7 +56,8 @@ No other non-test code calls `viewer.NewContext`.
 It denies any query or mutation whose context carries neither a viewer identity naming an Account nor an explicit store decision.
 It is a fail-closed check that authorization was decided somewhere, not a check of what was decided.
 
-The explicit decision is minted by `systemContext` at `internal/store/sqlite.go:64`, which wraps `privacy.DecisionContext(ctx, privacy.Allow)`. 203 non-test call sites use it.
+The explicit decision is minted by `systemContext` at `internal/store/sqlite.go:64`, which wraps `privacy.DecisionContext(ctx, privacy.Allow)`.
+203 non-test call sites use it.
 Two further sites mint the raw allow decision without going through `systemContext`, both inside schema invariant hooks: `ent/schema/session_invariants.go:44` and `ent/schema/lane_invariants.go:48`.
 
 ### The store-side checks
@@ -266,7 +267,8 @@ The account holder is not a Crew Member and reaches entrypoints no Event Grant c
 
 ### What the inventory shows
 
-**Replication reaches no store entrypoint at all.** `internal/replication` calls only installation-level open and close helpers and the underlying replication tool; it never calls a method on `*SQLite` or `*CommandTx`.
+**Replication reaches no store entrypoint at all.**
+`internal/replication` calls only installation-level open and close helpers and the underlying replication tool; it never calls a method on `*SQLite` or `*CommandTx`.
 It is still a System Actor worth naming, because it holds the database, but no entrypoint declaration will name it.
 
 **`command_tx.go` is the widest surface.**

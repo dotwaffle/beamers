@@ -4,8 +4,7 @@ Beamers honors the hosting platform's normal graceful-stop budget rather than re
 Official deployment configuration tells the process its available budget because a termination signal carries no deadline.
 Docker and Compose use their ten-second Linux default; Kubernetes uses its thirty-second default.
 Custom deployments may provide a longer budget.
-The verified platform behavior is recorded in
-[the shutdown research](../research/shutdown-grace-periods.md).
+The verified platform behavior is recorded in [the shutdown research](../research/shutdown-grace-periods.md).
 
 On termination, Beamers immediately marks readiness false.
 If there are no active application requests or persistent client connections, it skips traffic draining and begins final synchronization and closure.

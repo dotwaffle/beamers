@@ -106,8 +106,8 @@ run_with_retry "pull $image" "$runtime" pull "$image"
 run_with_retry "start certification container" start_container
 
 for _ in {1..60}; do
-  if curl --fail --silent http://127.0.0.1:4444/status |
-    grep --quiet '"ready": true'; then
+  if grid_status="$(curl --fail --silent http://127.0.0.1:4444/status)" &&
+    grep --quiet '"ready": true' <<<"$grid_status"; then
     break
   fi
   sleep 1

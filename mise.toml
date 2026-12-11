@@ -7,14 +7,14 @@ lockfile = true
 govulncheck = "go:golang.org/x/vuln/cmd/govulncheck"
 
 [tools]
-actionlint = "1"
-atlas = "1"
-buf = "1"
-go = "1.27"
-golangci-lint = "2"
-govulncheck = "1"
-node = "24"
-rumdl = "0.2"
+actionlint = "latest"
+atlas = "latest"
+buf = "latest"
+go = "latest"
+golangci-lint = "latest"
+govulncheck = "latest"
+node = "latest"
+rumdl = "latest"
 shellcheck = "latest"
 
 [tasks.format]

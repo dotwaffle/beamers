@@ -282,15 +282,12 @@ Beamers never discovers, downloads, installs, or restarts for an upgrade.
 The operator owns each step:
 
 1. Verify the new artifact and preserve the prior binary or image.
-2. Install the new binary at a distinct versioned path, or load the new image
-   and select its tag in `.env`.
+2. Install the new binary at a distinct versioned path, or load the new image and select its tag in `.env`.
 3. Stop Beamers and confirm the old process exited.
-4. Point `/usr/local/bin/beamers` at the new versioned binary when using direct
-   or systemd deployment.
+4. Point `/usr/local/bin/beamers` at the new versioned binary when using direct or systemd deployment.
 5. Start the new artifact.
    A known safe migration creates and verifies its Backup, stages and validates the new state, and completes automatically.
-6. If the new artifact requires approval, use its authenticated Administrator
-   Maintenance Mode at `/admin/upgrade`.
+6. If the new artifact requires approval, use its authenticated Administrator Maintenance Mode at `/admin/upgrade`.
 7. Require `/readyz` to succeed before returning the installation to service.
 
 The `beamers upgrade preview` and `beamers upgrade apply` subcommands use host operating-system authority.

@@ -632,8 +632,7 @@ Connected Displays target committed-Snapshot decoding within 250 milliseconds at
 Online Stage Timer skew targets at most 250 milliseconds.
 GitHub-hosted representative and rated capacity runs provide certification evidence; the larger stress profile remains diagnostic.
 
-The reproducible workload and hosted-run procedure are documented in
-[Capacity verification](capacity.md).
+The reproducible workload and hosted-run procedure are documented in [Capacity verification](capacity.md).
 
 ### Accessibility and localization
 
