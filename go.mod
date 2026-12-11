@@ -3,7 +3,7 @@ module github.com/dotwaffle/beamers
 go 1.27.1
 
 require (
-	connectrpc.com/connect v1.21.0
+	connectrpc.com/connect v1.21.1
 	connectrpc.com/otelconnect v0.9.0
 	entgo.io/ent v0.14.6
 	github.com/XSAM/otelsql v0.44.0
@@ -121,6 +121,8 @@ require (
 )
 
 tool (
+	connectrpc.com/connect/cmd/protoc-gen-connect-go
 	entgo.io/ent/cmd/ent
 	github.com/a-h/templ/cmd/templ
+	google.golang.org/protobuf/cmd/protoc-gen-go
 )
