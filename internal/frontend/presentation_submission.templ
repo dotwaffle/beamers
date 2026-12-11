@@ -73,7 +73,7 @@ templ PresentationSubmission(page PresentationSubmissionPage) {
 									<option
 										value={ strconv.Itoa(account.ID) }
 										selected?={ workflowValue(page.Form, page.SubmittedAction, "assign-submitter", 0, 0, 0, "account_id", strconv.Itoa(page.State.SubmitterAccountID)) == strconv.Itoa(account.ID) }
-									>{ "@" + account.Handle + " – " + account.Name }</option>
+									>{ "@" + account.Handle + " (" + account.Name + ")" }</option>
 								}
 						</select>
 						@FieldError(page.Errors, WorkflowFieldID("assign-submitter", 0, 0, 0, "account_id"))
