@@ -573,6 +573,7 @@ Readiness becomes false immediately.
 An idle service skips traffic drain; otherwise a 30-second profile may continue accepting commands for up to 10 seconds while steering converges, then rejects mutations and drains streams and requests.
 The final 10 seconds are reserved for bounded Litestream and telemetry flushes and storage closure.
 The default 10-second Docker profile begins final shutdown immediately.
+The shipped Compose profile sets a 35-second stop grace period and uses the 30-second profile.
 
 ## Observability and dependency resilience
 
