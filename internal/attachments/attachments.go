@@ -23,6 +23,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/authz"
 	"github.com/dotwaffle/beamers/internal/command"
+	"github.com/dotwaffle/beamers/internal/diskspace"
 	"github.com/dotwaffle/beamers/internal/store"
 	"github.com/dotwaffle/beamers/internal/systemactor"
 )
@@ -40,6 +41,12 @@ var (
 	ErrInvalidFilename = errors.New("invalid Attachment filename")
 	// ErrCommandConflict means a Command ID was reused for different work.
 	ErrCommandConflict = store.ErrCommandConflict
+	// ErrQuotaExceeded means an upload would take the Account past its
+	// Attachment byte limit for the Event.
+	ErrQuotaExceeded = store.ErrAttachmentQuotaExceeded
+	// ErrStorageFull means the Attachment Store filesystem has too little
+	// free space to accept an upload safely.
+	ErrStorageFull = errors.New("attachment storage is full")
 	// ErrUploadClosed means the fixed cutoff has arrived.
 	ErrUploadClosed = store.ErrUploadClosed
 	// ErrAttachmentTooLarge protects installation storage from unbounded requests.
@@ -246,7 +253,21 @@ type Service struct {
 	now            func() time.Time
 	notifySchedule func()
 	uploads        sync.Mutex
+	// accountQuotaBytes and requireFree are fields so that a test can set a
+	// small limit and a full filesystem.
+	accountQuotaBytes int64
+	requireFree       func(path string, neededBytes uint64) error
 }
+
+const (
+	// accountQuotaBytes is the most that one Account uploads to one Event,
+	// over all its Attachment Versions: sixteen files of the largest size.
+	accountQuotaBytes = 16 * maxAttachmentBytes
+	// freeSpaceFloorBytes is the free space that an upload must leave on the
+	// Attachment Store filesystem. By default the database shares that
+	// filesystem, and SQLite cannot commit a live command on a full one.
+	freeSpaceFloorBytes = 1 << 30
+)
 
 // New creates an Attachment Service with explicit dependencies.
 func New(
@@ -267,7 +288,9 @@ func New(
 	}
 	service := &Service{
 		storage: storage, root: root, now: now,
-		notifySchedule: notifySchedule,
+		notifySchedule:    notifySchedule,
+		accountQuotaBytes: accountQuotaBytes,
+		requireFree:       diskspace.RequireFree,
 	}
 	if err := service.reconcileFiles(ctx); err != nil {
 		return nil, err
@@ -388,6 +411,7 @@ func (service *Service) storeVersion(
 		MediaType: strings.TrimSpace(mediaType), SizeBytes: storedFile.size,
 		SHA256: storedFile.digest, StorageKey: storedFile.key,
 		UploaderType: uploaderType, UploaderID: uploaderID, Now: now,
+		AccountQuotaBytes: service.accountQuotaBytes,
 	}
 	params.ReleaseEligibility = ReleasePublic
 	if crewOnly {
@@ -476,6 +500,7 @@ var attachmentUploadRejections = command.RejectionTable{
 		{Err: ErrProducerRequired, Code: "producer_required"},
 		{Err: ErrUploadTargetNotFound, Code: "attachment_target_not_found"},
 		{Err: ErrUploadClosed, Code: "upload_closed"},
+		{Err: ErrQuotaExceeded, Code: "attachment_quota_exceeded"},
 	},
 }
 
@@ -498,6 +523,13 @@ func (service *Service) storeFile(body io.Reader) (storedFile, error) {
 	temporaryDirectory := filepath.Join(root, ".tmp")
 	if err := os.MkdirAll(temporaryDirectory, 0o700); err != nil {
 		return storedFile{}, errors.New("prepare Attachment storage")
+	}
+	// Check before the body is read, for the largest body that can arrive.
+	if err := service.requireFree(root, maxAttachmentBytes+freeSpaceFloorBytes); err != nil {
+		if errors.Is(err, diskspace.ErrInsufficientSpace) {
+			return storedFile{}, ErrStorageFull
+		}
+		return storedFile{}, errors.New("measure Attachment storage")
 	}
 	temporary, err := os.CreateTemp(temporaryDirectory, "upload-*")
 	if err != nil {

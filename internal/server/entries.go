@@ -1152,6 +1152,10 @@ func attachmentEntryError(err error) (int, string) {
 		return http.StatusGone, "Uploads are closed."
 	case errors.Is(err, attachments.ErrAttachmentTooLarge):
 		return http.StatusRequestEntityTooLarge, "Attachment is too large."
+	case errors.Is(err, attachments.ErrQuotaExceeded):
+		return http.StatusRequestEntityTooLarge, "The upload limit for this Event is reached."
+	case errors.Is(err, attachments.ErrStorageFull):
+		return http.StatusInsufficientStorage, "Attachment storage is full. Free space on the server and try again."
 	case errors.Is(err, attachments.ErrInvalidInput), errors.Is(err, command.ErrInvalidID):
 		return http.StatusUnprocessableEntity, "Check the Attachment details and try again."
 	case errors.Is(err, attachments.ErrCommandConflict):
