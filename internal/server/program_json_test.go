@@ -414,3 +414,52 @@ func TestProgramJSONChannelAnswerIsWrapped(t *testing.T) {
 		t.Fatalf("channel answer = %s", encoded)
 	}
 }
+
+// TestProgramJSONRouteContracts pins the contracts of the Program routes:
+// the channel read commits elapsed publication, so a drain refuses it,
+// and every route answers in the JSON error form.
+func TestProgramJSONRouteContracts(t *testing.T) {
+	t.Parallel()
+	mux := newRouteMux()
+	registerProgramJSONRoutes(mux, jsonDependencies{}, programJSONHandlers{})
+	routes := map[string]bool{
+		"/crew/program/{sessionID}/channel":        true,
+		"/crew/program/{sessionID}/control":        false,
+		"/crew/program/{sessionID}/select-preview": false,
+		"/crew/program/{sessionID}/take":           false,
+		"/crew/program/{sessionID}/defer-entry":    false,
+		"/crew/program/{sessionID}/result-action":  false,
+	}
+	if len(mux.contracts) != len(routes) {
+		t.Fatalf("Program JSON routes = %d, want %d", len(mux.contracts), len(routes))
+	}
+	for pattern, read := range routes {
+		contract, ok := mux.contracts[pattern]
+		if !ok || contract.kind != crewInterface || !contract.jsonErrors || contract.mutatesOnRead != read {
+			t.Errorf("%s contract = %+v", pattern, contract)
+		}
+		if !read && contract.maxBodyBytes != maxProgramControlRPCBodyBytes {
+			t.Errorf("%s body limit = %d", pattern, contract.maxBodyBytes)
+		}
+	}
+}
+
+// TestProgramJSONReadRefusals pins the answers of the channel read: it
+// records nothing, so no answer carries recorded.
+func TestProgramJSONReadRefusals(t *testing.T) {
+	t.Parallel()
+	route := accountJSONRoute[struct{}, struct{}]{errors: programJSONReadErrors}
+	for err, want := range map[error]struct {
+		status int
+		code   string
+	}{
+		programcontrol.ErrOperatorRequired: {http.StatusForbidden, jsonCodePermissionDenied},
+		programcontrol.ErrProgramItem:      {http.StatusNotFound, jsonCodeNotFound},
+		errors.New("store failed"):         {http.StatusInternalServerError, jsonCodeInternal},
+	} {
+		failure := route.failure(err)
+		if failure.status != want.status || failure.body.Code != want.code || failure.body.Recorded {
+			t.Errorf("read %v = %d %+v", err, failure.status, failure.body)
+		}
+	}
+}

@@ -356,6 +356,12 @@ func TestCrewControlsProgramThroughJSON(t *testing.T) {
 	// An unknown Program Channel is not found, and the read records nothing.
 	unknown := program.send(http.MethodGet, "/crew/program/999999/channel?event_id=1", program.build, "")
 	program.refusal(unknown, http.StatusNotFound, "not_found", false)
+	// An unknown Event fails the Program capability check, which runs
+	// before any load, so it answers as a refusal, not as an error.
+	unknownEvent := program.send(
+		http.MethodGet, fmt.Sprintf("/crew/program/%d/channel?event_id=999", competitionID), program.build, "",
+	)
+	program.refusal(unknownEvent, http.StatusForbidden, "permission_denied", false)
 
 	// A malformed command is refused before the service, without a record.
 	malformed := program.send(
