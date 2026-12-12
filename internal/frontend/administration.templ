@@ -162,6 +162,12 @@ templ Administration(page AdministrationPage) {
 														if account.Administrator {
 															@Badge("crew", "Administrator")
 														}
+														<br/>
+														if account.Administrator {
+															<a href={ templ.SafeURL(AdministrationAuthorityURL(false, account.ID)) }>Remove Administrator authority</a>
+														} else {
+															<a href={ templ.SafeURL(AdministrationAuthorityURL(true, account.ID)) }>Make Administrator</a>
+														}
 													</th>
 													<td>
 														<form method="post" action="/backstage/administration">
@@ -550,6 +556,93 @@ templ Administration(page AdministrationPage) {
 						</table>
 						</div>
 					</section>
+				</main>
+			</div>
+		</body>
+	</html>
+}
+
+// AdministrationAuthorityPage is the page that confirms one change of
+// Administrator authority with a fresh proof.
+type AdministrationAuthorityPage struct {
+	AccountName    string
+	CSRFToken      string
+	ReducedEffects bool
+	Navigation     BackstageNavigation
+	// Grant is true for a grant and false for a revocation.
+	Grant  bool
+	Target auth.Account
+	CommandID string
+	// PasswordActive reports whether the Administrator has a password.
+	PasswordActive bool
+	// Proven reports whether a fresh proof waits for this change.
+	Proven bool
+	Errors FormErrors
+}
+
+// AdministrationAuthorityURL returns the URL of the page that confirms a
+// grant or a revocation for an Account.
+func AdministrationAuthorityURL(grant bool, accountID int) string {
+	change := "revoke"
+	if grant {
+		change = "grant"
+	}
+	return "/backstage/administration/authority?change=" + change + "&account_id=" + strconv.Itoa(accountID)
+}
+
+func (page AdministrationAuthorityPage) change() string {
+	if page.Grant {
+		return "grant"
+	}
+	return "revoke"
+}
+
+func (page AdministrationAuthorityPage) title() string {
+	if page.Grant {
+		return "Make Administrator"
+	}
+	return "Remove Administrator authority"
+}
+
+templ AdministrationAuthority(page AdministrationAuthorityPage) {
+	<!doctype html>
+	<html lang="en">
+		@Head(page.title() + " · Beamers")
+		<body data-reduced-effects={ strconv.FormatBool(page.ReducedEffects) }>
+			@Navigation(page.AccountName, page.CSRFToken, page.ReducedEffects, true)
+			<div class="backstage-layout">
+				@BackstageNavigationViews(page.Navigation)
+				<main id="main-content" tabindex="-1">
+					<h1>{ page.title() }</h1>
+					<p>
+						Account #{ strconv.Itoa(page.Target.ID) } <strong>{ "@" + page.Target.Handle }</strong> ({ page.Target.Name }).
+					</p>
+					if page.Grant {
+						<p>An Administrator can change every Account, every Event and the installation.</p>
+					} else {
+						<p>The Account keeps its Event Grants and loses Administrator authority.</p>
+					}
+					<p>This change signs out each session of the Account. Authenticate again to confirm it.</p>
+					@ErrorSummary(page.Errors)
+					<form class="stack" method="post" action="/backstage/administration/authority">
+						<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
+						<input type="hidden" name="command_id" value={ page.CommandID }/>
+						<input type="hidden" name="change" value={ page.change() }/>
+						<input type="hidden" name="account_id" value={ strconv.Itoa(page.Target.ID) }/>
+						if page.Proven {
+							<p role="status">You authenticated again. Confirm the change within 5 minutes.</p>
+						} else if page.PasswordActive {
+							<label for="authority-password">Your Password</label>
+							<input id="authority-password" type="password" name="password" autocomplete="current-password" required { page.Errors.Attributes("authority-password")... }/>
+							@FieldError(page.Errors, "authority-password")
+						} else {
+							<p id="authority-password">Your Account has no password. Use another method on this page, or ask the host operator to run <code>beamers admin grant</code>.</p>
+						}
+						if page.Proven || page.PasswordActive {
+							<button type="submit" class={ templ.KV("btn-destructive", !page.Grant) }>{ page.title() }</button>
+						}
+					</form>
+					<p><a href="/backstage/administration">Cancel</a></p>
 				</main>
 			</div>
 		</body>

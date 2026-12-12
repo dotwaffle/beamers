@@ -329,14 +329,17 @@ func (service *Service) RedeemHostSetupToken(
 }
 
 // GrantAdministrator gives Administrator authority to an enabled Account, for
-// an Administrator. It revokes the sessions of that Account.
+// an Administrator who holds a fresh proof for this action, this Account and
+// this session. It revokes the sessions of that Account.
 func (service *Service) GrantAdministrator(
 	ctx context.Context,
 	actor Account,
+	sessionToken string,
 	accountID int,
 	commandID string,
 ) error {
-	return service.setAdministrator(ctx, actor, true, store.CommandIdentity{
+	proof := newProofKey(sessionToken, AuthorityGrant, accountID)
+	return service.setAdministrator(ctx, actor, proof, store.CommandIdentity{
 		ActorAccountID: actor.ID,
 		CommandID:      commandID,
 		PayloadHash:    command.PayloadHash(strconv.Itoa(accountID)),
@@ -353,10 +356,12 @@ func (service *Service) GrantAdministrator(
 func (service *Service) RevokeAdministrator(
 	ctx context.Context,
 	actor Account,
+	sessionToken string,
 	accountID int,
 	commandID string,
 ) error {
-	return service.setAdministrator(ctx, actor, false, store.CommandIdentity{
+	proof := newProofKey(sessionToken, AuthorityRevoke, accountID)
+	return service.setAdministrator(ctx, actor, proof, store.CommandIdentity{
 		ActorAccountID: actor.ID,
 		CommandID:      commandID,
 		PayloadHash:    command.PayloadHash(strconv.Itoa(accountID)),
@@ -370,9 +375,10 @@ func (service *Service) RevokeAdministrator(
 func (service *Service) setAdministrator(
 	ctx context.Context,
 	actor Account,
-	administrator bool,
+	proof proofKey,
 	identity store.CommandIdentity,
 ) error {
+	administrator := proof.change == AuthorityGrant
 	if service.storageDegraded() {
 		return ErrStorageDegraded
 	}
@@ -397,10 +403,17 @@ func (service *Service) setAdministrator(
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[struct{}], error) {
 			setErr := transaction.RequireAdministrator(ctx, actor.ID)
+			// The proof is consumed here, after the receipt lookup: a retry
+			// of an applied command needs no new proof, and a command without
+			// a proof is recorded as a refusal.
+			if setErr == nil && !service.takeProof(proof) {
+				setErr = ErrFreshProofRequired
+			}
 			if setErr == nil {
 				_, setErr = transaction.SetAdministrator(ctx, accountID, administrator, identity.Now)
 			}
 			if errors.Is(setErr, ErrAdministratorRequired) ||
+				errors.Is(setErr, ErrFreshProofRequired) ||
 				errors.Is(setErr, ErrAdministratorAccountNotFound) ||
 				errors.Is(setErr, ErrAdministratorUnchanged) ||
 				errors.Is(setErr, ErrLastAdministrator) {

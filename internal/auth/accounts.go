@@ -546,6 +546,7 @@ var accountRejections = command.RejectionTable{
 		{Err: ErrLastAdministrator, Code: "last_administrator"},
 		{Err: ErrAdministratorAccountNotFound, Code: "administrator_account_not_found"},
 		{Err: ErrAdministratorUnchanged, Code: "administrator_unchanged"},
+		{Err: ErrFreshProofRequired, Code: "fresh_proof_required"},
 		{Err: ErrInvalidHostSetupToken, Code: "invalid_host_setup_token"},
 		{Err: ErrHostCommandAlreadyApplied, Code: "host_command_already_applied"},
 		{Err: ErrFinalCredential, Code: "final_credential"},

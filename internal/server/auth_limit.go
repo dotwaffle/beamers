@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -238,6 +239,17 @@ func hostSetupFailureKeys(request *http.Request) (authFailureKey, authFailureKey
 	client := authClientAddress(request)
 	return authFailureKey{value: "client|" + client, limit: clientFailureLimit},
 		authFailureKey{value: "host-setup|" + client, limit: principalFailureLimit}
+}
+
+// authorityProofFailureKeys returns the limiter keys for a password proof
+// before a change of Administrator authority. The second key is for the
+// Administrator who proves, whatever the client address.
+func authorityProofFailureKeys(request *http.Request, actorID int) (authFailureKey, authFailureKey) {
+	return authFailureKey{value: "client|" + authClientAddress(request), limit: clientFailureLimit},
+		authFailureKey{
+			value: "authority-proof|" + strconv.Itoa(actorID),
+			limit: principalFailureLimit,
+		}
 }
 
 func accountUploadLimitKeys(
