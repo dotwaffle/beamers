@@ -695,7 +695,7 @@ func (handlers operationHandlers) render(
 	displayStatuses, err := handlers.displays.List(
 		request.Context(),
 		actor,
-		handlers.stream.Cursor(),
+		handlers.stream,
 	)
 	displaysAvailable := true
 	if errors.Is(err, displays.ErrCrewRequired) {

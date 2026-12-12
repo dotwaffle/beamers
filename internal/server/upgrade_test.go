@@ -2,6 +2,8 @@ package server
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +18,7 @@ func TestUpgradeMaintenanceRejectsUnregisteredRoutes(t *testing.T) {
 	for _, path := range []string{
 		"/admin/events?event=1",
 		"/beamers.display.v1.DisplayService/GetSnapshot",
+		"/display/client.js",
 		"/unknown",
 	} {
 		response := httptest.NewRecorder()
@@ -46,5 +49,131 @@ func TestLogAuthorityOmittedWarnsOnlyWithAReason(t *testing.T) {
 	if !strings.Contains(logs.String(), "holds no local certificate authority") ||
 		!strings.Contains(logs.String(), "the tls directory has no authority.pem") {
 		t.Fatalf("log with a reason = %s", logs.String())
+	}
+}
+
+type maintenanceAnswer struct {
+	status      int
+	maintenance string
+	contentType string
+	code        string
+}
+
+func serveMaintenanceProbe(t *testing.T, handler http.Handler, method, path string) maintenanceAnswer {
+	t.Helper()
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), method, path, http.NoBody))
+	answer := maintenanceAnswer{
+		status:      response.Code,
+		maintenance: response.Header().Get("X-Beamers-Maintenance"),
+		contentType: response.Header().Get("Content-Type"),
+	}
+	if strings.HasPrefix(answer.contentType, "application/json") {
+		var body struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Fatalf("%s %s maintenance body is not JSON: %v", method, path, err)
+		}
+		answer.code = body.Code
+	}
+	return answer
+}
+
+func wantJSONMaintenance(kind string) maintenanceAnswer {
+	return maintenanceAnswer{
+		status: http.StatusServiceUnavailable, maintenance: kind,
+		// The code is wire contract, so the test names it literally.
+		contentType: "application/json", code: "maintenance",
+	}
+}
+
+func wantHTMLMaintenance(kind string) maintenanceAnswer {
+	return maintenanceAnswer{
+		status: http.StatusServiceUnavailable, maintenance: kind,
+		contentType: "text/html; charset=utf-8",
+	}
+}
+
+// TestUpgradeShellAnswersDisplayRoutesWithMaintenance guards the Display
+// path of the upgrade shell (ADR 0064). Each Display route answers upgrade
+// maintenance, so the client keeps its frame and shows Stale. The JSON
+// routes answer in the JSON form.
+func TestUpgradeShellAnswersDisplayRoutesWithMaintenance(t *testing.T) {
+	application := newUpgradeApplication(applicationConfig{}, nil)
+	for _, probe := range []struct {
+		method, path string
+		want         maintenanceAnswer
+	}{
+		{http.MethodGet, "/display/frame", wantJSONMaintenance("upgrade")},
+		{http.MethodPost, "/display/acknowledgment", wantJSONMaintenance("upgrade")},
+		{http.MethodGet, "/display", wantHTMLMaintenance("upgrade")},
+		{http.MethodGet, "/display/events", wantHTMLMaintenance("upgrade")},
+	} {
+		if got := serveMaintenanceProbe(t, application, probe.method, probe.path); got != probe.want {
+			t.Errorf("%s %s = %+v, want %+v", probe.method, probe.path, got, probe.want)
+		}
+	}
+}
+
+// TestEveryMaintenanceKindAnswersDisplayFrameRoutesInJSON covers the
+// Restore and shutdown forms of the Display JSON routes.
+func TestEveryMaintenanceKindAnswersDisplayFrameRoutesInJSON(t *testing.T) {
+	routes := testRouteMux(http.NotFoundHandler(), map[string]routeContract{
+		"/display/frame":          displayFrameRoute(),
+		"/display/acknowledgment": displayAcknowledgmentRoute(),
+		"/display":                displayPageRoute(),
+	})
+	for kind, configure := range map[string]func(*application){
+		"restore":  func(app *application) { app.maintenance, app.maintenanceKind = true, "restore" },
+		"shutdown": func(app *application) { app.closing = true },
+	} {
+		app := &application{handler: routes}
+		configure(app)
+		for _, probe := range []struct {
+			method, path string
+			want         maintenanceAnswer
+		}{
+			{http.MethodGet, "/display/frame", wantJSONMaintenance(kind)},
+			{http.MethodPost, "/display/acknowledgment", wantJSONMaintenance(kind)},
+			{http.MethodGet, "/display", wantHTMLMaintenance(kind)},
+		} {
+			if got := serveMaintenanceProbe(t, app, probe.method, probe.path); got != probe.want {
+				t.Errorf("%s: %s %s = %+v, want %+v", kind, probe.method, probe.path, got, probe.want)
+			}
+		}
+	}
+}
+
+// TestShutdownDrainRefusesFrameRequests guards the drain contract of the
+// frame route. While the drain refuses mutations, a frame request answers
+// shutdown maintenance. The request stays a read, and other reads still
+// run.
+func TestShutdownDrainRefusesFrameRequests(t *testing.T) {
+	served := http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		response.WriteHeader(http.StatusNoContent)
+	})
+	app := &application{
+		handler: testRouteMux(served, map[string]routeContract{
+			"/display/frame": displayFrameRoute(),
+			"/schedule":      publicRoute(),
+		}),
+		cancels:    map[uint64]context.CancelCauseFunc{},
+		persistent: map[uint64]bool{},
+		drained:    closedChannel(),
+	}
+	if got := serveMaintenanceProbe(t, app, http.MethodGet, "/display/frame"); got.status != http.StatusNoContent {
+		t.Fatalf("frame before the drain = %+v, want 204", got)
+	}
+	app.beginInFlightDrain()
+	if got, want := serveMaintenanceProbe(t, app, http.MethodGet, "/display/frame"), wantJSONMaintenance("shutdown"); got != want {
+		t.Errorf("frame during the drain = %+v, want %+v", got, want)
+	}
+	if got := serveMaintenanceProbe(t, app, http.MethodGet, "/schedule"); got.status != http.StatusNoContent {
+		t.Errorf("read during the drain = %+v, want 204", got)
+	}
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/display/frame", http.NoBody)
+	if requestMutates(request, displayFrameRoute()) {
+		t.Error("a frame request is classified as a mutation")
 	}
 }

@@ -1,0 +1,8 @@
+{
+  "name": "standby",
+  "at": "2026-08-21T09:30:00Z",
+  "next_refresh_at": "0001-01-01T00:00:00Z",
+  "digest": "xV5CBjDQSOWGdBBOLVDg8EzOXJDt28U2IBbLeW1wkO0",
+  "main": "\u003cmain class=\"display-view display-layout-standby display-font-sans display-background-solid display-transition-fade\" style=\"--display-foreground:#ffffff;--display-background:#101828;--display-surface:#1d4ed8;--display-signal:#62ebcb;--display-live:#ff7b72;--display-danger:#ff8fa3;--display-scrim:#000000;--display-scrim-opacity:0.85;--display-scrim-layer:#000000d9;\" data-display-id=\"3\" data-layout=\"standby\" data-program-output-entry-id=\"\" data-program-output-kind=\"\" data-program-output-revision=\"\"\u003e\u003csection class=\"display-region\" data-region=\"branding\" data-widget=\"branding\" data-persistent=\"true\"\u003e\u003cp\u003eBeamers Conference\u003c/p\u003e\u003c/section\u003e\u003csection class=\"display-region\" data-region=\"message\" data-widget=\"standby\" data-persistent=\"true\"\u003e\u003ch1\u003eStandby\u003c/h1\u003e\u003cp\u003eDisplay: Main Hall Left\u003c/p\u003e\u003cp\u003eActive Event: Beamers Conference\u003c/p\u003e \u003cp\u003eThis Display has no Assignment for the Active Event.\u003c/p\u003e\u003c/section\u003e\u003c/main\u003e",
+  "overlays": ""
+}

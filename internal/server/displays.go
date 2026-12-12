@@ -22,7 +22,7 @@ const (
 	displayCookieName           = "beamers_display"
 	displayEnrollmentCookieName = "beamers_display_enrollment"
 	displayClaimRecoveryCookie  = "beamers_display_claim_recovery"
-	displayConnectCookiePath    = "/beamers.display.v1.DisplayService"
+	displayPreflightHeader      = "X-Beamers-Display-Preflight"
 )
 
 type displayHandlers struct {
@@ -52,23 +52,13 @@ func registerDisplayRoutes(
 		enrollmentLimiter:     newAuthFailureLimiter(time.Now, logger),
 		invalidations:         &displayInvalidationCache{},
 	}
-	mux.HandleFunc(
-		"/display",
-		routeContract{
-			kind: displayInterface, mutatesOnRead: true, browserWarningPage: true,
-		},
-		handlers.display,
-	)
+	mux.HandleFunc("/display", displayPageRoute(), handlers.display)
 	mux.HandleFunc("/display/client.js", displayRoute(), handlers.clientJavaScript)
 	mux.HandleFunc(displays.ChakraPetchRegularPath(), displayRoute(), handlers.font)
 	mux.HandleFunc(displays.OpenSansPath(), displayRoute(), handlers.font)
 	mux.HandleFunc(displays.StylesheetPath(), displayRoute(), handlers.stylesheet)
 	mux.HandleFunc("/display/assets/", displayRoute(), handlers.clientJavaScript)
-	mux.HandleFunc(
-		"/display/events",
-		routeContract{kind: displayInterface, persistent: true},
-		handlers.events,
-	)
+	mux.HandleFunc("/display/events", displayEventsRoute(), handlers.events)
 	mux.HandleFunc("/admin/displays", crewRoute(), handlers.list)
 	mux.HandleFunc(
 		"/admin/displays/enroll",
@@ -108,9 +98,7 @@ func (handlers displayHandlers) display(response http.ResponseWriter, request *h
 	snapshot, currentErr := handlers.service.Current(request.Context(), credential)
 	if currentErr == nil {
 		clearDisplayEnrollmentCookie(response, request)
-		response.Header().Set("Cache-Control", "no-store")
-		response.Header().Set("X-Beamers-Display-Asset", snapshot.AssetVersion)
-		response.Header().Set("X-Beamers-Display-Protocol", snapshot.ProtocolVersion)
+		setDisplayVersionHeaders(response, snapshot)
 		response.Header().Set("Content-Type", "text/html; charset=utf-8")
 		page := displays.DisplayPage(snapshot)
 		if err := page.Render(request.Context(), response); err != nil {
@@ -121,6 +109,13 @@ func (handlers displayHandlers) display(response http.ResponseWriter, request *h
 	if !errors.Is(currentErr, displays.ErrDisplayAuthentication) {
 		handlers.logger.ErrorContext(request.Context(), "Display authentication failed", "error", currentErr)
 		http.Error(response, "Display unavailable", http.StatusInternalServerError)
+		return
+	}
+	// A preflight of the Display client only reads. It never enters
+	// Enrollment and never sets a cookie, so background retries create
+	// nothing.
+	if request.Header.Get(displayPreflightHeader) != "" {
+		http.Error(response, "Display authentication required", http.StatusUnauthorized)
 		return
 	}
 	enrollmentKey := authFailureKey{
@@ -168,20 +163,41 @@ func (handlers displayHandlers) clientJavaScript(response http.ResponseWriter, r
 	if !requestAllowed(response, request, http.MethodGet, handlers.allowPlaintextDisplay) {
 		return
 	}
-	if request.URL.Path != "/display/client.js" &&
-		request.URL.Path != displays.ClientJavaScriptPath() {
+	var cacheControl string
+	switch path := request.URL.Path; {
+	case path == displays.ClientJavaScriptPath():
+		cacheControl = "public, max-age=31536000, immutable"
+	case path == "/display/client.js":
+		cacheControl = "no-cache"
+	case staleDisplayClientPath(path):
+		// A page from an earlier release asks for its own script digest.
+		// The current script answers, and the client's version check then
+		// starts the controlled reload. It must not be cached under the
+		// earlier digest.
+		cacheControl = "no-store"
+	default:
 		http.NotFound(response, request)
 		return
-	}
-	cacheControl := "no-cache"
-	if request.URL.Path == displays.ClientJavaScriptPath() {
-		cacheControl = "public, max-age=31536000, immutable"
 	}
 	response.Header().Set("Cache-Control", cacheControl)
 	response.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 	if _, err := response.Write(displays.ClientJavaScript); err != nil {
 		handlers.logger.ErrorContext(request.Context(), "write Display client", "error", err)
 	}
+}
+
+// staleDisplayClientPath reports whether path names a Display client script
+// by a digest that is not the current one: a lowercase hexadecimal SHA-256.
+func staleDisplayClientPath(path string) bool {
+	digest, found := strings.CutPrefix(path, "/display/assets/")
+	if !found {
+		return false
+	}
+	digest, found = strings.CutSuffix(digest, "/client.js")
+	if !found || len(digest) != 64 {
+		return false
+	}
+	return strings.Trim(digest, "0123456789abcdef") == ""
 }
 
 // stylesheet serves the content-addressed Display stylesheet. Only the digest
@@ -210,7 +226,7 @@ func (handlers displayHandlers) list(response http.ResponseWriter, request *http
 	if !ok {
 		return
 	}
-	statuses, err := handlers.service.List(request.Context(), actor, handlers.stream.Cursor())
+	statuses, err := handlers.service.List(request.Context(), actor, handlers.stream)
 	if errors.Is(err, displays.ErrCrewRequired) {
 		http.Error(response, "Active Event crew authority required", http.StatusForbidden)
 		return
@@ -508,12 +524,6 @@ func setDisplayCookies(response http.ResponseWriter, request *http.Request, enro
 		},
 		//nolint:gosec // G124 cannot infer the listener-level loopback restriction.
 		{
-			Name: displayCookieName, Value: enrollment.Credential, Path: displayConnectCookiePath,
-			Expires: enrollment.CredentialExpires, HttpOnly: true,
-			Secure: requestIsSecure(request), SameSite: http.SameSiteStrictMode,
-		},
-		//nolint:gosec // G124 cannot infer the listener-level loopback restriction.
-		{
 			Name: displayEnrollmentCookieName, Value: enrollment.Code, Path: "/display",
 			Expires: enrollment.ExpiresAt, HttpOnly: true,
 			Secure: requestIsSecure(request), SameSite: http.SameSiteStrictMode,
@@ -529,4 +539,12 @@ func clearDisplayEnrollmentCookie(response http.ResponseWriter, request *http.Re
 		Name: displayEnrollmentCookieName, Path: "/display", Expires: time.Unix(1, 0).UTC(), MaxAge: -1,
 		HttpOnly: true, Secure: requestIsSecure(request), SameSite: http.SameSiteStrictMode,
 	})
+}
+
+func displayPageRoute() routeContract {
+	return routeContract{kind: displayInterface, mutatesOnRead: true, browserWarningPage: true}
+}
+
+func displayEventsRoute() routeContract {
+	return routeContract{kind: displayInterface, persistent: true}
 }

@@ -86,6 +86,7 @@ func TestProducerActivatesAndRollsBackInheritedEventTheme(t *testing.T) {
 	}
 	active, err := service.Active(t.Context(), eventID, themevalue.VariantLocationSignage)
 	if err != nil || active.Revision.ID != first.ID ||
+		active.InstallationRevisionID != installationRevision.ID ||
 		active.Resolved.AccentColor != "#ffdf6e" ||
 		active.Resolved.BackgroundColor != installation.BackgroundColor {
 		t.Fatalf("active Event Theme = %+v, %v", active, err)
@@ -123,7 +124,9 @@ func TestProducerActivatesAndRollsBackInheritedEventTheme(t *testing.T) {
 		t.Fatalf("roll back Event Theme: %v", err)
 	}
 	active, err = service.Active(t.Context(), eventID, "")
-	if err != nil || active.Revision.ID != 0 || active.Resolved != installation {
+	if err != nil || active.Revision.ID != 0 ||
+		active.InstallationRevisionID != installationRevision.ID ||
+		active.Resolved != installation {
 		t.Fatalf("inherited Event Theme after rollback = %+v, %v", active, err)
 	}
 	if _, err = service.Activate(

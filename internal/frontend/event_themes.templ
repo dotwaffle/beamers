@@ -157,6 +157,13 @@ templ EventThemeAdministration(page EventThemePage) {
 										Accent { page.Variants[variant].AccentColor } ·
 										Motion { page.Variants[variant].Motion }
 									</p>
+									<iframe
+										class="theme-preview-display"
+										src={ EventThemeDisplayPreviewPath(page.EventID, page.RevisionID, variant) }
+										sandbox="allow-same-origin"
+										loading="lazy"
+										title={ "Display preview: " + variant }
+									></iframe>
 								</article>
 							}
 						</div>

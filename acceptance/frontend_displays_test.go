@@ -2,12 +2,15 @@ package acceptance_test
 
 import (
 	"database/sql"
+	"errors"
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
@@ -90,19 +93,19 @@ func TestBrowserConfiguresEventDisplays(t *testing.T) {
 	)); err != nil {
 		t.Fatalf("start browser-configured Session: %v", err)
 	}
-	snapshot := requestJSON(
-		t.Context(),
-		displayClient,
-		server.address,
-		"/beamers.display.v1.DisplayService/GetSnapshot",
-		map[string]any{},
-	)
-	if snapshot.status != http.StatusOK ||
-		!strings.Contains(snapshot.body, `"rotationSeconds":30`) ||
-		!strings.Contains(snapshot.body, `"remainingSeconds":"45"`) ||
-		strings.Contains(snapshot.body, `"remainingSeconds":"180"`) ||
-		strings.Contains(snapshot.body, `"remainingSeconds":"600"`) {
-		t.Fatalf("resolved browser Display configuration = %d %q", snapshot.status, snapshot.body)
+	// The Session threshold of 45 seconds wins over the Session type and
+	// Event thresholds, so the frame holds one threshold, 45 s before the
+	// countdown anchor. A Stage Timer Layout has no rotation Region.
+	timerFrame := readDisplaySnapshot(t, displayClient, server.address)
+	anchorMatch := regexp.MustCompile(`data-timer-anchor="([^"]+)"`).FindStringSubmatch(timerFrame.Main)
+	thresholds := regexp.MustCompile(`data-threshold-at="([^"]+)"`).FindAllStringSubmatch(timerFrame.Main, -1)
+	if len(anchorMatch) != 2 || len(thresholds) != 1 {
+		t.Fatalf("resolved browser Display configuration has %d thresholds", len(thresholds))
+	}
+	anchor, anchorErr := time.Parse(time.RFC3339Nano, anchorMatch[1])
+	threshold, thresholdErr := time.Parse(time.RFC3339Nano, thresholds[0][1])
+	if err := errors.Join(anchorErr, thresholdErr); err != nil || anchor.Sub(threshold) != 45*time.Second {
+		t.Fatalf("resolved threshold is %v before the anchor, %v; want 45s", anchor.Sub(threshold), err)
 	}
 
 	latest := getFrontendPage(t, administrator, server.address, path)
@@ -440,10 +443,6 @@ func TestBrowserAdministersDisplaysAndRecovery(t *testing.T) {
 	}
 	displayClient.Jar.SetCookies(displayURL, []*http.Cookie{
 		{Name: "beamers_display", Value: recoveryCredential, Path: "/display"},
-		{
-			Name: "beamers_display", Value: recoveryCredential,
-			Path: "/beamers.display.v1.DisplayService",
-		},
 	})
 	_ = readDisplaySnapshot(t, displayClient, server.address)
 	page = getFrontendPage(t, administrator, server.address, path)

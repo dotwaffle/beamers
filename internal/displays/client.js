@@ -1,111 +1,267 @@
-const snapshotPath = "/beamers.display.v1.DisplayService/GetSnapshot";
-const acknowledgePath = "/beamers.display.v1.DisplayService/Acknowledge";
-const expectedProtocol = document.documentElement.dataset.protocolVersion;
-const expectedAsset = document.documentElement.dataset.assetVersion;
-const healthRefreshMilliseconds = 10000;
+// The Display client installs frames that the server renders (ADR 0064).
+// It keeps the transport, the clock synchronization, the timers, the
+// rotation, the acknowledgment, and the connection indicator. It never
+// builds View markup.
+
+const framePath = "/display/frame";
+const acknowledgmentPath = "/display/acknowledgment";
+const documentRoot = document.documentElement;
+const expectedProtocol = documentRoot.dataset.protocolVersion;
+const expectedAsset = documentRoot.dataset.assetVersion;
+const expectedMarkup = documentRoot.dataset.markupVersion;
+const frameRefreshMilliseconds = 10000;
+const requestTimeoutMilliseconds = 5000;
 const maximumBackoffMilliseconds = 15000;
 const maximumClockUncertaintyMilliseconds = 250;
 const reloadLoopWindowMilliseconds = 60000;
+// A frame request at a boundary waits a margin and a jitter, so many
+// Displays that share a boundary do not ask at the same instant. The margin
+// and the jitter together never exceed boundaryDelayCapMilliseconds.
+const boundaryMarginMilliseconds = 250;
+const boundaryJitterMilliseconds = 250;
+const boundaryDelayCapMilliseconds = 1000;
+// A backward clock correction up to this size holds the shown time.
+const clockHoldMilliseconds = 1000;
+// A response that is already past its next refresh asks again after these
+// delays, so a client clock that is ahead does not cause a request loop.
+const skewGuardMilliseconds = [250, 500, 1000, 2000];
+const failureLimit = 3;
+// The server refuses a clock offset or uncertainty beyond 24 hours.
+const maximumReportedClockMilliseconds = 24 * 60 * 60 * 1000;
+// Browsers store a timer delay as a signed 32-bit integer, and a longer
+// delay fires at once. A longer wait chains timers of this length.
+const maximumTimerDelayMilliseconds = 2147483647;
 
-let appliedSnapshot;
+// bindingContractVersion and bindingContract name the elements and the
+// attributes that this client binds. They must equal the binding contract
+// file of the markup version in testdata/binding-contract.
+const bindingContractVersion = "beamers.display.markup.v1";
+const bindingContract = [
+  {selector: "time[data-display-clock]", attributes: {"data-time-zone": "zone"}},
+  {
+    selector: "time[data-stage-timer-clock]",
+    attributes: {"data-timer-mode": "enum:countdown|elapsed", "data-timer-anchor": "time"},
+  },
+  {selector: "p[data-timer-direction]", attributes: {}},
+  {selector: "p[data-timer-emphasis-label]", attributes: {}},
+  {
+    selector: "span[data-threshold-at]",
+    attributes: {"data-threshold-at": "time", "data-threshold-emphasis": "enum:attention|urgent"},
+  },
+  {selector: "p[data-timer-adjustment-notice]", attributes: {"data-expires-at": "time"}},
+  {selector: "section[data-widget=stage-timer]", attributes: {}},
+  {selector: "div.display-progress", attributes: {"data-progress-start": "time", "data-progress-end": "time"}},
+  {selector: "li.display-timeline-now", attributes: {"data-day-start": "time", "data-day-end": "time"}},
+  {selector: "section[data-widget=rotation]", attributes: {"data-rotation-seconds": "positive"}},
+  {selector: "article[data-rotation-page]", attributes: {"data-rotation-key": "key"}},
+];
+
 let clockReference = {
   serverMilliseconds: Date.now(),
   monotonicMilliseconds: performance.now(),
 };
+let clockFloor = -Infinity;
 let clockOffsetMilliseconds = 0;
 let clockSynchronized = false;
 let clockUncertaintyMilliseconds = 0;
+
+// onScreen is the frame on screen: its identity, digest, proof and next
+// refresh. The entry document has only a digest.
+let onScreen = {digest: ""};
+let binding;
+let rotationState = new Map();
 let updateTimers = new Set();
+
 let eventSource;
-let healthTimer;
+let eventSourceStreamId = "";
+let streamConnected = false;
+let updateFailing = false;
+// maintenanceLatched keeps Stale on screen from the first maintenance
+// answer until an authoritative answer that is not maintenance: a valid
+// frame with status 200, a refused credential, or a preflight that names
+// the available versions. Transport failures, retries, renderer failures
+// and invalid frames keep it, and setConnection shows Stale while it is
+// set. The client never reloads while it is set.
+let maintenanceLatched = false;
+const staleMessage = "Stale during maintenance. Retrying…";
+// maintenanceAnswers counts maintenance answers. An authoritative answer
+// clears the latch only when no maintenance answer arrived after its
+// request started, so the later answer always decides.
+let maintenanceAnswers = 0;
+// acknowledgmentInFlight bounds the acknowledgment POSTs to one. A later
+// proof waits in acknowledgmentQueued, and only the newest one is kept.
+let acknowledgmentInFlight = false;
+let acknowledgmentQueued;
+
+let requestGeneration = 0;
+let requestActive = false;
+let requestPending = false;
+let reloadActive = false;
+let retryTimer;
+let refreshTimer;
+let boundaryTimer;
+let boundaryDelay = 0;
+// boundaryDeadline is the next refresh of the last accepted frame, in server
+// time, until its timer fires. A fired boundary is consumed, so a response
+// that is not accepted never arms it again.
+let boundaryDeadline;
+
 let recoveryAttempt = 0;
-let recoveryGeneration = 0;
-let recoveryTimer;
+let authenticationFailures = 0;
 let rendererFailures = 0;
-let rotationTimer;
+let skewAttempt = 0;
+let acknowledgmentRefusals = 0;
 
 class MaintenanceError extends Error {}
 
-async function recoverDisplay(reason = "reconnecting") {
-  const generation = ++recoveryGeneration;
-  clearTimeout(recoveryTimer);
-  clearTimeout(healthTimer);
-  eventSource?.close();
-  setConnection(reason, reason === "connecting" ? "Connecting…" : "Connection lost. Reconnecting…");
+class FrameRequestError extends Error {
+  constructor(status) {
+    super(`frame request failed: ${status}`);
+    this.status = status;
+  }
+}
 
+class RendererError extends Error {}
+
+// requestFrame asks for the current frame. Requests are single-flight: a
+// trigger during a request sets one pending flag, and the pending request
+// runs after a successful completion. A failed request keeps the flag, and
+// its retry serves it.
+async function requestFrame() {
+  if (reloadActive) {
+    return;
+  }
+  if (requestActive) {
+    requestPending = true;
+    return;
+  }
+  requestActive = true;
+  requestPending = false;
+  clearTimeout(retryTimer);
+  retryTimer = undefined;
+  const generation = ++requestGeneration;
+  let outcome;
   try {
-    const fetched = appliedSnapshot ? await fetchSnapshot() : await fetchInitialSnapshot();
-    const {snapshot} = fetched;
-    const clock = selectClockSample(fetched);
-    if (generation !== recoveryGeneration) {
-      return;
-    }
-    if (!snapshotCompatible(snapshot)) {
-      await controlledReload(snapshot?.assetVersion);
-      return;
-    }
-    try {
-      renderSnapshot(snapshot, clock.offset);
-      rendererFailures = 0;
-    } catch {
-      rendererFailures++;
-      void reportRendererFailure();
-      if (rendererFailures >= 3) {
-        await controlledReload(snapshot.assetVersion);
-      } else {
-        scheduleRecovery();
-      }
-      return;
-    }
-    appliedSnapshot = snapshot;
-    clockOffsetMilliseconds = clock.offset;
-    clockSynchronized = true;
-    clockUncertaintyMilliseconds = clock.uncertainty;
-    recoveryAttempt = 0;
-    void acknowledgeSnapshot(snapshot, false);
-    openEventStream(snapshot);
-    scheduleHealthRefresh(snapshot);
+    outcome = applyFrame(await fetchFrame(), generation);
   } catch (error) {
-    if (generation === recoveryGeneration) {
-      if (error instanceof MaintenanceError) {
-        scheduleRecovery(undefined, "stale");
-      } else if (recoveryAttempt >= 3) {
-        await controlledReload();
-      } else {
-        scheduleRecovery();
-      }
+    outcome = frameFailure(error);
+  }
+  requestActive = false;
+  completeRequest(outcome);
+}
+
+function completeRequest(outcome) {
+  switch (outcome.kind) {
+  case "accepted":
+    if (requestPending) {
+      void requestFrame();
+    }
+    return;
+  case "dropped":
+    ensureRefresh();
+    if (requestPending) {
+      void requestFrame();
+    }
+    return;
+  case "expired":
+    scheduleRetry(skewGuardMilliseconds[Math.min(skewAttempt, skewGuardMilliseconds.length - 1)]);
+    skewAttempt++;
+    return;
+  case "incompatible":
+    requestPending = false;
+    void controlledReload(outcome.assetVersion, outcome.markupVersion);
+    return;
+  case "renderer":
+    rendererFailures++;
+    void reportRendererFailure();
+    setUpdateFailing();
+    if (rendererFailures >= failureLimit) {
+      void controlledReload(outcome.assetVersion, outcome.markupVersion);
+    } else {
+      scheduleRetry();
+    }
+    return;
+  case "maintenance":
+    enterMaintenance();
+    scheduleRetry();
+    return;
+  default:
+    if (outcome.status === 401) {
+      authenticationFailures++;
+    }
+    if (!updateFailing) {
+      setConnection("disconnected", "Connection lost. Reconnecting…");
+    }
+    if (authenticationFailures >= failureLimit) {
+      authenticationFailures = 0;
+      void controlledReload();
+    } else {
+      scheduleRetry();
     }
   }
 }
 
-async function fetchSnapshot() {
+function frameFailure(error) {
+  if (error instanceof MaintenanceError) {
+    return {kind: "maintenance"};
+  }
+  if (error instanceof FrameRequestError) {
+    return {kind: "failed", status: error.status};
+  }
+  return {kind: "failed"};
+}
+
+async function fetchFrame() {
+  let latest = await fetchFrameOnce();
+  if (clockSynchronized) {
+    return latest;
+  }
+  // The first synchronization retries a noisy sample, and keeps the best
+  // sample with the latest frame.
+  let best = latest;
+  for (let attempt = 0;
+    attempt < 2 && best.uncertainty > maximumClockUncertaintyMilliseconds;
+    attempt++) {
+    latest = await fetchFrameOnce();
+    if (latest.uncertainty < best.uncertainty) {
+      best = latest;
+    }
+  }
+  return {...best, frame: latest.frame};
+}
+
+async function fetchFrameOnce() {
   const startedAt = performance.now();
+  const answersAtStart = maintenanceAnswers;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 5000);
+  const timeout = setTimeout(() => controller.abort(), requestTimeoutMilliseconds);
   try {
-    const response = await fetch(snapshotPath, {
-      method: "POST",
+    const response = await fetch(framePath, {
       credentials: "same-origin",
-      headers: {"Content-Type": "application/json"},
-      body: "{}",
       cache: "no-store",
+      headers: {Accept: "application/json"},
       signal: controller.signal,
     });
     if (!response.ok) {
-      if (response.headers.get("X-Beamers-Maintenance") === "upgrade") {
+      if (maintenanceAnswer(response)) {
         throw new MaintenanceError();
       }
-      throw new Error(`snapshot request failed: ${response.status}`);
+      if (response.status === 401) {
+        leaveMaintenance(answersAtStart);
+      }
+      throw new FrameRequestError(response.status);
     }
-    const {snapshot} = await response.json();
+    const frame = await response.json();
     const completedAt = performance.now();
     const elapsed = completedAt - startedAt;
-    const serverTime = Date.parse(snapshot?.serverTime);
-    if (!Number.isFinite(serverTime)) {
-      throw new Error("snapshot server time is invalid");
+    const serverTime = Date.parse(frame?.server_time);
+    if (!Number.isFinite(serverTime) || !frameWellFormed(frame)) {
+      throw new Error("frame response is invalid");
     }
+    // The frame is consumed when its whole body is read.
+    leaveMaintenance(answersAtStart);
     return {
-      snapshot,
+      frame,
       offset: Math.round(serverTime - (Date.now() - (elapsed / 2))),
       uncertainty: Math.round(elapsed / 2),
       serverReference: serverTime + (elapsed / 2),
@@ -116,21 +272,90 @@ async function fetchSnapshot() {
   }
 }
 
-async function fetchInitialSnapshot() {
-  let latest = await fetchSnapshot();
-  let best = latest;
-  for (let attempt = 0;
-    attempt < 2 && best.uncertainty > maximumClockUncertaintyMilliseconds;
-    attempt++) {
-    latest = await fetchSnapshot();
-    if (latest.uncertainty < best.uncertainty) {
-      best = latest;
+function frameWellFormed(frame) {
+  const identity = frame?.frame;
+  return typeof frame.stream_id === "string" && frame.stream_id !== "" &&
+    Number.isSafeInteger(frame.stream_position) &&
+    typeof identity?.stream_id === "string" && identity.stream_id !== "" &&
+    Number.isSafeInteger(identity.sequence) &&
+    typeof identity.digest === "string" &&
+    typeof frame.main === "string" &&
+    typeof frame.overlays === "string" &&
+    typeof frame.acknowledgment_proof === "string" &&
+    (frame.next_refresh_at === undefined ||
+      Number.isFinite(Date.parse(frame.next_refresh_at)));
+}
+
+// frameIsNewer orders a response against the frame on screen. Within one
+// stream ID a higher sequence is newer. Across stream IDs no order exists,
+// so a response is accepted only when it answers the latest request.
+function frameIsNewer(current, candidate, latestGeneration) {
+  if (current.streamId && current.streamId === candidate.streamId) {
+    return candidate.sequence > current.sequence;
+  }
+  return candidate.generation === latestGeneration;
+}
+
+// applyFrame installs or adopts one response. It returns the outcome that
+// completeRequest acts on.
+function applyFrame(fetched, generation) {
+  const {frame} = fetched;
+  if (frame.protocol_version !== expectedProtocol ||
+      frame.asset_version !== expectedAsset ||
+      frame.markup_version !== expectedMarkup) {
+    return {kind: "incompatible", assetVersion: frame.asset_version, markupVersion: frame.markup_version};
+  }
+  const candidate = {
+    streamId: frame.frame.stream_id,
+    sequence: frame.frame.sequence,
+    generation,
+  };
+  if (!frameIsNewer(onScreen, candidate, requestGeneration)) {
+    return {kind: "dropped"};
+  }
+  adoptClockSample(selectClockSample(fetched));
+  const nextRefreshAt = frame.next_refresh_at === undefined
+    ? undefined
+    : Date.parse(frame.next_refresh_at);
+  if (nextRefreshAt !== undefined && nextRefreshAt <= estimatedServerNow()) {
+    return {kind: "expired"};
+  }
+  if (frame.frame.digest !== onScreen.digest) {
+    try {
+      installFrame(frame);
+    } catch {
+      return {kind: "renderer", assetVersion: frame.asset_version, markupVersion: frame.markup_version};
     }
   }
-  return {
-    ...best,
-    snapshot: latest.snapshot,
+  onScreen = {
+    streamId: frame.frame.stream_id,
+    sequence: frame.frame.sequence,
+    digest: frame.frame.digest,
+    proof: frame.acknowledgment_proof,
+    nextRefreshAt,
   };
+  setFrameIdentity(document.querySelector("main"), frame);
+  rendererFailures = 0;
+  authenticationFailures = 0;
+  recoveryAttempt = 0;
+  skewAttempt = 0;
+  updateFailing = false;
+  if (streamConnected) {
+    setConnection("connected", "Connected");
+  }
+  boundaryDelay = Math.min(
+    boundaryDelayCapMilliseconds,
+    Math.max(boundaryMarginMilliseconds, clockUncertaintyMilliseconds) +
+      (Math.random() * boundaryJitterMilliseconds),
+  );
+  boundaryDeadline = nextRefreshAt;
+  scheduleBoundary();
+  clearTimeout(refreshTimer);
+  refreshTimer = undefined;
+  ensureRefresh();
+  ensureEventStream(frame);
+  void acknowledgeFrame(onScreen.proof, false);
+  return {kind: "accepted"};
 }
 
 function selectClockSample(sample) {
@@ -151,56 +376,43 @@ function selectClockSample(sample) {
   };
 }
 
-function snapshotCompatible(snapshot) {
-  return snapshot?.protocolVersion === expectedProtocol &&
-    snapshot?.assetVersion === expectedAsset &&
-    typeof snapshot.streamId === "string" &&
-    snapshot.streamId !== "" &&
-    snapshot.streamPosition !== undefined;
+// adoptClockSample moves the clock reference. The shown time never moves
+// backward because of sample noise: a backward step up to
+// clockHoldMilliseconds holds the shown time until real time catches up. A
+// larger backward step is a real correction and applies at once.
+function adoptClockSample(clock) {
+  const shown = estimatedServerNow();
+  clockReference = {
+    serverMilliseconds: Date.now() + clock.offset,
+    monotonicMilliseconds: performance.now(),
+  };
+  const corrected = rawServerNow();
+  clockFloor = clockSynchronized && corrected < shown && shown - corrected <= clockHoldMilliseconds
+    ? shown
+    : -Infinity;
+  clockOffsetMilliseconds = clock.offset;
+  clockUncertaintyMilliseconds = clock.uncertainty;
+  clockSynchronized = true;
+  // A stale minute callback must not survive a correction.
+  restartTicks();
+  scheduleBoundary();
 }
 
-function openEventStream(snapshot) {
-  const query = new URLSearchParams({
-    stream_id: snapshot.streamId,
-    after: snapshot.streamPosition,
-  });
-  eventSource = new EventSource(`/display/events?${query}`);
-  eventSource.addEventListener("open", () => {
-    recoveryAttempt = 0;
-    setConnection("connected", "Connected");
-  });
-  eventSource.addEventListener("invalidate", (event) => {
-    let invalidation;
-    try {
-      invalidation = JSON.parse(event.data);
-    } catch {
-      scheduleRecovery(0);
-      return;
-    }
-    if (invalidation.protocol_version !== expectedProtocol ||
-        invalidation.asset_version !== expectedAsset) {
-      void controlledReload(invalidation.asset_version);
-      return;
-    }
-    scheduleRecovery(0);
-  });
-  eventSource.addEventListener("error", () => {
-    scheduleRecovery();
-  });
+function rawServerNow() {
+  return clockReference.serverMilliseconds +
+    (performance.now() - clockReference.monotonicMilliseconds);
 }
 
-function scheduleRecovery(delay, state = "disconnected") {
-  eventSource?.close();
-  clearTimeout(healthTimer);
-  clearTimeout(recoveryTimer);
-  setConnection(
-    state,
-    state === "stale"
-      ? "Stale during maintenance. Retrying…"
-      : "Connection lost. Reconnecting…",
-  );
-  const wait = delay ?? recoveryBackoff();
-  recoveryTimer = setTimeout(() => void recoverDisplay("reconnecting"), wait);
+function estimatedServerNow() {
+  return Math.max(rawServerNow(), clockFloor);
+}
+
+function scheduleRetry(delay) {
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(() => {
+    retryTimer = undefined;
+    void requestFrame();
+  }, delay ?? recoveryBackoff());
 }
 
 function recoveryBackoff() {
@@ -209,238 +421,408 @@ function recoveryBackoff() {
   return Math.round(base * (0.75 + (Math.random() * 0.5)));
 }
 
-function scheduleHealthRefresh(snapshot) {
-  clearTimeout(healthTimer);
-  healthTimer = setTimeout(
-    () => void refreshHealth(),
-    nextSnapshotRefreshMilliseconds(snapshot),
-  );
-}
-
-function nextSnapshotRefreshMilliseconds(snapshot) {
-  let delay = healthRefreshMilliseconds;
-  const estimatedNow = Date.now() + clockOffsetMilliseconds;
-  for (const override of [
-    snapshot?.stageMessage,
-    snapshot?.technicalDifficulties,
-    snapshot?.urgentNotice,
-    snapshot?.emergencyAlert,
-  ]) {
-    if (!override?.expiresAt) {
-      continue;
-    }
-    const expiry = Date.parse(override.expiresAt);
-    if (Number.isFinite(expiry)) {
-      delay = Math.min(delay, Math.max(25, expiry - estimatedNow));
-    }
+function ensureRefresh() {
+  if (refreshTimer !== undefined) {
+    return;
   }
-  return delay;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = undefined;
+    void requestFrame();
+  }, frameRefreshMilliseconds);
 }
 
-async function refreshHealth() {
-  try {
-    const fetched = await fetchSnapshot();
-    const {snapshot} = fetched;
-    const clock = selectClockSample(fetched);
-    if (!snapshotCompatible(snapshot)) {
-      await controlledReload(snapshot?.assetVersion);
+// scheduleBoundary keeps one absolute deadline in server time, from the
+// last accepted frame. Recovery never clears it, so the boundary request
+// runs with or without the event stream. The timer is capped, and a timer
+// that fires before the deadline arms the rest of the wait.
+function scheduleBoundary() {
+  clearTimeout(boundaryTimer);
+  boundaryTimer = undefined;
+  if (boundaryDeadline === undefined) {
+    return;
+  }
+  const delay = Math.max(0, boundaryDeadline - estimatedServerNow() + boundaryDelay);
+  boundaryTimer = setTimeout(() => {
+    boundaryTimer = undefined;
+    // A remainder below one millisecond is timer resolution, not a wait.
+    if (boundaryDeadline - estimatedServerNow() + boundaryDelay >= 1) {
+      scheduleBoundary();
       return;
     }
-    if (!appliedSnapshot || snapshot.streamId !== appliedSnapshot.streamId) {
-      void recoverDisplay("reconnecting");
+    boundaryDeadline = undefined;
+    void requestFrame();
+  }, Math.min(delay, maximumTimerDelayMilliseconds));
+}
+
+function ensureEventStream(frame) {
+  if (eventSource && eventSourceStreamId === frame.stream_id) {
+    return;
+  }
+  eventSource?.close();
+  streamConnected = false;
+  eventSourceStreamId = frame.stream_id;
+  const query = new URLSearchParams({
+    stream_id: frame.stream_id,
+    after: String(frame.stream_position),
+  });
+  const source = new EventSource(`/display/events?${query}`);
+  eventSource = source;
+  source.addEventListener("open", () => {
+    if (eventSource !== source) {
       return;
     }
+    streamConnected = true;
+    recoveryAttempt = 0;
+    if (!updateFailing) {
+      setConnection("connected", "Connected");
+    }
+  });
+  source.addEventListener("invalidate", (event) => {
+    if (eventSource !== source) {
+      return;
+    }
+    let invalidation;
     try {
-      renderSnapshot(snapshot, clock.offset);
-      rendererFailures = 0;
+      invalidation = JSON.parse(event.data);
     } catch {
-      rendererFailures++;
-      void reportRendererFailure();
-      if (rendererFailures >= 3) {
-        await controlledReload(snapshot.assetVersion);
-      } else {
-        scheduleHealthRefresh(appliedSnapshot);
-      }
+      void requestFrame();
       return;
     }
-    appliedSnapshot = snapshot;
-    clockOffsetMilliseconds = clock.offset;
-    clockSynchronized = true;
-    clockUncertaintyMilliseconds = clock.uncertainty;
-    void acknowledgeSnapshot(snapshot, false);
-    scheduleHealthRefresh(snapshot);
-  } catch (error) {
-    scheduleRecovery(undefined, error instanceof MaintenanceError ? "stale" : "disconnected");
-  }
+    if (invalidation.protocol_version !== expectedProtocol ||
+        invalidation.asset_version !== expectedAsset ||
+        invalidation.markup_version !== expectedMarkup) {
+      void controlledReload(invalidation.asset_version, invalidation.markup_version);
+      return;
+    }
+    void requestFrame();
+  });
+  source.addEventListener("error", () => {
+    if (eventSource !== source) {
+      return;
+    }
+    source.close();
+    eventSource = undefined;
+    eventSourceStreamId = "";
+    streamConnected = false;
+    if (!updateFailing) {
+      setConnection("disconnected", "Connection lost. Reconnecting…");
+    }
+    // A complete frame comes before live updates again (ADR 0038).
+    scheduleRetry();
+  });
 }
 
-async function controlledReload(assetVersion) {
+// controlledReload preflights the entry document with an abort, and
+// reloads once per asset and markup pair. A preflight that fails or times
+// out releases the reload and retries with backoff.
+async function controlledReload(assetVersion, markupVersion) {
+  if (reloadActive) {
+    return;
+  }
+  reloadActive = true;
   setConnection("incompatible", "Updating Display…");
+  const answersAtStart = maintenanceAnswers;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), requestTimeoutMilliseconds);
   try {
     const response = await fetch("/display", {
       credentials: "same-origin",
       cache: "no-store",
       headers: {"X-Beamers-Display-Preflight": "1"},
+      signal: controller.signal,
     });
-    const availableAsset = response.headers.get("X-Beamers-Display-Asset");
-    if (!response.ok || !availableAsset ||
-        (assetVersion && availableAsset !== assetVersion)) {
-      scheduleRecovery();
+    if (maintenanceAnswer(response)) {
+      enterMaintenance();
+      releaseReload();
       return;
     }
-    const guardKey = `beamers-display-reload:${availableAsset}`;
+    const availableAsset = response.headers.get("X-Beamers-Display-Asset");
+    const availableMarkup = response.headers.get("X-Beamers-Display-Markup");
+    if (response.ok && availableAsset && availableMarkup) {
+      leaveMaintenance(answersAtStart);
+    }
+    // A maintenance answer that arrived after the preflight started keeps
+    // the latch, and the frame on screen stays until maintenance ends.
+    if (!response.ok || !availableAsset || !availableMarkup || maintenanceLatched ||
+        (assetVersion && availableAsset !== assetVersion) ||
+        (markupVersion && availableMarkup !== markupVersion)) {
+      releaseReload();
+      return;
+    }
+    const guardKey = `beamers-display-reload:${availableAsset}:${availableMarkup}`;
     const lastReload = Number(sessionStorage.getItem(guardKey) || "0");
     if (Date.now() - lastReload < reloadLoopWindowMilliseconds) {
-      scheduleRecovery();
+      releaseReload();
       return;
     }
     sessionStorage.setItem(guardKey, String(Date.now()));
     window.location.reload();
   } catch {
-    scheduleRecovery();
+    releaseReload();
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
-function renderSnapshot(snapshot, offset) {
-  const composition = snapshot.composition;
-  if (!composition?.layout?.key || !Array.isArray(composition.layout.regions) ||
-      !composition.theme) {
-    throw new Error("snapshot composition is invalid");
-  }
-  const renderKey = JSON.stringify({
-    activeEventId: snapshot.activeEventId,
-    publishedRevision: snapshot.publishedRevision,
-    locationId: snapshot.locationId,
-    viewKey: snapshot.viewKey,
-    standby: snapshot.standby,
-    sessions: snapshot.sessions,
-    stageTimer: snapshot.stageTimer,
-    programOutput: snapshot.programOutput,
-    stageMessage: snapshot.stageMessage,
-    technicalDifficulties: snapshot.technicalDifficulties,
-    urgentNotice: snapshot.urgentNotice,
-    emergencyAlert: snapshot.emergencyAlert,
-    composition,
-  });
-  const candidateClockReference = {
-    serverMilliseconds: Date.now() + offset,
-    monotonicMilliseconds: performance.now(),
-  };
-  const outgoingMain = document.querySelector("main");
-  if (outgoingMain?.dataset.renderKey === renderKey) {
-    clockReference = candidateClockReference;
+function releaseReload() {
+  reloadActive = false;
+  setConnection("disconnected", "Connection lost. Reconnecting…");
+  scheduleRetry();
+}
+
+// maintenanceAnswer reports a maintenance answer of any kind: upgrade,
+// restore or shutdown.
+function maintenanceAnswer(response) {
+  return Boolean(response.headers.get("X-Beamers-Maintenance"));
+}
+
+function enterMaintenance() {
+  maintenanceAnswers++;
+  maintenanceLatched = true;
+  setConnection("stale", staleMessage);
+}
+
+// leaveMaintenance clears the latch for an authoritative answer to a
+// request that started when maintenanceAnswers was answersAtStart.
+function leaveMaintenance(answersAtStart) {
+  if (!maintenanceLatched || maintenanceAnswers !== answersAtStart) {
     return;
   }
-  const survivingRotationSessionId = activeRotationSessionId(outgoingMain);
-  const main = document.createElement("main");
-  const startRegionUpdates = [];
-  main.dataset.renderKey = renderKey;
-  main.dataset.layout = composition.layout.key;
-  main.dataset.displayId = String(snapshot.displayId);
-  main.dataset.programOutputKind = snapshot.programOutput?.kind || "";
-  main.dataset.programOutputEntryId = String(snapshot.programOutput?.entryId ?? "");
-  main.dataset.programOutputRevision = String(snapshot.programOutputRevision ?? "");
-  main.dataset.streamId = snapshot.streamId;
-  main.dataset.streamPosition = String(snapshot.streamPosition);
-  main.className = [
-    "display-view",
-    // Every built-in Layout key in internal/displayviews must appear here, or
-    // the client rejects a Composition the server happily served and the Display
-    // stops repainting. TestClientAcceptsEveryBuiltInLayoutKey pins the pairing.
-    `display-layout-${controlledToken(composition.layout.key, [
-      "standby", "event-overview", "location-signage", "stage-timer", "competition-output",
-      "timeline", "crew-overview",
-    ])}`,
-    `display-font-${controlledToken(composition.theme.font, ["sans", "serif", "mono", "demoscene"])}`,
-    `display-background-${controlledToken(composition.theme.background, ["solid", "variable-media", "nebula"])}`,
-    `display-transition-${controlledToken(composition.theme.transition, ["none", "fade"])}`,
-  ].join(" ");
-  main.style.setProperty("--display-foreground", composition.theme.foregroundColor);
-  main.style.setProperty("--display-background", composition.theme.backgroundColor);
-  // The wire field stays accentColor (see display.proto); only the CSS
-  // custom property is renamed to say what it carries.
-  main.style.setProperty("--display-surface", composition.theme.accentColor);
-  main.style.setProperty(
-    "--display-signal",
-    composition.theme.signalColor || composition.theme.accentColor,
-  );
-  main.style.setProperty("--display-live", composition.theme.liveColor);
-  main.style.setProperty("--display-danger", composition.theme.dangerColor);
-  main.style.setProperty("--display-scrim", composition.theme.scrimColor);
-  main.style.setProperty("--display-scrim-opacity", composition.theme.scrimOpacity / 100);
-  const alpha = Math.round((composition.theme.scrimOpacity / 100) * 255)
-    .toString(16)
-    .padStart(2, "0");
-  main.style.setProperty(
-    "--display-scrim-layer",
-    `${composition.theme.scrimColor}${alpha}`,
-  );
+  maintenanceLatched = false;
+  setConnection("connecting", "Connecting…");
+}
 
-  if (snapshot.emergencyAlert) {
-    main.dataset.overrideKind = "EmergencyAlert";
-    main.className = "display-view emergency-alert display-override-replace";
-    const region = document.createElement("section");
-    region.setAttribute("role", "alert");
-    region.setAttribute("aria-live", "assertive");
-    appendHeading(region, "Emergency Alert");
-    appendParagraph(region, snapshot.emergencyAlert.text);
-    main.append(region);
-  } else if (snapshot.urgentNotice?.presentation === "Replace") {
-    main.dataset.overrideKind = "UrgentNotice";
-    main.classList.add("display-override-replace", "urgent-notice-replace");
-    const region = document.createElement("section");
-    region.setAttribute("role", "alert");
-    region.setAttribute("aria-live", "assertive");
-    appendHeading(region, "Urgent Notice");
-    appendParagraph(region, snapshot.urgentNotice.text);
-    main.append(region);
-  } else if (snapshot.technicalDifficulties) {
-    main.dataset.overrideKind = "TechnicalDifficulties";
-    main.classList.add("display-override-replace");
-    const region = document.createElement("section");
-    appendHeading(region, "Technical Difficulties");
-    appendParagraph(region, snapshot.technicalDifficulties.text);
-    main.append(region);
-  } else {
-    for (const configuredRegion of composition.layout.regions) {
-      const region = document.createElement("section");
-      region.dataset.region = configuredRegion.name;
-      region.dataset.widget = configuredRegion.widget;
-      region.dataset.persistent = String(Boolean(configuredRegion.persistent));
-      region.className = "display-region";
-      const startWidgetUpdates = renderWidget(
-        region,
-        configuredRegion.widget,
-        snapshot,
-        composition.theme,
-        candidateClockReference,
-      );
-      if (startWidgetUpdates) {
-        startRegionUpdates.push(startWidgetUpdates);
-      }
-      main.append(region);
+// parseFrame parses both parts of a frame into detached nodes. Template
+// content is inert, and the content security policy forbids inline script.
+function parseFrame(frame) {
+  const mainContent = parseMarkup(frame.main);
+  const mains = elementChildren(mainContent);
+  if (mains.length !== 1 || mains[0].tagName.toLowerCase() !== "main" || hasText(mainContent)) {
+    throw new RendererError("frame main markup is invalid");
+  }
+  const overlayContent = parseMarkup(frame.overlays);
+  const overlays = elementChildren(overlayContent);
+  if (hasText(overlayContent)) {
+    throw new RendererError("frame overlay markup is invalid");
+  }
+  for (const overlay of overlays) {
+    if (overlay.tagName.toLowerCase() !== "aside" ||
+        !(overlay.hasAttribute("data-stage-message") || overlay.hasAttribute("data-urgent-notice"))) {
+      throw new RendererError("frame overlay markup is invalid");
     }
   }
-  replaceMain(main);
-  const suppressLower = snapshot.emergencyAlert ||
-    snapshot.urgentNotice?.presentation === "Replace";
-  renderStageMessage(suppressLower ? undefined : snapshot.stageMessage);
-  renderUrgentNotice(snapshot.emergencyAlert ? undefined : snapshot.urgentNotice);
-  clockReference = candidateClockReference;
-  clearTrackedTimers();
-  for (const startUpdates of startRegionUpdates) {
-    startUpdates();
+  return {main: mains[0], overlays};
+}
+
+function parseMarkup(markup) {
+  const template = document.createElement("template");
+  template.innerHTML = markup;
+  return template.content;
+}
+
+function elementChildren(node) {
+  return Array.from(node.children);
+}
+
+function hasText(node) {
+  return Array.from(node.childNodes).some(
+    (child) => child.nodeType === 3 && child.textContent.trim() !== "",
+  );
+}
+
+// installFrame parses and binds a frame, then replaces main and the
+// overlays in one synchronous block.
+function installFrame(frame) {
+  const parsed = parseFrame(frame);
+  const nextBinding = bindFrame(parsed.main);
+  const nextRotation = planRotation(nextBinding.rotations, rotationState);
+  const outgoing = document.querySelector("main");
+  if (!outgoing) {
+    throw new RendererError("document has no main");
   }
-  startProgressUpdates(main);
-  startRotation(main, composition.layout.rotationSeconds, survivingRotationSessionId);
+  outgoing.replaceWith(parsed.main);
+  for (const overlay of currentOverlays()) {
+    overlay.remove();
+  }
+  parsed.main.after(...parsed.overlays);
+  binding = nextBinding;
+  rotationState = nextRotation;
+  restartTicks();
+}
+
+function currentOverlays() {
+  return [
+    ...document.querySelectorAll("aside[data-stage-message]"),
+    ...document.querySelectorAll("aside[data-urgent-notice]"),
+  ];
+}
+
+function setFrameIdentity(main, frame) {
+  if (!main) {
+    return;
+  }
+  main.setAttribute("data-stream-id", frame.stream_id);
+  main.setAttribute("data-stream-position", String(frame.stream_position));
+  main.setAttribute("data-frame-sequence", String(frame.frame.sequence));
+  main.setAttribute("data-frame-digest", frame.frame.digest);
+}
+
+// bindFrame checks every element of the binding contract and collects the
+// elements that the tick timers update. A missing or invalid attribute is a
+// renderer failure, never a silent install.
+function bindFrame(main) {
+  for (const row of bindingContract) {
+    for (const element of selectAll(main, row.selector)) {
+      for (const [name, grammar] of Object.entries(row.attributes)) {
+        checkGrammar(grammar, element.getAttribute(name));
+      }
+    }
+  }
+  const result = {
+    clocks: selectAll(main, "time[data-display-clock]").map((element) => ({
+      element,
+      formatter: clockFormatter(element.getAttribute("data-time-zone")),
+    })),
+    timers: [],
+    notices: selectAll(main, "p[data-timer-adjustment-notice]").map((element) => ({
+      element,
+      expiresAt: Date.parse(element.getAttribute("data-expires-at")),
+    })),
+    progress: selectAll(main, "div.display-progress").map((element) => ({
+      element,
+      start: Date.parse(element.getAttribute("data-progress-start")),
+      end: Date.parse(element.getAttribute("data-progress-end")),
+    })),
+    nowLines: selectAll(main, "li.display-timeline-now").map((element) => ({
+      element,
+      start: Date.parse(element.getAttribute("data-day-start")),
+      end: Date.parse(element.getAttribute("data-day-end")),
+    })),
+    rotations: [],
+  };
+  for (const region of selectAll(main, "section[data-widget=stage-timer]")) {
+    const clock = region.querySelector("time[data-stage-timer-clock]");
+    if (!clock) {
+      continue;
+    }
+    const direction = region.querySelector("p[data-timer-direction]");
+    const label = region.querySelector("p[data-timer-emphasis-label]");
+    if (!direction || !label) {
+      throw new RendererError("Stage Timer markup is incomplete");
+    }
+    result.timers.push({
+      region,
+      clock,
+      direction,
+      label,
+      countdown: clock.getAttribute("data-timer-mode") === "countdown",
+      anchor: Date.parse(clock.getAttribute("data-timer-anchor")),
+      thresholds: selectAll(region, "span[data-threshold-at]")
+        .map((element) => ({
+          at: Date.parse(element.getAttribute("data-threshold-at")),
+          emphasis: element.getAttribute("data-threshold-emphasis"),
+        }))
+        .sort((first, second) => first.at - second.at),
+    });
+  }
+  // A rotation Region is known by its position, so the client reads no
+  // attribute that the binding contract does not name.
+  for (const [index, region] of selectAll(main, "section[data-widget=rotation]").entries()) {
+    result.rotations.push({
+      name: `rotation-${index}`,
+      seconds: Number(region.getAttribute("data-rotation-seconds")),
+      pages: selectAll(region, "article[data-rotation-page]"),
+    });
+  }
+  return result;
+}
+
+function selectAll(root, selector) {
+  return Array.from(root.querySelectorAll(selector));
+}
+
+const bindTimePattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+function checkGrammar(grammar, value) {
+  if (value === null || value === undefined) {
+    throw new RendererError("bind attribute is missing");
+  }
+  let valid;
+  if (grammar === "time") {
+    valid = bindTimePattern.test(value) && Number.isFinite(Date.parse(value));
+  } else if (grammar === "zone") {
+    valid = value !== "" && validTimeZone(value);
+  } else if (grammar === "positive") {
+    valid = /^[1-9][0-9]*$/.test(value);
+  } else if (grammar === "key") {
+    valid = /^[a-z0-9-]+$/.test(value);
+  } else if (grammar.startsWith("enum:")) {
+    valid = grammar.slice("enum:".length).split("|").includes(value);
+  }
+  if (!valid) {
+    throw new RendererError("bind attribute is invalid");
+  }
+}
+
+function validTimeZone(zone) {
+  try {
+    clockFormatter(zone);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// planRotation chooses the visible page of each rotation Region. A page
+// whose key is still present keeps its deadline, so a new frame does not
+// restart the interval. A changed interval can only bring the deadline
+// nearer. Exactly one page is visible when pages exist.
+function planRotation(rotations, previous) {
+  const now = performance.now();
+  const planned = new Map();
+  for (const rotation of rotations) {
+    if (rotation.pages.length === 0) {
+      continue;
+    }
+    const interval = rotation.seconds * 1000;
+    const kept = previous.get(rotation.name);
+    let active = kept ? rotation.pages.findIndex(
+      (page) => page.getAttribute("data-rotation-key") === kept.key,
+    ) : -1;
+    let deadline;
+    if (active >= 0) {
+      deadline = kept.interval === interval
+        ? kept.deadline
+        : Math.min(kept.deadline, now + interval);
+    } else {
+      active = 0;
+      deadline = now + interval;
+    }
+    for (const [index, page] of rotation.pages.entries()) {
+      page.hidden = index !== active;
+    }
+    planned.set(rotation.name, {
+      key: rotation.pages[active].getAttribute("data-rotation-key"),
+      deadline,
+      interval,
+      pages: rotation.pages,
+      active,
+    });
+  }
+  return planned;
 }
 
 function scheduleTrackedUpdate(callback, delay) {
+  const capped = Math.min(delay, maximumTimerDelayMilliseconds);
   let handle;
   handle = setTimeout(() => {
     updateTimers.delete(handle);
+    if (capped < delay) {
+      scheduleTrackedUpdate(callback, delay - capped);
+      return;
+    }
     callback();
-  }, delay);
+  }, capped);
   updateTimers.add(handle);
   return handle;
 }
@@ -452,46 +834,113 @@ function clearTrackedTimers() {
   updateTimers.clear();
 }
 
-// startProgressUpdates drives every elapsed bar in the frame.
-//
-// Each bar carries its own span, so this needs to know nothing about which
-// Region drew it and works identically on a bar the server rendered into the
-// entry document.
-function startProgressUpdates(main) {
-  const bars = collectProgressBars(main, []);
-  if (bars.length === 0) {
+// restartTicks paints every bound element now and schedules its updates
+// from the current clock reference.
+function restartTicks() {
+  clearTrackedTimers();
+  if (!binding) {
     return;
   }
-  const paint = () => {
-    for (const bar of bars) {
-      const fraction = elapsedFraction(
-        Date.parse(bar.dataset.progressStart),
-        Date.parse(bar.dataset.progressEnd),
-        estimatedServerNow(),
-      );
-      if (fraction === null) {
-        bar.hidden = true;
-        continue;
+  const current = binding;
+  if (current.timers.length > 0 || current.notices.length > 0) {
+    const fast = () => {
+      const now = estimatedServerNow();
+      for (const timer of current.timers) {
+        paintStageTimer(timer, now);
       }
-      bar.hidden = false;
-      bar.style.setProperty("--display-progress", String(fraction));
-      bar.setAttribute("aria-valuenow", String(Math.round(fraction * 100)));
-    }
-    scheduleTrackedUpdate(paint, 1000);
-  };
-  paint();
+      for (const notice of current.notices) {
+        notice.element.hidden = now >= notice.expiresAt;
+      }
+      scheduleTrackedUpdate(fast, 250);
+    };
+    fast();
+  }
+  if (current.progress.length > 0) {
+    const paint = () => {
+      const now = estimatedServerNow();
+      for (const bar of current.progress) {
+        paintProgress(bar, now);
+      }
+      scheduleTrackedUpdate(paint, 1000);
+    };
+    paint();
+  }
+  if (current.clocks.length > 0 || current.nowLines.length > 0) {
+    const minute = () => {
+      const now = estimatedServerNow();
+      for (const clock of current.clocks) {
+        const instant = new Date(now);
+        clock.element.dateTime = instant.toISOString();
+        clock.element.textContent = formatClockTime(clock.formatter, instant);
+      }
+      for (const line of current.nowLines) {
+        const fraction = elapsedFraction(line.start, line.end, now);
+        if (fraction !== null) {
+          line.element.style.setProperty("--display-offset", String(Math.round(fraction * 10000)));
+        }
+      }
+      scheduleTrackedUpdate(minute, minuteAlignmentDelay(estimatedServerNow()));
+    };
+    minute();
+  }
+  for (const rotation of rotationState.values()) {
+    scheduleRotation(rotation);
+  }
 }
 
-// collectProgressBars walks the frame rather than running a selector, because a
-// bar may sit at any depth inside a Region.
-function collectProgressBars(node, found) {
-  for (const child of node.children ?? []) {
-    if (child.dataset?.progressStart && child.dataset?.progressEnd) {
-      found.push(child);
-    }
-    collectProgressBars(child, found);
+function scheduleRotation(rotation) {
+  if (rotation.pages.length < 2) {
+    return;
   }
-  return found;
+  const advance = () => {
+    rotation.pages[rotation.active].hidden = true;
+    rotation.active = (rotation.active + 1) % rotation.pages.length;
+    rotation.pages[rotation.active].hidden = false;
+    rotation.key = rotation.pages[rotation.active].getAttribute("data-rotation-key");
+    rotation.deadline = performance.now() + rotation.interval;
+    scheduleTrackedUpdate(advance, rotation.interval);
+  };
+  scheduleTrackedUpdate(advance, Math.max(0, rotation.deadline - performance.now()));
+}
+
+// paintStageTimer writes the Stage Timer at one instant, with the rules of
+// stagetimer.FrameAt: the emphasis of the most recently crossed threshold,
+// and overtime only for a countdown.
+function paintStageTimer(timer, now) {
+  const remaining = timer.anchor - now;
+  const overtime = timer.countdown && remaining < 0;
+  let text;
+  if (!timer.countdown) {
+    text = formatTimerDuration(Math.max(now - timer.anchor, 0), false);
+  } else if (overtime) {
+    text = `+${formatTimerDuration(-remaining, false)}`;
+  } else {
+    text = formatTimerDuration(remaining, true);
+  }
+  let level = "normal";
+  if (timer.countdown) {
+    for (const threshold of timer.thresholds) {
+      if (now >= threshold.at) {
+        level = threshold.emphasis;
+      }
+    }
+  }
+  timer.clock.textContent = text;
+  timer.direction.textContent = overtime ? "Overtime" : (timer.countdown ? "Remaining" : "Elapsed");
+  timer.region.setAttribute("data-timer-emphasis", level);
+  timer.region.setAttribute("data-timer-overtime", String(overtime));
+  timer.label.textContent = level === "normal" ? "" : level[0].toUpperCase() + level.slice(1);
+}
+
+function paintProgress(bar, now) {
+  const fraction = elapsedFraction(bar.start, bar.end, now);
+  if (fraction === null) {
+    bar.element.hidden = true;
+    return;
+  }
+  bar.element.hidden = false;
+  bar.element.style.setProperty("--display-progress", String(fraction));
+  bar.element.setAttribute("aria-valuenow", String(Math.round(fraction * 100)));
 }
 
 // elapsedFraction is how far now sits between two instants, clamped to the span.
@@ -504,308 +953,12 @@ function elapsedFraction(start, end, now) {
   return Math.min(1, Math.max(0, (now - start) / (end - start)));
 }
 
-function renderUrgentNotice(message) {
-  document.querySelector("aside[data-urgent-notice]")?.remove();
-  if (!message || message.presentation !== "Overlay") {
-    return;
-  }
-  const aside = document.createElement("aside");
-  aside.dataset.urgentNotice = "true";
-  aside.className = "urgent-notice-overlay";
-  aside.setAttribute("role", "alert");
-  aside.setAttribute("aria-live", "assertive");
-  const label = document.createElement("strong");
-  label.textContent = "Urgent Notice:";
-  aside.append(label);
-  appendParagraph(aside, message.text);
-  document.body.append(aside);
-}
-
-function renderStageMessage(message) {
-  document.querySelector("aside[data-stage-message]")?.remove();
-  if (!message) {
-    return;
-  }
-  const aside = document.createElement("aside");
-  aside.dataset.stageMessage = "true";
-  aside.dataset.emphasis = message.emphasis;
-  aside.className = "stage-message";
-  aside.setAttribute("role", "status");
-  aside.setAttribute("aria-live", "assertive");
-  const label = document.createElement("strong");
-  label.textContent = {
-    Normal: "Stage message:",
-    Attention: "Attention:",
-    Urgent: "Urgent:",
-  }[message.emphasis] || "Stage message:";
-  aside.append(label);
-  appendParagraph(aside, message.text);
-  document.body.append(aside);
-}
-
-function controlledToken(value, allowed) {
-  if (!allowed.includes(value)) {
-    throw new Error("snapshot composition token is invalid");
-  }
-  return value;
-}
-
-function renderWidget(region, widget, snapshot, theme, candidateClockReference) {
-  switch (widget) {
-  case "branding": {
-    const branding = `${theme.brandAsset === "signal" ? "◆ " : ""}` +
-      (theme.branding || snapshot.eventName || "Beamers");
-    if (snapshot.standby) {
-      appendParagraph(region, branding);
-    } else {
-      appendHeading(region, branding);
-      if (snapshot.viewKey === "event-overview") {
-        appendParagraph(region, "Event Overview");
-        appendParagraph(region, `Location: ${snapshot.locationName}`);
-      }
-    }
-    return;
-  }
-  case "standby":
-    appendHeading(region, "Standby");
-    appendParagraph(region, `Display: ${snapshot.displayName}`);
-    if (snapshot.eventName) {
-      appendParagraph(region, `Active Event: ${snapshot.eventName}`);
-    }
-    appendParagraph(region, "This Display has no Assignment for the Active Event.");
-    return;
-  case "location":
-    appendHeading(region, snapshot.locationName);
-    appendParagraph(region, "Location Signage");
-    return;
-  case "now-next": {
-    appendHeading(region, "Now / Next", 2);
-    const snapshotTime = Date.parse(snapshot.serverTime);
-    if (!Number.isFinite(snapshotTime)) {
-      throw new Error("snapshot server time is invalid");
-    }
-    const upcoming = (snapshot.sessions ?? [])
-      .filter((candidate) => {
-        if (candidate.lifecycle === "Canceled" || candidate.lifecycle === "Ended") {
-          return false;
-        }
-        if (candidate.lifecycle === "Live" || !candidate.forecastEnd) {
-          return true;
-        }
-        const forecastEnd = Date.parse(candidate.forecastEnd);
-        return Number.isFinite(forecastEnd) && forecastEnd > snapshotTime;
-      })
-      .slice(0, 2);
-    for (const [index, session] of upcoming.entries()) {
-      const article = document.createElement("article");
-      article.dataset.slot = index === 0 ? "now" : "next";
-      renderSession(article, snapshot, session);
-      if (index === 0 && session.lifecycle === "Live") {
-        appendProgressBar(article, session.presentedStart, session.presentedEnd, candidateClockReference);
-      }
-      region.append(article);
-    }
-    return;
-  }
-  case "rotation":
-    for (const session of snapshot.sessions ?? []) {
-      const article = document.createElement("article");
-      article.dataset.rotationPage = "true";
-      article.dataset.slot = "rotation";
-      // rotationKey, not the redacted id, is the stable per-Session identity:
-      // a suppressed Session sends id as 0 like every other suppressed
-      // Session on the same View, which would collapse them all to one
-      // rotation slot.
-      article.dataset.sessionId = String(session.rotationKey ?? "");
-      // Left hidden here: startRotation chooses which page opens, carrying
-      // the outgoing frame's rotation position forward when it can.
-      article.hidden = true;
-      renderSession(article, snapshot, session);
-      region.append(article);
-    }
-    if (region.children.length === 0) {
-      appendParagraph(region, "No public Event information is currently scheduled.");
-    }
-    return;
-  case "timeline": {
-    const days = document.createElement("div");
-    days.className = "display-timeline-days";
-    const timelines = new Map();
-    for (const session of snapshot.sessions ?? []) {
-      let timeline = timelines.get(session.timelineDay);
-      if (!timeline) {
-        const day = document.createElement("section");
-        day.className = "display-timeline-day";
-        appendHeading(day, session.timelineDay, 3);
-        timeline = document.createElement("ol");
-        timeline.className = "display-timeline";
-        timeline.style.setProperty("--display-lanes", String(session.timelineLaneCount));
-        appendTimelineLaneLabels(timeline, session.timelineLaneCount);
-        appendTimelineGridlines(timeline, session.timelineGridlines);
-        appendTimelineNow(
-          timeline,
-          session.timelineNowOffset,
-          session.timelineDayStart,
-          session.timelineDayEnd,
-        );
-        day.append(timeline);
-        days.append(day);
-        timelines.set(session.timelineDay, timeline);
-      }
-      timeline.append(renderTimelineBlock(snapshot, session));
-    }
-    region.append(days);
-    if ((snapshot.sessions ?? []).length === 0) {
-      appendParagraph(region, "No public Event information is currently scheduled.");
-    }
-    return startTimelineNowUpdates(region, candidateClockReference);
-  }
-  case "clock": {
-    const clock = document.createElement("time");
-    clock.dataset.displayClock = "true";
-    const startUpdates = prepareClock(clock, snapshot, candidateClockReference);
-    region.append(clock);
-    return startUpdates;
-  }
-  case "stage-timer":
-    return prepareStageTimer(region, snapshot, candidateClockReference);
-  case "program-output":
-    if (snapshot.programOutput) {
-      appendHeading(region, snapshot.programOutput.title || "Program Output");
-      const kind = String(snapshot.programOutput.kind || "Standby")
-        .replace("PROGRAM_ITEM_KIND_", "")
-        .toLowerCase();
-      appendParagraph(region, kind.charAt(0).toUpperCase() + kind.slice(1));
-    } else {
-      appendHeading(region, "Standby");
-    }
-    return;
-  default:
-    throw new Error("snapshot widget is invalid");
-  }
-}
-
 // minuteAlignmentDelay is how long until the next minute boundary of the
 // estimated server clock. Scheduling from a fixed 60000ms interval instead
 // would let the displayed minute sit up to 59s stale, since a paint that
 // starts partway through a minute never catches back up to the boundary.
 function minuteAlignmentDelay(now) {
   return 60000 - (now % 60000);
-}
-
-function prepareClock(clock, snapshot, reference) {
-  const update = () => {
-    const current = new Date(estimatedServerNow());
-    clock.dateTime = current.toISOString();
-    clock.textContent = formatClockTime(snapshot, current);
-    scheduleTrackedUpdate(update, minuteAlignmentDelay(estimatedServerNow()));
-  };
-  const current = new Date(estimatedServerNow(reference));
-  clock.dateTime = current.toISOString();
-  clock.textContent = formatClockTime(snapshot, current);
-  return () => {
-    scheduleTrackedUpdate(update, minuteAlignmentDelay(estimatedServerNow(reference)));
-  };
-}
-
-function prepareStageTimer(region, snapshot, reference) {
-  const timer = snapshot.stageTimer;
-  if (!timer) {
-    appendHeading(region, "Stage Timer");
-    appendParagraph(region, "No Session is live at this Location.");
-    return;
-  }
-  appendHeading(region, timer.title || "Live Session");
-  const direction = document.createElement("p");
-  const clock = document.createElement("time");
-  const emphasis = document.createElement("p");
-  const adjustmentNotice = prepareTimerAdjustmentNotice(timer, reference);
-  direction.dataset.timerDirection = "true";
-  clock.dataset.stageTimerClock = "true";
-  emphasis.dataset.timerEmphasisLabel = "true";
-  region.append(direction, clock, emphasis);
-  if (adjustmentNotice) {
-    region.append(adjustmentNotice);
-  }
-  if (timer.mode === "STAGE_TIMER_MODE_ELAPSED" && timer.forecastEnd) {
-    const forecastEnd = new Date(timer.forecastEnd);
-    if (!Number.isFinite(forecastEnd.getTime())) {
-      throw new Error("Stage Timer Forecast End is invalid");
-    }
-    appendParagraph(region, `Forecast End: ${formatClockTime(snapshot, forecastEnd)}`);
-  }
-
-  // The span is projected once server-side, so the entry document and this
-  // renderer draw the same bar. A missing edge means no bar at all.
-  if (timer.spanStart && timer.spanEnd) {
-    appendProgressBar(region, timer.spanStart, timer.spanEnd, reference);
-  }
-
-  const update = (currentReference) => {
-    const now = estimatedServerNow(currentReference);
-    const anchor = Date.parse(timer.anchor);
-    if (!Number.isFinite(anchor)) {
-      throw new Error("Stage Timer anchor is invalid");
-    }
-    const countdown = timer.mode === "STAGE_TIMER_MODE_COUNTDOWN";
-    const elapsed = timer.mode === "STAGE_TIMER_MODE_ELAPSED";
-    if (!countdown && !elapsed) {
-      throw new Error("Stage Timer mode is invalid");
-    }
-    const delta = countdown ? anchor - now : now - anchor;
-    const overtime = countdown && delta < 0;
-    const duration = Math.max(Math.abs(delta), 0);
-    clock.dateTime = new Date(anchor).toISOString();
-    clock.textContent = `${overtime ? "+" : ""}${formatTimerDuration(
-      duration,
-      countdown && !overtime,
-    )}`;
-    direction.textContent = overtime ? "Overtime" : (elapsed ? "Elapsed" : "Remaining");
-    const level = timerEmphasis(timer.thresholds ?? [], countdown ? delta : Infinity);
-    region.dataset.timerEmphasis = level;
-    region.dataset.timerOvertime = String(overtime);
-    emphasis.textContent = level === "normal"
-      ? ""
-      : level[0].toUpperCase() + level.slice(1);
-  };
-  update(reference);
-  return () => {
-    const tick = () => {
-      update();
-      scheduleTrackedUpdate(tick, 250);
-    };
-    scheduleTrackedUpdate(tick, 250);
-  };
-}
-
-function prepareTimerAdjustmentNotice(timer, reference) {
-  const seconds = Number(timer.adjustmentSeconds);
-  if (!Number.isSafeInteger(seconds) || seconds === 0 || !timer.adjustmentNoticeExpiresAt) {
-    return null;
-  }
-  const expiresAt = Date.parse(timer.adjustmentNoticeExpiresAt);
-  if (!Number.isFinite(expiresAt) || estimatedServerNow(reference) >= expiresAt) {
-    return null;
-  }
-  const absolute = Math.abs(seconds);
-  const notice = document.createElement("p");
-  notice.dataset.timerAdjustmentNotice = "true";
-  notice.textContent = `Time adjusted: ${seconds > 0 ? "+" : "-"}${Math.floor(absolute / 60)}:` +
-    String(absolute % 60).padStart(2, "0");
-  const hide = () => {
-    if (estimatedServerNow() >= expiresAt) {
-      notice.hidden = true;
-      return;
-    }
-    setTimeout(hide, Math.min(expiresAt - estimatedServerNow(), 250));
-  };
-  setTimeout(hide, Math.min(expiresAt - estimatedServerNow(reference), 250));
-  return notice;
-}
-
-function estimatedServerNow(reference = clockReference) {
-  return reference.serverMilliseconds +
-    (performance.now() - reference.monotonicMilliseconds);
 }
 
 function formatTimerDuration(milliseconds, roundUp) {
@@ -816,378 +969,114 @@ function formatTimerDuration(milliseconds, roundUp) {
     String(seconds % 60).padStart(2, "0");
 }
 
-function timerEmphasis(thresholds, remainingMilliseconds) {
-  let result = "normal";
-  for (const threshold of thresholds) {
-    const remainingSeconds = Number(threshold.remainingSeconds);
-    if (!Number.isFinite(remainingSeconds) || remainingSeconds <= 0) {
-      throw new Error("Stage Timer threshold is invalid");
-    }
-    if (remainingMilliseconds <= remainingSeconds * 1000) {
-      switch (threshold.emphasis) {
-      case "TIMER_EMPHASIS_ATTENTION":
-        result = "attention";
-        break;
-      case "TIMER_EMPHASIS_URGENT":
-        result = "urgent";
-        break;
-      default:
-        throw new Error("Stage Timer emphasis is invalid");
-      }
-    }
-  }
-  return result;
-}
-
-// renderTimelineBlock consumes server-projected Event-day geometry so the entry
-// document and browser renderer cannot disagree.
-// appendTimelineLaneLabels adds one small chip per visual overlap lane. It
-// is purely decorative -- the lane number is not domain identity -- so
-// every chip is aria-hidden.
-function appendTimelineLaneLabels(timeline, laneCount) {
-  const lanes = Math.max(1, Number(laneCount) || 1);
-  for (let lane = 0; lane < lanes; lane++) {
-    const label = document.createElement("li");
-    label.className = "display-timeline-lane-label";
-    label.style.setProperty("--display-lane", String(lane));
-    label.setAttribute("aria-hidden", "true");
-    label.textContent = `Lane ${lane + 1}`;
-    timeline.append(label);
-  }
-}
-
-// appendTimelineGridlines draws the server-projected faint hour marks for
-// one Event day. Offsets already share the block's coordinate space, so no
-// further computation happens client-side.
-function appendTimelineGridlines(timeline, gridlines) {
-  for (const gridline of gridlines ?? []) {
-    const mark = document.createElement("li");
-    mark.className = "display-timeline-gridline";
-    mark.style.setProperty("--display-offset", String(gridline.offset));
-    mark.setAttribute("aria-hidden", "true");
-    const label = document.createElement("span");
-    label.textContent = gridline.label;
-    mark.append(label);
-    timeline.append(mark);
-  }
-}
-
-// appendTimelineNow draws the now-line only when the server projects one for
-// this Event day. nowOffset is absent when the server time is outside the day.
-// Zero remains a valid offset. updateTimelineNowLines keeps the position
-// synchronized with the clock, Stage Timer, and Event day bounds.
-function appendTimelineNow(timeline, nowOffset, dayStart, dayEnd) {
-  if (nowOffset === undefined || nowOffset === null) {
-    return;
-  }
-  const now = document.createElement("li");
-  now.className = "display-timeline-now";
-  now.style.setProperty("--display-offset", String(nowOffset));
-  now.setAttribute("aria-hidden", "true");
-  const start = Date.parse(dayStart ?? "");
-  const end = Date.parse(dayEnd ?? "");
-  if (Number.isFinite(start) && Number.isFinite(end)) {
-    now.dataset.dayStart = String(start);
-    now.dataset.dayEnd = String(end);
-  }
-  timeline.append(now);
-}
-
-// updateTimelineNowLines recomputes every now-line's offset from its Event
-// day bounds and the synchronized clock, so the Timeline keeps advancing
-// between snapshots and while disconnected instead of freezing.
-function updateTimelineNowLines(main, reference) {
-  const now = estimatedServerNow(reference);
-  for (const line of main.querySelectorAll(".display-timeline-now[data-day-start]")) {
-    const fraction = elapsedFraction(
-      Number(line.dataset.dayStart),
-      Number(line.dataset.dayEnd),
-      now,
-    );
-    if (fraction !== null) {
-      line.style.setProperty("--display-offset", String(Math.round(fraction * 10000)));
-    }
-  }
-}
-
-function startTimelineNowUpdates(main, reference) {
-  if (main.querySelectorAll(".display-timeline-now[data-day-start]").length === 0) {
-    return undefined;
-  }
-  const update = () => {
-    updateTimelineNowLines(main, reference);
-    scheduleTrackedUpdate(update, minuteAlignmentDelay(estimatedServerNow(reference)));
-  };
-  return update;
-}
-
-function renderTimelineBlock(snapshot, session) {
-  const block = document.createElement("li");
-  block.className = "display-timeline-block";
-  block.style.setProperty("--display-offset", String(session.timelineOffset));
-  block.style.setProperty("--display-width", String(session.timelineWidth));
-  block.style.setProperty("--display-lane", String(session.timelineLane));
-  block.style.setProperty("--display-lanes", String(session.timelineLaneCount));
-  block.dataset.lifecycle = session.lifecycle ?? "";
-  if (session.unavailable) {
-    block.dataset.unavailable = "true";
-    appendParagraph(block, session.availabilityMessage);
-    return block;
-  }
-  appendHeading(block, session.title, 3);
-  // A Live block's signal-color fill is a color-only cue, and forced-colors
-  // mode strips it entirely; the badge repeats the same proven-contrast
-  // text and border treatment the Now/Next and rotation views already use.
-  appendLifecycleBadge(block, session);
-  const start = document.createElement("time");
-  start.dateTime = String(session.presentedStart ?? "");
-  start.textContent = formatScheduleTime(snapshot, session.presentedStart);
-  const line = document.createElement("p");
-  line.append(start);
-  block.append(line);
-  return block;
-}
-
-function renderSession(parent, snapshot, session) {
-  if (session.unavailable) {
-    appendParagraph(parent, session.availabilityMessage);
-    return;
-  }
-  parent.dataset.lifecycle = session.lifecycle;
-  if (parent.dataset.slot === "now" || parent.dataset.slot === "next") {
-    appendKicker(parent, snapshot, session);
-  }
-  appendHeading(parent, session.title, 3);
-  appendLifecycleBadge(parent, session);
-  appendSessionSchedule(parent, snapshot, session);
-  appendOptionalParagraph(parent, session.speaker);
-  appendOptionalParagraph(parent, session.publicDetails);
-}
-
-// appendKicker labels a Now / Next card. NOW only claims a Session that is
-// actually Live; a card can hold the next upcoming Session before it starts,
-// and showing NOW there would claim it was running when it is not.
-function appendKicker(parent, snapshot, session) {
-  const kicker = document.createElement("p");
-  kicker.className = "display-kicker";
-  kicker.textContent = session.lifecycle === "Live"
-    ? "NOW"
-    : `UP NEXT · ${formatScheduleTime(snapshot, session.presentedStart)}`;
-  parent.append(kicker);
-}
-
-// appendLifecycleBadge marks Live and Canceled explicitly. Scheduled and
-// Ended are the unmarked default state and would only add noise.
-function appendLifecycleBadge(parent, session) {
-  if (session.lifecycle !== "Live" && session.lifecycle !== "Canceled") {
-    return;
-  }
-  const badge = document.createElement("span");
-  badge.className = "display-badge";
-  badge.dataset.lifecycle = session.lifecycle;
-  badge.textContent = session.lifecycle;
-  parent.append(badge);
-}
-
-// startRotation opens the page identified by preferredSessionId when one of
-// the freshly rendered pages carries that Session, so a snapshot re-render
-// (a forecast nudge, a lifecycle change) does not yank the Display back to
-// the first page. Absent or unmatched, it falls back to the first page,
-// matching an intentional hard cut such as an Override clearing.
-function startRotation(main, seconds, preferredSessionId) {
-  clearTimeout(rotationTimer);
-  const pages = findRotationPages(main);
-  if (pages.length === 0) {
-    return;
-  }
-  let active = preferredSessionId === undefined
-    ? -1
-    : pages.findIndex((page) => page.dataset.sessionId === preferredSessionId);
-  if (active < 0) {
-    active = 0;
-  }
-  pages[active].hidden = false;
-  if (pages.length < 2 || !Number.isInteger(seconds) || seconds < 5 || seconds > 300) {
-    return;
-  }
-  const advance = () => {
-    pages[active].hidden = true;
-    active = (active + 1) % pages.length;
-    pages[active].hidden = false;
-    rotationTimer = setTimeout(advance, seconds * 1000);
-  };
-  rotationTimer = setTimeout(advance, seconds * 1000);
-}
-
-function findRotationPages(main) {
-  const pages = [];
-  for (const region of main.children) {
-    if (region.dataset.widget === "rotation") {
-      pages.push(
-        ...Array.from(region.children).filter(
-          (child) => child.dataset.rotationPage === "true",
-        ),
-      );
-    }
-  }
-  return pages;
-}
-
-// activeRotationSessionId reads the outgoing frame's visible rotation page,
-// before it is replaced, so its Session identity can be carried into the
-// incoming frame's rotation.
-function activeRotationSessionId(main) {
-  if (!main) {
-    return undefined;
-  }
-  const active = findRotationPages(main).find((page) => !page.hidden);
-  return active?.dataset.sessionId;
-}
-
-function appendSessionSchedule(parent, snapshot, session) {
-  appendParagraph(parent, `Status: ${session.lifecycle}`);
-  // Start and end each take their own row so the two instants line up in a
-  // column. Run together on one line they wrapped mid-timestamp.
-  const times = document.createElement("dl");
-  times.className = "display-times";
-  appendTimeRow(
-    times,
-    `${requiredText(session.presentedStartLabel, "presented start label")}:`,
-    session.presentedStart,
-    formatScheduleTime(snapshot, session.presentedStart),
-  );
-  appendTimeRow(
-    times,
-    `${requiredText(session.presentedEndLabel, "presented end label")}:`,
-    session.presentedEnd,
-    formatScheduleTime(snapshot, session.presentedEnd),
-  );
-  parent.append(times);
-}
-
-function appendTimeRow(parent, label, instant, text) {
-  const term = document.createElement("dt");
-  term.textContent = label;
-  const value = document.createElement("dd");
-  const stamp = document.createElement("time");
-  stamp.dateTime = String(instant ?? "");
-  stamp.textContent = text;
-  value.append(stamp);
-  parent.append(term, value);
-}
-
-// appendProgressBar draws an elapsed bar with its initial fraction.
-// Setting the fraction after insertion makes a re-render paint from zero.
-// The server-rendered document includes the fraction in its markup.
-// This function sets the property before parent.append to match that behavior.
-function appendProgressBar(parent, start, end, reference) {
-  const fraction = elapsedFraction(Date.parse(start), Date.parse(end), estimatedServerNow(reference));
-  if (fraction === null) {
-    return;
-  }
-  const bar = document.createElement("div");
-  bar.className = "display-progress";
-  bar.dataset.progressStart = String(start);
-  bar.dataset.progressEnd = String(end);
-  bar.style.setProperty("--display-progress", String(fraction));
-  bar.setAttribute("role", "progressbar");
-  bar.setAttribute("aria-label", "Elapsed");
-  bar.setAttribute("aria-valuemin", "0");
-  bar.setAttribute("aria-valuemax", "100");
-  bar.setAttribute("aria-valuenow", String(Math.round(fraction * 100)));
-  parent.append(bar);
-  return bar;
-}
-
-// formatScheduleTime renders an instant the way publictime.DisplayDateTimeLayout
-// does on the server: an ISO 8601 date and a 24-hour clock, no zone
-// abbreviation. The parts are assembled explicitly rather than trusting a locale
-// to order them, because the server document and this renderer draw the same
-// Display and any difference shows up as text that shifts on reconnect.
-function formatScheduleTime(snapshot, value) {
-  const parts = eventTimeParts(snapshot, value, {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
+function clockFormatter(zone) {
+  return new Intl.DateTimeFormat("en", {
     hour: "2-digit",
     minute: "2-digit",
+    // h23 keeps midnight at 00 and noon at 12 without an AM or PM suffix.
+    hourCycle: "h23",
+    timeZone: zone,
   });
-  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
 }
 
 // formatClockTime renders a 24-hour wall clock, matching publictime.TimeLayout.
-function formatClockTime(snapshot, value) {
-  const parts = eventTimeParts(snapshot, value, {hour: "2-digit", minute: "2-digit"});
+function formatClockTime(formatter, value) {
+  const parts = {};
+  for (const part of formatter.formatToParts(value)) {
+    parts[part.type] = part.value;
+  }
   return `${parts.hour}:${parts.minute}`;
 }
 
-function eventTimeParts(snapshot, value, options) {
-  const instant = new Date(value);
-  if (!Number.isFinite(instant.getTime())) {
-    throw new Error("Presented Session time is invalid");
+// acknowledgeFrame sends one acknowledgment. While a POST is in flight, a
+// later proof waits, and a newer proof replaces a waiting one. Applied-state
+// reporting never replaces the frame on screen.
+async function acknowledgeFrame(proof, rendererUnstable) {
+  if (!proof) {
+    return;
   }
-  const formatter = new Intl.DateTimeFormat("en", {
-    ...options,
-    // h23 keeps midnight at 00 and noon at 12 without an AM or PM suffix.
-    hourCycle: "h23",
-    timeZone: snapshot.eventTimezone || "UTC",
-  });
-  const parts = {};
-  for (const part of formatter.formatToParts(instant)) {
-    parts[part.type] = part.value;
+  if (acknowledgmentInFlight) {
+    acknowledgmentQueued = {proof, rendererUnstable};
+    return;
   }
-  return parts;
-}
-
-function requiredText(value, name) {
-  if (typeof value !== "string" || value.length === 0) {
-    throw new Error(`Session ${name} is invalid`);
-  }
-  return value;
-}
-
-async function acknowledgeSnapshot(snapshot, rendererUnstable) {
+  acknowledgmentInFlight = true;
   try {
-    await fetch(acknowledgePath, {
+    await postAcknowledgment(proof, rendererUnstable);
+  } finally {
+    acknowledgmentInFlight = false;
+  }
+  const next = acknowledgmentQueued;
+  acknowledgmentQueued = undefined;
+  if (next) {
+    await acknowledgeFrame(next.proof, next.rendererUnstable);
+  }
+}
+
+// reportedClockMilliseconds saturates a clock offset at the limit that the
+// server accepts, so the acknowledgment still records and Crew sees the
+// excessive skew. The uncertainty needs no limit: it is half the round trip
+// of a frame request, which aborts after requestTimeoutMilliseconds.
+function reportedClockMilliseconds(value) {
+  return Math.max(-maximumReportedClockMilliseconds,
+    Math.min(maximumReportedClockMilliseconds, Math.round(value)));
+}
+
+async function postAcknowledgment(proof, rendererUnstable) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), requestTimeoutMilliseconds);
+  let response;
+  try {
+    response = await fetch(acknowledgmentPath, {
       method: "POST",
       credentials: "same-origin",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({
-        protocolVersion: snapshot.protocolVersion,
-        assetVersion: snapshot.assetVersion,
-        streamId: snapshot.streamId,
-        streamPosition: snapshot.streamPosition,
-        activeEventId: snapshot.activeEventId,
-        activationGeneration: snapshot.activationGeneration,
-        publishedRevision: snapshot.publishedRevision,
-        stageMessageId: snapshot.stageMessage?.id || 0,
-        stageMessageRevision: snapshot.stageMessage?.revision || 0,
-        technicalDifficultiesId: snapshot.technicalDifficulties?.id || 0,
-        technicalDifficultiesRevision: snapshot.technicalDifficulties?.revision || 0,
-        urgentNoticeId: snapshot.urgentNotice?.id || 0,
-        urgentNoticeRevision: snapshot.urgentNotice?.revision || 0,
-        emergencyAlertId: snapshot.emergencyAlert?.id || 0,
-        emergencyAlertRevision: snapshot.emergencyAlert?.revision || 0,
-        standby: snapshot.standby,
-        clockOffsetMilliseconds,
-        clockUncertaintyMilliseconds,
-        rendererUnstable,
-        snapshotToken: snapshot.snapshotToken,
+        acknowledgment_proof: proof,
+        clock_offset_milliseconds: reportedClockMilliseconds(clockOffsetMilliseconds),
+        clock_uncertainty_milliseconds: Math.max(0, Math.round(clockUncertaintyMilliseconds)),
+        renderer_unstable: rendererUnstable,
       }),
+      signal: controller.signal,
     });
   } catch {
-    // Applied-state reporting never replaces the last committed frame.
+    return;
+  } finally {
+    clearTimeout(timeout);
+  }
+  // A maintenance answer is not a refusal. It sets Stale, and the periodic
+  // refresh finds the end of the maintenance.
+  if (maintenanceAnswer(response)) {
+    enterMaintenance();
+    return;
+  }
+  // The client never starts a request because of a refusal. A newer frame
+  // arrives through the stream or the periodic refresh.
+  if (response.ok) {
+    acknowledgmentRefusals = 0;
+    documentRoot.dataset.acknowledgment = "ok";
+    return;
+  }
+  acknowledgmentRefusals++;
+  if (acknowledgmentRefusals >= failureLimit) {
+    documentRoot.dataset.acknowledgment = "failing";
   }
 }
 
 async function reportRendererFailure() {
-  if (appliedSnapshot) {
-    await acknowledgeSnapshot(appliedSnapshot, true);
-  }
+  await acknowledgeFrame(onScreen.proof, true);
 }
 
-function setConnection(state, message) {
-  document.documentElement.dataset.connection = state;
+function setUpdateFailing() {
+  updateFailing = true;
+  setConnection("disconnected", "Display update failed. Retrying…");
+}
+
+// setConnection is the one place that changes the connection indicator.
+// While the maintenance latch is set, every state shows Stale.
+function setConnection(requestedState, requestedMessage) {
+  const state = maintenanceLatched ? "stale" : requestedState;
+  const message = maintenanceLatched ? staleMessage : requestedMessage;
+  documentRoot.dataset.connection = state;
   const indicator = document.querySelector("#display-connection");
   if (indicator) {
     indicator.dataset.connection = state;
@@ -1195,26 +1084,30 @@ function setConnection(state, message) {
   }
 }
 
-function appendHeading(parent, text, level = 1) {
-  const heading = document.createElement(`h${level}`);
-  heading.textContent = text;
-  parent.append(heading);
-}
-
-function appendParagraph(parent, text) {
-  const paragraph = document.createElement("p");
-  paragraph.textContent = text;
-  parent.append(paragraph);
-}
-
-function appendOptionalParagraph(parent, text) {
-  if (text) {
-    appendParagraph(parent, text);
+// startDisplay binds the entry document at once, so its clock, timers and
+// rotation run before the first frame. The entry document has no proof, so
+// the client does not acknowledge it.
+function startDisplay() {
+  const serverTime = Date.parse(documentRoot.dataset.serverTime ?? "");
+  if (Number.isFinite(serverTime)) {
+    clockReference = {serverMilliseconds: serverTime, monotonicMilliseconds: performance.now()};
   }
+  const main = document.querySelector("main");
+  onScreen = {digest: main?.getAttribute("data-frame-digest") ?? ""};
+  if (main) {
+    try {
+      const entryBinding = bindFrame(main);
+      rotationState = planRotation(entryBinding.rotations, new Map());
+      binding = entryBinding;
+      restartTicks();
+    } catch {
+      // A binding failure is a renderer failure. The transport still runs,
+      // and the first frame replaces the entry document.
+      onScreen = {digest: ""};
+    }
+  }
+  setConnection("connecting", "Connecting…");
+  void requestFrame();
 }
 
-function replaceMain(main) {
-  document.querySelector("main")?.replaceWith(main);
-}
-
-void recoverDisplay("connecting");
+startDisplay();

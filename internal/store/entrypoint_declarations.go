@@ -246,7 +246,7 @@ var entrypointDeclarations = map[string][]entrypointActor{
 	"SQLite.ProbeCommandEvidence":                         {actorViewer, actorAccountHolder, actorDisplay, actorPublicVisitor, actorBackup, actorMigration, actorCommandReplay, actorHostMaintenance},
 	"SQLite.PublicProfile":                                {actorPublicVisitor, actorViewer, actorHostMaintenance},
 	"SQLite.Ready":                                        {actorHostMaintenance, actorBackup, actorViewer, actorMigration},
-	"SQLite.RecordDisplayAcknowledgment":                  {actorDisplay, actorHostMaintenance},
+	"SQLite.RecordDisplayFrameAcknowledgment":             {actorDisplay, actorHostMaintenance},
 	"SQLite.RecordHostInterfaceMode":                      {actorViewer, actorHostMaintenance},
 	"SQLite.RecordUpgradeAudit":                           {actorMigration, actorHostMaintenance},
 	"SQLite.ReferencedAttachmentStorageKeys":              {actorViewer, actorAccountHolder, actorHostMaintenance},

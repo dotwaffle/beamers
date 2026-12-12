@@ -8,6 +8,7 @@ It creates a submission and saves a vote through the served browser interface.
 It also covers public Schedule and released Results, Enrollment controls, an Override targeting confirmation, and two simultaneous Crew consoles observing a Program Claim, Preview selection, and durable Take to two connected browser Displays.
 It starts a timed Result Reveal, proves an Emergency Alert pauses it beyond its original duration on both Displays, then clears the Alert and proves the Reveal resumes.
 It requires both Displays to render and acknowledge the exact committed Program Output.
+It loads the Display Theme Preview inside the Event Theme page, and proves that the sandboxed frame loads the Display stylesheet and font and runs no script.
 It also covers keyboard activation, visible focus, labels, touch targets, contrast, forced colors, language metadata, pause controls, 200% zoom, reduced motion, non-color connection state, retained content during disconnect, and recovery after a compatible server restart.
 The JSON report fails validation unless every required surface is present and identifies the exact certified commit.
 

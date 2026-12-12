@@ -204,7 +204,7 @@ templ EnrollmentClaimedPage(display Display) {
 
 templ DisplayPage(snapshot Snapshot) {
 	<!doctype html>
-	<html lang="en" data-protocol-version={ snapshot.ProtocolVersion } data-asset-version={ snapshot.AssetVersion }>
+	<html lang="en" data-protocol-version={ snapshot.ProtocolVersion } data-asset-version={ snapshot.AssetVersion } data-markup-version={ MarkupContractVersion } data-server-time={ bindTime(snapshot.At) }>
 		<head>
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
@@ -212,58 +212,73 @@ templ DisplayPage(snapshot Snapshot) {
 			<title>{ displayPageTitle(snapshot) }</title>
 		</head>
 		<body>
-			if snapshot.EmergencyAlert != nil {
-				<main class="display-view emergency-alert display-override-replace" data-override-kind="EmergencyAlert">
-					<section role="alert" aria-live="assertive">
-						<h1>Emergency Alert</h1>
-						<p class="display-override-text">{ snapshot.EmergencyAlert.Text }</p>
-					</section>
-				</main>
-			} else if snapshot.UrgentNotice != nil && snapshot.UrgentNotice.Presentation == "Replace" {
-				<main class={ displayPageClass(snapshot) + " display-override-replace urgent-notice-replace" } style={ displayThemeStyle(snapshot) } data-override-kind="UrgentNotice">
-					<section role="alert" aria-live="assertive">
-						<h1>Urgent Notice</h1>
-						<p class="display-override-text">{ snapshot.UrgentNotice.Text }</p>
-					</section>
-				</main>
-			} else if snapshot.TechnicalDifficulties != nil {
-				<main class={ displayPageClass(snapshot) + " display-override-replace" } style={ displayThemeStyle(snapshot) } data-override-kind="TechnicalDifficulties">
-					<section>
-						<h1>Technical Difficulties</h1>
-						<p class="display-override-text">{ snapshot.TechnicalDifficulties.Text }</p>
-					</section>
-				</main>
-			} else {
-				<main class={ displayPageClass(snapshot) } style={ displayThemeStyle(snapshot) } data-layout={ snapshot.Composition.Layout.Key }>
-					for _, region := range snapshot.Composition.Layout.Regions {
-						@displayRegion(snapshot, region.Name, region.Widget, region.Persistent)
-					}
-				</main>
-			}
-			if snapshot.EmergencyAlert == nil && (snapshot.UrgentNotice == nil || snapshot.UrgentNotice.Presentation != "Replace") && snapshot.StageMessage != nil {
-				<aside class="stage-message" role="status" aria-live="assertive" data-stage-message data-emphasis={ snapshot.StageMessage.Emphasis }>
-					<strong>{ stageMessageLabel(snapshot.StageMessage.Emphasis) }</strong>
-					<p>{ snapshot.StageMessage.Text }</p>
-				</aside>
-			}
-			if snapshot.EmergencyAlert == nil && snapshot.UrgentNotice != nil && snapshot.UrgentNotice.Presentation == "Overlay" {
-				<aside class="urgent-notice-overlay" role="alert" aria-live="assertive" data-urgent-notice>
-					<strong>Urgent Notice:</strong>
-					<p>{ snapshot.UrgentNotice.Text }</p>
-				</aside>
-			}
+			@FrameMain(snapshot, snapshot.At)
+			@FrameOverlays(snapshot)
 			@displayClient()
 		</body>
 	</html>
 }
 
-templ displayRegion(snapshot Snapshot, name string, widget string, persistent bool) {
+// FrameMain renders the main content of one Display frame. A zero bindAt
+// renders the frame unbound: each time-dependent value is only a data
+// attribute with an absolute time, and the client fills the text. A nonzero
+// bindAt also fills that text and those styles for that instant, so a page
+// without script paints correctly.
+templ FrameMain(snapshot Snapshot, bindAt time.Time) {
+	if snapshot.EmergencyAlert != nil {
+		<main class="display-view emergency-alert display-override-replace" data-override-kind="EmergencyAlert" { frameMainAttributes(snapshot)... } { entryFrameAttributes(ctx, snapshot, bindAt)... }>
+			<section role="alert" aria-live="assertive">
+				<h1>Emergency Alert</h1>
+				<p class="display-override-text">{ snapshot.EmergencyAlert.Text }</p>
+			</section>
+		</main>
+	} else if snapshot.UrgentNotice != nil && snapshot.UrgentNotice.Presentation == "Replace" {
+		<main class={ displayPageClass(snapshot) + " display-override-replace urgent-notice-replace" } style={ displayThemeStyle(snapshot) } data-override-kind="UrgentNotice" { frameMainAttributes(snapshot)... } { entryFrameAttributes(ctx, snapshot, bindAt)... }>
+			<section role="alert" aria-live="assertive">
+				<h1>Urgent Notice</h1>
+				<p class="display-override-text">{ snapshot.UrgentNotice.Text }</p>
+			</section>
+		</main>
+	} else if snapshot.TechnicalDifficulties != nil {
+		<main class={ displayPageClass(snapshot) + " display-override-replace" } style={ displayThemeStyle(snapshot) } data-override-kind="TechnicalDifficulties" { frameMainAttributes(snapshot)... } { entryFrameAttributes(ctx, snapshot, bindAt)... }>
+			<section>
+				<h1>Technical Difficulties</h1>
+				<p class="display-override-text">{ snapshot.TechnicalDifficulties.Text }</p>
+			</section>
+		</main>
+	} else {
+		<main class={ displayPageClass(snapshot) } style={ displayThemeStyle(snapshot) } { frameMainAttributes(snapshot)... } { entryFrameAttributes(ctx, snapshot, bindAt)... }>
+			for _, region := range snapshot.Composition.Layout.Regions {
+				@displayRegion(snapshot, bindAt, region.Name, region.Widget, region.Persistent)
+			}
+		</main>
+	}
+}
+
+// FrameOverlays renders the overlays of one Display frame. They hold no
+// time-dependent value.
+templ FrameOverlays(snapshot Snapshot) {
+	if snapshot.EmergencyAlert == nil && (snapshot.UrgentNotice == nil || snapshot.UrgentNotice.Presentation != "Replace") && snapshot.StageMessage != nil {
+		<aside class="stage-message" role="status" aria-live="assertive" data-stage-message data-emphasis={ snapshot.StageMessage.Emphasis }>
+			<strong>{ stageMessageLabel(snapshot.StageMessage.Emphasis) }</strong>
+			<p class="display-override-text">{ snapshot.StageMessage.Text }</p>
+		</aside>
+	}
+	if snapshot.EmergencyAlert == nil && snapshot.UrgentNotice != nil && snapshot.UrgentNotice.Presentation == "Overlay" {
+		<aside class="urgent-notice-overlay" role="alert" aria-live="assertive" data-urgent-notice>
+			<strong>Urgent Notice:</strong>
+			<p class="display-override-text">{ snapshot.UrgentNotice.Text }</p>
+		</aside>
+	}
+}
+
+templ displayRegion(snapshot Snapshot, bindAt time.Time, name string, widget string, persistent bool) {
 	<section
 		class="display-region"
 		data-region={ name }
 		data-widget={ widget }
 		data-persistent={ displayPersistent(persistent) }
-		{ displayRegionAttributes(snapshot, widget)... }
+		{ displayRegionAttributes(snapshot, widget, bindAt)... }
 	>
 		if widget == "branding" {
 			if snapshot.Standby {
@@ -287,14 +302,14 @@ templ displayRegion(snapshot Snapshot, name string, widget string, persistent bo
 			<p>Location Signage</p>
 		} else if widget == "now-next" {
 			<h2>Now / Next</h2>
-			for index, session := range displayNowNext(snapshot.Sessions, snapshot.ServerTime) {
+			for index, session := range displayNowNext(snapshot.Sessions, snapshot.At) {
 				if index < 2 {
-					@displaySessionRegion(snapshot, session, false, false, displayNowNextSlot(index))
+					@displaySessionRegion(session, bindAt, false, false, displayNowNextSlot(index))
 				}
 			}
 		} else if widget == "rotation" {
 			for index, session := range snapshot.Sessions {
-				@displaySessionRegion(snapshot, session, true, index > 0, "rotation")
+				@displaySessionRegion(session, bindAt, true, index > 0, "rotation")
 			}
 			if len(snapshot.Sessions) == 0 {
 				<p>No public Event information is currently scheduled.</p>
@@ -312,10 +327,10 @@ templ displayRegion(snapshot Snapshot, name string, widget string, persistent bo
 								<li class="display-timeline-gridline" style={ displayTimelineGridlineStyle(gridline) } aria-hidden="true"><span>{ gridline.Label }</span></li>
 							}
 							if day.NowOffset != nil {
-								<li class="display-timeline-now" style={ displayTimelineNowStyle(day) } aria-hidden="true"></li>
+								<li class="display-timeline-now" data-day-start={ bindTime(day.DayStart) } data-day-end={ bindTime(day.DayEnd) } aria-hidden="true" { displayTimelineNowAttributes(day, bindAt)... }></li>
 							}
 							for _, session := range day.Sessions {
-								@displayTimelineBlock(snapshot, session)
+								@displayTimelineBlock(session)
 							}
 						</ol>
 					</section>
@@ -325,28 +340,31 @@ templ displayRegion(snapshot Snapshot, name string, widget string, persistent bo
 				<p>No public Event information is currently scheduled.</p>
 			}
 		} else if widget == "clock" {
-			<time data-display-clock datetime={ snapshot.ServerTime.Format("2006-01-02T15:04:05Z07:00") }>{ displayClockTime(snapshot) }</time>
+			<time data-display-clock data-time-zone={ displayTimeZone(snapshot) } { displayClockAttributes(bindAt)... }>{ displayClockText(snapshot, bindAt) }</time>
 		} else if widget == "stage-timer" {
-			if timer, ok := displayStageTimer(snapshot); ok {
+			if timer, ok := displayStageTimer(snapshot, bindAt); ok {
 				<h2>{ timer.Title }</h2>
 				<p data-timer-direction>{ timer.Direction }</p>
-				<time data-stage-timer-clock datetime={ timer.Anchor.Format("2006-01-02T15:04:05Z07:00") }>{ timer.Text }</time>
+				<time data-stage-timer-clock data-timer-mode={ string(timer.Mode) } data-timer-anchor={ bindTime(timer.Anchor) } datetime={ bindTime(timer.Anchor) }>{ timer.Text }</time>
+				for _, threshold := range timer.Thresholds {
+					<span hidden data-threshold-at={ bindTime(threshold.At) } data-threshold-emphasis={ threshold.Emphasis }></span>
+				}
 				<p data-timer-emphasis-label>{ timer.EmphasisLabel }</p>
-				if timer.AdjustmentNotice != "" && snapshot.ServerTime.Before(timer.AdjustmentNoticeExpiresAt) {
-					<p data-timer-adjustment-notice data-expires-at={ timer.AdjustmentNoticeExpiresAt.Format("2006-01-02T15:04:05Z07:00") }>{ timer.AdjustmentNotice }</p>
+				if timer.AdjustmentNotice != "" {
+					<p data-timer-adjustment-notice data-expires-at={ bindTime(timer.AdjustmentNoticeExpiresAt) } hidden?={ timer.AdjustmentNoticeHidden }>{ timer.AdjustmentNotice }</p>
 				}
 				if !timer.ForecastEnd.IsZero() {
-					<p>Forecast End: <time datetime={ timer.ForecastEnd.Format("2006-01-02T15:04:05Z07:00") }>{ timer.DisplayForecastEnd }</time></p>
+					<p>Forecast End: <time datetime={ bindTime(timer.ForecastEnd) }>{ timer.DisplayForecastEnd }</time></p>
 				}
-				@displayProgressBar(timer.SpanStart, timer.SpanEnd, snapshot.ServerTime)
+				@displayProgressBar(timer.SpanStart, timer.SpanEnd, bindAt)
 			} else {
 				<h2>Stage Timer</h2>
 				<p>No Session is live at this Location.</p>
 			}
 		} else if widget == "program-output" {
 			if snapshot.ProgramOutput != nil {
-				<h2>{ snapshot.ProgramOutput.Title }</h2>
-				<p>{ snapshot.ProgramOutput.Kind }</p>
+				<h2>{ displayProgramOutputTitle(*snapshot.ProgramOutput) }</h2>
+				<p>{ displayProgramOutputKind(*snapshot.ProgramOutput) }</p>
 			} else {
 				<h2>Standby</h2>
 			}
@@ -354,7 +372,7 @@ templ displayRegion(snapshot Snapshot, name string, widget string, persistent bo
 	</section>
 }
 
-templ displayTimelineBlock(snapshot Snapshot, session Session) {
+templ displayTimelineBlock(session Session) {
 	<li class="display-timeline-block" style={ displayTimelineStyle(session) } data-unavailable?={ session.Unavailable } data-lifecycle={ session.Lifecycle }>
 		if session.Unavailable {
 			<p>{ session.AvailabilityMessage }</p>
@@ -364,36 +382,35 @@ templ displayTimelineBlock(snapshot Snapshot, session Session) {
 				<span class="display-badge" data-lifecycle={ session.Lifecycle }>{ session.Lifecycle }</span>
 			}
 			<p>
-				<time datetime={ session.PresentedStart.Format("2006-01-02T15:04:05Z07:00") }>{ session.DisplayPresentedStart }</time>
+				<time datetime={ bindTime(session.PresentedStart) }>{ session.DisplayPresentedStart }</time>
 			</p>
 		}
 	</li>
 }
 
-templ displayProgressBar(start, end, now time.Time) {
+templ displayProgressBar(start, end, bindAt time.Time) {
 	if displayProgressMeasurable(start, end) {
 		<div
 			class="display-progress"
-			style={ displayProgressStyle(start, end, now) }
-			data-progress-start={ start.Format("2006-01-02T15:04:05Z07:00") }
-			data-progress-end={ end.Format("2006-01-02T15:04:05Z07:00") }
+			data-progress-start={ bindTime(start) }
+			data-progress-end={ bindTime(end) }
 			role="progressbar"
 			aria-label="Elapsed"
 			aria-valuemin="0"
 			aria-valuemax="100"
-			aria-valuenow={ displayProgressPercent(start, end, now) }
+			{ displayProgressAttributes(start, end, bindAt)... }
 		></div>
 	}
 }
 
 templ displaySessionRegion(
-	snapshot Snapshot,
 	session Session,
+	bindAt time.Time,
 	rotationPage bool,
 	collapsed bool,
 	slot string,
 ) {
-	<article data-rotation-page?={ rotationPage } hidden?={ collapsed } data-slot={ slot } data-lifecycle={ session.Lifecycle } data-session-id={ displaySessionID(session) }>
+	<article data-rotation-page?={ rotationPage } hidden?={ collapsed } data-slot={ slot } data-lifecycle={ session.Lifecycle } data-session-id={ displaySessionID(session) } { displayRotationKeyAttributes(session, rotationPage)... }>
 		if session.Unavailable {
 			<p>{ session.AvailabilityMessage }</p>
 		} else {
@@ -407,9 +424,9 @@ templ displaySessionRegion(
 			<p>Status: { session.Lifecycle }</p>
 			<dl class="display-times">
 				<dt>{ string(session.PresentedStartLabel) }:</dt>
-				<dd><time datetime={ session.PresentedStart.Format("2006-01-02T15:04:05Z07:00") }>{ session.DisplayPresentedStart }</time></dd>
+				<dd><time datetime={ bindTime(session.PresentedStart) }>{ session.DisplayPresentedStart }</time></dd>
 				<dt>{ string(session.PresentedEndLabel) }:</dt>
-				<dd><time datetime={ session.PresentedEnd.Format("2006-01-02T15:04:05Z07:00") }>{ session.DisplayPresentedEnd }</time></dd>
+				<dd><time datetime={ bindTime(session.PresentedEnd) }>{ session.DisplayPresentedEnd }</time></dd>
 			</dl>
 			if session.Speaker != "" {
 				<p>{ session.Speaker }</p>
@@ -418,7 +435,7 @@ templ displaySessionRegion(
 				<p>{ session.PublicDetails }</p>
 			}
 			if slot == "now" && session.Lifecycle == "Live" {
-				@displayProgressBar(session.PresentedStart, session.PresentedEnd, snapshot.ServerTime)
+				@displayProgressBar(session.PresentedStart, session.PresentedEnd, bindAt)
 			}
 		}
 	</article>

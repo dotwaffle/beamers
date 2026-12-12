@@ -1,6 +1,6 @@
 # Render Display frames on the server
 
-Status: accepted, not yet implemented.
+Status: accepted, implemented.
 Amends ADR-0006, ADR-0039 and ADR-0048.
 
 The server renders each Display frame with templ, and the Display client inserts that markup.
@@ -46,3 +46,50 @@ Beamers does not offer a renderer-neutral JSON snapshot for other clients.
 
 A Display that is disconnected across a time boundary shows the frame from before that boundary until it connects again.
 The frame endpoints replace the snapshot and acknowledgment RPCs of the Display, so this work comes before the Display part of ADR 0062.
+
+## Implementation status
+
+The server renders each frame with the templ components of the Display page.
+The Display client no longer builds View markup.
+It installs the main content and the overlays of a frame, binds clocks, timers, progress bars, thresholds, and rotation from data attributes, and acknowledges the frame after it is on screen.
+
+`GET /display/frame` returns the frame as JSON with `Cache-Control: no-store`.
+It holds every field that "Guarantee" names.
+`POST /display/acknowledgment` accepts the acknowledgment proof, the clock offset and uncertainty, and the renderer state.
+Both routes authenticate the Display with its credential cookie, which has the path `/display`.
+The markup contract version is `beamers.display.markup.v1`.
+
+The frame identity holds a stream, a sequence, a digest of the markup, and the Installation and Event Theme Revisions.
+The time of the next refresh is the earliest of an Override expiry, a Forecast End of a Session that a Widget shows, and the Event day boundary of a Timeline.
+
+The snapshot and acknowledgment RPCs of the Display are removed from the server, and their paths return 404.
+The Protocol Buffer source and the generated code of the Display service remain.
+
+Theme Preview renders each Display variant at `GET /backstage/events/{eventID}/theme/display-preview`, with fixed sample content and no script.
+The previewed Theme replaces the built-in Theme after composition, so a Draft with contrast findings still previews.
+Only a successful preview response permits framing by the same origin.
+The Event Theme page shows it in an `iframe` with `sandbox="allow-same-origin"`.
+
+During a Restore, an upgrade, and a shutdown, `/display/frame` and `/display/acknowledgment` answer 503 with the `X-Beamers-Maintenance` header and the JSON error form with the code `maintenance`.
+During an upgrade, `/display` and `/display/events` answer 503 with the same header.
+The shutdown drain refuses frame requests with shutdown maintenance.
+The client treats each maintenance kind as maintenance: it keeps the frame and shows Stale.
+Stale stays across retries, the preflight, and the acknowledgment until a valid frame with status 200, a refused credential, or a preflight that names the available versions.
+Such an answer clears Stale only when no maintenance answer arrived after its request started.
+While Stale stays, a renderer failure or an invalid frame does not show Disconnected, and the client does not reload.
+
+While storage is degraded, a frame request is never refused for its content.
+The frame shows the cached state of the Display without the Overrides that have expired, and names the next cached expiry as its next refresh.
+A clear of an Emergency Alert while storage is degraded removes that alert from every cached state, so no later degraded alert brings it back.
+When the Theme lookup fails while storage is degraded, the frame uses the last Theme that the Display got for the same Event and variant, or else the built-in Theme.
+A Display without a cached state gets 503 `display_frame_unavailable`.
+Every capture of a Display state takes the capture lock of that Display, also the captures of the entry document and the event stream, so the degraded cache never goes back to an older Assignment.
+
+An acknowledgment reads the clock inside its section: its expiry and its AppliedAt come from the time it records.
+An expired or equal proof can still report an unstable renderer, which records the renderer health and does not renew AppliedAt.
+The Crew list shows a Display as lagging from the next refresh of its acknowledged frame until a fresh acknowledgment.
+That boundary is kept in process memory, so after a restart the delivery state follows only the stored acknowledgment until the next fresh acknowledgment.
+The stored acknowledgment and the content boundary in memory are not published or read as one record, so the Crew list can show a wrong delivery state for a moment around an acknowledgment.
+The next read of the Crew list corrects it.
+The client keeps at most one acknowledgment request in flight, aborts it after 5 seconds, and sends only the newest waiting proof after it.
+It reports a clock offset beyond 24 hours as 24 hours, so the acknowledgment records and Crew sees the excessive skew.

@@ -349,9 +349,9 @@ func TestStageMessagesAndTechnicalDifficultiesOverrideCurrentDisplayView(t *test
 	stale := requestDisplayAcknowledgment(
 		t, displayClient, server.address, appliedExpiring, displayHealth{},
 	)
-	if stale.status != http.StatusBadRequest ||
-		!strings.Contains(stale.body, `"code":"failed_precondition"`) {
-		t.Fatalf("stale same-cursor Override acknowledgment = %d: %s", stale.status, stale.body)
+	if stale.status != http.StatusConflict || displayErrorCode(stale) != "stale_frame" {
+		t.Fatalf("stale same-cursor Override acknowledgment = %d %q, want 409 stale_frame",
+			stale.status, displayErrorCode(stale))
 	}
 	if page = readDisplayHTML(t, displayClient, server.address); strings.Contains(page, "One second") {
 		t.Fatalf("expired Stage Message remained visible: %s", page)

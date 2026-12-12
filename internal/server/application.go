@@ -110,6 +110,18 @@ func newUpgradeApplication(
 		routeContract{kind: crewInterface, recoveryLimit: 5},
 		app.upgradeApply,
 	)
+	// A Display keeps its frame and shows Stale while the upgrade runs, so
+	// its routes answer upgrade maintenance instead of 404 (ADR 0064).
+	for path, contract := range map[string]routeContract{
+		"/display":                displayPageRoute(),
+		"/display/frame":          displayFrameRoute(),
+		"/display/acknowledgment": displayAcknowledgmentRoute(),
+		"/display/events":         displayEventsRoute(),
+	} {
+		app.handler.HandleFunc(path, contract, func(response http.ResponseWriter, request *http.Request) {
+			serveMaintenanceFor(response, request, contract, "upgrade")
+		})
+	}
 	return app
 }
 
@@ -179,7 +191,7 @@ func (application *application) ServeHTTP(
 		// The shutdown state is permanent. No later change of the other
 		// lifecycle flags can admit a request.
 		application.mu.Unlock()
-		serveMaintenance(response, request, "shutdown")
+		serveMaintenanceFor(response, request, contract, "shutdown")
 		return
 	}
 	if application.maintenance {
@@ -189,14 +201,14 @@ func (application *application) ServeHTTP(
 			handler.ServeHTTP(response, request)
 			return
 		}
-		serveMaintenance(response, request, kind)
+		serveMaintenanceFor(response, request, contract, kind)
 		return
 	}
 	persistent := contract.persistent
-	if (application.rejectMutations && requestMutates(request, contract)) ||
+	if (application.rejectMutations && (requestMutates(request, contract) || contract.rejectDuringDrain)) ||
 		(application.rejectStreams && persistent) {
 		application.mu.Unlock()
-		serveMaintenance(response, request, "shutdown")
+		serveMaintenanceFor(response, request, contract, "shutdown")
 		return
 	}
 	if application.active == 0 {
@@ -336,6 +348,8 @@ func (application *application) runRestoreMaintenance(
 	}
 	application.installation = reopened
 	application.handler = handler
+	// No acknowledgment proof issued before the Restore verifies after it.
+	application.config.DisplayStream.RotateProofEpoch()
 	application.maintenance = false
 	application.maintenanceKind = ""
 	application.restoring = false
@@ -633,6 +647,27 @@ func (application *application) openConfig() operations.OpenConfig {
 	return config
 }
 
+// serveMaintenanceFor answers maintenance in the error form of the route.
+// A JSON route gets the JSON form with the code maintenance. Both forms
+// keep the 503 status and the maintenance header.
+func serveMaintenanceFor(
+	response http.ResponseWriter,
+	request *http.Request,
+	contract routeContract,
+	kind string,
+) {
+	if !contract.jsonErrors {
+		serveMaintenance(response, request, kind)
+		return
+	}
+	if kind == "" {
+		kind = "restore"
+	}
+	response.Header().Set("Retry-After", "1")
+	response.Header().Set("X-Beamers-Maintenance", kind)
+	writeJSONError(response, http.StatusServiceUnavailable, codeMaintenance, "maintenance in progress")
+}
+
 func serveMaintenance(
 	response http.ResponseWriter,
 	request *http.Request,
@@ -911,14 +946,13 @@ func (application *application) buildHandler(
 		application.config.Logger,
 		application.config.ListenerAddress,
 	)
-	if err := registerDisplayConnectRoutes(
+	if err := registerDisplayFrameRoutes(
 		mux,
 		installation.Displays(),
 		application.config.DisplayStream,
+		application.config.Logger,
 		application.config.ListenerAddress,
-		application.config.TracerProvider,
 		application.config.MeterProvider,
-		application.config.Propagator,
 	); err != nil {
 		return nil, err
 	}

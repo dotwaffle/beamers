@@ -3,6 +3,7 @@ package displays
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -93,7 +94,7 @@ func TestEmergencyAlertKeepsCertifiedPresentationOutsideEventTheme(t *testing.T)
 	}
 	if !strings.Contains(
 		output.String(),
-		`<main class="display-view emergency-alert display-override-replace" data-override-kind="EmergencyAlert">`,
+		`<main class="display-view emergency-alert display-override-replace" data-override-kind="EmergencyAlert" data-display-id=`,
 	) || strings.Contains(
 		output.String(),
 		`class="display-view emergency-alert display-override-replace" style=`,
@@ -201,6 +202,7 @@ func TestDisplayPageServerRendersStageTimerState(t *testing.T) {
 	snapshot := Snapshot{
 		ProtocolVersion: "beamers.display.v1",
 		AssetVersion:    "test-asset",
+		At:              now,
 		ServerTime:      now,
 		Display:         Display{Name: "Stage Right"},
 		EventName:       "Test Event",
@@ -230,18 +232,57 @@ func TestDisplayPageServerRendersStageTimerState(t *testing.T) {
 		"00:30",
 		// The emphasis marks the Region, the same element client.js marks. On the
 		// inner block it framed a different box before and after a reconnect.
-		`data-widget="stage-timer" data-persistent="true" data-timer-emphasis="urgent"`,
+		`data-widget="stage-timer" data-persistent="true" ` +
+			`data-live-state-revision="0" data-session-id="42" data-timer-emphasis="urgent"`,
 		"Urgent",
 		"Time adjusted: +5:00",
 		"data-timer-adjustment-notice",
 		// The bar carries the span the projection bounded, the same values the
 		// streamed payload ships, so both renderers draw the same progress.
-		`data-progress-start="2099-08-21T07:30:30Z"`,
-		`data-progress-end="2099-08-21T08:01:00Z"`,
+		`data-progress-start="2099-08-21T07:30:30.000Z"`,
+		`data-progress-end="2099-08-21T08:01:00.000Z"`,
+		`aria-valuenow="98"`,
 	} {
 		if !strings.Contains(rendered.String(), want) {
-			t.Errorf("Stage Timer page missing %q: %s", want, rendered.String())
+			t.Errorf("Stage Timer page missing %q", want)
 		}
+	}
+
+	// The unbound frame holds every time-dependent value only as an absolute
+	// time in a data attribute.
+	var unbound strings.Builder
+	if err := FrameMain(snapshot, time.Time{}).Render(context.Background(), &unbound); err != nil {
+		t.Fatalf("render unbound Stage Timer frame: %v", err)
+	}
+	for _, want := range []string{
+		`data-timer-mode="countdown"`,
+		`data-timer-anchor="2099-08-21T08:01:00.000Z"`,
+		`<span hidden data-threshold-at="2099-08-21T08:00:00.000Z" data-threshold-emphasis="urgent"></span>`,
+		`<p data-timer-adjustment-notice data-expires-at="2099-08-21T08:00:35.000Z">Time adjusted: +5:00</p>`,
+		`<p data-timer-direction></p>`,
+		`<p data-timer-emphasis-label></p>`,
+	} {
+		if !strings.Contains(unbound.String(), want) {
+			t.Errorf("unbound Stage Timer frame missing %q: %s", want, unbound.String())
+		}
+	}
+	for _, unwanted := range []string{
+		"00:30", "Remaining", "data-timer-emphasis=", "data-timer-overtime=",
+		"aria-valuenow", "--display-progress",
+	} {
+		if strings.Contains(unbound.String(), unwanted) {
+			t.Errorf("unbound Stage Timer frame holds bound value %q: %s", unwanted, unbound.String())
+		}
+	}
+
+	// A bound frame hides the adjustment notice once it has expired.
+	snapshot.At = now.Add(10 * time.Second)
+	var expired strings.Builder
+	if err := FrameMain(snapshot, snapshot.At).Render(context.Background(), &expired); err != nil {
+		t.Fatalf("render expired adjustment notice: %v", err)
+	}
+	if !strings.Contains(expired.String(), `data-expires-at="2099-08-21T08:00:35.000Z" hidden>`) {
+		t.Errorf("bound frame shows an expired adjustment notice: %s", expired.String())
 	}
 }
 
@@ -464,10 +505,13 @@ func TestTimelineRendersNowLineGridlinesLaneLabelsAndLiveFill(t *testing.T) {
 		t.Fatalf("compose Timeline Display: %v", err)
 	}
 	nowOffset := 2500
+	dayStart := time.Date(2099, 8, 21, 2, 0, 0, 0, time.UTC)
+	dayEnd := dayStart.Add(24 * time.Hour)
 	var rendered strings.Builder
 	err = DisplayPage(Snapshot{
 		ProtocolVersion: "beamers.display.v1",
 		AssetVersion:    "test-asset",
+		At:              time.Date(2099, 8, 21, 8, 0, 0, 0, time.UTC),
 		ServerTime:      time.Date(2099, 8, 21, 8, 0, 0, 0, time.UTC),
 		Display:         Display{Name: "Test Display"},
 		EventName:       "Test Event",
@@ -485,7 +529,7 @@ func TestTimelineRendersNowLineGridlinesLaneLabelsAndLiveFill(t *testing.T) {
 				DisplayPresentedStart: "08:00",
 				Timeline: TimelineGeometry{
 					Day: "2099-08-21", Offset: 0, Width: 5000, Lane: 0, LaneCount: 2,
-					NowOffset: &nowOffset,
+					NowOffset: &nowOffset, DayStart: dayStart, DayEnd: dayEnd,
 					Gridlines: []TimelineGridline{
 						{Offset: 417, Label: "07:00"},
 						{Offset: 833, Label: "08:00"},
@@ -502,7 +546,7 @@ func TestTimelineRendersNowLineGridlinesLaneLabelsAndLiveFill(t *testing.T) {
 				DisplayPresentedStart: "09:00",
 				Timeline: TimelineGeometry{
 					Day: "2099-08-21", Offset: 5000, Width: 5000, Lane: 1, LaneCount: 2,
-					NowOffset: &nowOffset,
+					NowOffset: &nowOffset, DayStart: dayStart, DayEnd: dayEnd,
 					Gridlines: []TimelineGridline{
 						{Offset: 417, Label: "07:00"},
 						{Offset: 833, Label: "08:00"},
@@ -521,8 +565,10 @@ func TestTimelineRendersNowLineGridlinesLaneLabelsAndLiveFill(t *testing.T) {
 	if count := strings.Count(page, `class="display-timeline-now"`); count != 1 {
 		t.Errorf("now-line count = %d, want 1: %s", count, page)
 	}
-	if !strings.Contains(page, "--display-offset:2500") {
-		t.Errorf("now-line did not carry its projected offset: %s", page)
+	if !strings.Contains(page, `<li class="display-timeline-now" `+
+		`data-day-start="2099-08-21T02:00:00.000Z" data-day-end="2099-08-22T02:00:00.000Z" `+
+		`aria-hidden="true" style="--display-offset:2500;"></li>`) {
+		t.Errorf("now-line did not carry its Event day and bound offset: %s", page)
 	}
 
 	// Hour gridlines are faint and labeled, and appear once per Event day.
@@ -704,6 +750,7 @@ func TestDisplayClockStartsInEventTimezone(t *testing.T) {
 	err = DisplayPage(Snapshot{
 		ProtocolVersion: "beamers.display.v1",
 		AssetVersion:    "test-asset",
+		At:              time.Date(2099, 8, 21, 8, 0, 0, 0, time.UTC),
 		ServerTime:      time.Date(2099, 8, 21, 8, 0, 0, 0, time.UTC),
 		EventTimezone:   "Europe/Berlin",
 		Composition:     composition,
@@ -711,34 +758,110 @@ func TestDisplayClockStartsInEventTimezone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render Display: %v", err)
 	}
-	if !strings.Contains(rendered.String(), `data-display-clock datetime="2099-08-21T08:00:00Z">10:00</time>`) {
+	if !strings.Contains(
+		rendered.String(),
+		`<time data-display-clock data-time-zone="Europe/Berlin" datetime="2099-08-21T08:00:00.000Z">10:00</time>`,
+	) {
 		t.Errorf("Display clock did not start in Event timezone: %s", rendered.String())
 	}
 }
 
-// TestClientAcceptsEveryBuiltInLayoutKey guards a cross-language duplication.
-// client.js validates the Layout key against its own allowlist, so a View added
-// to internal/displayviews but not to that list composes on the server and then
-// throws in the client, leaving the Display stuck on its last frame. The list
-// cannot be shared across languages, so it is pinned instead.
-func TestClientAcceptsEveryBuiltInLayoutKey(t *testing.T) {
+// TestFrameTakesTheClientVisibleOutput pins the places where the templ took
+// the output of the former client renderer, and the evidence attributes that
+// the browser certification test reads on main.
+func TestFrameTakesTheClientVisibleOutput(t *testing.T) {
 	t.Parallel()
 
-	source := string(ClientJavaScript)
-	start := strings.Index(source, "display-layout-${controlledToken(")
-	if start < 0 {
-		t.Fatal("client.js no longer validates the Layout key against an allowlist")
-	}
-	end := strings.Index(source[start:], "])}")
-	if end < 0 {
-		t.Fatal("client.js Layout key allowlist is unterminated")
-	}
-	allowlist := source[start : start+end]
-
-	// Standby is a Layout without being an assignable View.
-	for _, key := range append(displayviews.Normal(), "standby") {
-		if !strings.Contains(allowlist, `"`+key+`"`) {
-			t.Errorf("client.js rejects built-in Layout %q: %s", key, allowlist)
+	render := func(t *testing.T, snapshot Snapshot) string {
+		t.Helper()
+		var rendered strings.Builder
+		if err := FrameMain(snapshot, snapshot.At).Render(context.Background(), &rendered); err != nil {
+			t.Fatalf("render frame main: %v", err)
 		}
+		if err := FrameOverlays(snapshot).Render(context.Background(), &rendered); err != nil {
+			t.Fatalf("render frame overlays: %v", err)
+		}
+		return rendered.String()
+	}
+	compose := func(t *testing.T, viewKey string) displayviews.Composition {
+		t.Helper()
+		composition, err := displayviews.Compose(viewKey, false, displayviews.DefaultConfiguration())
+		if err != nil {
+			t.Fatalf("compose %q: %v", viewKey, err)
+		}
+		return composition
+	}
+
+	output := render(t, Snapshot{
+		Display: Display{ID: 12}, ViewKey: displayviews.CompetitionOutput,
+		Composition:           compose(t, displayviews.CompetitionOutput),
+		ProgramOutputRevision: 4,
+		ProgramOutput:         &ProgramItem{Kind: "Entry", EntryID: 9},
+		StageMessage:          &DisplayOverride{Text: "Line one\nLine two", Emphasis: "Attention"},
+		UrgentNotice:          &DisplayOverride{Text: "Notice", Presentation: "Overlay"},
+	})
+	for _, want := range []string{
+		`data-display-id="12" data-layout="competition-output" ` +
+			`data-program-output-entry-id="9" data-program-output-kind="Entry" data-program-output-revision="4"`,
+		`<h2>Program Output</h2><p>Entry</p>`,
+		`<strong>Attention:</strong><p class="display-override-text">Line one` + "\n" + `Line two</p>`,
+		`<strong>Urgent Notice:</strong><p class="display-override-text">Notice</p>`,
+		`--display-scrim:#000000;--display-scrim-opacity:0.85;--display-scrim-layer:#000000d9;`,
+	} {
+		if !strings.Contains(output, want) {
+			t.Errorf("Competition Output frame missing %q: %s", want, output)
+		}
+	}
+	if strings.Contains(output, "<h1>Program Output</h1>") {
+		t.Errorf("Program Output heading is h1, want h2 below the branding h1: %s", output)
+	}
+
+	timer := render(t, Snapshot{
+		ViewKey: displayviews.StageTimer, Composition: compose(t, displayviews.StageTimer),
+		StageTimer: &StageTimer{
+			SessionID: 5, LiveStateRevision: 3, Mode: stagetimer.Elapsed,
+			Anchor: time.Date(2099, 8, 21, 8, 0, 0, 0, time.UTC),
+		},
+	})
+	if !strings.Contains(timer, `<h2>Live Session</h2>`) ||
+		!strings.Contains(timer, `data-live-state-revision="3" data-session-id="5"`) {
+		t.Errorf("Stage Timer frame without a title = %s", timer)
+	}
+	if strings.Contains(timer, "data-threshold-at") {
+		t.Errorf("an elapsed Stage Timer carries countdown thresholds: %s", timer)
+	}
+
+	start := time.Date(2099, 8, 21, 8, 0, 0, 0, time.UTC)
+	rotation := render(t, Snapshot{
+		ViewKey: displayviews.LocationSignage, Composition: compose(t, displayviews.LocationSignage),
+		Sessions: []Session{
+			{ID: 31, Title: "First", ForecastStart: start},
+			{Unavailable: true, AvailabilityMessage: "Taken", ForecastStart: start.Add(time.Hour)},
+		},
+	})
+	for _, want := range []string{
+		`data-widget="rotation" data-persistent="false" data-rotation-seconds="15"`,
+		`data-session-id="31" data-rotation-key="31"`,
+		`data-rotation-key="unavailable-` + strconv.FormatInt(start.Add(time.Hour).Unix(), 10) + `"`,
+	} {
+		if !strings.Contains(rotation, want) {
+			t.Errorf("rotation frame missing %q: %s", want, rotation)
+		}
+	}
+}
+
+// TestBindTimeWritesUTC guards the literal Z of the bind time layout. An
+// Event-day edge comes from the Event timezone, and it must not be written as
+// a local time labeled UTC.
+func TestBindTimeWritesUTC(t *testing.T) {
+	t.Parallel()
+
+	zone, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatalf("load timezone: %v", err)
+	}
+	local := time.Date(2099, 8, 21, 6, 0, 0, 0, zone)
+	if got := bindTime(local); got != "2099-08-21T04:00:00.000Z" {
+		t.Errorf("bindTime(%v) = %q, want 2099-08-21T04:00:00.000Z", local, got)
 	}
 }

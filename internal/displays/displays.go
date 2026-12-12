@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -56,10 +55,6 @@ var (
 	ErrDisplayAuthentication = errors.New("Display authentication required")
 	// ErrInvalidAcknowledgment means applied Display state is malformed.
 	ErrInvalidAcknowledgment = errors.New("invalid Display acknowledgment")
-	// ErrAcknowledgmentRegression means applied Display state moved backward.
-	ErrAcknowledgmentRegression = errors.New("Display acknowledgment regressed")
-	// ErrAcknowledgmentConflict means one stream position names different applied state.
-	ErrAcknowledgmentConflict = errors.New("Display acknowledgment conflicts")
 	// ErrDisplayNotFound means Assignment targeted no enrolled Display.
 	ErrDisplayNotFound = errors.New("Display not found")
 	// ErrDisplayAlreadyEnrolled means re-Enrollment targeted an active Display credential.
@@ -87,6 +82,7 @@ type EmergencySnapshotProjector interface {
 		credentialHash string,
 		current store.DisplaySnapshotState,
 		loadErr error,
+		at time.Time,
 	) (store.DisplaySnapshotState, error)
 }
 
@@ -105,12 +101,47 @@ type Service struct {
 	eventThemes    *eventthemes.Service
 	notifyDisplays func()
 	themeMu        sync.RWMutex
-	themeCache     map[eventThemeCacheKey]themevalue.Config
+	themeCache     map[eventThemeCacheKey]resolvedTheme
+	// lastThemes holds the last Theme that a capture resolved for each
+	// Display credential hash. A capture writes it under the capture lock
+	// of the Display; lastThemeMu guards the map across Displays.
+	lastThemeMu sync.Mutex
+	lastThemes  map[string]lastTheme
+	// captureLocks serialize the frame captures of one Display.
+	captureLocks [captureLockSlots]chan struct{}
+	// frameHook is a test seam. It runs at the named points of a frame
+	// capture.
+	frameHook func(ctx context.Context, point string)
+}
+
+// ThemeRevisions names the effective Theme of a Display frame. An
+// Installation Theme activation also changes the resolved Event Theme, so
+// both Revision IDs are needed. A zero pair means that no Theme was resolved.
+type ThemeRevisions struct {
+	Installation int
+	Event        int
+}
+
+type resolvedTheme struct {
+	config    themevalue.Config
+	revisions ThemeRevisions
 }
 
 type eventThemeCacheKey struct {
 	eventID int
 	variant string
+}
+
+// lastTheme is the last Theme that a capture resolved for one Display.
+type lastTheme struct {
+	key   eventThemeCacheKey
+	theme resolvedTheme
+}
+
+// degradedReporter reports degraded storage. The Override service
+// implements it.
+type degradedReporter interface {
+	Degraded() bool
 }
 
 // Enrollment is browser-held material for one pending Display claim.
@@ -130,8 +161,12 @@ type Display struct {
 
 // Snapshot is the current output routing projection for one Display.
 type Snapshot struct {
-	ProtocolVersion       string
-	AssetVersion          string
+	ProtocolVersion string
+	AssetVersion    string
+	// At is the projection instant. It selects Sessions, Now / Next, the
+	// Timeline now-line and Overrides.
+	At time.Time
+	// ServerTime is the server clock for client synchronization only.
 	ServerTime            time.Time
 	Display               Display
 	ActiveEventID         int
@@ -154,6 +189,7 @@ type Snapshot struct {
 	TechnicalDifficulties *DisplayOverride
 	UrgentNotice          *DisplayOverride
 	EmergencyAlert        *DisplayOverride
+	Theme                 ThemeRevisions
 }
 
 // DisplayOverride is one attendee-safe currently presented Override.
@@ -166,54 +202,6 @@ type DisplayOverride struct {
 	UntilCleared bool
 	ExpiresAt    time.Time
 	Presentation string
-}
-
-// AcknowledgmentInput reports the exact state one Display has applied.
-type AcknowledgmentInput struct {
-	ProtocolVersion               string
-	AssetVersion                  string
-	StreamID                      string
-	StreamPosition                uint64
-	ActiveEventID                 int64
-	ActivationGeneration          int64
-	PublishedRevision             int64
-	Standby                       bool
-	ClockOffset                   int64
-	ClockUncertainty              uint64
-	RendererUnstable              bool
-	StageMessageID                int64
-	StageMessageRevision          int64
-	TechnicalDifficultiesID       int64
-	TechnicalDifficultiesRevision int64
-	UrgentNoticeID                int64
-	UrgentNoticeRevision          int64
-	EmergencyAlertID              int64
-	EmergencyAlertRevision        int64
-}
-
-// Acknowledgment is the latest durably recorded state one Display applied.
-type Acknowledgment struct {
-	DisplayID                     int
-	ProtocolVersion               string
-	AssetVersion                  string
-	StreamID                      string
-	StreamPosition                uint64
-	ActiveEventID                 int
-	ActivationGeneration          int
-	PublishedRevision             int
-	AppliedAt                     time.Time
-	Standby                       bool
-	ClockOffset                   int64
-	ClockUncertainty              uint64
-	RendererUnstable              bool
-	StageMessageID                int
-	StageMessageRevision          int
-	TechnicalDifficultiesID       int
-	TechnicalDifficultiesRevision int
-	UrgentNoticeID                int
-	UrgentNoticeRevision          int
-	EmergencyAlertID              int
-	EmergencyAlertRevision        int
 }
 
 // Session is one Display-safe committed Schedule item.
@@ -277,6 +265,7 @@ type TimelineGridline struct {
 // StageTimer is one authoritative live Session clock for a Display.
 type StageTimer struct {
 	SessionID                 int
+	LiveStateRevision         int
 	Title                     string
 	Mode                      stagetimer.Mode
 	Anchor                    time.Time
@@ -376,6 +365,7 @@ func New(storage *store.SQLite, config Config) (*Service, error) {
 		storage: storage, now: config.Now, random: config.Random, enrollmentTTL: config.EnrollmentTTL,
 		emergency: config.Emergency, eventThemes: config.EventThemes,
 		notifyDisplays: config.NotifyDisplays,
+		captureLocks:   newCaptureLocks(),
 	}, nil
 }
 
@@ -400,20 +390,125 @@ func (service *Service) Current(ctx context.Context, credential string) (Snapsho
 		return Snapshot{}, ErrDisplayAuthentication
 	}
 	ctx = systemactor.NewContext(ctx, systemactor.Display)
-	now := service.now().UTC()
 	credentialHash := digest(credential)
-	found, err := service.storage.LoadDisplaySnapshot(ctx, credentialHash, now)
-	if service.emergency != nil {
-		found, err = service.emergency.ProjectDisplaySnapshot(credentialHash, found, err)
-	}
-	if errors.Is(err, store.ErrDisplayCredential) {
-		return Snapshot{}, ErrDisplayAuthentication
-	}
+	var (
+		captured capturedState
+		now      time.Time
+	)
+	// The entry document and the event stream share the capture lock with
+	// the frame route, because this capture can also write the degraded
+	// snapshot cache.
+	err := service.withCaptureLock(ctx, credentialHash, func() error {
+		now = service.now().UTC()
+		var captureErr error
+		captured, captureErr = service.capture(ctx, credentialHash, now)
+		return captureErr
+	})
 	if err != nil {
 		return Snapshot{}, err
 	}
+	result, err := project(captured, now)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	completedAt := service.now().UTC()
+	result.ServerTime = now.Add(completedAt.Sub(now) / 2)
+	return result, nil
+}
+
+// capturedState holds the inputs of one Display projection. The store state
+// is one consistent read at the projection instant. The Theme is resolved
+// for that state. Nothing in it changes after the capture.
+type capturedState struct {
+	found store.DisplaySnapshotState
+	theme *resolvedTheme
+}
+
+// capture loads one consistent Display state at the instant at. It passes the
+// state through the degraded Emergency Alert projector and resolves the
+// active Event Theme for it.
+func (service *Service) capture(
+	ctx context.Context,
+	credentialHash string,
+	at time.Time,
+) (capturedState, error) {
+	found, err := service.storage.LoadDisplaySnapshot(ctx, credentialHash, at)
+	loadErr := err
+	if service.emergency != nil {
+		found, err = service.emergency.ProjectDisplaySnapshot(credentialHash, found, err, at)
+	}
+	if errors.Is(err, store.ErrDisplayCredential) {
+		return capturedState{}, ErrDisplayAuthentication
+	}
+	if err != nil {
+		return capturedState{}, err
+	}
+	captured := capturedState{found: found}
+	if service.eventThemes != nil && found.ActiveEventID > 0 {
+		key := eventThemeCacheKey{
+			eventID: found.ActiveEventID,
+			variant: displayThemeVariant(found.ViewKey, found.Standby),
+		}
+		resolved, themeErr := service.activeEventTheme(ctx, key.eventID, key.variant)
+		switch {
+		case themeErr == nil:
+			captured.theme = &resolved
+			service.rememberTheme(credentialHash, key, resolved)
+		case loadErr != nil || service.storageDegraded():
+			// While storage is degraded, a Theme failure never refuses the
+			// frame. The Display keeps the last Theme that a capture resolved
+			// for the same Event and variant, or else the built-in Theme.
+			captured.theme = service.lastGoodTheme(credentialHash, key)
+		case found.EmergencyAlert == nil:
+			return capturedState{}, errors.Join(errors.New("load active Event Theme"), themeErr)
+		default:
+			// An Emergency Alert ignores the Theme, so it renders when storage
+			// fails and the Theme cache misses (ADR 0042).
+		}
+	}
+	return captured, nil
+}
+
+// storageDegraded reports whether the Emergency Alert projector serves
+// degraded storage.
+func (service *Service) storageDegraded() bool {
+	reporter, ok := service.emergency.(degradedReporter)
+	return ok && reporter.Degraded()
+}
+
+func (service *Service) rememberTheme(credentialHash string, key eventThemeCacheKey, theme resolvedTheme) {
+	service.lastThemeMu.Lock()
+	defer service.lastThemeMu.Unlock()
+	if service.lastThemes == nil {
+		service.lastThemes = make(map[string]lastTheme)
+	}
+	service.lastThemes[credentialHash] = lastTheme{key: key, theme: theme}
+}
+
+// lastGoodTheme returns the last Theme that a capture resolved for the
+// Display, when it is for the Event and variant key. Otherwise it returns
+// nil, which is the built-in Theme.
+func (service *Service) lastGoodTheme(credentialHash string, key eventThemeCacheKey) *resolvedTheme {
+	service.lastThemeMu.Lock()
+	defer service.lastThemeMu.Unlock()
+	last, ok := service.lastThemes[credentialHash]
+	if !ok || last.key != key {
+		return nil
+	}
+	theme := last.theme
+	return &theme
+}
+
+// project builds the Snapshot that a captured state shows at the instant at.
+// It reads no store and no clock, so a test can render any instant. The
+// instant drives every time-dependent selection: Sessions, Now / Next, the
+// Timeline now-line and, through the capture, Overrides. ServerTime starts
+// at the same instant, and Current replaces it for clock synchronization.
+func project(captured capturedState, at time.Time) (Snapshot, error) {
+	found := captured.found
 	result := Snapshot{
-		ProtocolVersion: protocolVersion, AssetVersion: AssetVersion(), ServerTime: now,
+		ProtocolVersion: protocolVersion, AssetVersion: AssetVersion(),
+		At: at, ServerTime: at,
 		Display: display(found.Display), ActiveEventID: found.ActiveEventID,
 		EventName: found.EventName, EventTimezone: found.EventTimezone,
 		EventDayBoundary:     found.EventDayBoundary,
@@ -437,16 +532,9 @@ func (service *Service) Current(ctx context.Context, credential string) (Snapsho
 	if err != nil {
 		return Snapshot{}, errors.Join(errors.New("load Display configuration"), err)
 	}
-	if service.eventThemes != nil && found.ActiveEventID > 0 {
-		resolved, themeErr := service.activeEventTheme(
-			ctx,
-			found.ActiveEventID,
-			displayThemeVariant(found.ViewKey, found.Standby),
-		)
-		if themeErr != nil {
-			return Snapshot{}, errors.Join(errors.New("load active Event Theme"), themeErr)
-		}
-		configuration.Theme = eventDisplayTheme(resolved, configuration.Theme.Branding)
+	if captured.theme != nil {
+		configuration.Theme = eventDisplayTheme(captured.theme.config, configuration.Theme.Branding)
+		result.Theme = captured.theme.revisions
 	}
 	if configuration.ReducedEffects {
 		configuration.Theme.Transition = displayviews.TransitionNone
@@ -470,7 +558,7 @@ func (service *Service) Current(ctx context.Context, credential string) (Snapsho
 		}
 	}
 	for _, item := range found.Sessions {
-		selected, ok, presentationErr := displaySession(found, item, now, zone)
+		selected, ok, presentationErr := displaySession(found, item, at, zone)
 		if presentationErr != nil {
 			return Snapshot{}, errors.Join(
 				fmt.Errorf("present Display Session %d", item.ID),
@@ -485,7 +573,7 @@ func (service *Service) Current(ctx context.Context, credential string) (Snapsho
 		return result.Sessions[first].orderAt.Before(result.Sessions[second].orderAt)
 	})
 	if result.ViewKey == displayviews.Timeline {
-		if err := projectTimeline(result.Sessions, now, zone, found.EventDayBoundary); err != nil {
+		if err := projectTimeline(result.Sessions, at, zone, found.EventDayBoundary); err != nil {
 			return Snapshot{}, errors.Join(errors.New("project Timeline"), err)
 		}
 	}
@@ -493,8 +581,6 @@ func (service *Service) Current(ctx context.Context, credential string) (Snapsho
 		result.StageTimer.SpanStart, result.StageTimer.SpanEnd =
 			projectStageTimerSpan(*result.StageTimer, result.Sessions)
 	}
-	completedAt := service.now().UTC()
-	result.ServerTime = now.Add(completedAt.Sub(now) / 2)
 	return result, nil
 }
 
@@ -502,7 +588,7 @@ func (service *Service) activeEventTheme(
 	ctx context.Context,
 	eventID int,
 	variant string,
-) (themevalue.Config, error) {
+) (resolvedTheme, error) {
 	key := eventThemeCacheKey{eventID: eventID, variant: variant}
 	service.themeMu.RLock()
 	cached, ok := service.themeCache[key]
@@ -517,13 +603,20 @@ func (service *Service) activeEventTheme(
 	}
 	active, err := service.eventThemes.Active(ctx, eventID, variant)
 	if err != nil {
-		return themevalue.Config{}, err
+		return resolvedTheme{}, err
 	}
 	if service.themeCache == nil {
-		service.themeCache = make(map[eventThemeCacheKey]themevalue.Config)
+		service.themeCache = make(map[eventThemeCacheKey]resolvedTheme)
 	}
-	service.themeCache[key] = active.Resolved
-	return active.Resolved, nil
+	resolved := resolvedTheme{
+		config: active.Resolved,
+		revisions: ThemeRevisions{
+			Installation: active.InstallationRevisionID,
+			Event:        active.Revision.ID,
+		},
+	}
+	service.themeCache[key] = resolved
+	return resolved, nil
 }
 
 // InvalidateThemeCache makes the next Display Snapshot resolve active Themes.
@@ -600,6 +693,7 @@ func projectStageTimer(
 	}
 	return StageTimer{
 		SessionID:                 timer.SessionID,
+		LiveStateRevision:         selected.LiveStateRevision,
 		Title:                     selected.TimerTitle,
 		Mode:                      timer.Mode,
 		Anchor:                    timer.Anchor,
@@ -647,94 +741,18 @@ func timerThresholds(found []displayviews.TimerThreshold) []stagetimer.Threshold
 	return result
 }
 
-// Acknowledge independently records state already applied by one Display.
-func (service *Service) Acknowledge(
-	ctx context.Context,
-	credential string,
-	input AcknowledgmentInput,
-) (Acknowledgment, error) {
-	if !validDisplayToken(credential) {
-		return Acknowledgment{}, ErrDisplayAuthentication
-	}
-	ctx = systemactor.NewContext(ctx, systemactor.Display)
-	if input.ProtocolVersion != protocolVersion ||
-		input.AssetVersion != AssetVersion() ||
-		input.StreamID == "" ||
-		len(input.StreamID) > 200 ||
-		input.StreamPosition > math.MaxInt64 ||
-		input.ActiveEventID < 0 || input.ActiveEventID > math.MaxInt ||
-		input.ActivationGeneration < 0 || input.ActivationGeneration > math.MaxInt ||
-		input.PublishedRevision < 0 || input.PublishedRevision > math.MaxInt ||
-		input.StageMessageID < 0 || input.StageMessageID > math.MaxInt ||
-		input.StageMessageRevision < 0 || input.StageMessageRevision > math.MaxInt ||
-		input.TechnicalDifficultiesID < 0 || input.TechnicalDifficultiesID > math.MaxInt ||
-		input.TechnicalDifficultiesRevision < 0 || input.TechnicalDifficultiesRevision > math.MaxInt ||
-		input.UrgentNoticeID < 0 || input.UrgentNoticeID > math.MaxInt ||
-		input.UrgentNoticeRevision < 0 || input.UrgentNoticeRevision > math.MaxInt ||
-		input.EmergencyAlertID < 0 || input.EmergencyAlertID > math.MaxInt ||
-		input.EmergencyAlertRevision < 0 || input.EmergencyAlertRevision > math.MaxInt ||
-		input.ClockOffset < -maxClockHealthMillis ||
-		input.ClockOffset > maxClockHealthMillis ||
-		input.ClockUncertainty > uint64(maxClockHealthMillis) {
-		return Acknowledgment{}, ErrInvalidAcknowledgment
-	}
-	stored, err := service.storage.RecordDisplayAcknowledgment(ctx, digest(credential), store.DisplayAcknowledgment{
-		ProtocolVersion: input.ProtocolVersion, AssetVersion: input.AssetVersion,
-		StreamID:       input.StreamID,
-		StreamPosition: int64(input.StreamPosition), ActiveEventID: int(input.ActiveEventID),
-		ActivationGeneration:          int(input.ActivationGeneration),
-		PublishedRevision:             int(input.PublishedRevision),
-		StageMessageID:                int(input.StageMessageID),
-		StageMessageRevision:          int(input.StageMessageRevision),
-		TechnicalDifficultiesID:       int(input.TechnicalDifficultiesID),
-		TechnicalDifficultiesRevision: int(input.TechnicalDifficultiesRevision),
-		UrgentNoticeID:                int(input.UrgentNoticeID),
-		UrgentNoticeRevision:          int(input.UrgentNoticeRevision),
-		EmergencyAlertID:              int(input.EmergencyAlertID),
-		EmergencyAlertRevision:        int(input.EmergencyAlertRevision),
-		AppliedAt:                     service.now().UTC(), AppliedStandby: input.Standby,
-		ClockOffsetMilliseconds:      input.ClockOffset,
-		ClockUncertaintyMilliseconds: int64(input.ClockUncertainty),
-		RendererUnstable:             input.RendererUnstable,
-	})
-	switch {
-	case errors.Is(err, store.ErrDisplayCredential):
-		return Acknowledgment{}, ErrDisplayAuthentication
-	case errors.Is(err, store.ErrDisplayAcknowledgmentRegression):
-		return Acknowledgment{}, ErrAcknowledgmentRegression
-	case errors.Is(err, store.ErrDisplayAcknowledgmentConflict):
-		return Acknowledgment{}, ErrAcknowledgmentConflict
-	case err != nil:
-		return Acknowledgment{}, err
-	}
-	if stored.StreamPosition < 0 || stored.ClockUncertaintyMilliseconds < 0 {
-		return Acknowledgment{}, errors.New("stored Display acknowledgment values are invalid")
-	}
-	return Acknowledgment{
-		DisplayID: stored.DisplayID, ProtocolVersion: stored.ProtocolVersion,
-		AssetVersion: stored.AssetVersion,
-		StreamID:     stored.StreamID, StreamPosition: uint64(stored.StreamPosition),
-		ActiveEventID:        stored.ActiveEventID,
-		ActivationGeneration: stored.ActivationGeneration,
-		PublishedRevision:    stored.PublishedRevision, AppliedAt: stored.AppliedAt,
-		StageMessageID: stored.StageMessageID, StageMessageRevision: stored.StageMessageRevision,
-		TechnicalDifficultiesID:       stored.TechnicalDifficultiesID,
-		TechnicalDifficultiesRevision: stored.TechnicalDifficultiesRevision,
-		UrgentNoticeID:                stored.UrgentNoticeID,
-		UrgentNoticeRevision:          stored.UrgentNoticeRevision,
-		EmergencyAlertID:              stored.EmergencyAlertID,
-		EmergencyAlertRevision:        stored.EmergencyAlertRevision,
-		Standby:                       stored.AppliedStandby, ClockOffset: stored.ClockOffsetMilliseconds,
-		ClockUncertainty: uint64(stored.ClockUncertaintyMilliseconds),
-		RendererUnstable: stored.RendererUnstable,
-	}, nil
+// DeliveryLedger is the process memory of Display delivery. The Display
+// stream hub implements it.
+type DeliveryLedger interface {
+	Cursor() displaystream.Cursor
+	ContentBoundary(displayID int64) time.Time
 }
 
 // List returns current Display routing summaries to the Active Event's Crew Members.
 func (service *Service) List(
 	ctx context.Context,
 	actor auth.Account,
-	cursor displaystream.Cursor,
+	ledger DeliveryLedger,
 ) ([]Status, error) {
 	activeEventID, stored, err := service.storage.ListDisplayStatuses(actor.Context(ctx))
 	if err != nil {
@@ -743,9 +761,11 @@ func (service *Service) List(
 	if !actor.Administrator && !authz.Holds(actor.Identity(), activeEventID, authz.ViewEventCrew) {
 		return nil, ErrCrewRequired
 	}
+	cursor := ledger.Cursor()
 	result := make([]Status, 0, len(stored))
 	for _, item := range stored {
-		result = append(result, status(item, cursor, service.now().UTC()))
+		boundary := ledger.ContentBoundary(int64(item.ID))
+		result = append(result, status(item, cursor, boundary, service.now().UTC()))
 	}
 	return result, nil
 }
@@ -1022,7 +1042,7 @@ const (
 	unstableClockUncertainty = time.Second
 )
 
-func status(found store.DisplayStatus, cursor displaystream.Cursor, now time.Time) Status {
+func status(found store.DisplayStatus, cursor displaystream.Cursor, boundary, now time.Time) Status {
 	result := Status{
 		ID: found.ID, Name: found.Name, ActiveEventID: found.ActiveEventID, Standby: found.Standby,
 		EventName: found.EventName, LocationName: found.LocationName, ViewKey: found.ViewKey,
@@ -1044,7 +1064,7 @@ func status(found store.DisplayStatus, cursor displaystream.Cursor, now time.Tim
 		ClockOffset:      found.ClockOffsetMilliseconds,
 		ClockUncertainty: found.ClockUncertaintyMilliseconds,
 	}
-	result.DeliveryState = displayDeliveryState(found, cursor, now)
+	result.DeliveryState = displayDeliveryState(found, cursor, boundary, now)
 	return result
 }
 
@@ -1064,7 +1084,17 @@ const (
 	DeliveryApplied = "applied"
 )
 
-func displayDeliveryState(found store.DisplayStatus, cursor displaystream.Cursor, now time.Time) string {
+// displayDeliveryState classifies one Display. The content boundary comes
+// from the acknowledgment ledger in process memory. From that instant the
+// acknowledged content is no longer current, so the Display lags until a
+// fresh acknowledgment records a newer frame. A zero boundary, also the one
+// of an empty ledger after a restart, adds no condition.
+func displayDeliveryState(
+	found store.DisplayStatus,
+	cursor displaystream.Cursor,
+	boundary time.Time,
+	now time.Time,
+) string {
 	if found.AppliedAt == nil || now.Sub(*found.AppliedAt) > displayOfflineAfter {
 		return DeliveryOffline
 	}
@@ -1083,7 +1113,8 @@ func displayDeliveryState(found store.DisplayStatus, cursor displaystream.Cursor
 		found.AppliedActiveEventID != found.ActiveEventID ||
 		found.AppliedActivationGeneration != found.ActivationGeneration ||
 		found.AppliedPublishedRevision != found.PublishedRevision ||
-		found.AppliedStandby != found.Standby {
+		found.AppliedStandby != found.Standby ||
+		!boundary.IsZero() && !now.Before(boundary) {
 		return DeliveryLagging
 	}
 	return DeliveryApplied

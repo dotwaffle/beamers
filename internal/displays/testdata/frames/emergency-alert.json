@@ -1,0 +1,8 @@
+{
+  "name": "emergency-alert",
+  "at": "2026-08-21T09:30:00Z",
+  "next_refresh_at": "2026-08-21T09:40:00Z",
+  "digest": "zUHFRkzNHFgyj2Ams54NsGJD7sHejebvUId-PGFY7AI",
+  "main": "\u003cmain class=\"display-view emergency-alert display-override-replace\" data-override-kind=\"EmergencyAlert\" data-display-id=\"3\" data-layout=\"location-signage\" data-program-output-entry-id=\"\" data-program-output-kind=\"\" data-program-output-revision=\"\"\u003e\u003csection role=\"alert\" aria-live=\"assertive\"\u003e\u003ch1\u003eEmergency Alert\u003c/h1\u003e\u003cp class=\"display-override-text\"\u003eLeave the building\u003c/p\u003e\u003c/section\u003e\u003c/main\u003e",
+  "overlays": ""
+}

@@ -1,0 +1,18 @@
+# Display markup binding contract beamers.display.markup.v1.
+# The client binds these elements and attributes of a frame.
+# Each row names an element selector, then each required attribute with its value grammar.
+# Grammars: time is UTC RFC 3339 with milliseconds, zone is an IANA time zone,
+# positive is a positive integer, key is lower case letters, digits and hyphens,
+# and enum lists the allowed values.
+# Never edit this file. A change needs a new version and a new file.
+time[data-display-clock] data-time-zone=zone
+time[data-stage-timer-clock] data-timer-mode=enum:countdown|elapsed data-timer-anchor=time
+p[data-timer-direction]
+p[data-timer-emphasis-label]
+span[data-threshold-at] data-threshold-at=time data-threshold-emphasis=enum:attention|urgent
+p[data-timer-adjustment-notice] data-expires-at=time
+section[data-widget=stage-timer]
+div.display-progress data-progress-start=time data-progress-end=time
+li.display-timeline-now data-day-start=time data-day-end=time
+section[data-widget=rotation] data-rotation-seconds=positive
+article[data-rotation-page] data-rotation-key=key

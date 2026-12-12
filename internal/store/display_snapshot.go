@@ -221,6 +221,7 @@ func (installationStore *SQLite) LoadDisplaySnapshot(
 			BaselineStart: published.baselineStarts[publishedSession.ID],
 			Identity:      identity,
 			Run:           runs[publishedSession.ID],
+			CrewView:      result.ViewKey == crewOverviewViewKey,
 		})
 		if sessionErr != nil {
 			return DisplaySnapshotState{}, sessionErr
@@ -466,7 +467,13 @@ type displaySessionInput struct {
 	BaselineStart time.Time
 	Identity      *ent.Session
 	Run           *ent.SessionRun
+	// CrewView is true for a Crew Overview Assignment. Crew Overview is a crew
+	// surface, so it gets the details of a Crew Only Session as well.
+	CrewView bool
 }
+
+// crewOverviewViewKey is the Crew Overview View key of internal/displayviews.
+const crewOverviewViewKey = "crew-overview"
 
 func displaySessionState(input displaySessionInput) (DisplaySessionState, error) {
 	published, identity, baselineStart := input.Published, input.Identity, input.BaselineStart
@@ -493,7 +500,7 @@ func displaySessionState(input displaySessionInput) (DisplaySessionState, error)
 	if len(identity.ForecastLaneIds) > 0 {
 		result.LaneIDs = slices.Clone(identity.ForecastLaneIds)
 	}
-	if published.AudienceVisibility == "Public" {
+	if published.AudienceVisibility == "Public" || input.CrewView {
 		result.Title = published.Title
 		result.Speaker = published.Speaker
 		result.PublicDetails = published.PublicDetails

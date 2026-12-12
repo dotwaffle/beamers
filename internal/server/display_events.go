@@ -22,6 +22,7 @@ const (
 type displayInvalidation struct {
 	ProtocolVersion      string `json:"protocol_version"`
 	AssetVersion         string `json:"asset_version"`
+	MarkupVersion        string `json:"markup_version"`
 	StreamID             string `json:"stream_id"`
 	StreamPosition       uint64 `json:"stream_position"`
 	ActiveEventID        int    `json:"active_event_id"`
@@ -179,6 +180,7 @@ func newDisplayInvalidation(
 ) displayInvalidation {
 	return displayInvalidation{
 		ProtocolVersion: snapshot.ProtocolVersion, AssetVersion: snapshot.AssetVersion,
+		MarkupVersion:  displays.MarkupContractVersion,
 		StreamID:       cursor.StreamID,
 		StreamPosition: cursor.Position, ActiveEventID: snapshot.ActiveEventID,
 		ActivationGeneration: snapshot.ActivationGeneration,

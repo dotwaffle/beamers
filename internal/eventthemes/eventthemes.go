@@ -40,9 +40,12 @@ type Revision struct {
 }
 
 // ActiveTheme is one Revision resolved over the active Installation Theme.
+// InstallationRevisionID names that Installation Theme Revision, because an
+// Installation Theme activation also changes the resolved Event Theme.
 type ActiveTheme struct {
-	Revision Revision          `json:"revision"`
-	Resolved themevalue.Config `json:"resolved"`
+	Revision               Revision          `json:"revision"`
+	InstallationRevisionID int               `json:"installation_revision_id"`
+	Resolved               themevalue.Config `json:"resolved"`
 }
 
 // Preview is a side-effect-free inherited Revision rendering decision.
@@ -123,7 +126,9 @@ func (service *Service) Active(
 	if len(themevalue.ActivationFindings(resolved)) != 0 {
 		return ActiveTheme{}, errors.New("active Event Theme Revision fails accessibility checks")
 	}
-	return ActiveTheme{Revision: revision, Resolved: resolved}, nil
+	return ActiveTheme{
+		Revision: revision, InstallationRevisionID: base.ID, Resolved: resolved,
+	}, nil
 }
 
 // List returns every immutable Event Draft plus full inheritance Revision zero.

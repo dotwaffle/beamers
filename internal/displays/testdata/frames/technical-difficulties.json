@@ -1,0 +1,8 @@
+{
+  "name": "technical-difficulties",
+  "at": "2026-08-21T09:30:00Z",
+  "next_refresh_at": "2026-08-21T09:35:00Z",
+  "digest": "4WKaNFiJAMYMjf5fgsKixnX3sjgY-nqfzUVu3FdDPSg",
+  "main": "\u003cmain class=\"display-view display-layout-timeline display-font-sans display-background-solid display-transition-fade display-override-replace\" style=\"--display-foreground:#ffffff;--display-background:#101828;--display-surface:#1d4ed8;--display-signal:#62ebcb;--display-live:#ff7b72;--display-danger:#ff8fa3;--display-scrim:#000000;--display-scrim-opacity:0.85;--display-scrim-layer:#000000d9;\" data-override-kind=\"TechnicalDifficulties\" data-display-id=\"3\" data-layout=\"timeline\" data-program-output-entry-id=\"\" data-program-output-kind=\"\" data-program-output-revision=\"\"\u003e\u003csection\u003e\u003ch1\u003eTechnical Difficulties\u003c/h1\u003e\u003cp class=\"display-override-text\"\u003ePlease stand by\u003c/p\u003e\u003c/section\u003e\u003c/main\u003e",
+  "overlays": ""
+}
