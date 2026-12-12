@@ -1116,6 +1116,9 @@ func (handlers planningHandlers) submit(
 				}
 			}
 		}
+	case "delete-draft-session":
+		err = handlers.deleteDraftSession(request, actor, eventID)
+		mutated = err == nil
 	default:
 		err = formValidationError("action", "must identify a planning action")
 	}
@@ -1145,6 +1148,40 @@ func (handlers planningHandlers) submit(
 		request.Form.Get("icalendar_data"),
 		request.Form.Get("icalendar_choices"),
 	)
+}
+
+// errDraftSessionDeletionConfirmation means a Draft Session deletion was
+// not confirmed. The handler refuses it, because the command has no
+// confirmation member.
+var errDraftSessionDeletionConfirmation = errors.New("draft session deletion requires confirmation")
+
+// deleteDraftSession permanently deletes one never-Published Draft Session
+// from the posted fields only.
+func (handlers planningHandlers) deleteDraftSession(
+	request *http.Request,
+	actor auth.Account,
+	eventID int,
+) error {
+	form, err := controlForm(request)
+	if err != nil {
+		return err
+	}
+	sessionID, err := controlPositiveID(form, "session_id")
+	if err != nil {
+		return err
+	}
+	revision, err := controlRevision(form, "expected_draft_revision")
+	if err != nil {
+		return err
+	}
+	if form.Get("confirmed") != "true" {
+		return errDraftSessionDeletionConfirmation
+	}
+	_, err = handlers.commands.DeleteDraftSession(request.Context(), actor, rundown.DeleteDraftSessionInput{
+		EventID: eventID, SessionID: sessionID,
+		CommandID: form.Get("command_id"), ExpectedDraftRevision: revision,
+	})
+	return err
 }
 
 func (handlers planningHandlers) render(
@@ -1218,6 +1255,13 @@ func planningFormErrors(err error, values url.Values) (int, frontend.FormErrors)
 	status, message := planningError(err)
 	if err == nil {
 		return status, nil
+	}
+	if errors.Is(err, errDraftSessionDeletionConfirmation) {
+		sessionID, _ := strconv.Atoi(values.Get("session_id"))
+		return status, frontend.FormErrors{{
+			FieldID: frontend.PlanningFieldID("session", sessionID, "delete_confirmed"),
+			Label:   "Deletion confirmation", Message: "Confirm the deletion.",
+		}}
 	}
 	var validation *rundown.ValidationError
 	if !errors.As(err, &validation) {
@@ -1366,6 +1410,14 @@ func planningError(err error) (int, string) {
 		return http.StatusUnprocessableEntity, "Check the Attachment release settings and confirmation."
 	case errors.Is(err, events.ErrEventSlugUnavailable):
 		return http.StatusConflict, "Event Slug is already in use."
+	case errors.Is(err, errControlForm):
+		return http.StatusBadRequest, "Check the planning details and try again."
+	case errors.Is(err, errDraftSessionDeletionConfirmation):
+		return http.StatusUnprocessableEntity, "Confirm the deletion."
+	case errors.Is(err, rundown.ErrDraftSessionDeletion):
+		return http.StatusConflict, "Only a never-Published, unreferenced Draft Session can be deleted."
+	case errors.Is(err, rundown.ErrSessionNotFound):
+		return http.StatusNotFound, "Session not found."
 	case errors.Is(err, rundown.ErrDraftRevisionConflict):
 		return http.StatusConflict, "Draft changed. Reload and review the latest revision."
 	case errors.Is(err, rundown.ErrStalePreview):

@@ -382,6 +382,20 @@ func PlanningFieldID(target string, id int, field string) string {
 	return prefix + "-" + strings.ReplaceAll(field, "_", "-")
 }
 
+// published reports whether the Session is in the Published Rundown.
+func (page PlanningPage) published(sessionID int) bool {
+	return slices.ContainsFunc(page.Rundown.Sessions, func(session rundown.CrewSession) bool {
+		return session.ID == sessionID
+	})
+}
+
+// deleteSubmitted reports whether the page answers a deletion of the
+// Session, so its form and errors show.
+func (page PlanningPage) deleteSubmitted(sessionID int) bool {
+	return page.SubmittedAction == "delete-draft-session" &&
+		page.Form.Get("session_id") == strconv.Itoa(sessionID)
+}
+
 func (page PlanningPage) draftSubmitted(target string, id int) bool {
 	if page.SubmittedAction != "draft" {
 		return false
@@ -945,7 +959,7 @@ templ Planning(page PlanningPage) {
 							</form>
 						}
 						for _, session := range page.Draft.Sessions {
-							<details open?={ page.draftSubmitted("session", session.ID) }>
+							<details open?={ page.draftSubmitted("session", session.ID) || page.deleteSubmitted(session.ID) }>
 								<summary>
 									<span>Session #{ strconv.Itoa(session.ID) }: { session.Title }</span>
 									@StateAxes(page.Draft.PublishedRevision > 0, session.Lifecycle, session.AudienceVisibility)
@@ -1039,6 +1053,9 @@ templ Planning(page PlanningPage) {
 								@FieldError(page.Errors, PlanningFieldID("session", session.ID, "session_track_ids"))
 								<button type="submit">Update Session</button>
 							</form>
+							if !page.published(session.ID) {
+								@deleteDraftSessionForm(page, session.ID)
+							}
 							</details>
 						}
 					</section>
@@ -1370,4 +1387,29 @@ templ NewEvent(page NewEventPage) {
 			</div>
 		</body>
 	</html>
+}
+
+// deleteDraftSessionForm deletes a never-Published Draft Session. The store
+// refuses a Session with Published, Run, or dependent history.
+templ deleteDraftSessionForm(page PlanningPage, sessionID int) {
+	<form class="stack" method="post">
+		<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
+		<input type="hidden" name="action" value="delete-draft-session"/>
+		<input type="hidden" name="command_id" value={ page.CommandID }/>
+		<input type="hidden" name="expected_draft_revision" value={ strconv.Itoa(page.Draft.DraftRevision) }/>
+		<input type="hidden" name="session_id" value={ strconv.Itoa(sessionID) }/>
+		<label for={ PlanningFieldID("session", sessionID, "delete_confirmed") }>
+			<input
+				id={ PlanningFieldID("session", sessionID, "delete_confirmed") }
+				type="checkbox"
+				name="confirmed"
+				value="true"
+				required
+				{ page.Errors.Attributes(PlanningFieldID("session", sessionID, "delete_confirmed"))... }
+			/>
+			Delete Session #{ strconv.Itoa(sessionID) } from the Draft
+		</label>
+		@FieldError(page.Errors, PlanningFieldID("session", sessionID, "delete_confirmed"))
+		<button type="submit">Delete Session</button>
+	</form>
 }
