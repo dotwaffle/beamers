@@ -66,9 +66,9 @@ func registerProgramControlRoutes(
 	}
 	mux.HandleFunc(
 		"/crew/program/{sessionID}",
-		routeContract{
-			kind: crewInterface, mutatesOnRead: true, browserWarningPage: true,
-		},
+		// The page reads Program control without reconciling, so a GET of
+		// it commits nothing.
+		routeContract{kind: crewInterface, browserWarningPage: true},
 		handlers.view,
 	)
 	mux.HandleFunc(
@@ -107,6 +107,13 @@ type programInvalidation struct {
 
 func (handlers programViewHandlers) events(response http.ResponseWriter, request *http.Request) {
 	if !requestAllowed(response, request, http.MethodGet, handlers.allowPlaintextCrew) {
+		return
+	}
+	// Opening the stream marks the Control Owner connected, so another
+	// origin must not open it. EventSource reads no body, so the refusal
+	// is plain.
+	if !firstPartyFetch(request) {
+		http.Error(response, "Program stream refused", http.StatusForbidden)
 		return
 	}
 	actor, ok := handlers.authenticate(response, request)
@@ -159,7 +166,9 @@ func (handlers programViewHandlers) events(response http.ResponseWriter, request
 			if !open {
 				return
 			}
-			state, err = handlers.service.ReconcileAndCurrent(
+			// Only the channel read reconciles, so the stream commits
+			// nothing.
+			state, err = handlers.service.Current(
 				request.Context(), actor, eventID, sessionID,
 			)
 			if err != nil || writeProgramInvalidation(response, notification, state) != nil {
@@ -210,7 +219,7 @@ func (handlers programViewHandlers) view(response http.ResponseWriter, request *
 		http.Error(response, "invalid Event", http.StatusBadRequest)
 		return
 	}
-	state, err := handlers.service.ReconcileAndCurrent(
+	state, err := handlers.service.Current(
 		request.Context(), actor, eventID, sessionID,
 	)
 	if err != nil {
