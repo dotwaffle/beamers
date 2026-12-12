@@ -390,6 +390,17 @@ func Replayed(err error) bool {
 	return errors.As(err, &recorded) && recorded.Replayed
 }
 
+// KeepRecorded returns replacement with the mark of err. A caller that maps
+// a recorded refusal to another error keeps the mark, and whether the
+// refusal was replayed, with it.
+func KeepRecorded(err, replacement error) error {
+	var recorded *RecordedError
+	if !errors.As(err, &recorded) {
+		return replacement
+	}
+	return markRecorded(replacement, recorded.Replayed)
+}
+
 func markRecorded(err error, replayed bool) error {
 	if err == nil || Recorded(err) {
 		return err

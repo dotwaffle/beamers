@@ -382,8 +382,14 @@ func connectError(err error) error {
 		errors.Is(err, programcontrol.ErrHandoverUnavailable),
 		errors.Is(err, programcontrol.ErrTakeoverConfirmation),
 		errors.Is(err, programcontrol.ErrResultTransition),
-		errors.Is(err, programcontrol.ErrResultRevealRunning):
+		errors.Is(err, programcontrol.ErrResultRevealRunning),
+		errors.Is(err, programcontrol.ErrEventNotActive),
+		errors.Is(err, programcontrol.ErrPrizegivingNotLive),
+		errors.Is(err, programcontrol.ErrEntryOrderLocked):
 		return connect.NewError(connect.CodeFailedPrecondition, err)
+	case errors.Is(err, programcontrol.ErrEntryNotFound),
+		errors.Is(err, programcontrol.ErrSessionNotFound):
+		return connect.NewError(connect.CodeNotFound, err)
 	case errors.Is(err, programcontrol.ErrProgramRevision),
 		errors.Is(err, programcontrol.ErrControlRevision),
 		errors.Is(err, programcontrol.ErrEntryRevision),
@@ -393,7 +399,8 @@ func connectError(err error) error {
 		return connect.NewError(connect.CodeAborted, err)
 	case errors.Is(err, programcontrol.ErrPreviewItem),
 		errors.Is(err, programcontrol.ErrProgramItem),
-		errors.Is(err, programcontrol.ErrEntryDefer):
+		errors.Is(err, programcontrol.ErrEntryDefer),
+		errors.Is(err, programcontrol.ErrEntryOrderInvalid):
 		return connect.NewError(connect.CodeInvalidArgument, err)
 	default:
 		return connect.NewError(connect.CodeInternal, errors.New("program control request failed"))

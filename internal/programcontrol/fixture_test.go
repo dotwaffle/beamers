@@ -11,6 +11,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/competition"
 	"github.com/dotwaffle/beamers/internal/programcontrol"
 	"github.com/dotwaffle/beamers/internal/results"
+	"github.com/dotwaffle/beamers/internal/sessioncontrol"
 	"github.com/dotwaffle/beamers/internal/store"
 )
 
@@ -86,6 +87,64 @@ func (fixture programFixture) activate(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("activate Program Event: %v", err)
 	}
+}
+
+// start starts the Competition, so its Entry Order locks at the first Entry
+// Take.
+func (fixture programFixture) start(t *testing.T) {
+	t.Helper()
+	publications, err := results.New(fixture.storage, fixture.now)
+	if err != nil {
+		t.Fatalf("create Results service: %v", err)
+	}
+	service, err := sessioncontrol.New(fixture.storage, publications, fixture.now, nil, nil)
+	if err != nil {
+		t.Fatalf("create Session control: %v", err)
+	}
+	if _, err = service.Start(t.Context(), fixture.producer, sessioncontrol.StartInput{
+		EventID: fixture.eventID, SessionID: fixture.sessionID, CommandID: "start-program-competition",
+	}); err != nil {
+		t.Fatalf("start Competition: %v", err)
+	}
+}
+
+func (fixture programFixture) entryOrderFingerprint(t *testing.T) string {
+	t.Helper()
+	_, fingerprint, err := fixture.storage.LoadCompetitionEntryOrder(
+		fixture.producer.Context(t.Context()), fixture.eventID, fixture.sessionID,
+	)
+	if err != nil {
+		t.Fatalf("load Entry Order: %v", err)
+	}
+	return fingerprint
+}
+
+func (fixture programFixture) claim(
+	t *testing.T,
+	service *programcontrol.Service,
+	commandID string,
+) programcontrol.State {
+	t.Helper()
+	state, err := service.Current(t.Context(), fixture.producer, fixture.eventID, fixture.sessionID)
+	if err != nil {
+		t.Fatalf("read Program control: %v", err)
+	}
+	state, err = service.Control(t.Context(), fixture.producer, fixture.claimInput(state, commandID))
+	if err != nil {
+		t.Fatalf("claim Program Channel: %v", err)
+	}
+	return state
+}
+
+func (fixture programFixture) entryItem(t *testing.T, state programcontrol.State) programcontrol.Item {
+	t.Helper()
+	for _, item := range state.Channel.Items {
+		if item.Kind == programcontrol.ItemEntry && item.EntryID == fixture.entryID && !item.Retry {
+			return item
+		}
+	}
+	t.Fatalf("Program Channel has no Entry item: %+v", state.Channel.Items)
+	return programcontrol.Item{}
 }
 
 func (fixture programFixture) claimInput(state programcontrol.State, commandID string) programcontrol.ControlInput {

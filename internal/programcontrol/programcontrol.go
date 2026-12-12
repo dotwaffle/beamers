@@ -50,6 +50,20 @@ var (
 	ErrResultTransition = results.ErrResultItemTransition
 	// ErrResultRevealRunning means Reveal completion was requested too early.
 	ErrResultRevealRunning = results.ErrResultRevealRunning
+	// ErrEventNotActive means the Event is not the Active Event.
+	ErrEventNotActive = store.ErrEventNotActive
+	// ErrPrizegivingNotLive means a Result Take targeted a Ceremony that is
+	// not Live.
+	ErrPrizegivingNotLive = store.ErrPrizegivingNotLive
+	// ErrEntryOrderLocked means an Entry Take came before the Competition is
+	// Live or after it ended.
+	ErrEntryOrderLocked = store.ErrEntryOrderLocked
+	// ErrEntryOrderInvalid means the taken Entry is not in the Entry Order.
+	ErrEntryOrderInvalid = store.ErrEntryOrderInvalid
+	// ErrEntryNotFound means a Defer named no Entry of the Competition.
+	ErrEntryNotFound = store.ErrCompetitionEntryNotFound
+	// ErrSessionNotFound means the command named no Session of the Event.
+	ErrSessionNotFound = store.ErrSessionNotFound
 )
 
 // ControlAction selects one explicit ownership transition.
@@ -188,6 +202,12 @@ const (
 	rejectionEntryDefer           rejectionCode = "competition_entry_defer_invalid"
 	rejectionResultTransition     rejectionCode = "prizegiving_result_transition_invalid"
 	rejectionResultRevealRunning  rejectionCode = "prizegiving_result_reveal_running"
+	rejectionEventNotActive       rejectionCode = "program_event_not_active"
+	rejectionPrizegivingNotLive   rejectionCode = "prizegiving_not_live"
+	rejectionEntryOrderLocked     rejectionCode = "competition_entry_order_locked"
+	rejectionEntryOrderInvalid    rejectionCode = "competition_entry_order_invalid"
+	rejectionEntryNotFound        rejectionCode = "competition_entry_not_found"
+	rejectionSessionNotFound      rejectionCode = "session_not_found"
 )
 
 type controlReceipt struct {
@@ -471,7 +491,9 @@ func (service *Service) auditOperatorRejection(
 	if err != nil {
 		var rejected *store.RejectedCommandError
 		if errors.As(err, &rejected) {
-			return rejectionError(rejected.Rejection.Code, "program command rejected")
+			return command.KeepRecorded(
+				err, rejectionError(rejected.Rejection.Code, "program command rejected"),
+			)
 		}
 	}
 	return err
@@ -745,7 +767,9 @@ func (service *Service) runControlCommand(
 	if err != nil {
 		var rejected *store.RejectedCommandError
 		if errors.As(err, &rejected) {
-			err = rejectionError(rejected.Rejection.Code, channelCommand.unavailable)
+			err = command.KeepRecorded(
+				err, rejectionError(rejected.Rejection.Code, channelCommand.unavailable),
+			)
 		}
 		return service.stateAfterCommand(ctx, channelCommand.eventID, channelCommand.sessionID, current), err
 	}
@@ -1107,7 +1131,7 @@ func (service *Service) runChannelCommand(
 	if err != nil {
 		var rejected *store.RejectedCommandError
 		if errors.As(err, &rejected) {
-			err = takeError(rejected.Rejection.Code)
+			err = command.KeepRecorded(err, takeError(rejected.Rejection.Code))
 		}
 		return TakeResult{}, err
 	}
@@ -1200,28 +1224,23 @@ func applyTake(
 			current, control, rejectionProgramItemInvalid, ErrProgramItem,
 		), nil
 	}
-	taken, takeErr := application.transaction.TakeProgramItem(
-		actor.Context(ctx),
-		store.TakeProgramItemParams{
-			EventID: input.EventID, SessionID: input.SessionID,
-			ExpectedRevision: input.ExpectedRevision, Item: selected,
-			ExpectedEntryOrderRevision: input.ExpectedEntryOrderRevision,
-			EntryOrderFingerprint:      input.EntryOrderFingerprint,
-			Now:                        application.now,
-			ResultState:                resultState,
-		},
-	)
+	params := store.TakeProgramItemParams{
+		EventID: input.EventID, SessionID: input.SessionID,
+		ExpectedRevision: input.ExpectedRevision, Item: selected,
+		ExpectedEntryOrderRevision: input.ExpectedEntryOrderRevision,
+		EntryOrderFingerprint:      input.EntryOrderFingerprint,
+		Now:                        application.now,
+		ResultState:                resultState,
+	}
+	// The check runs every store guard before the first write, so its
+	// refusal commits with the Command Receipt and no partial work.
+	if checkErr := application.transaction.CheckTakeProgramItem(
+		actor.Context(ctx), params,
+	); checkErr != nil {
+		return checkedRejection(current, control, checkErr)
+	}
+	taken, takeErr := application.transaction.TakeProgramItem(actor.Context(ctx), params)
 	if takeErr != nil {
-		switch {
-		case errors.Is(takeErr, store.ErrEntryOrderRevision):
-			return takeRejection(
-				current, control, rejectionEntryOrderRevision, store.ErrEntryOrderRevision,
-			), nil
-		case errors.Is(takeErr, store.ErrEntryOrderPreviewStale):
-			return takeRejection(
-				current, control, rejectionEntryOrderStale, store.ErrEntryOrderPreviewStale,
-			), nil
-		}
 		return command.Execution[takeReceipt]{}, takeErr
 	}
 	return channelExecution(taken, control, "encode Program Output outcome")
@@ -1310,25 +1329,20 @@ func applyDeferEntry(
 			current, control, rejectionProgramRevision, ErrProgramRevision,
 		), nil
 	}
+	params := store.DeferCompetitionEntryParams{
+		EventID: input.EventID, SessionID: input.SessionID, EntryID: input.EntryID,
+		ExpectedEntryRevision:   input.ExpectedEntryRevision,
+		ExpectedProgramRevision: input.ExpectedProgramRevision,
+		Now:                     application.now,
+	}
+	if checkErr := application.transaction.CheckDeferCompetitionEntry(
+		actor.Context(ctx), params,
+	); checkErr != nil {
+		return checkedRejection(current, control, checkErr)
+	}
 	if _, deferErr := application.transaction.DeferCompetitionEntry(
-		actor.Context(ctx),
-		store.DeferCompetitionEntryParams{
-			EventID: input.EventID, SessionID: input.SessionID, EntryID: input.EntryID,
-			ExpectedEntryRevision:   input.ExpectedEntryRevision,
-			ExpectedProgramRevision: input.ExpectedProgramRevision,
-			Now:                     application.now,
-		},
+		actor.Context(ctx), params,
 	); deferErr != nil {
-		switch {
-		case errors.Is(deferErr, store.ErrCompetitionEntryRevision):
-			return takeRejection(
-				current, control, rejectionEntryRevision, ErrEntryRevision,
-			), nil
-		case errors.Is(deferErr, store.ErrCompetitionEntryDefer):
-			return takeRejection(
-				current, control, rejectionEntryDefer, ErrEntryDefer,
-			), nil
-		}
 		return command.Execution[takeReceipt]{}, deferErr
 	}
 	deferred, loadErr := application.transaction.LoadProgramChannelAt(
@@ -1439,6 +1453,11 @@ func (service *Service) applyResultAction(
 			code = rejectionResultRevealRunning
 		}
 		return takeRejection(current, control, code, transitionErr), nil
+	}
+	if checkErr := application.transaction.CheckPrizegivingResultAction(
+		actor.Context(ctx), input.EventID,
+	); checkErr != nil {
+		return checkedRejection(current, control, checkErr)
 	}
 	updated, err := persistResultAction(ctx, actor, resultPersistence{
 		input: input, now: application.now, transaction: application.transaction,
@@ -1805,6 +1824,21 @@ func takeRejection(
 	}, err)
 }
 
+// checkedRejection records the refusal of a store check that runs before
+// the first write. An error that the table does not classify fails the
+// command without a receipt, so its outcome stays uncertain.
+func checkedRejection(
+	current store.ProgramChannelState,
+	control controlState,
+	checkErr error,
+) (command.Execution[takeReceipt], error) {
+	code, known := programRejections.Code(checkErr)
+	if !known {
+		return command.Execution[takeReceipt]{}, checkErr
+	}
+	return takeRejection(current, control, rejectionCode(code), checkErr), nil
+}
+
 func takeError(code string) error {
 	return rejectionError(code, "program Take rejected")
 }
@@ -1829,6 +1863,12 @@ var programRejections = command.RejectionTable{
 		{Err: ErrEntryDefer, Code: string(rejectionEntryDefer)},
 		{Err: ErrResultTransition, Code: string(rejectionResultTransition)},
 		{Err: ErrResultRevealRunning, Code: string(rejectionResultRevealRunning)},
+		{Err: ErrEventNotActive, Code: string(rejectionEventNotActive)},
+		{Err: ErrPrizegivingNotLive, Code: string(rejectionPrizegivingNotLive)},
+		{Err: ErrEntryOrderLocked, Code: string(rejectionEntryOrderLocked)},
+		{Err: ErrEntryOrderInvalid, Code: string(rejectionEntryOrderInvalid)},
+		{Err: ErrEntryNotFound, Code: string(rejectionEntryNotFound)},
+		{Err: ErrSessionNotFound, Code: string(rejectionSessionNotFound)},
 	},
 	RecordMessage: true,
 }

@@ -577,3 +577,18 @@ func TestExecuteMarksOnlyRefusalsThatAReceiptRecords(t *testing.T) {
 		}
 	}
 }
+
+func TestKeepRecordedMovesTheMarkToTheMappedError(t *testing.T) {
+	t.Parallel()
+	mapped := errors.New("mapped")
+	if got := KeepRecorded(errors.New("plain"), mapped); Recorded(got) || !errors.Is(got, mapped) {
+		t.Fatalf("unrecorded source = %v, want the plain mapped error", got)
+	}
+	for _, replayed := range []bool{false, true} {
+		source := markRecorded(errors.New("source"), replayed)
+		got := KeepRecorded(source, mapped)
+		if !Recorded(got) || Replayed(got) != replayed || !errors.Is(got, mapped) {
+			t.Fatalf("recorded source, replayed %t = %v, want the mapped error with the same mark", replayed, got)
+		}
+	}
+}

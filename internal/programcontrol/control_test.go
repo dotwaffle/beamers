@@ -302,6 +302,24 @@ func TestProgramRejectionsSurviveReplay(t *testing.T) {
 	}
 }
 
+// TestStoreCheckRefusalsHaveRecordedCodes pins the code of each refusal that
+// a store check returns, so each one is recorded and restored on replay.
+func TestStoreCheckRefusalsHaveRecordedCodes(t *testing.T) {
+	t.Parallel()
+	for refusal, want := range map[error]string{
+		ErrEventNotActive:     "program_event_not_active",
+		ErrPrizegivingNotLive: "prizegiving_not_live",
+		ErrEntryOrderLocked:   "competition_entry_order_locked",
+		ErrEntryOrderInvalid:  "competition_entry_order_invalid",
+		ErrEntryNotFound:      "competition_entry_not_found",
+		ErrSessionNotFound:    "session_not_found",
+	} {
+		if code, known := programRejections.Code(refusal); !known || code != want {
+			t.Errorf("code of %v = %q, %t, want %q", refusal, code, known, want)
+		}
+	}
+}
+
 func TestTransitionResultRequiresTheActedItemOnStage(t *testing.T) {
 	t.Parallel()
 	selected := resultItem("jury")
