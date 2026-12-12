@@ -869,6 +869,7 @@ func (application *application) buildHandler(
 		installation.Attachments(),
 		installation.RundownCommands(),
 		installation.RundownQueries(),
+		installation.SessionControl(),
 		application.config.Logger,
 	)
 	registerAdministrationRoutes(

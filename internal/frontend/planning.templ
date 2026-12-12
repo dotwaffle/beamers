@@ -11,6 +11,7 @@ import (
 
 	"github.com/dotwaffle/beamers/internal/events"
 	"github.com/dotwaffle/beamers/internal/rundown"
+	"github.com/dotwaffle/beamers/internal/sessioncontrol"
 )
 
 type PlanningPage struct {
@@ -46,6 +47,55 @@ type BackstageSessionsPage struct {
 	Sessions       []rundown.CrewSession
 	Manage         map[int]bool
 	Producer       bool
+	History        *SessionHistoryPanel
+}
+
+// SessionHistoryPanel is the Run history of one Session, which the Sessions
+// page shows for its history query.
+type SessionHistoryPanel struct {
+	SessionID int
+	History   sessioncontrol.HistoryResult
+}
+
+// historyOutsideList reports whether the requested Run history has no
+// Session article on the page, so the page shows it above the list.
+func historyOutsideList(page BackstageSessionsPage) bool {
+	if page.History == nil {
+		return false
+	}
+	return !slices.ContainsFunc(page.Sessions, func(session rundown.CrewSession) bool {
+		return session.ID == page.History.SessionID
+	})
+}
+
+func sessionHistoryURL(eventID, sessionID int) templ.SafeURL {
+	id := strconv.Itoa(sessionID)
+	return templ.SafeURL(
+		"/backstage/events/" + strconv.Itoa(eventID) + "/sessions?history=" + id +
+			"#session-" + id + "-history",
+	)
+}
+
+func runOutcome(outcome string) string {
+	if outcome == "" {
+		return "In progress"
+	}
+	return outcome
+}
+
+// amendedField returns the label and the corrected value of one changed
+// field of an Amendment.
+func amendedField(details sessioncontrol.Details, field string) (string, string) {
+	switch field {
+	case "title":
+		return "Title", details.Title
+	case "speaker":
+		return "Speaker", details.Speaker
+	case "public_details":
+		return "Public details", details.PublicDetails
+	default:
+		return field, ""
+	}
 }
 
 type NewEventPage struct {
@@ -1124,11 +1174,14 @@ templ BackstageSessions(page BackstageSessionsPage) {
 							) }>Plan and publish the Rundown</a>
 						</p>
 					}
+					if historyOutsideList(page) {
+						@SessionHistory(page)
+					}
 					if len(page.Sessions) == 0 {
 						<p role="status">No Sessions are available in your Event scope.</p>
 					}
 					for _, session := range page.Sessions {
-						<article>
+						<article id={ "session-" + strconv.Itoa(session.ID) }>
 							<h2>{ session.Title }</h2>
 							<p class="cluster">
 								<span>{ humanizeIdentifier(string(session.Type)) }</span>
@@ -1150,12 +1203,94 @@ templ BackstageSessions(page BackstageSessionsPage) {
 									"/presentations/" + strconv.Itoa(session.ID) + "/submission",
 								) }>Presentation Submitter and Attachments</a>
 							}
+							<p><a href={ sessionHistoryURL(page.Event.ID, session.ID) }>Run history</a></p>
+							if page.History != nil && page.History.SessionID == session.ID {
+								@SessionHistory(page)
+							}
 						</article>
 					}
 				</main>
 			</div>
 		</body>
 	</html>
+}
+
+templ SessionHistory(page BackstageSessionsPage) {
+	<section
+		id={ "session-" + strconv.Itoa(page.History.SessionID) + "-history" }
+		aria-labelledby={ "session-" + strconv.Itoa(page.History.SessionID) + "-history-heading" }
+	>
+		<h3 id={ "session-" + strconv.Itoa(page.History.SessionID) + "-history-heading" }>
+			Run history of Session #{ strconv.Itoa(page.History.SessionID) }
+		</h3>
+		if len(page.History.History.Runs) == 0 && len(page.History.History.Cancellations) == 0 {
+			<p role="status">No Run or Cancellation is recorded.</p>
+		}
+		for _, run := range page.History.History.Runs {
+			<div data-run-id={ strconv.Itoa(run.ID) }>
+				<h4>Run #{ strconv.Itoa(run.ID) }: { run.Snapshot.Title }</h4>
+				<dl>
+					<dt>Outcome</dt>
+					<dd>{ runOutcome(run.Outcome) }</dd>
+					<dt>Actual Start</dt>
+					<dd>
+						@EventTime(run.ActualStart, page.Event.Timezone, page.Event.EventLocale)
+					</dd>
+					<dt>Actual End</dt>
+					<dd>
+						if run.ActualEnd != nil {
+							@EventTime(*run.ActualEnd, page.Event.Timezone, page.Event.EventLocale)
+						} else {
+							Not ended
+						}
+					</dd>
+					<dt>Speaker</dt>
+					<dd>{ run.Snapshot.Speaker }</dd>
+					<dt>Planned Start</dt>
+					<dd>
+						@EventTime(run.Snapshot.PlannedStart, page.Event.Timezone, page.Event.EventLocale)
+					</dd>
+					<dt>Planned End</dt>
+					<dd>
+						@EventTime(run.Snapshot.PlannedEnd, page.Event.Timezone, page.Event.EventLocale)
+					</dd>
+				</dl>
+				if len(run.Amendments) > 0 {
+					<h5>Amendments</h5>
+					<ul>
+						for _, amendment := range run.Amendments {
+							<li data-amendment-id={ strconv.Itoa(amendment.ID) }>
+								@EventTime(amendment.CreatedAt, page.Event.Timezone, page.Event.EventLocale)
+								<dl>
+									for _, field := range amendment.ChangedFields {
+										{{ label, value := amendedField(amendment.Details, field) }}
+										<dt data-changed-field={ field }>{ label }</dt>
+										<dd>{ value }</dd>
+									}
+								</dl>
+							</li>
+						}
+					</ul>
+				}
+			</div>
+		}
+		if len(page.History.History.Cancellations) > 0 {
+			<h4>Cancellations</h4>
+			<ul>
+				for _, cancellation := range page.History.History.Cancellations {
+					<li data-cancellation-id={ strconv.Itoa(cancellation.ID) }>
+						@EventTime(cancellation.CanceledAt, page.Event.Timezone, page.Event.EventLocale)
+						<dl>
+							<dt>Public message</dt>
+							<dd>{ cancellation.PublicCancellationMessage }</dd>
+							<dt>Crew notes</dt>
+							<dd>{ cancellation.CrewNotes }</dd>
+						</dl>
+					</li>
+				}
+			</ul>
+		}
+	</section>
 }
 
 templ ImportProposals(proposals []rundown.CSVImportProposal, failures []string) {

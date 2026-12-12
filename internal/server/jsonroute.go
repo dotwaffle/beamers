@@ -306,8 +306,9 @@ func jsonObject(body []byte) bool {
 	return false
 }
 
-// eventIDValue is one positive decimal ID without a sign or a leading zero.
-var eventIDValue = regexp.MustCompile(`^[1-9]\d{0,17}$`)
+// decimalIDValue is one positive decimal ID without a sign or a leading
+// zero.
+var decimalIDValue = regexp.MustCompile(`^[1-9]\d{0,17}$`)
 
 // decodeEventQuery parses a query that holds exactly one member, event_id,
 // with exactly one value.
@@ -318,7 +319,7 @@ func decodeEventQuery(request *http.Request) (int, *jsonFailure) {
 		return 0, refused
 	}
 	raw := values["event_id"][0]
-	if !eventIDValue.MatchString(raw) {
+	if !decimalIDValue.MatchString(raw) {
 		return 0, refused
 	}
 	eventID, err := strconv.Atoi(raw)

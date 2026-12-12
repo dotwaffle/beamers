@@ -21,15 +21,17 @@ import (
 	"github.com/dotwaffle/beamers/internal/events"
 	"github.com/dotwaffle/beamers/internal/frontend"
 	"github.com/dotwaffle/beamers/internal/rundown"
+	"github.com/dotwaffle/beamers/internal/sessioncontrol"
 	"github.com/dotwaffle/beamers/internal/store"
 )
 
 type planningHandlers struct {
-	browser     frontendHandlers
-	events      *events.Service
-	attachments *attachments.Service
-	commands    *rundown.Commands
-	queries     *rundown.Queries
+	browser        frontendHandlers
+	events         *events.Service
+	attachments    *attachments.Service
+	commands       *rundown.Commands
+	queries        *rundown.Queries
+	sessionControl *sessioncontrol.Service
 }
 
 func registerPlanningRoutes(
@@ -39,6 +41,7 @@ func registerPlanningRoutes(
 	attachmentService *attachments.Service,
 	commands *rundown.Commands,
 	queries *rundown.Queries,
+	sessionControl *sessioncontrol.Service,
 	logger *slog.Logger,
 ) {
 	handlers := planningHandlers{
@@ -47,10 +50,11 @@ func registerPlanningRoutes(
 			logger:         logger,
 			random:         rand.Reader,
 		},
-		events:      eventService,
-		attachments: attachmentService,
-		commands:    commands,
-		queries:     queries,
+		events:         eventService,
+		attachments:    attachmentService,
+		commands:       commands,
+		queries:        queries,
+		sessionControl: sessionControl,
 	}
 	route := backstagePageRoute()
 	route.maxBodyBytes = maxRundownRPCBodyBytes
@@ -87,10 +91,30 @@ func (handlers planningHandlers) sessions(
 		http.NotFound(response, request)
 		return
 	}
+	historyID, historyRequested, valid := sessionHistoryQuery(request.URL.RawQuery)
+	if !valid {
+		http.Error(response, "Invalid Run history request.", http.StatusBadRequest)
+		return
+	}
 	event, err := handlers.events.CrewEvent(request.Context(), actor, eventID)
 	if err != nil {
 		handlers.browser.frontendError(response, request, "read Event", err)
 		return
+	}
+	var history *frontend.SessionHistoryPanel
+	if historyRequested {
+		found, historyErr := handlers.sessionControl.History(request.Context(), actor, eventID, historyID)
+		switch {
+		case errors.Is(historyErr, sessioncontrol.ErrSessionNotFound):
+			// Backstage pages answer an unknown target with the recovery page.
+			http.NotFound(response, request)
+			return
+		case historyErr != nil:
+			handlers.browser.frontendError(response, request, "read Session history", historyErr)
+			return
+		default:
+			history = &frontend.SessionHistoryPanel{SessionID: historyID, History: found}
+		}
 	}
 	var state rundown.CrewRundown
 	if canReadBackstageRundown(actor, eventID) {
@@ -120,8 +144,31 @@ func (handlers planningHandlers) sessions(
 			Navigation:     prologue.Navigation,
 			Event:          event, Role: string(role), Sessions: state.Sessions,
 			Manage: manage, Producer: actor.CanProduceEvent(eventID),
+			History: history,
 		},
 	))
+}
+
+// sessionHistoryQuery returns the Session that the optional history member
+// of the Sessions page names. A present member holds exactly one positive
+// decimal ID without a sign or a leading zero; a malformed query is invalid.
+func sessionHistoryQuery(rawQuery string) (sessionID int, requested, valid bool) {
+	values, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return 0, false, false
+	}
+	raw, requested := values["history"]
+	if !requested {
+		return 0, false, true
+	}
+	if len(raw) != 1 || !decimalIDValue.MatchString(raw[0]) {
+		return 0, true, false
+	}
+	sessionID, err = strconv.Atoi(raw[0])
+	if err != nil {
+		return 0, true, false
+	}
+	return sessionID, true, true
 }
 
 func (handlers planningHandlers) overview(response http.ResponseWriter, request *http.Request) {
