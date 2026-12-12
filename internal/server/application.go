@@ -665,7 +665,9 @@ func serveMaintenanceFor(
 	}
 	response.Header().Set("Retry-After", "1")
 	response.Header().Set("X-Beamers-Maintenance", kind)
-	writeJSONError(response, http.StatusServiceUnavailable, codeMaintenance, "maintenance in progress")
+	writeJSONError(response, http.StatusServiceUnavailable, jsonError{
+		Code: codeMaintenance, Message: "maintenance in progress",
+	})
 }
 
 func serveMaintenance(

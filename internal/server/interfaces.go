@@ -344,7 +344,9 @@ func serveRouteError(
 	message string,
 ) {
 	if contract.jsonErrors {
-		writeJSONError(response, status, jsonErrorCode(message), message)
+		writeJSONError(response, status, jsonError{
+			Code: jsonCodeForStatus(status), Message: message,
+		})
 		return
 	}
 	if contract.browserWarningPage && acceptsHTML(request) && browserRecoveryStatus(status) {
