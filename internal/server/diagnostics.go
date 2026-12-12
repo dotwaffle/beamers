@@ -110,6 +110,10 @@ func registerDiagnosticsRoutes(
 			if !probeMethodAllowed(response, request) {
 				return
 			}
+			if !requestIsLocal(request) {
+				http.NotFound(response, request)
+				return
+			}
 			serve(response, request, auth.Account{Administrator: true})
 		})
 	}

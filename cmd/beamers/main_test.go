@@ -489,3 +489,35 @@ func waitForNativeReadiness(
 	}
 	t.Fatal("serve did not become ready")
 }
+
+// TestHelpRequestsSucceed proves that a request for help exits 0 and logs no
+// failure, for the program and for each kind of command.
+func TestHelpRequestsSucceed(t *testing.T) {
+	tests := [][]string{
+		{"-h"},
+		{"help"},
+		{"init", "-h"},
+		{"bootstrap", "-h"},
+		{"serve", "-h"},
+		{"demo", "-h"},
+		{"backup", "-h"},
+		{"backup", "verify", "-h"},
+		{"restore", "preview", "-h"},
+		{"upgrade", "preview", "-h"},
+		{"export-final-files", "preview", "-h"},
+	}
+	for _, args := range tests {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := run(t.Context(), args, &stdout, &stderr); code != 0 {
+				t.Errorf("exit code = %d, want 0", code)
+			}
+			if strings.Contains(stderr.String(), "command failed") {
+				t.Errorf("help logged a failure: %s", stderr.String())
+			}
+			if stdout.Len()+stderr.Len() == 0 {
+				t.Error("help wrote nothing")
+			}
+		})
+	}
+}

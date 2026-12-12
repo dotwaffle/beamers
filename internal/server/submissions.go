@@ -249,6 +249,18 @@ func accountUploadFormErrors(
 			FieldID: prefix + "file", Label: "File", Message: "Choose a smaller file.",
 		})
 	}
+	if errors.Is(err, attachments.ErrQuotaExceeded) {
+		result = append(result, frontend.FormError{
+			FieldID: prefix + "file", Label: "File",
+			Message: "You have reached the upload limit for this Event. Ask the crew for help.",
+		})
+	}
+	if errors.Is(err, attachments.ErrStorageFull) {
+		result = append(result, frontend.FormError{
+			FieldID: prefix + "file", Label: "File",
+			Message: "The server cannot accept uploads now. Tell the crew that its storage is full.",
+		})
+	}
 	return result
 }
 

@@ -183,6 +183,12 @@ func (handlers attachmentHandlers) writeUploadResult(
 	case errors.Is(err, attachments.ErrAttachmentTooLarge):
 		http.Error(response, "attachment too large", http.StatusRequestEntityTooLarge)
 		return
+	case errors.Is(err, attachments.ErrQuotaExceeded):
+		http.Error(response, "attachment quota exceeded", http.StatusRequestEntityTooLarge)
+		return
+	case errors.Is(err, attachments.ErrStorageFull):
+		http.Error(response, "attachment storage is full", http.StatusInsufficientStorage)
+		return
 	case errors.Is(err, attachments.ErrInvalidInput):
 		http.Error(response, "invalid request", http.StatusUnprocessableEntity)
 		return

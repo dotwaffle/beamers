@@ -203,6 +203,38 @@ func TestAccountCompetitionSubmissionsHonorPolicyOwnershipAndReopenWindows(t *te
 	}
 	commitSubmissionTestCommand(t, upload)
 
+	// The Account has uploaded 4 bytes to the Event. The quota counts those
+	// bytes and the new ones, and zero means no limit.
+	for _, quota := range []struct {
+		name    string
+		limit   int64
+		wantErr error
+	}{
+		{name: "past the limit", limit: 5, wantErr: ErrAttachmentQuotaExceeded},
+		{name: "at the limit", limit: 6},
+		{name: "no limit", limit: 0},
+	} {
+		limited := beginSubmissionTestCommand(t, installation, ctx)
+		_, err = limited.SaveAttachmentVersion(
+			ctx,
+			SaveAttachmentVersionParams{
+				Authorization: UploadAuthorization{
+					EventID: event.ID, TargetType: UploadTargetEntry, TargetID: entry.ID,
+				},
+				Name: "second", OriginalFilename: "second.zip",
+				SizeBytes: 2, SHA256: "cdef", StorageKey: "sha256/cd/cdef",
+				UploaderType: "Account", UploaderID: firstAccount.ID,
+				ReleaseEligibility: AttachmentReleasePublic,
+				Now:                deadline.Add(2 * time.Minute),
+				AccountQuotaBytes:  quota.limit,
+			},
+		)
+		if !errors.Is(err, quota.wantErr) {
+			t.Fatalf("upload %s error = %v, want %v", quota.name, err, quota.wantErr)
+		}
+		rollbackSubmissionTestCommand(t, limited)
+	}
+
 	wrongUpload := beginSubmissionTestCommand(t, installation, ctx)
 	_, err = wrongUpload.SaveAttachmentVersion(
 		ctx,

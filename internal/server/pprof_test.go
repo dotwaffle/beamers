@@ -59,7 +59,7 @@ func TestPprofIsUnauthenticatedOnLoopback(t *testing.T) {
 	response := httptest.NewRecorder()
 	application.ServeHTTP(
 		response,
-		httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/debug/pprof/", http.NoBody),
+		localRequest(t, "/debug/pprof/"),
 	)
 	if response.Code != http.StatusOK {
 		t.Fatalf("loopback pprof status = %d, want 200", response.Code)

@@ -81,6 +81,17 @@ func TestSanitizedBackupIncludesConfiguredAttachmentsAndRemovesCredentials(t *te
 	assertZIPContent(t, archive.File, attachmentName, content)
 	databasePath := filepath.Join(t.TempDir(), "restored.db")
 	extractZIPEntry(t, archive.File, databaseName, databasePath)
+	// A deleted row stays in the free pages of the file until SQLite
+	// overwrites it, so a row count of zero does not prove removal.
+	sanitizedBytes, err := os.ReadFile(databasePath)
+	if err != nil {
+		t.Fatalf("read sanitized database: %v", err)
+	}
+	for _, secret := range []string{"secret-hash", "secret-subject"} {
+		if bytes.Contains(sanitizedBytes, []byte(secret)) {
+			t.Fatalf("sanitized database file still holds %q", secret)
+		}
+	}
 	database, err := sql.Open("sqlite", databasePath)
 	if err != nil {
 		t.Fatalf("open sanitized database: %v", err)

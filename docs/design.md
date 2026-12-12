@@ -624,7 +624,9 @@ The rated version-one envelope is one Active Event with:
 - 10,000 downstream public readers using cacheable snapshots and revisioned invalidation.
 
 These are tested targets, not hard configuration limits.
-Attachment capacity follows storage and configured quotas.
+Attachment capacity follows storage and two fixed limits.
+One Account can upload 1 GiB to one Event, over all its Attachment Versions, and a Crew upload has no such limit.
+Beamers refuses each upload that would leave less than 1 GiB free on the Attachment Store filesystem.
 Representative profiles cover typical and large conferences and demoparties.
 A diagnostic stress profile retains 25,000 records, 500 Displays, and 200 Crew consoles without promising rated latency.
 

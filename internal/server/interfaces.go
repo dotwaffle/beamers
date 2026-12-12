@@ -141,6 +141,7 @@ type interfaceRequest struct {
 	clientAddress  string
 	allowPlaintext bool
 	publicOnly     bool
+	trustedPeer    bool
 }
 
 type routeHandler interface {
@@ -206,6 +207,7 @@ func protectInterfaces(
 		details := interfaceRequest{
 			secure: secure, clientAddress: clientAddress,
 			allowPlaintext: allowPlaintext, publicOnly: policy.publicOnly,
+			trustedPeer: trustedPeer,
 		}
 		requestContext := context.WithValue(
 			request.Context(),
@@ -582,6 +584,34 @@ func requestIsSecure(request *http.Request) bool {
 func requestPlaintextAllowed(request *http.Request) bool {
 	details, ok := request.Context().Value(interfaceRequestContextKey{}).(interfaceRequest)
 	return ok && details.allowPlaintext
+}
+
+// forwardingHeaders are the headers that a reverse proxy adds to a request.
+var forwardingHeaders = []string{
+	"Forwarded", "Via", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-Ip",
+}
+
+// requestIsLocal reports whether a process on this host sent the request
+// directly. A loopback listener alone does not prove that, because a reverse
+// proxy on the same host connects from a loopback address for a remote client.
+// The peer must be a loopback address that is not a trusted proxy, and the
+// request must carry no forwarding header. A proxy that is not configured as
+// trusted and adds no such header cannot be told apart from a local client.
+func requestIsLocal(request *http.Request) bool {
+	peer := remoteAddress(request.RemoteAddr)
+	if !peer.IsValid() || !peer.IsLoopback() {
+		return false
+	}
+	if details, ok := request.Context().Value(interfaceRequestContextKey{}).(interfaceRequest); ok &&
+		details.trustedPeer {
+		return false
+	}
+	for _, name := range forwardingHeaders {
+		if len(request.Header.Values(name)) != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func requestClientAddress(request *http.Request) string {

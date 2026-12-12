@@ -44,7 +44,7 @@ func TestUnenrolledDisplayPresentsEnrollmentCodeAndQR(t *testing.T) {
 		t.Fatalf("GET /display = %d %q, want %d", response.StatusCode, body, http.StatusOK)
 	}
 	page := string(body)
-	for _, want := range []string{"Enroll this Display", "Enrollment code:", "data:image/png;base64,"} {
+	for _, want := range []string{"Enroll this Display", "Enrollment code", "data:image/png;base64,"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("Display Enrollment page does not contain %q; body: %s", want, page)
 		}
@@ -148,7 +148,7 @@ func TestAdministratorClaimsDisplayEnrollmentOnceWithoutGrantingCrewAuthority(t 
 		t.Fatalf("read enrolled Display: %v", err)
 	}
 	if standby.StatusCode != http.StatusOK || !strings.Contains(string(standbyBody), "Stage Left") ||
-		!strings.Contains(string(standbyBody), "Standby") || strings.Contains(string(standbyBody), "Enrollment code:") {
+		!strings.Contains(string(standbyBody), "Standby") || strings.Contains(string(standbyBody), "Enrollment code") {
 		t.Errorf("enrolled Display = %d %q", standby.StatusCode, standbyBody)
 	}
 	assertGETResponse(

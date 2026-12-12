@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/authz"
+	"github.com/dotwaffle/beamers/internal/diskspace"
 	"github.com/dotwaffle/beamers/internal/store"
 	"github.com/dotwaffle/beamers/internal/store/storetest"
 	"github.com/dotwaffle/beamers/internal/systemactor"
@@ -110,6 +113,48 @@ func TestNewReconcilesUnreferencedAttachmentFiles(t *testing.T) {
 			t.Errorf("unreferenced Attachment path %q remains: %v", path, statErr)
 		}
 	}
+}
+
+// TestStoreVersionRefusesWhenStorageIsFull proves that an upload reads no
+// bytes when the Attachment Store filesystem lacks the free-space floor.
+func TestStoreVersionRefusesWhenStorageIsFull(t *testing.T) {
+	service := newAttachmentTestService(t)
+	var needed uint64
+	service.requireFree = func(_ string, neededBytes uint64) error {
+		needed = neededBytes
+		return fmt.Errorf("%w: test filesystem", diskspace.ErrInsufficientSpace)
+	}
+	body := &countingReader{reader: strings.NewReader("payload")}
+	_, err := service.storeVersion(
+		systemactor.NewContext(t.Context(), systemactor.HostMaintenance),
+		authz.Event(1),
+		store.UploadAuthorization{EventID: 1, TargetType: TargetPresentation, TargetID: 1},
+		"full-storage-upload", "slides", "slides.bin", "application/octet-stream",
+		body, "Crew", 1, false,
+	)
+	if !errors.Is(err, ErrStorageFull) {
+		t.Fatalf("upload error = %v, want %v", err, ErrStorageFull)
+	}
+	if want := uint64(maxAttachmentBytes + freeSpaceFloorBytes); needed != want {
+		t.Fatalf("required free bytes = %d, want %d", needed, want)
+	}
+	if body.read != 0 {
+		t.Fatalf("upload read %d bytes from the body, want 0", body.read)
+	}
+	if size := attachmentBlobBytes(t, service.root); size != 0 {
+		t.Fatalf("refused upload retains %d Attachment bytes", size)
+	}
+}
+
+type countingReader struct {
+	reader io.Reader
+	read   int
+}
+
+func (counting *countingReader) Read(buffer []byte) (int, error) {
+	count, err := counting.reader.Read(buffer)
+	counting.read += count
+	return count, err
 }
 
 func newAttachmentTestService(t *testing.T) *Service {

@@ -22,6 +22,9 @@ var (
 	ErrUploadTargetNotFound = errors.New("upload target not found")
 	// ErrUploadClosed means the fixed cutoff has arrived without an active exception.
 	ErrUploadClosed = errors.New("attachment uploads are closed")
+	// ErrAttachmentQuotaExceeded means an upload would take the Account past
+	// its Attachment byte limit for the Event.
+	ErrAttachmentQuotaExceeded = errors.New("attachment quota exceeded")
 	// ErrReopenWindowRevision means an update used stale window state.
 	ErrReopenWindowRevision = errors.New("reopen window revision conflict")
 	// ErrReopenWindowExtension means an update did not extend the existing expiry.
@@ -85,6 +88,10 @@ type SaveAttachmentVersionParams struct {
 	UploaderID                        int
 	ReleaseEligibility                AttachmentReleaseEligibility
 	Now                               time.Time
+	// AccountQuotaBytes limits the bytes that one Account uploads to one
+	// Event, over all its Attachment Versions. Zero means no limit. The limit
+	// does not apply to a Crew upload.
+	AccountQuotaBytes int64
 }
 
 // AccountOwnsUploadTarget reports exact Account ownership without exposing the target.
@@ -377,6 +384,9 @@ func (transaction *CommandTx) SaveAttachmentVersion(
 		if !open {
 			return AttachmentVersion{}, ErrUploadClosed
 		}
+		if quotaErr := transaction.requireAccountAttachmentQuota(ctx, params); quotaErr != nil {
+			return AttachmentVersion{}, quotaErr
+		}
 	case "Crew":
 		if err := transaction.validateUploadTarget(
 			ctx, params.Authorization.EventID,
@@ -451,6 +461,40 @@ func (transaction *CommandTx) SaveAttachmentVersion(
 		}
 	}
 	return attachmentVersion(logical, created), nil
+}
+
+// requireAccountAttachmentQuota refuses an Account upload that takes the
+// uploaded bytes of the Account in the Event past the configured limit. It
+// counts each Attachment Version, including one whose bytes another version
+// shares, so the limit does not depend on what else is in the store.
+func (transaction *CommandTx) requireAccountAttachmentQuota(
+	ctx context.Context,
+	params SaveAttachmentVersionParams,
+) error {
+	if params.AccountQuotaBytes <= 0 {
+		return nil
+	}
+	sizes, err := transaction.transaction.AttachmentVersion.Query().
+		Where(
+			attachmentversion.UploaderTypeEQ(attachmentversion.UploaderTypeAccount),
+			attachmentversion.UploaderIDEQ(params.UploaderID),
+			attachmentversion.HasAttachmentWith(
+				attachment.EventIDEQ(params.Authorization.EventID),
+			),
+		).
+		Select(attachmentversion.FieldSizeBytes).
+		Ints(ctx)
+	if err != nil {
+		return opaqueError("measure Account Attachment use", err)
+	}
+	used := params.SizeBytes
+	for _, size := range sizes {
+		used += int64(size)
+	}
+	if used > params.AccountQuotaBytes {
+		return ErrAttachmentQuotaExceeded
+	}
+	return nil
 }
 
 // LoadAttachmentVersion returns one exact immutable version for its Event.
