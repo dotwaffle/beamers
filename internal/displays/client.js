@@ -77,10 +77,13 @@ let eventSourceStreamId = "";
 let streamConnected = false;
 let updateFailing = false;
 // maintenanceLatched keeps Stale on screen from the first maintenance
-// answer until an authoritative answer that is not maintenance: a frame
-// with status 200, a refused credential, or a preflight that names the
-// available versions. Transport failures and retries keep it.
+// answer until an authoritative answer that is not maintenance: a valid
+// frame with status 200, a refused credential, or a preflight that names
+// the available versions. Transport failures, retries, renderer failures
+// and invalid frames keep it, and setConnection shows Stale while it is
+// set. The client never reloads while it is set.
 let maintenanceLatched = false;
+const staleMessage = "Stale during maintenance. Retrying…";
 // maintenanceAnswers counts maintenance answers. An authoritative answer
 // clears the latch only when no maintenance answer arrived after its
 // request started, so the later answer always decides.
@@ -187,7 +190,7 @@ function completeRequest(outcome) {
       authenticationFailures++;
     }
     if (!updateFailing) {
-      showDisconnected("Connection lost. Reconnecting…");
+      setConnection("disconnected", "Connection lost. Reconnecting…");
     }
     if (authenticationFailures >= failureLimit) {
       authenticationFailures = 0;
@@ -337,7 +340,7 @@ function applyFrame(fetched, generation) {
   recoveryAttempt = 0;
   skewAttempt = 0;
   updateFailing = false;
-  if (streamConnected && !maintenanceLatched) {
+  if (streamConnected) {
     setConnection("connected", "Connected");
   }
   boundaryDelay = Math.min(
@@ -470,7 +473,7 @@ function ensureEventStream(frame) {
     }
     streamConnected = true;
     recoveryAttempt = 0;
-    if (!updateFailing && !maintenanceLatched) {
+    if (!updateFailing) {
       setConnection("connected", "Connected");
     }
   });
@@ -502,7 +505,7 @@ function ensureEventStream(frame) {
     eventSourceStreamId = "";
     streamConnected = false;
     if (!updateFailing) {
-      showDisconnected("Connection lost. Reconnecting…");
+      setConnection("disconnected", "Connection lost. Reconnecting…");
     }
     // A complete frame comes before live updates again (ADR 0038).
     scheduleRetry();
@@ -517,9 +520,7 @@ async function controlledReload(assetVersion, markupVersion) {
     return;
   }
   reloadActive = true;
-  if (!maintenanceLatched) {
-    setConnection("incompatible", "Updating Display…");
-  }
+  setConnection("incompatible", "Updating Display…");
   const answersAtStart = maintenanceAnswers;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), requestTimeoutMilliseconds);
@@ -540,7 +541,9 @@ async function controlledReload(assetVersion, markupVersion) {
     if (response.ok && availableAsset && availableMarkup) {
       leaveMaintenance(answersAtStart);
     }
-    if (!response.ok || !availableAsset || !availableMarkup ||
+    // A maintenance answer that arrived after the preflight started keeps
+    // the latch, and the frame on screen stays until maintenance ends.
+    if (!response.ok || !availableAsset || !availableMarkup || maintenanceLatched ||
         (assetVersion && availableAsset !== assetVersion) ||
         (markupVersion && availableMarkup !== markupVersion)) {
       releaseReload();
@@ -563,7 +566,7 @@ async function controlledReload(assetVersion, markupVersion) {
 
 function releaseReload() {
   reloadActive = false;
-  showDisconnected("Connection lost. Reconnecting…");
+  setConnection("disconnected", "Connection lost. Reconnecting…");
   scheduleRetry();
 }
 
@@ -576,7 +579,7 @@ function maintenanceAnswer(response) {
 function enterMaintenance() {
   maintenanceAnswers++;
   maintenanceLatched = true;
-  setConnection("stale", "Stale during maintenance. Retrying…");
+  setConnection("stale", staleMessage);
 }
 
 // leaveMaintenance clears the latch for an authoritative answer to a
@@ -587,16 +590,6 @@ function leaveMaintenance(answersAtStart) {
   }
   maintenanceLatched = false;
   setConnection("connecting", "Connecting…");
-}
-
-// showDisconnected shows a lost connection, but keeps Stale while the
-// maintenance latch is set.
-function showDisconnected(message) {
-  if (maintenanceLatched) {
-    setConnection("stale", "Stale during maintenance. Retrying…");
-    return;
-  }
-  setConnection("disconnected", message);
 }
 
 // parseFrame parses both parts of a frame into detached nodes. Template
@@ -1078,7 +1071,11 @@ function setUpdateFailing() {
   setConnection("disconnected", "Display update failed. Retrying…");
 }
 
-function setConnection(state, message) {
+// setConnection is the one place that changes the connection indicator.
+// While the maintenance latch is set, every state shows Stale.
+function setConnection(requestedState, requestedMessage) {
+  const state = maintenanceLatched ? "stale" : requestedState;
+  const message = maintenanceLatched ? staleMessage : requestedMessage;
   documentRoot.dataset.connection = state;
   const indicator = document.querySelector("#display-connection");
   if (indicator) {

@@ -35,10 +35,6 @@ var (
 	ErrCommandConflict = store.ErrCommandConflict
 	// ErrEventNotActive means the command targeted an inactive Event.
 	ErrEventNotActive = store.ErrEventNotActive
-	// ErrCachedOverrideExpired means a cached timed Override expired while
-	// storage is degraded. The cache holds only the selected Override of each
-	// kind, so the Override that takes its place is unknown.
-	ErrCachedOverrideExpired = errors.New("cached Display Override expired during degraded storage")
 )
 
 // Service owns Override commands.

@@ -167,6 +167,18 @@ func AllowCommandEvidence(ctx context.Context, path string) error {
 	})
 }
 
+// HideEventThemeRevisions renames the Event Theme Revision table, so every
+// lookup of an active Event Theme fails while other reads keep working.
+func HideEventThemeRevisions(ctx context.Context, path string) error {
+	return mutateSchema(path, func(database *sql.DB) error {
+		const statement = "ALTER TABLE event_theme_revisions RENAME TO hidden_event_theme_revisions"
+		if _, err := database.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("hide Event Theme Revisions: %w", err)
+		}
+		return nil
+	})
+}
+
 // FailSessionForecastUpdate installs a test-only trigger for one Session.
 func FailSessionForecastUpdate(ctx context.Context, path string, sessionID int64) error {
 	if sessionID <= 0 {

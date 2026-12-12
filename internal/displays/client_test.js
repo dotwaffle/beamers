@@ -305,12 +305,14 @@ test("a 200 frame clears Stale only after its body is read and valid", async () 
   assert.notEqual(browser.indicator.dataset.connection, "stale");
 });
 
-test("a preflight that started before a maintenance answer keeps Stale", async () => {
+test("a preflight that started before a maintenance answer keeps Stale and never reloads", async () => {
+  // The preflight names the versions of the invalidation, so only the
+  // maintenance answer keeps the client from reloading.
   const browser = await startBrowser({
     entry: "standby",
     frames: [{fixture: "standby"}],
     acknowledgmentStatuses: [{status: 503, maintenance: "upgrade", deferred: true}],
-    preflight: {deferred: true, asset: "asset-current", markup: markupVersion},
+    preflight: {deferred: true, asset: "asset-current", markup: "beamers.display.markup.v2"},
   });
   browser.invalidate({markup_version: "beamers.display.markup.v2"});
   await browser.flush();
@@ -323,6 +325,45 @@ test("a preflight that started before a maintenance answer keeps Stale", async (
   assert.equal(browser.reloads, 0);
   assert.equal(browser.indicator.dataset.connection, "stale");
 });
+
+test("a preflight that names the versions after maintenance reloads", async () => {
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "standby"}],
+    acknowledgmentStatuses: [{status: 503, maintenance: "upgrade"}],
+    preflight: {deferred: true, asset: "asset-current", markup: "beamers.display.markup.v2"},
+  });
+  assert.equal(browser.indicator.dataset.connection, "stale");
+  browser.invalidate({markup_version: "beamers.display.markup.v2"});
+  await browser.flush();
+  browser.releasePreflight();
+  await browser.flush();
+  assert.equal(browser.reloads, 1);
+});
+
+for (const [name, spec] of [
+  ["a renderer failure", {main: "<div>no main</div>", digest: "malformed"}],
+  ["an invalid frame", {nextRefreshAt: "soon"}],
+]) {
+  test(`${name} while maintenance is latched keeps Stale`, async () => {
+    const browser = await startBrowser({
+      entry: "standby",
+      frames: [{fixture: "standby"}, {fixture: "standby", bodyDeferred: true, ...spec}],
+      acknowledgmentStatuses: [{status: 503, maintenance: "shutdown", deferred: true}],
+    });
+    browser.eventSources[0].emit("open");
+    browser.invalidate();
+    await browser.flush();
+    assert.equal(browser.frameRequests, 2);
+    browser.releaseAcknowledgment();
+    await browser.flush();
+    assert.equal(browser.indicator.dataset.connection, "stale");
+    browser.releaseBody();
+    await browser.flush();
+    assert.equal(browser.indicator.dataset.connection, "stale");
+    assert.equal(browser.indicator.textContent, "Stale during maintenance. Retrying…");
+  });
+}
 
 test("one acknowledgment is in flight, and only the newest proof waits", async () => {
   const browser = await startBrowser({

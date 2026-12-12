@@ -10,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dotwaffle/beamers/internal/eventthemes"
 	"github.com/dotwaffle/beamers/internal/overrides"
 	"github.com/dotwaffle/beamers/internal/store"
 	"github.com/dotwaffle/beamers/internal/store/storetest"
+	"github.com/dotwaffle/beamers/internal/themevalue"
 )
 
 // TestDisplayFrameServesTheCachedStateWhileStorageIsDegraded guards the
@@ -88,8 +90,8 @@ func (route timedNoticeRoute) frameAt(t *testing.T, at time.Time) *httptest.Resp
 	return response
 }
 
-// okFrameAt reads a frame that must succeed and returns its main markup.
-func (route timedNoticeRoute) okFrameAt(t *testing.T, at time.Time) string {
+// frameBodyAt reads a frame that must succeed.
+func (route timedNoticeRoute) frameBodyAt(t *testing.T, at time.Time) displayFrameResponse {
 	t.Helper()
 	response := route.frameAt(t, at)
 	if response.Code != http.StatusOK {
@@ -99,15 +101,27 @@ func (route timedNoticeRoute) okFrameAt(t *testing.T, at time.Time) string {
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode frame: %v", err)
 	}
-	return body.Main
+	return body
 }
 
-// degrade caches the frame at the fixture start, then degrades storage.
-func (route timedNoticeRoute) degrade(t *testing.T) {
+// okFrameAt reads a frame that must succeed and returns its main markup.
+func (route timedNoticeRoute) okFrameAt(t *testing.T, at time.Time) string {
 	t.Helper()
-	if main := route.okFrameAt(t, boundaryFixtureStart); !strings.Contains(main, `data-override-kind="UrgentNotice"`) {
-		t.Fatal("cached frame does not show the Urgent Notice")
+	return route.frameBodyAt(t, at).Main
+}
+
+// degrade caches the frame at the fixture start, which must show the
+// Override kind, then degrades storage.
+func (route timedNoticeRoute) degrade(t *testing.T, kind string) {
+	t.Helper()
+	if main := route.okFrameAt(t, boundaryFixtureStart); !strings.Contains(main, `data-override-kind="`+kind+`"`) {
+		t.Fatalf("cached frame does not show the %s", kind)
 	}
+	route.degradeStorage(t)
+}
+
+func (route timedNoticeRoute) degradeStorage(t *testing.T) {
+	t.Helper()
 	databasePath := filepath.Join(route.dataDir, "beamers.db")
 	if err := storetest.FailCommandEvidence(t.Context(), databasePath); err != nil {
 		t.Fatalf("fail durable command evidence: %v", err)
@@ -117,95 +131,215 @@ func (route timedNoticeRoute) degrade(t *testing.T) {
 	}
 }
 
-// TestDegradedFrameRefusesAnExpiredCachedUrgentNotice guards the expiry of
-// a cached Override at the frame route. The cached state cannot show what
-// replaces an expired Urgent Notice, so the route answers 503
-// display_frame_unavailable and the Display keeps its frame.
-func TestDegradedFrameRefusesAnExpiredCachedUrgentNotice(t *testing.T) {
+// showsNoOverride fails the test when the frame at at shows an Override or
+// does not show the View.
+func (route timedNoticeRoute) showsNoOverride(t *testing.T, at time.Time, step string) {
+	t.Helper()
+	main := route.okFrameAt(t, at)
+	if strings.Contains(main, "data-override-kind") || !strings.Contains(main, "Opening Keynote") {
+		t.Errorf("frame %s does not show the View without Overrides", step)
+	}
+}
+
+func (route timedNoticeRoute) showsAlert(t *testing.T, at time.Time, step string) {
+	t.Helper()
+	if main := route.okFrameAt(t, at); !strings.Contains(main, `data-override-kind="EmergencyAlert"`) {
+		t.Fatalf("frame %s does not show the Emergency Alert", step)
+	}
+}
+
+var eventTarget = overrides.Target{Type: store.DisplayOverrideTargetEvent}
+
+var crewTarget = overrides.Target{Type: store.DisplayOverrideTargetCrew}
+
+// TestDegradedFrameDropsAnExpiredCachedOverride guards the expiry of a
+// cached Override at the frame route. While storage is degraded, the frame
+// is always the cached state without its expired Overrides. It names the
+// next cached expiry as its boundary, and equal content keeps its digest.
+func TestDegradedFrameDropsAnExpiredCachedOverride(t *testing.T) {
 	t.Parallel()
 	route := newTimedNoticeRoute(t)
-	route.degrade(t)
-	expiry := boundaryFixtureStart.Add(5 * time.Minute)
-	route.okFrameAt(t, expiry.Add(-time.Second))
-	after := route.frameAt(t, expiry)
-	if after.Code != http.StatusServiceUnavailable {
-		t.Fatalf("degraded frame at the expiry = %d, want %d", after.Code, http.StatusServiceUnavailable)
+	if _, err := route.installation.Overrides().ActivateTechnicalDifficulties(t.Context(), route.actor,
+		overrides.TechnicalDifficultiesInput{
+			EventID: route.eventID, TargetGroupKey: "stage", Text: "Please stand by",
+			DurationSeconds: 600, CommandID: "degraded-timed-difficulties",
+		}); err != nil {
+		t.Fatalf("activate timed Technical Difficulties: %v", err)
 	}
-	if code := jsonCode(t, after); code != codeDisplayFrameUnavail {
-		t.Errorf("degraded frame at the expiry code = %q, want %q", code, codeDisplayFrameUnavail)
+	route.degrade(t, "UrgentNotice")
+	noticeExpiry := boundaryFixtureStart.Add(5 * time.Minute)
+	difficultiesExpiry := boundaryFixtureStart.Add(10 * time.Minute)
+
+	before := route.frameBodyAt(t, noticeExpiry.Add(-time.Second))
+	if before.NextRefreshAt != noticeExpiry.Format(displayFrameTimeLayout) {
+		t.Errorf("degraded frame boundary = %q, want the Urgent Notice expiry", before.NextRefreshAt)
 	}
+	at := route.frameBodyAt(t, noticeExpiry)
+	if strings.Contains(at.Main, `data-override-kind="UrgentNotice"`) ||
+		!strings.Contains(at.Main, `data-override-kind="TechnicalDifficulties"`) {
+		t.Error("degraded frame at the expiry does not show the cached Technical Difficulties in place of the notice")
+	}
+	if at.NextRefreshAt != difficultiesExpiry.Format(displayFrameTimeLayout) {
+		t.Errorf("degraded frame boundary after the notice = %q, want the Technical Difficulties expiry", at.NextRefreshAt)
+	}
+	later := route.frameBodyAt(t, noticeExpiry.Add(time.Minute))
+	if later.Frame.Digest != at.Frame.Digest {
+		t.Error("equal degraded content has different digests")
+	}
+	if before.Frame.Digest == at.Frame.Digest {
+		t.Error("the digest did not change when the notice left the screen")
+	}
+	route.showsNoOverride(t, difficultiesExpiry, "after every cached Override expired")
 }
 
 // TestClearedDegradedEmergencyAlertLeavesTheScreenOverExpiredContent runs
-// the schedule of the final review at the route. A degraded Emergency Alert
-// covers a cached Urgent Notice that expires. When the alert is cleared,
-// the Display gets a frame without the alert and without the expired
-// notice, not 503 with the alert left on screen.
+// the schedules of the reviews at the route. A degraded Emergency Alert
+// covers a cached Urgent Notice that expires. When the alert is cleared, it
+// leaves the screen, also when an alert for other Displays follows it
+// before the next frame.
 func TestClearedDegradedEmergencyAlertLeavesTheScreenOverExpiredContent(t *testing.T) {
 	t.Parallel()
 	route := newTimedNoticeRoute(t)
-	route.degrade(t)
+	route.degrade(t, "UrgentNotice")
 
 	route.clock.set(boundaryFixtureStart.Add(time.Minute))
-	activated := route.activateDegradedEmergency(t, overrides.Target{Type: store.DisplayOverrideTargetEvent}, "over-notice")
-	if main := route.okFrameAt(t, boundaryFixtureStart.Add(2*time.Minute)); !strings.Contains(main, `data-override-kind="EmergencyAlert"`) {
-		t.Fatal("frame does not show the degraded Emergency Alert")
-	}
+	activated := route.activateEmergency(t, eventTarget, "over-notice", true)
+	route.showsAlert(t, boundaryFixtureStart.Add(2*time.Minute), "with the degraded alert")
 	expired := boundaryFixtureStart.Add(6 * time.Minute)
-	if main := route.okFrameAt(t, expired); !strings.Contains(main, `data-override-kind="EmergencyAlert"`) {
-		t.Fatal("Emergency Alert does not cover the expired cached notice")
-	}
+	route.showsAlert(t, expired, "over the expired notice")
 
-	route.clearDegradedEmergency(t, activated, "over-notice")
-	main := route.okFrameAt(t, expired.Add(time.Minute))
-	if strings.Contains(main, "data-override-kind") || !strings.Contains(main, "Opening Keynote") {
-		t.Errorf("frame after the clear does not show the View without the alert and the expired notice")
-	}
+	route.clearEmergency(t, activated, "over-notice")
+	other := route.activateEmergency(t, crewTarget, "crew-only", true)
+	route.showsNoOverride(t, expired.Add(time.Minute), "after the clear and an alert for other Displays")
+	route.clearEmergency(t, other, "crew-only")
+	route.showsNoOverride(t, expired.Add(2*time.Minute), "after both clears")
 }
 
-// TestClearedDegradedEmergencyAlertOfOtherDisplaysKeepsTheRefusal covers
-// the limit of the exception. An alert that never targeted the Display was
-// never on its screen, so its clear does not lift the 503 rule.
-func TestClearedDegradedEmergencyAlertOfOtherDisplaysKeepsTheRefusal(t *testing.T) {
+// TestClearedCachedEmergencyAlertNeverReturns guards a durable Emergency
+// Alert in the cached state. When it is cleared while storage is degraded,
+// later degraded alerts, for other Displays or for this one, never bring
+// it back.
+func TestClearedCachedEmergencyAlertNeverReturns(t *testing.T) {
 	t.Parallel()
 	route := newTimedNoticeRoute(t)
-	route.degrade(t)
+	durable := route.activateEmergency(t, eventTarget, "durable", false)
+	route.degrade(t, "EmergencyAlert")
+
 	route.clock.set(boundaryFixtureStart.Add(time.Minute))
-	activated := route.activateDegradedEmergency(t, overrides.Target{Type: store.DisplayOverrideTargetCrew}, "crew-only")
-	route.clearDegradedEmergency(t, activated, "crew-only")
-	after := route.frameAt(t, boundaryFixtureStart.Add(6*time.Minute))
-	if after.Code != http.StatusServiceUnavailable || jsonCode(t, after) != codeDisplayFrameUnavail {
-		t.Errorf("frame over the expired notice = %d, want 503 %s", after.Code, codeDisplayFrameUnavail)
+	route.clearEmergency(t, durable, "durable")
+	route.showsNoOverride(t, boundaryFixtureStart.Add(6*time.Minute), "after the clear of the cached alert")
+	other := route.activateEmergency(t, crewTarget, "crew-only", true)
+	route.showsNoOverride(t, boundaryFixtureStart.Add(7*time.Minute), "with an alert for other Displays")
+	route.clearEmergency(t, other, "crew-only")
+	route.showsNoOverride(t, boundaryFixtureStart.Add(8*time.Minute), "after the clear of the other alert")
+	own := route.activateEmergency(t, eventTarget, "own", true)
+	route.showsAlert(t, boundaryFixtureStart.Add(9*time.Minute), "with a new alert for the Display")
+	route.clearEmergency(t, own, "own")
+	route.showsNoOverride(t, boundaryFixtureStart.Add(10*time.Minute), "after the clear of the new alert")
+}
+
+// activateEventTheme activates an Event Theme Revision and returns its ID.
+func (route timedNoticeRoute) activateEventTheme(t *testing.T) int {
+	t.Helper()
+	service := route.installation.EventThemes()
+	revision, err := service.CreateDraft(t.Context(), route.actor, route.eventID, eventthemes.CreateDraftInput{
+		Config:    themevalue.EventConfig{Overrides: themevalue.Config{AccentColor: "#ffdf6e"}},
+		CommandID: "degraded-event-theme",
+	})
+	if err != nil {
+		t.Fatalf("create Event Theme: %v", err)
+	}
+	if _, err = service.Activate(t.Context(), route.actor, route.eventID, eventthemes.ActivateInput{
+		RevisionID: revision.ID, CommandID: "activate-degraded-event-theme",
+	}); err != nil {
+		t.Fatalf("activate Event Theme: %v", err)
+	}
+	return revision.ID
+}
+
+func (route timedNoticeRoute) hideEventThemes(t *testing.T) {
+	t.Helper()
+	route.installation.Displays().InvalidateThemeCache()
+	if err := storetest.HideEventThemeRevisions(t.Context(), filepath.Join(route.dataDir, "beamers.db")); err != nil {
+		t.Fatalf("hide Event Themes: %v", err)
 	}
 }
 
-func (route timedNoticeRoute) activateDegradedEmergency(
+// TestDegradedFrameKeepsTheLastGoodTheme runs the Theme schedule of the
+// review at the route. The Theme lookup fails after storage degrades. The
+// frames with the degraded alert and after its clear keep the last Theme
+// that the Display got, so the cleared alert leaves the screen.
+func TestDegradedFrameKeepsTheLastGoodTheme(t *testing.T) {
+	t.Parallel()
+	route := newTimedNoticeRoute(t)
+	themeID := route.activateEventTheme(t)
+	if got := route.frameBodyAt(t, boundaryFixtureStart).Frame.Theme.EventRevision; got != themeID {
+		t.Fatalf("healthy frame Event Theme = %d, want %d", got, themeID)
+	}
+	route.degradeStorage(t)
+	route.hideEventThemes(t)
+
+	route.clock.set(boundaryFixtureStart.Add(time.Minute))
+	activated := route.activateEmergency(t, eventTarget, "theme", true)
+	route.showsAlert(t, boundaryFixtureStart.Add(2*time.Minute), "with the degraded alert")
+	route.clearEmergency(t, activated, "theme")
+	after := route.frameBodyAt(t, boundaryFixtureStart.Add(6*time.Minute))
+	if strings.Contains(after.Main, "data-override-kind") {
+		t.Error("frame after the clear still shows an Override")
+	}
+	if after.Frame.Theme.EventRevision != themeID {
+		t.Errorf("degraded frame Event Theme = %d, want the last good %d", after.Frame.Theme.EventRevision, themeID)
+	}
+}
+
+// TestDegradedFrameWithoutAGoodThemeUsesTheBuiltInTheme covers a Display
+// whose Theme never resolved. Its degraded frame uses the built-in Theme.
+func TestDegradedFrameWithoutAGoodThemeUsesTheBuiltInTheme(t *testing.T) {
+	t.Parallel()
+	route := newTimedNoticeRoute(t)
+	route.activateEventTheme(t)
+	route.hideEventThemes(t)
+	if healthy := route.frameAt(t, boundaryFixtureStart); healthy.Code != http.StatusServiceUnavailable {
+		t.Fatalf("healthy frame without its Theme = %d, want %d", healthy.Code, http.StatusServiceUnavailable)
+	}
+	route.degradeStorage(t)
+	degraded := route.frameBodyAt(t, boundaryFixtureStart.Add(time.Minute))
+	if degraded.Frame.Theme != (displayFrameTheme{}) {
+		t.Errorf("degraded frame Theme = %+v, want the built-in Theme", degraded.Frame.Theme)
+	}
+	if !strings.Contains(degraded.Main, `data-override-kind="UrgentNotice"`) {
+		t.Error("degraded frame does not show the cached state")
+	}
+}
+
+func (route timedNoticeRoute) activateEmergency(
 	t *testing.T,
 	target overrides.Target,
 	name string,
+	nondurable bool,
 ) overrides.Override {
 	t.Helper()
 	service := route.installation.Overrides()
 	input := overrides.PriorityInput{EventID: route.eventID, Target: target, Text: "Evacuate using marked exits"}
 	preview, err := service.PreviewEmergencyAlert(t.Context(), route.actor, input)
 	if err != nil {
-		t.Fatalf("preview degraded Emergency Alert: %v", err)
+		t.Fatalf("preview Emergency Alert: %v", err)
 	}
 	input.PreviewFingerprint, input.Confirmed, input.ConfirmationMethod = preview.ConfirmationFingerprint, true, "Keyboard"
-	input.CommandID = "degraded-emergency-" + name
+	input.CommandID = "emergency-" + name
 	activated, err := service.ActivateEmergencyAlert(t.Context(), route.actor, input)
-	if err != nil || !activated.Nondurable {
-		t.Fatalf("activate degraded Emergency Alert = %+v, %v", activated, err)
+	if err != nil || activated.Nondurable != nondurable {
+		t.Fatalf("activate Emergency Alert = %+v, %v; want nondurable %t", activated, err, nondurable)
 	}
 	return activated
 }
 
-func (route timedNoticeRoute) clearDegradedEmergency(t *testing.T, activated overrides.Override, name string) {
+func (route timedNoticeRoute) clearEmergency(t *testing.T, activated overrides.Override, name string) {
 	t.Helper()
 	if _, err := route.installation.Overrides().Clear(t.Context(), route.actor, overrides.ClearInput{
 		EventID: route.eventID, OverrideID: activated.ID, ExpectedRevision: activated.Revision,
-		CommandID: "clear-degraded-emergency-" + name, Confirmed: true, ConfirmationMethod: "Keyboard",
+		CommandID: "clear-emergency-" + name, Confirmed: true, ConfirmationMethod: "Keyboard",
 	}); err != nil {
-		t.Fatalf("clear degraded Emergency Alert: %v", err)
+		t.Fatalf("clear Emergency Alert: %v", err)
 	}
 }

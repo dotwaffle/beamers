@@ -87,15 +87,11 @@ func (service *Service) DegradedCause() error {
 // ProjectDisplaySnapshot retains healthy Display routing and overlays the
 // process-owned Emergency Alert while authoritative storage is unavailable.
 //
-// The instant at is the projection instant of the Display frame. A cached
-// state that holds a timed Override which has expired at that instant is
-// refused with ErrCachedOverrideExpired, unless an Emergency Alert covers
-// every Override. The cache cannot tell which lower Override takes the slot.
-//
-// One exception applies. When a degraded Emergency Alert that targets the
-// Display is cleared, a refusal would keep the cleared alert on screen. So
-// the Display gets the cached state without the expired Overrides, and the
-// slot of each expired Override shows what lies beneath it in the View.
+// The instant at is the projection instant of the Display frame. While
+// storage is degraded, a Display with a cached state always gets that state
+// without the Overrides that have expired at that instant. The slot of an
+// expired Override shows what lies beneath it in the cached state. Only a
+// Display without a cached state gets an error.
 func (service *Service) ProjectDisplaySnapshot(
 	credentialHash string,
 	current store.DisplaySnapshotState,
@@ -108,40 +104,22 @@ func (service *Service) ProjectDisplaySnapshot(
 	service.degradedMu.Lock()
 	defer service.degradedMu.Unlock()
 
-	fromCache := false
 	if loadErr == nil && !service.degraded {
 		service.displaySnapshots[credentialHash] = cloneDisplaySnapshot(current)
-	} else {
-		if !service.degraded {
-			return store.DisplaySnapshotState{}, loadErr
-		}
-		cached, ok := service.displaySnapshots[credentialHash]
-		if !ok {
-			if loadErr == nil {
-				loadErr = errors.New("display snapshot was not validated before storage degraded")
-			}
-			return store.DisplaySnapshotState{}, loadErr
-		}
-		current = cloneDisplaySnapshot(cached)
-		fromCache = true
+		return service.overlayDegradedEmergencyLocked(current), nil
 	}
-	current = service.overlayDegradedEmergencyLocked(current)
-	if fromCache && cachedOverrideExpired(current, at) {
-		if !service.degradedEmergencyClearedLocked(current) {
-			return store.DisplaySnapshotState{}, ErrCachedOverrideExpired
-		}
-		current = withoutExpiredOverrides(current, at)
+	if !service.degraded {
+		return store.DisplaySnapshotState{}, loadErr
 	}
-	return current, nil
-}
-
-// degradedEmergencyClearedLocked reports whether the process-owned
-// Emergency Alert targeted the Display and is cleared. The caller holds
-// degradedMu.
-func (service *Service) degradedEmergencyClearedLocked(current store.DisplaySnapshotState) bool {
-	emergency := service.degradedCurrent
-	return emergency != nil && !emergency.ClearedAt.IsZero() &&
-		degradedTargetMatches(current, emergency.EventID, emergency.Target)
+	cached, ok := service.displaySnapshots[credentialHash]
+	if !ok {
+		if loadErr == nil {
+			loadErr = errors.New("display snapshot was not validated before storage degraded")
+		}
+		return store.DisplaySnapshotState{}, loadErr
+	}
+	current = withoutExpiredOverrides(cloneDisplaySnapshot(cached), at)
+	return service.overlayDegradedEmergencyLocked(current), nil
 }
 
 // withoutExpiredOverrides removes each Override that has expired at the
@@ -160,45 +138,20 @@ func withoutExpiredOverrides(current store.DisplaySnapshotState, at time.Time) s
 	return current
 }
 
-// overlayDegradedEmergencyLocked applies the process-owned Emergency Alert.
-// The caller holds degradedMu.
+// overlayDegradedEmergencyLocked applies the active process-owned Emergency
+// Alert. A cleared alert needs no overlay: clearDegradedEmergency removes a
+// cleared alert from every cached state. The caller holds degradedMu.
 func (service *Service) overlayDegradedEmergencyLocked(
 	current store.DisplaySnapshotState,
 ) store.DisplaySnapshotState {
-	if service.degradedCurrent == nil {
+	if service.degradedCurrent == nil || !service.degradedCurrent.ClearedAt.IsZero() {
 		return current
 	}
 	emergency := *service.degradedCurrent
-	if !emergency.ClearedAt.IsZero() {
-		if current.EmergencyAlert != nil && current.EmergencyAlert.ID == emergency.ID {
-			current.EmergencyAlert = nil
-		}
-		return current
-	}
 	if degradedTargetMatches(current, emergency.EventID, emergency.Target) {
 		current.EmergencyAlert = &emergency
 	}
 	return current
-}
-
-// cachedOverrideExpired reports whether a cached state shows a timed
-// Override that has expired at the instant at. A current Emergency Alert
-// covers every other Override, so their expiry changes nothing on screen.
-func cachedOverrideExpired(current store.DisplaySnapshotState, at time.Time) bool {
-	if current.EmergencyAlert != nil && !overrideExpired(*current.EmergencyAlert, at) {
-		return false
-	}
-	for _, found := range []*store.DisplayOverride{
-		current.StageMessage,
-		current.TechnicalDifficulties,
-		current.UrgentNotice,
-		current.EmergencyAlert,
-	} {
-		if found != nil && overrideExpired(*found, at) {
-			return true
-		}
-	}
-	return false
 }
 
 func overrideExpired(found store.DisplayOverride, at time.Time) bool {
@@ -538,6 +491,7 @@ func (service *Service) clearDegradedEmergency(
 	cleared.Nondurable = true
 	service.degraded = true
 	service.degradedCurrent = cloneDisplayOverride(&cleared)
+	service.forgetCachedEmergencyLocked(cleared.ID)
 	service.degradedReceipts[key] = degradedReceipt{
 		actorID: identity.ActorAccountID,
 		action:  identity.Action, payloadHash: identity.PayloadHash, outcome: cleared,
@@ -547,6 +501,20 @@ func (service *Service) clearDegradedEmergency(
 	})
 	notify = true
 	return cleared, nil
+}
+
+// forgetCachedEmergencyLocked removes a cleared Emergency Alert from every
+// cached Display state. A later degraded alert replaces degradedCurrent, so
+// the cache itself must not hold the cleared alert. While storage is
+// degraded nothing writes the cache again, and after recovery storage holds
+// the clear. The caller holds degradedMu.
+func (service *Service) forgetCachedEmergencyLocked(overrideID int) {
+	for credentialHash, snapshot := range service.displaySnapshots {
+		if snapshot.EmergencyAlert != nil && snapshot.EmergencyAlert.ID == overrideID {
+			snapshot.EmergencyAlert = nil
+			service.displaySnapshots[credentialHash] = snapshot
+		}
+	}
 }
 
 func (service *Service) cachedEmergencyLocked(

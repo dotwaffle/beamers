@@ -76,14 +76,20 @@ The shutdown drain refuses frame requests with shutdown maintenance.
 The client treats each maintenance kind as maintenance: it keeps the frame and shows Stale.
 Stale stays across retries, the preflight, and the acknowledgment until a valid frame with status 200, a refused credential, or a preflight that names the available versions.
 Such an answer clears Stale only when no maintenance answer arrived after its request started.
+While Stale stays, a renderer failure or an invalid frame does not show Disconnected, and the client does not reload.
 
-While storage is degraded, a cached state with an expired timed Override gets 503 `display_frame_unavailable`.
-One exception applies: when a degraded Emergency Alert that targeted the Display is cleared, the frame shows the cached state without its expired Overrides, so the cleared alert leaves the screen.
+While storage is degraded, a frame request is never refused for its content.
+The frame shows the cached state of the Display without the Overrides that have expired, and names the next cached expiry as its next refresh.
+A clear of an Emergency Alert while storage is degraded removes that alert from every cached state, so no later degraded alert brings it back.
+When the Theme lookup fails while storage is degraded, the frame uses the last Theme that the Display got for the same Event and variant, or else the built-in Theme.
+A Display without a cached state gets 503 `display_frame_unavailable`.
 Every capture of a Display state takes the capture lock of that Display, also the captures of the entry document and the event stream, so the degraded cache never goes back to an older Assignment.
 
 An acknowledgment reads the clock inside its section: its expiry and its AppliedAt come from the time it records.
 An expired or equal proof can still report an unstable renderer, which records the renderer health and does not renew AppliedAt.
 The Crew list shows a Display as lagging from the next refresh of its acknowledged frame until a fresh acknowledgment.
 That boundary is kept in process memory, so after a restart the delivery state follows only the stored acknowledgment until the next fresh acknowledgment.
+The stored acknowledgment and the content boundary in memory are not published or read as one record, so the Crew list can show a wrong delivery state for a moment around an acknowledgment.
+The next read of the Crew list corrects it.
 The client keeps at most one acknowledgment request in flight, aborts it after 5 seconds, and sends only the newest waiting proof after it.
 It reports a clock offset beyond 24 hours as 24 hours, so the acknowledgment records and Crew sees the excessive skew.

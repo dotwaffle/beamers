@@ -102,6 +102,11 @@ type Service struct {
 	notifyDisplays func()
 	themeMu        sync.RWMutex
 	themeCache     map[eventThemeCacheKey]resolvedTheme
+	// lastThemes holds the last Theme that a capture resolved for each
+	// Display credential hash. A capture writes it under the capture lock
+	// of the Display; lastThemeMu guards the map across Displays.
+	lastThemeMu sync.Mutex
+	lastThemes  map[string]lastTheme
 	// captureLocks serialize the frame captures of one Display.
 	captureLocks [captureLockSlots]chan struct{}
 	// frameHook is a test seam. It runs at the named points of a frame
@@ -125,6 +130,18 @@ type resolvedTheme struct {
 type eventThemeCacheKey struct {
 	eventID int
 	variant string
+}
+
+// lastTheme is the last Theme that a capture resolved for one Display.
+type lastTheme struct {
+	key   eventThemeCacheKey
+	theme resolvedTheme
+}
+
+// degradedReporter reports degraded storage. The Override service
+// implements it.
+type degradedReporter interface {
+	Degraded() bool
 }
 
 // Enrollment is browser-held material for one pending Display claim.
@@ -416,6 +433,7 @@ func (service *Service) capture(
 	at time.Time,
 ) (capturedState, error) {
 	found, err := service.storage.LoadDisplaySnapshot(ctx, credentialHash, at)
+	loadErr := err
 	if service.emergency != nil {
 		found, err = service.emergency.ProjectDisplaySnapshot(credentialHash, found, err, at)
 	}
@@ -427,14 +445,20 @@ func (service *Service) capture(
 	}
 	captured := capturedState{found: found}
 	if service.eventThemes != nil && found.ActiveEventID > 0 {
-		resolved, themeErr := service.activeEventTheme(
-			ctx,
-			found.ActiveEventID,
-			displayThemeVariant(found.ViewKey, found.Standby),
-		)
+		key := eventThemeCacheKey{
+			eventID: found.ActiveEventID,
+			variant: displayThemeVariant(found.ViewKey, found.Standby),
+		}
+		resolved, themeErr := service.activeEventTheme(ctx, key.eventID, key.variant)
 		switch {
 		case themeErr == nil:
 			captured.theme = &resolved
+			service.rememberTheme(credentialHash, key, resolved)
+		case loadErr != nil || service.storageDegraded():
+			// While storage is degraded, a Theme failure never refuses the
+			// frame. The Display keeps the last Theme that a capture resolved
+			// for the same Event and variant, or else the built-in Theme.
+			captured.theme = service.lastGoodTheme(credentialHash, key)
 		case found.EmergencyAlert == nil:
 			return capturedState{}, errors.Join(errors.New("load active Event Theme"), themeErr)
 		default:
@@ -443,6 +467,36 @@ func (service *Service) capture(
 		}
 	}
 	return captured, nil
+}
+
+// storageDegraded reports whether the Emergency Alert projector serves
+// degraded storage.
+func (service *Service) storageDegraded() bool {
+	reporter, ok := service.emergency.(degradedReporter)
+	return ok && reporter.Degraded()
+}
+
+func (service *Service) rememberTheme(credentialHash string, key eventThemeCacheKey, theme resolvedTheme) {
+	service.lastThemeMu.Lock()
+	defer service.lastThemeMu.Unlock()
+	if service.lastThemes == nil {
+		service.lastThemes = make(map[string]lastTheme)
+	}
+	service.lastThemes[credentialHash] = lastTheme{key: key, theme: theme}
+}
+
+// lastGoodTheme returns the last Theme that a capture resolved for the
+// Display, when it is for the Event and variant key. Otherwise it returns
+// nil, which is the built-in Theme.
+func (service *Service) lastGoodTheme(credentialHash string, key eventThemeCacheKey) *resolvedTheme {
+	service.lastThemeMu.Lock()
+	defer service.lastThemeMu.Unlock()
+	last, ok := service.lastThemes[credentialHash]
+	if !ok || last.key != key {
+		return nil
+	}
+	theme := last.theme
+	return &theme
 }
 
 // project builds the Snapshot that a captured state shows at the instant at.

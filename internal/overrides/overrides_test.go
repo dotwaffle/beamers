@@ -775,7 +775,10 @@ func TestRecoverPersistsDegradedEmergencyEvidenceExactlyOnce(t *testing.T) {
 // kind. When a cached timed Override expires, the Override that takes its
 // place is unknown, so the projection refuses the frame. A current Emergency
 // Alert covers every Override and still renders.
-func TestDegradedProjectionRefusesExpiredCachedOverride(t *testing.T) {
+// TestDegradedProjectionDropsExpiredCachedOverrides guards the degraded
+// projection rule: a cached state is always projected, without the
+// Overrides that have expired at the projection instant.
+func TestDegradedProjectionDropsExpiredCachedOverrides(t *testing.T) {
 	now := time.Date(2026, time.July, 24, 11, 0, 0, 0, time.UTC)
 	dataDir := t.TempDir()
 	maintenance := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
@@ -834,14 +837,25 @@ func TestDegradedProjectionRefusesExpiredCachedOverride(t *testing.T) {
 	if err != nil || projected.UrgentNotice == nil {
 		t.Fatalf("cached Urgent Notice before expiry = %+v, %v", projected.UrgentNotice, err)
 	}
-	if _, err = service.ProjectDisplaySnapshot("timed-notice", store.DisplaySnapshotState{}, failed, expiresAt); !errors.Is(err, ErrCachedOverrideExpired) {
-		t.Fatalf("cached Urgent Notice at expiry error = %v, want ErrCachedOverrideExpired", err)
+	projected, err = service.ProjectDisplaySnapshot("timed-notice", store.DisplaySnapshotState{}, failed, expiresAt)
+	if err != nil || projected.UrgentNotice != nil || projected.StageMessage == nil {
+		t.Fatalf("cached state at the Urgent Notice expiry = notice %+v, Stage Message %+v, %v",
+			projected.UrgentNotice, projected.StageMessage, err)
 	}
 	projected, err = service.ProjectDisplaySnapshot("covered", store.DisplaySnapshotState{}, failed, expiresAt.Add(time.Hour))
-	if err != nil || projected.EmergencyAlert == nil {
-		t.Fatalf("Emergency Alert over an expired Urgent Notice = %+v, %v", projected.EmergencyAlert, err)
+	if err != nil || projected.EmergencyAlert == nil || projected.UrgentNotice != nil {
+		t.Fatalf("Emergency Alert over an expired Urgent Notice = alert %+v, notice %+v, %v",
+			projected.EmergencyAlert, projected.UrgentNotice, err)
 	}
-	if _, err = service.ProjectDisplaySnapshot("timed-alert", store.DisplaySnapshotState{}, failed, expiresAt); !errors.Is(err, ErrCachedOverrideExpired) {
-		t.Fatalf("expired cached Emergency Alert error = %v, want ErrCachedOverrideExpired", err)
+	projected, err = service.ProjectDisplaySnapshot("timed-alert", store.DisplaySnapshotState{}, failed, expiresAt)
+	if err != nil || projected.EmergencyAlert != nil {
+		t.Fatalf("expired cached Emergency Alert = %+v, %v", projected.EmergencyAlert, err)
+	}
+	cached, err := service.ProjectDisplaySnapshot("timed-notice", store.DisplaySnapshotState{}, failed, expiresAt.Add(-time.Millisecond))
+	if err != nil || cached.UrgentNotice == nil {
+		t.Fatalf("a projection after the expiry changed the cache: notice %+v, %v", cached.UrgentNotice, err)
+	}
+	if _, err = service.ProjectDisplaySnapshot("uncached", store.DisplaySnapshotState{}, failed, expiresAt); !errors.Is(err, failed) {
+		t.Fatalf("uncached Display error = %v, want the storage error", err)
 	}
 }

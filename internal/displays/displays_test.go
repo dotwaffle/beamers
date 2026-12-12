@@ -800,10 +800,11 @@ func (projector fakeEmergencyProjector) ProjectDisplaySnapshot(
 	return projector.cached, projector.err
 }
 
-// TestDegradedEmergencyAlertRendersWithoutTheme pins ADR 0042 for a Theme
-// cache miss during a storage failure. The Emergency Alert ignores the Theme,
-// so it renders. Any other frame needs the Theme and stays unavailable.
-func TestDegradedEmergencyAlertRendersWithoutTheme(t *testing.T) {
+// TestDegradedFrameRendersWithoutTheme pins a Theme cache miss during a
+// storage failure. The load fails, so the state comes from the degraded
+// cache, and no frame is refused for its Theme. Without a last good Theme
+// the Display gets the built-in Theme.
+func TestDegradedFrameRendersWithoutTheme(t *testing.T) {
 	storage, _, eventID := openDisplayThemeTest(t)
 	now := time.Date(2026, 7, 28, 2, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return now }
@@ -846,7 +847,29 @@ func TestDegradedEmergencyAlertRendersWithoutTheme(t *testing.T) {
 	if err != nil || snapshot.EmergencyAlert == nil || snapshot.Theme != (ThemeRevisions{}) {
 		t.Fatalf("degraded Emergency Alert = %+v, %v; want it without a Theme", snapshot.EmergencyAlert, err)
 	}
-	if _, err = plainService.Current(t.Context(), credential); err == nil {
-		t.Fatal("degraded frame without an Emergency Alert rendered without its Theme")
+	snapshot, err = plainService.Current(t.Context(), credential)
+	if err != nil || snapshot.Theme != (ThemeRevisions{}) {
+		t.Fatalf("degraded frame without a Theme = %+v, %v; want the built-in Theme", snapshot.Theme, err)
+	}
+}
+
+// TestLastGoodThemeIsForOneDisplayEventAndVariant guards the fallback Theme
+// of a degraded frame. It applies only to the Display, the Event and the
+// variant that it was resolved for.
+func TestLastGoodThemeIsForOneDisplayEventAndVariant(t *testing.T) {
+	t.Parallel()
+	service := &Service{}
+	key := eventThemeCacheKey{eventID: 1, variant: "timeline"}
+	service.rememberTheme("display", key, resolvedTheme{revisions: ThemeRevisions{Installation: 2, Event: 3}})
+	if got := service.lastGoodTheme("display", key); got == nil || got.revisions != (ThemeRevisions{Installation: 2, Event: 3}) {
+		t.Fatalf("last good Theme = %+v, want the remembered one", got)
+	}
+	for _, other := range []eventThemeCacheKey{{eventID: 2, variant: "timeline"}, {eventID: 1, variant: "standby"}} {
+		if got := service.lastGoodTheme("display", other); got != nil {
+			t.Errorf("last good Theme for %+v = %+v, want none", other, got.revisions)
+		}
+	}
+	if got := service.lastGoodTheme("other-display", key); got != nil {
+		t.Errorf("last good Theme of another Display = %+v, want none", got.revisions)
 	}
 }
