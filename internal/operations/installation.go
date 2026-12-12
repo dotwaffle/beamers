@@ -420,6 +420,11 @@ func IssueAdministratorBootstrap(
 	return authentication.IssueBootstrap(ctx)
 }
 
+// SchemaVersion is the schema version of the open installation.
+func (installation *Installation) SchemaVersion() int {
+	return installation.storage.SchemaVersion()
+}
+
 // StartupError reports why the installation must remain in recovery mode.
 func (installation *Installation) StartupError() error {
 	return installation.storage.StartupError()

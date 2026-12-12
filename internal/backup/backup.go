@@ -264,11 +264,123 @@ func (input buildInput) Format(state fmt.State, _ rune) {
 // snapshot passes the checks of an ordinary Restore (P2), and the archive
 // verifies and holds exactly the authority that the build put in (P1, P3).
 // The authority goes in only for a Full-Fidelity Backup with a valid host
-// authority.
+// authority. It composes PrepareArchive, WriteTo and Check, which the
+// scheduled Backup calls one by one.
 func buildArchive(ctx context.Context, input buildInput) (Manifest, error) {
-	storedAttachments, err := store.BackupAttachmentsFromSnapshot(ctx, input.snapshotPath)
+	prepared, err := prepareArchive(ctx, prepareInput{
+		create:        input.create,
+		snapshotPath:  input.snapshotPath,
+		schemaVersion: input.schemaVersion,
+		authority:     input.authority,
+	})
 	if err != nil {
 		return Manifest{}, err
+	}
+	if writeErr := writeArchive(ctx, archiveContent{
+		archivePath:    input.archivePath,
+		snapshotPath:   prepared.snapshotPath,
+		attachmentsDir: prepared.attachmentsDir,
+		manifest:       prepared.manifest,
+		authority:      prepared.bundle,
+	}); writeErr != nil {
+		return Manifest{}, writeErr
+	}
+	archive, err := os.Open(input.archivePath)
+	if err != nil {
+		return Manifest{}, errors.New("open Backup archive")
+	}
+	defer func() {
+		_ = archive.Close()
+	}()
+	info, err := archive.Stat()
+	if err != nil {
+		return Manifest{}, errors.New("open Backup archive")
+	}
+	if _, err = prepared.Check(ctx, archive, info.Size()); err != nil {
+		return Manifest{}, err
+	}
+	return prepared.Manifest(), nil
+}
+
+// PrepareInput selects a closed database snapshot and the Backup that
+// PrepareArchive prepares from it.
+type PrepareInput struct {
+	// DataDir is the data directory whose local certificate authority a
+	// Full-Fidelity Backup holds. Empty means no authority.
+	DataDir        string
+	AttachmentsDir string
+	// SnapshotPath is a closed database snapshot that the Backup owns.
+	// PrepareArchive changes it: it removes the secrets that the mode
+	// excludes.
+	SnapshotPath  string
+	SchemaVersion int
+	Mode          Mode
+	// CreatedAt is the time just before the snapshot started.
+	CreatedAt     time.Time
+	Configuration Configuration
+}
+
+// PreparedArchive is a checked snapshot and the Manifest of the archive that
+// WriteTo writes from it. Its format methods never show the authority.
+type PreparedArchive struct {
+	manifest       Manifest
+	snapshotPath   string
+	attachmentsDir string
+	snapshotBytes  int64
+	bundle         []byte
+	report         CreateReport
+}
+
+// Format keeps the authority bytes out of each format verb.
+func (prepared *PreparedArchive) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(state, "PreparedArchive{mode: %s, authority: %d bytes}", prepared.manifest.Mode, len(prepared.bundle))
+}
+
+// PrepareArchive runs the local part of a Backup on a closed snapshot. It
+// reads the Attachment inventory, removes the secrets that the mode
+// excludes, runs the checks of an ordinary Restore on the snapshot (P2),
+// hashes it, and reads the local certificate authority for a Full-Fidelity
+// Backup. It reads no Attachment: WriteTo hashes each one while it writes.
+func PrepareArchive(ctx context.Context, input PrepareInput) (*PreparedArchive, error) {
+	ctx = systemactor.NewContext(ctx, systemactor.Backup)
+	create, err := normalizeCreateInput(CreateInput{
+		DataDir:        input.DataDir,
+		AttachmentsDir: input.AttachmentsDir,
+		Mode:           input.Mode,
+		Now:            input.CreatedAt,
+		Configuration:  input.Configuration,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if input.SnapshotPath == "" || input.SchemaVersion <= 0 {
+		return nil, errors.New("backup snapshot and schema version are required")
+	}
+	authority := HostAuthority{State: AuthorityAbsent}
+	if create.Mode == FullFidelity && create.DataDir != "" {
+		authority = InspectAuthority(create.DataDir)
+	}
+	return prepareArchive(ctx, prepareInput{
+		create:        create,
+		snapshotPath:  input.SnapshotPath,
+		schemaVersion: input.SchemaVersion,
+		authority:     authority,
+	})
+}
+
+// prepareInput is what prepareArchive needs: a closed database snapshot and
+// the state of the host authority.
+type prepareInput struct {
+	create        CreateInput
+	snapshotPath  string
+	schemaVersion int
+	authority     HostAuthority
+}
+
+func prepareArchive(ctx context.Context, input prepareInput) (*PreparedArchive, error) {
+	storedAttachments, err := store.BackupAttachmentsFromSnapshot(ctx, input.snapshotPath)
+	if err != nil {
+		return nil, err
 	}
 	if input.create.Mode == Sanitized {
 		err = store.SanitizeSnapshot(ctx, input.snapshotPath)
@@ -276,7 +388,7 @@ func buildArchive(ctx context.Context, input buildInput) (Manifest, error) {
 		err = store.RemoveHostSetupTokens(ctx, input.snapshotPath)
 	}
 	if err != nil {
-		return Manifest{}, err
+		return nil, err
 	}
 	manifest := Manifest{
 		FormatVersion:              formatVersion,
@@ -288,12 +400,16 @@ func buildArchive(ctx context.Context, input buildInput) (Manifest, error) {
 	}
 	if !input.create.UpgradeRollback {
 		if checkErr := checkPublishedSnapshot(ctx, input.snapshotPath, manifest); checkErr != nil {
-			return Manifest{}, checkErr
+			return nil, checkErr
 		}
 	}
 	manifest.DatabaseSHA256, err = fileSHA256(ctx, input.snapshotPath)
 	if err != nil {
-		return Manifest{}, err
+		return nil, err
+	}
+	snapshotInfo, err := os.Stat(input.snapshotPath)
+	if err != nil {
+		return nil, errors.New("inspect Backup database snapshot")
 	}
 	manifest.Attachments = make([]Attachment, 0, len(storedAttachments))
 	for _, stored := range storedAttachments {
@@ -302,44 +418,97 @@ func buildArchive(ctx context.Context, input buildInput) (Manifest, error) {
 			SHA256:     stored.SHA256,
 			SizeBytes:  stored.SizeBytes,
 		}
-		if verifyErr := verifyAttachment(ctx, input.create.AttachmentsDir, attachment); verifyErr != nil {
-			return Manifest{}, verifyErr
+		if _, nameErr := attachmentArchiveName(attachment.StorageKey); nameErr != nil {
+			return nil, nameErr
 		}
 		manifest.Attachments = append(manifest.Attachments, attachment)
 	}
 	manifest.Configuration, err = normalizeConfiguration(input.create.Configuration)
 	if err != nil {
-		return Manifest{}, err
+		return nil, err
 	}
 	manifest.ConfigurationSHA256, err = configurationSHA256(manifest.Configuration)
 	if err != nil {
-		return Manifest{}, err
+		return nil, err
 	}
-	var bundle []byte
-	if input.create.Mode == FullFidelity && input.authority.State == AuthorityValid {
-		bundle = input.authority.parts.bundle()
-		manifest.Authority = &AuthorityEntry{
-			SHA256:    input.authority.parts.sha256(),
-			SizeBytes: int64(len(bundle)),
-		}
-	}
-	if writeErr := writeArchive(ctx, archiveContent{
-		archivePath:    input.archivePath,
+	prepared := &PreparedArchive{
 		snapshotPath:   input.snapshotPath,
 		attachmentsDir: input.create.AttachmentsDir,
-		manifest:       manifest,
-		authority:      bundle,
-	}); writeErr != nil {
-		return Manifest{}, writeErr
+		snapshotBytes:  snapshotInfo.Size(),
 	}
-	verified, err := verifyArchive(ctx, input.archivePath)
+	if input.create.Mode == FullFidelity && input.authority.State == AuthorityValid {
+		prepared.bundle = input.authority.parts.bundle()
+		manifest.Authority = &AuthorityEntry{
+			SHA256:    input.authority.parts.sha256(),
+			SizeBytes: int64(len(prepared.bundle)),
+		}
+	}
+	if input.authority.State == AuthorityUnusable {
+		prepared.report.AuthorityOmitted = input.authority.Reason
+	}
+	prepared.manifest = manifest
+	return prepared, nil
+}
+
+// Manifest returns the Manifest that WriteTo writes.
+func (prepared *PreparedArchive) Manifest() Manifest {
+	manifest := prepared.manifest
+	manifest.Attachments = slices.Clone(manifest.Attachments)
+	if manifest.Authority != nil {
+		entry := *manifest.Authority
+		manifest.Authority = &entry
+	}
+	return manifest
+}
+
+// Report says what the Backup left out.
+func (prepared *PreparedArchive) Report() CreateReport {
+	return prepared.report
+}
+
+// ContentBytes is the size of the content that WriteTo copies: the
+// snapshot, the Attachments and the authority. The archive adds its
+// metadata to it, and compression can make it smaller.
+func (prepared *PreparedArchive) ContentBytes() (uint64, error) {
+	total := uint64(max(prepared.snapshotBytes, 0)) + uint64(len(prepared.bundle))
+	for _, attachment := range prepared.manifest.Attachments {
+		size := uint64(max(attachment.SizeBytes, 0))
+		if size > math.MaxUint64-total {
+			return 0, errors.New("backup content size overflows")
+		}
+		total += size
+	}
+	return total, nil
+}
+
+// WriteTo writes the archive to output. It hashes each Attachment while it
+// copies it, and fails when an Attachment does not match the inventory of
+// the snapshot. It stops when ctx is canceled.
+func (prepared *PreparedArchive) WriteTo(ctx context.Context, output io.Writer) error {
+	return writeArchiveTo(ctx, output, archiveContent{
+		snapshotPath:   prepared.snapshotPath,
+		attachmentsDir: prepared.attachmentsDir,
+		manifest:       prepared.manifest,
+		authority:      prepared.bundle,
+	})
+}
+
+// Check runs the publication checks on a written archive: it verifies the
+// archive (P1), which proves that the archive holds the snapshot that P2
+// checked, and that it holds exactly the authority that the build put in
+// (P3). It returns the verified Manifest.
+func (prepared *PreparedArchive) Check(ctx context.Context, archive io.ReaderAt, size int64) (Manifest, error) {
+	verified, err := verifyArchiveReader(ctx, archive, size)
 	if err != nil {
 		return Manifest{}, err
 	}
-	if !sameAuthority(verified, manifest.Authority, bundle) {
+	if verified.manifest.DatabaseSHA256 != prepared.manifest.DatabaseSHA256 {
+		return Manifest{}, errors.New("backup archive does not hold the checked snapshot")
+	}
+	if !sameAuthority(verified, prepared.manifest.Authority, prepared.bundle) {
 		return Manifest{}, errors.New("backup authority entry changed during the Backup")
 	}
-	return manifest, nil
+	return verified.manifest, nil
 }
 
 // sameAuthority reports whether the verified archive holds the authority
@@ -523,20 +692,39 @@ func verifyArchive(ctx context.Context, archivePath string) (verifiedArchive, er
 	if err := ctx.Err(); err != nil {
 		return verifiedArchive{}, err
 	}
-	info, err := os.Stat(archivePath)
-	if err != nil {
-		return verifiedArchive{}, errors.New("open Backup archive")
-	}
-	if info.Size() > MaxArchiveBytes {
-		return verifiedArchive{}, errors.New("backup archive exceeds compressed size limit")
-	}
-	archive, err := zip.OpenReader(archivePath)
+	input, err := os.Open(archivePath) //nolint:gosec // The caller names the archive to verify.
 	if err != nil {
 		return verifiedArchive{}, errors.New("open Backup archive")
 	}
 	defer func() {
-		_ = archive.Close()
+		_ = input.Close()
 	}()
+	info, err := input.Stat()
+	if err != nil {
+		return verifiedArchive{}, errors.New("open Backup archive")
+	}
+	return verifyArchiveReader(ctx, input, info.Size())
+}
+
+// VerifyReader validates one complete Backup that the caller has open, such
+// as a file opened through a directory handle. size is the size of the
+// archive in bytes.
+func VerifyReader(ctx context.Context, archive io.ReaderAt, size int64) (Manifest, error) {
+	verified, err := verifyArchiveReader(ctx, archive, size)
+	return verified.manifest, err
+}
+
+func verifyArchiveReader(ctx context.Context, input io.ReaderAt, size int64) (verifiedArchive, error) {
+	if err := ctx.Err(); err != nil {
+		return verifiedArchive{}, err
+	}
+	if size > MaxArchiveBytes {
+		return verifiedArchive{}, errors.New("backup archive exceeds compressed size limit")
+	}
+	archive, err := zip.NewReader(input, size)
+	if err != nil {
+		return verifiedArchive{}, errors.New("open Backup archive")
+	}
 	if resourceErr := validateArchiveResources(archive.File); resourceErr != nil {
 		return verifiedArchive{}, resourceErr
 	}
@@ -1090,6 +1278,15 @@ func writeArchive(ctx context.Context, content archiveContent) (returnErr error)
 	defer func() {
 		returnErr = errors.Join(returnErr, output.Close())
 	}()
+	if writeErr := writeArchiveTo(ctx, output, content); writeErr != nil {
+		return writeErr
+	}
+	return output.Sync()
+}
+
+// writeArchiveTo writes the archive entries to output in order. The caller
+// syncs output.
+func writeArchiveTo(ctx context.Context, output io.Writer, content archiveContent) error {
 	writer := zip.NewWriter(output)
 	manifestEntry, err := writer.CreateHeader(&zip.FileHeader{
 		Name: manifestName, Method: zip.Deflate,
@@ -1112,9 +1309,9 @@ func writeArchive(ctx context.Context, content archiveContent) (returnErr error)
 		}
 	}
 	if err = writer.Close(); err != nil {
-		return errors.New("close Backup archive")
+		return copyFailure(ctx, "close Backup archive")
 	}
-	return output.Sync()
+	return nil
 }
 
 func writeDatabaseEntry(ctx context.Context, writer *zip.Writer, snapshotPath string) error {
@@ -1184,13 +1381,21 @@ func writeAttachmentEntry(
 	if err != nil {
 		return err
 	}
-	_, copyErr := io.Copy(entry, cancelableReader(ctx, input))
+	// Hash the bytes while they are written, so the archive holds what the
+	// inventory of the snapshot names.
+	digest := sha256.New()
+	size, copyErr := io.Copy(io.MultiWriter(entry, digest), io.LimitReader(
+		cancelableReader(ctx, input), maxAttachmentBytes+1,
+	))
 	closeErr := input.Close()
 	if copyErr != nil {
 		return copyFailure(ctx, "write Backup Attachment")
 	}
 	if closeErr != nil {
 		return errors.New("write Backup Attachment")
+	}
+	if hex.EncodeToString(digest.Sum(nil)) != attachment.SHA256 || size != attachment.SizeBytes {
+		return errors.New("Attachment Store integrity check failed")
 	}
 	return nil
 }

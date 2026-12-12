@@ -19,6 +19,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/localtls"
 	"github.com/dotwaffle/beamers/internal/operations"
 	"github.com/dotwaffle/beamers/internal/replication"
+	"github.com/dotwaffle/beamers/internal/scheduledbackup"
 )
 
 type applicationConfig struct {
@@ -34,6 +35,13 @@ type applicationConfig struct {
 	SceneID         *federation.SceneID
 	// LocalAuthority is nil unless the self-signed mode is on.
 	LocalAuthority *localtls.Manager
+	// ScheduledBackup is the validated Backup directory of the scheduled
+	// Backup, or nil when it is off.
+	ScheduledBackup *scheduledbackup.Target
+	// ScheduledBackupClock and ScheduledBackupHooks are seams of the
+	// scheduler. Zero values have the production behavior.
+	ScheduledBackupClock scheduledbackup.Clock
+	ScheduledBackupHooks scheduledbackup.Hooks
 }
 
 var errRestoreInProgress = errors.New("restore already in progress")
@@ -64,6 +72,18 @@ type application struct {
 	closing bool
 	// hostSocket accepts host commands. It is nil until Run creates it.
 	hostSocket *hostsocket.Server
+	// scheduledBackup is nil when the scheduled Backup is off. It is not
+	// part of active: the request drain never waits for it.
+	scheduledBackup *scheduledbackup.Scheduler
+	// browserStaging keeps scheduled runs apart from browser staging. It
+	// outlives the handlers that a Restore rebuilds.
+	browserStaging *scheduledbackup.Exclusion
+	// backupTokens are the live admissions of scheduled runs.
+	// backupSections counts the open gated sections, and
+	// backupSectionsDone is closed when it drops to zero.
+	backupTokens       map[*backupToken]struct{}
+	backupSections     int
+	backupSectionsDone chan struct{}
 }
 
 func newUpgradeApplication(
@@ -79,7 +99,9 @@ func newUpgradeApplication(
 		persistent:      make(map[uint64]bool),
 		drained:         closedChannel(),
 		scheduleMetrics: &scheduleStreamMetrics{},
+		browserStaging:  &scheduledbackup.Exclusion{},
 	}
+	app.scheduledBackup, _ = app.newScheduledBackup()
 	app.handler = app.probeRoutes()
 	app.handler.HandleFunc(
 		"/admin/upgrade",
@@ -124,7 +146,13 @@ func newApplication(ctx context.Context, config applicationConfig) (*application
 		persistent:      make(map[uint64]bool),
 		drained:         closedChannel(),
 		scheduleMetrics: &scheduleStreamMetrics{},
+		browserStaging:  &scheduledbackup.Exclusion{},
 	}
+	scheduler, err := found.newScheduledBackup()
+	if err != nil {
+		return nil, err
+	}
+	found.scheduledBackup = scheduler
 	handler, err := found.buildHandler(ctx, config.Installation)
 	if err != nil {
 		return nil, err
@@ -355,26 +383,38 @@ func (application *application) beginRestore(
 		cancel(errors.New("installation entering Restore maintenance"))
 	}
 	drained := application.drained
+	backupSections := application.closeBackupGateLocked()
 	installation := application.installation
 	application.mu.Unlock()
-	select {
-	case <-drained:
+	// Wait for the requests and for the gated section of a scheduled run.
+	// A scheduled run outside a section is canceled and does not wait.
+	if waitClosed(ctx, drained) && waitClosed(ctx, backupSections) {
 		return installation, nil
-	case <-ctx.Done():
-		application.mu.Lock()
-		application.restoring = false
-		if application.closing {
-			// A shutdown started. Its state stays.
-			application.mu.Unlock()
-			return nil, context.Cause(ctx)
-		}
-		application.maintenance = false
-		application.maintenanceKind = ""
-		application.accepting = installation != nil && installation.StartupError() == nil
-		application.rejectMutations = false
-		application.rejectStreams = false
+	}
+	application.mu.Lock()
+	application.restoring = false
+	if application.closing {
+		// A shutdown started. Its state stays.
 		application.mu.Unlock()
 		return nil, context.Cause(ctx)
+	}
+	application.maintenance = false
+	application.maintenanceKind = ""
+	application.accepting = installation != nil && installation.StartupError() == nil
+	application.rejectMutations = false
+	application.rejectStreams = false
+	application.mu.Unlock()
+	return nil, context.Cause(ctx)
+}
+
+// waitClosed waits until done is closed or ctx is done. It reports
+// whether done closed.
+func waitClosed(ctx context.Context, done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 
@@ -417,7 +457,15 @@ func (application *application) applyPreparedUpgrade(
 	upgrade := application.upgrade
 	application.upgrade = nil
 	application.upgradeApplying = true
+	backupSections := application.closeBackupGateLocked()
 	application.mu.Unlock()
+	if !waitClosed(ctx, backupSections) {
+		application.mu.Lock()
+		application.upgrade = upgrade
+		application.upgradeApplying = false
+		application.mu.Unlock()
+		return operations.UpgradeResult{}, context.Cause(ctx)
+	}
 
 	// The upgrade can release the installation lock, on a failure and when
 	// the installation opens again. Stop the host socket first. A completed
@@ -463,10 +511,26 @@ func (application *application) applyPreparedUpgrade(
 	application.mu.Unlock()
 	application.startReplication(application.replicationContext()) //nolint:contextcheck // Replication follows the server, not the completed upgrade request.
 	application.listenForHostCommands(context.WithoutCancel(ctx))
+	// The upgrade application starts with no installation, so the
+	// scheduler starts here.
+	application.startScheduledBackup() //nolint:contextcheck // The scheduled Backup follows the application, not the upgrade request.
 	return result, nil
 }
 
+// Close stops the application inside one shutdown budget of its own. A
+// shutdown with a deadline calls shutdown directly.
 func (application *application) Close() error {
+	ctx, cancel := context.WithTimeout(context.Background(), application.config.ShutdownTimeout)
+	defer cancel()
+	return application.shutdown(ctx)
+}
+
+// shutdown is the one shutdown path of the application: the context
+// cancel, a listener failure, and Close. It closes the gates, cancels the
+// tracked requests and the scheduled Backup, waits for them until ctx ends,
+// and then releases storage. A scheduled run that is blocked on the Backup
+// directory when ctx ends is left behind.
+func (application *application) shutdown(ctx context.Context) error {
 	application.beginShutdown()
 	// Close the host socket while this process still owns the installation.
 	// After the lock is released, the path can belong to a later service.
@@ -476,17 +540,22 @@ func (application *application) Close() error {
 	}
 	// A shutdown after a serve failure reaches this point without a drain.
 	// The shutdown canceled each tracked request, so wait for them to return
-	// before storage closes under them. The wait has the shutdown limit.
+	// before storage closes under them.
 	application.mu.Lock()
 	active, drained := application.active, application.drained
 	application.mu.Unlock()
 	if active > 0 {
-		timer := time.NewTimer(application.config.ShutdownTimeout)
 		select {
 		case <-drained:
-		case <-timer.C:
+		case <-ctx.Done():
 		}
-		timer.Stop()
+	}
+	if err := application.stopScheduledBackup(ctx); err != nil && application.config.Logger != nil {
+		application.config.Logger.Warn(
+			"scheduled Backup left behind at shutdown",
+			slog.String("component", "backup"),
+			slog.String("error", err.Error()),
+		)
 	}
 	application.mu.Lock()
 	installation := application.installation
@@ -575,6 +644,10 @@ func (application *application) beginShutdown() {
 	for _, cancel := range application.cancels {
 		cancel(errors.New("application closing"))
 	}
+	// The sections that are open end soon: their run is canceled. The
+	// shutdown waits for them when it joins the scheduler.
+	application.closeBackupGateLocked()
+	application.scheduledBackup.Stop()
 }
 
 func (application *application) beginInFlightDrain() (int, <-chan struct{}) {
@@ -732,6 +805,7 @@ func (application *application) buildHandler(
 		application.config.AttachmentsDir,
 		application.config.MeterProvider,
 		application.config.LocalAuthority,
+		application.scheduledBackup,
 	)
 	if application.config.EnablePprof {
 		registerPprofRoutes(mux, pprofGuardInput{
@@ -854,6 +928,7 @@ func (application *application) buildHandler(
 		application.cancelPreparedRestore,
 		application.config.Logger,
 		application.config.ListenerAddress,
+		application.browserStaging,
 	)
 	registerInstallationFrontendRoutes(mux, diagnostics, archives)
 	registerFinalFilesRoutes(

@@ -577,6 +577,13 @@ Restore keeps the authority of the host when the host has one, and installs the 
 The Restore preview records which authority the Restore installs, and the apply stops when the authority of the host changed after the preview.
 Final Files Export is a separate reproducible public/archive projection and is never authoritative recovery material.
 
+With `--backup-dir`, the server writes a scheduled Backup on an interval while it serves, as ADR 0063 decides.
+A run takes its snapshot on a read-only connection of its own and writes the archive outside the gate of the installation.
+Each run touches the data directory only in gated sections, and a Restore, an upgrade, or a shutdown revokes the admission of the run before it changes the installation.
+The run verifies the archive before it publishes it with a hard link and a directory sync.
+Pruning removes only confirmed Backups of the owner of this installation, and never the newest confirmed Backup with the host authority.
+A scheduled run does not start while a browser stages a Backup download or a Restore upload, and such a request stops the active run.
+
 Optional embedded Litestream replication is disabled by default and isolated behind an adapter.
 It provides asynchronous full-fidelity disaster-recovery copies, not command durability, sanitized backup, automatic failover, or a second authority.
 Its copies include authentication secrets and therefore require appropriate external storage protection.
@@ -591,7 +598,8 @@ Detailed storage, replication, backup, telemetry, and stream diagnostics require
 Shutdown uses the hosting platform's declared grace budget.
 Readiness becomes false immediately.
 An idle service skips traffic drain; otherwise a 30-second profile may continue accepting commands for up to 10 seconds while steering converges, then rejects mutations and drains streams and requests.
-The final 10 seconds are reserved for bounded Litestream and telemetry flushes and storage closure.
+The final 10 seconds are reserved for bounded Litestream and telemetry flushes, the stop of the scheduled Backup, and storage closure.
+A scheduled run that is blocked on the Backup directory does not hold the shutdown: storage closes when the budget ends, and the run writes nothing in the data directory after that.
 The default 10-second Docker profile begins final shutdown immediately.
 The shipped Compose profile sets a 35-second stop grace period and uses the 30-second profile.
 

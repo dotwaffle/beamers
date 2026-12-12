@@ -119,7 +119,11 @@ func TestRunRefusesConflictingTLSConfiguration(t *testing.T) {
 		},
 		"Attachment Store inside the authority directory": {
 			config: Config{TLSSelfSigned: true, AttachmentsDir: "tls/attachments"},
-			want:   "cannot be inside the tls directory",
+			want:   "must not be inside, equal to, or a parent of the tls directory",
+		},
+		"Attachment Store a parent of the authority directory": {
+			config: Config{TLSSelfSigned: true, AttachmentsDir: "."},
+			want:   "must not be inside, equal to, or a parent of the tls directory",
 		},
 		"names without the self-signed mode": {
 			config: Config{TLSNames: []string{"beamers.venue.test"}},

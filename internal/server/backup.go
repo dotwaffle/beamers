@@ -18,6 +18,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/backup"
 	"github.com/dotwaffle/beamers/internal/operations"
+	"github.com/dotwaffle/beamers/internal/scheduledbackup"
 )
 
 const restoreOperationTimeout = 30 * time.Minute
@@ -30,6 +31,8 @@ type archiveHandlers struct {
 	configuration      backup.Configuration
 	logger             *slog.Logger
 	allowPlaintextCrew bool
+	// staging registers browser staging, which stops a scheduled Backup.
+	staging *scheduledbackup.Exclusion
 }
 
 func backupConfiguration(config Config) backup.Configuration {
@@ -37,7 +40,7 @@ func backupConfiguration(config Config) backup.Configuration {
 	for index, prefix := range config.TrustedProxies {
 		trustedProxies[index] = prefix.String()
 	}
-	return backup.Configuration{
+	configuration := backup.Configuration{
 		DataDir:         config.DataDir,
 		AttachmentsDir:  config.AttachmentsDir,
 		ListenAddress:   config.ListenAddress,
@@ -51,6 +54,16 @@ func backupConfiguration(config Config) backup.Configuration {
 		InsecureCrew:    config.InsecureCrew,
 		InsecureDisplay: config.InsecureDisplay,
 	}
+	// The Backup fields stay zero when the scheduled Backup is off, so a
+	// default of a flag never shows as a difference.
+	if config.Backup.Dir != "" {
+		configuration.BackupDir = config.Backup.Dir
+		configuration.BackupInterval = config.Backup.Interval
+		configuration.BackupSanitized = config.Backup.Sanitized
+		configuration.BackupKeepLast = config.Backup.KeepLast
+		configuration.BackupKeepDays = config.Backup.KeepDays
+	}
+	return configuration
 }
 
 func registerBackupRoutes(
@@ -62,6 +75,7 @@ func registerBackupRoutes(
 	cancelRestore func(context.Context, string) error,
 	logger *slog.Logger,
 	listenerAddress net.Addr,
+	staging *scheduledbackup.Exclusion,
 ) archiveHandlers {
 	handlers := archiveHandlers{
 		installation:       installation,
@@ -71,6 +85,7 @@ func registerBackupRoutes(
 		cancelRestore:      cancelRestore,
 		logger:             logger,
 		allowPlaintextCrew: listenerIsLoopback(listenerAddress),
+		staging:            staging,
 	}
 	mux.HandleFunc("/admin/backups", crewRoute(), handlers.create)
 	mux.HandleFunc(
@@ -128,6 +143,9 @@ func (handlers archiveHandlers) prepareRestore(
 	ctx context.Context,
 	source io.Reader,
 ) (backup.RestorePlan, error) {
+	// Register before the first staging write. The release runs after the
+	// staging is removed.
+	defer handlers.staging.Register()()
 	workDir, err := os.MkdirTemp(
 		filepath.Dir(handlers.dataDir),
 		".beamers-admin-restore-*",
@@ -298,6 +316,9 @@ func (handlers archiveHandlers) downloadBackup(
 	request *http.Request,
 	mode backup.Mode,
 ) {
+	// Register before the work directory exists. The release runs after
+	// the staging is removed.
+	defer handlers.staging.Register()()
 	workDir, err := os.MkdirTemp("", ".beamers-admin-backup-*")
 	if err != nil {
 		handlers.writeFailure(response, request, err)

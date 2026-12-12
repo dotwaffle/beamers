@@ -36,7 +36,7 @@ type restoreRefusalFixture struct {
 	archive     []byte
 }
 
-func newRestoreRefusalFixture(t *testing.T) restoreRefusalFixture {
+func newRestoreRefusalFixture(t *testing.T, configure ...func(*applicationConfig)) restoreRefusalFixture {
 	t.Helper()
 	ctx := t.Context()
 	dataDir := filepath.Join(t.TempDir(), "installation")
@@ -79,7 +79,7 @@ func newRestoreRefusalFixture(t *testing.T) restoreRefusalFixture {
 	if err != nil {
 		t.Fatalf("create Program Output stream: %v", err)
 	}
-	application, err := newApplication(ctx, applicationConfig{
+	config := applicationConfig{
 		Config: Config{
 			DataDir: dataDir, AttachmentsDir: filepath.Join(dataDir, "attachments"),
 			BuildVersion: "test", Logger: slog.New(slog.DiscardHandler),
@@ -91,7 +91,11 @@ func newRestoreRefusalFixture(t *testing.T) restoreRefusalFixture {
 		ListenerAddress: &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
 		DisplayStream:   displayStream,
 		ProgramStream:   programStream,
-	})
+	}
+	for _, change := range configure {
+		change(&config)
+	}
+	application, err := newApplication(ctx, config)
 	if err != nil {
 		_ = installation.Close()
 		t.Fatalf("build application: %v", err)

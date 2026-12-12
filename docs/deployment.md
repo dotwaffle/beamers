@@ -262,8 +262,167 @@ This covers **the database only**.
 It does not replicate the Attachment Store; a Litestream replica alone cannot restore uploaded files.
 Protect Attachments with a separate mechanism sized to the venue's tolerance for loss, for example a periodic Backup or a scheduled `rsync` of `/var/lib/beamers/attachments` to off-host storage.
 `beamers backup` archives the database and Attachments together, but it needs the exclusive installation lock that `serve` holds, so stop the service before you run it.
-A Backup while the service runs needs an Administrator session in Backstage until the scheduled Backup of ADR 0063 exists.
+A Backup while the service runs needs an Administrator session in Backstage, or the scheduled Backup that "Back up on a schedule" describes.
 A restore from the database replica without a corresponding Attachment copy leaves every uploaded file permanently missing.
+
+## Back up on a schedule
+
+Add `--backup-dir` to make the server write a Backup on an interval while it serves:
+
+```sh
+--backup-dir=/mnt/offsite/beamers-backups
+```
+
+Each scheduled Backup holds the database and the Attachments in archive format 3.
+A scheduled Backup is Full-Fidelity by default, so it holds the credentials and the key of the local certificate authority.
+Protect the Backup directory like the data directory.
+The configuration of `--backup-dir` by the host is the authorization for an unattended Full-Fidelity Backup.
+
+These flags apply:
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--backup-dir` | none | Turns the scheduled Backup on and names its directory. |
+| `--backup-interval` | `15m` | Sets the time between two attempts. The minimum is `1m`. |
+| `--backup-sanitized` | off | Writes Sanitized Backups. |
+| `--backup-keep-last` | `8` | Keeps this number of the newest scheduled Backups. The minimum is 1. |
+| `--backup-keep-days` | `7` | Also keeps the newest scheduled Backup of each of this number of UTC days. |
+
+The server refuses to start when you set one of the other flags without `--backup-dir`.
+
+### Prepare the Backup directory
+
+Make the directory before the service starts:
+
+```sh
+sudo install -d -o beamers -g beamers -m 0700 /mnt/offsite/beamers-backups
+```
+
+The server refuses to start in each of these cases:
+
+- The directory does not exist, or it is not a directory.
+- The service user does not own the directory.
+- The group or other users have access to the directory.
+- The directory is inside, equal to, or a parent of the data directory or the Attachment Store.
+- The directory is the same directory as the data directory, the Attachment Store, `<data-dir>/tls`, or `<data-dir>/.beamers-backup-staging`, through a different path.
+- The Attachment Store is inside, equal to, or a parent of `<data-dir>/tls` or `<data-dir>/.beamers-backup-staging`.
+
+The server compares paths after it resolves the links.
+It also compares the device and the inode of each directory.
+Keep the data directory, the Attachment Store, and the Backup directory as three different directories.
+Do not make one of them visible through another with a bind mount or another alias.
+Beamers cannot see each alias, and a layout with an alias is not supported.
+
+### Files of the scheduled Backup
+
+The server writes these files in the data directory:
+
+- `.beamers-backup-owner` holds the owner of this installation: 32 lowercase hexadecimal characters and a newline.
+- `.beamers-scheduled-backup.json` records the confirmed Backups, the protected Backup, and the unconfirmed names.
+- `.beamers-backup-staging/` holds the database snapshot of a run until the run ends.
+
+The server writes these files in the Backup directory:
+
+- `beamers-<owner>-<YYYYMMDDTHHMMSSZ>.beamers-backup` is a published Backup.
+  The stamp is the UTC creation time in the manifest, in whole seconds.
+- `.beamers-<owner>-<stamp>.partial` is a Backup that a run writes.
+  A failed run removes it, and the next run removes a partial file that a stopped process left.
+
+The server never changes a file in the Backup directory with another name or another owner.
+So two installations can share one Backup directory.
+A Backup does not hold the owner file, and a Restore replaces the data directory with the owner file in it.
+So after a Restore, the installation makes a new owner, and it does not prune the Backups of the earlier owner.
+Delete those by hand when you do not need them.
+
+If you clone a data directory with a filesystem copy, delete `.beamers-backup-owner` in the clone before the clone starts.
+Two installations with the same owner that share one Backup directory are not supported.
+If the owner file has other content, the scheduled Backup stops and diagnostics show the error.
+Delete the file to get a new owner.
+
+### What a run does
+
+A run takes a snapshot of the database on a read-only connection of its own, with a time limit of 2 minutes.
+For a Sanitized Backup, the run removes the credentials from the snapshot.
+The run writes the partial file and verifies it.
+It then links the partial file to the final name, syncs the directory, and removes the partial name.
+The run then records the new Backup and prunes.
+
+Pruning keeps the newest `--backup-keep-last` Backups, and the newest Backup of each of the last `--backup-keep-days` UTC days.
+Pruning never removes the Backup that the run published.
+It never removes the protected Backup: the newest confirmed Backup that holds the authority of the host.
+So a Sanitized run, or a run on a host with no usable authority, keeps one Backup with the authority.
+A run that cannot delete a Backup reports it in diagnostics, and the run does not fail.
+
+Only one run is active at a time.
+When the next run is due and a run is still active, the server counts a skipped run and logs it.
+The next run starts at the first time that is due after the active run ends.
+The server does not run a missed Backup later.
+
+A scheduled run does not start during a Restore, an upgrade, Maintenance Mode, or a shutdown.
+It does not start while a browser downloads a Backup or uploads a Restore.
+When such a browser request starts, it stops the active run.
+If the clock moved back and the new stamp is not later than the newest Backup, the run fails with "clock is behind the last Backup".
+
+### Unconfirmed names
+
+At the start of each run, the server checks each published name of this owner that the record does not confirm.
+It verifies the archive, compares the manifest time with the stamp in the name, and syncs the file and the directory.
+A name that fails a check stays as an unconfirmed name.
+The server reports it in diagnostics and checks it again in the next run.
+The server never deletes an unconfirmed name, and pruning does not count it.
+Look at each unconfirmed name.
+Delete it by hand when it is damaged.
+
+### Disk space
+
+Space is a bounded best effort, not a hard bound.
+Before a run, the server requires this free space:
+
+- The data filesystem: the reserve of 1 GiB, plus 4 times the size of the database and its write-ahead log.
+- The Backup filesystem: the size of the database, plus the size of the Attachments, plus 64 MiB.
+- When the two are one filesystem: the sum, with the reserve one time.
+
+Before each step and each 64 MiB of writes, the run requires the reserve plus 64 MiB on the data filesystem, and the bytes still to write on the Backup filesystem.
+A run that stops removes its partial file and its staging.
+The temporary and write-ahead-log use of SQLite during the snapshot is an estimate, so the run can use some of the reserve for a short time.
+The server does not count space that other programs use.
+
+### Limits
+
+A call to the Backup directory that the kernel does not return from cannot be stopped, for example on a network mount that went away.
+A shutdown, a Restore, and an upgrade wait for such a run only inside their time budget, and then continue.
+After that, the run writes nothing in the data directory.
+Diagnostics show `earlier_run_blocked` as true until the run returns, and no other run starts before then.
+
+A scheduled Backup is not continuous replication.
+The interval is the time between attempts, not a recovery point.
+Beamers does not copy a Backup to a remote system.
+Put the Backup directory on storage that survives the loss of the server.
+
+### Read the diagnostics
+
+The `backup.scheduled` object of `/diagnostics` shows the scheduled Backup:
+
+| Field | Meaning |
+| --- | --- |
+| `enabled`, `interval_seconds`, `mode`, `keep_last`, `keep_days` | The settings. |
+| `stopped` | The error that stopped the scheduled Backup, for example a damaged owner file. |
+| `running_since` | The start time of the active run. |
+| `earlier_run_blocked` | A canceled run has not returned from the Backup directory. |
+| `last_attempt` | The time, the result, the reason class, and the reason of the last run. |
+| `last_confirmed` | The name, the snapshot time, the age in seconds, and the publication time of the newest confirmed Backup. |
+| `skipped`, `not_run` | The count of runs that an active run skipped, and of runs that could not start. |
+| `overdue` | True when the newest confirmed Backup is older than 2 intervals, when none exists 2 intervals after the start, or when a clock error exists. |
+| `authority_omitted` | The reason that the last Backup has no authority, when the authority of the host is not usable. |
+| `protected_archive` | The name of the protected Backup. |
+| `unconfirmed` | The unconfirmed names. |
+| `clock_error` | A Backup stamp more than one interval in the future. |
+| `prune_failures` | The Backups that the last run could not delete. |
+
+The result is `succeeded`, `failed`, or `not_run`.
+The reason class is one of `browser_staging`, `unavailable`, `canceled`, `destination`, `directory_changed`, `space`, `clock`, `owner`, `state`, `staging`, `snapshot`, and `check`.
+The `backup.status` and `backup.age_seconds` fields still show the Backup that a person requested.
+The server also logs each published, failed, and skipped run with `component=backup`.
 
 ## Run with systemd
 
@@ -373,8 +532,8 @@ The container image is read-only outside the mounted `beamers-data` volume and `
 Each successful service start records an allowlisted non-secret receipt of its effective configuration in `.beamers-service-configuration.json` in the data directory.
 The receipt has version 2.
 It records the listeners, the TLS settings, the self-signed mode and its names, the trusted proxies, the insecure-mode flags, the storage paths, and the shutdown timeout.
-It also has fields for the schedule of the scheduled Backup.
-This version leaves those fields empty.
+It also records the settings of the scheduled Backup when `--backup-dir` is set.
+Without `--backup-dir`, those fields are empty.
 In self-signed mode, the receipt records the names of the server certificate, also the default names when you give no `--tls-name`.
 The default names include the hostname and the addresses of the host.
 So a Restore onto another host shows a `tls_names` difference, and the apply needs `--acknowledge-configuration-differences`.

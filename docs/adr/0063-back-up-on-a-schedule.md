@@ -1,6 +1,6 @@
 # Back up on a schedule
 
-Status: accepted, not yet implemented.
+Status: accepted, scheduled Backup implemented, replication adapter not yet removed.
 Supersedes ADR-0041.
 Amends ADR-0011, ADR-0012, ADR-0044, ADR-0045 and ADR-0051.
 
@@ -53,3 +53,24 @@ This is an exception to the sanitized default of ADR 0011 and to the fresh authe
 Beamers validates the owner and the permissions of the directory, and the directory must be outside the data directory and the Attachment Store.
 The host may ask for sanitized scheduled Backups.
 The interval is configurable, and it does not change by itself while a Voting Window is open.
+
+## Implementation status
+
+The scheduled Backup is implemented in `internal/scheduledbackup` and runs in the server beside the replication adapter.
+The removal of the replication adapter is not implemented yet.
+
+- The `serve` flags are `--backup-dir`, `--backup-interval` (default `15m`, minimum `1m`), `--backup-sanitized`, `--backup-keep-last` (default 8, minimum 1), and `--backup-keep-days` (default 7).
+  A Backup flag without `--backup-dir` stops the start.
+- The server refuses a Backup directory that does not exist, that another user owns, that the group or other users can access, or that overlaps the data directory or the Attachment Store.
+  It also compares the device and the inode of the Backup directory with the data directory, the Attachment Store, `tls`, and `.beamers-backup-staging`.
+- The owner of an installation is `.beamers-backup-owner` in the data directory.
+  The state record is `.beamers-scheduled-backup.json`, and the staging directory is `.beamers-backup-staging`.
+- Each run opens the Backup directory once as an `os.Root` handle and does each operation on the Backup directory through it.
+- The snapshot uses a read-only SQLite connection with `VACUUM INTO` and a limit of 2 minutes.
+- The run verifies the archive and compares its database hash with the checked snapshot before it publishes the archive.
+- A Restore, an upgrade, and a shutdown revoke the admission of the active run.
+  A revoked run does not write in the data directory again, also after the installation opens again.
+- A browser Backup download, a Restore preview of the API, and a Restore upload of the Backstage page stop the active run and block a new run until they end.
+- The shutdown stops the scheduler inside its budget and closes storage when the budget ends, also when a run is still blocked.
+- Diagnostics report the scheduled Backup in the `backup.scheduled` object.
+- The capacity soak takes `BEAMERS_CAPACITY_BACKUP=slow` or `failing` to run Sanitized scheduled Backups every 5 seconds on the device of the data directory during the measured window.

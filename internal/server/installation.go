@@ -83,6 +83,9 @@ func (handlers installationHandlers) submit(
 		return
 	}
 	if mediaType == "multipart/form-data" {
+		// Multipart parsing stages the upload, so register before it. The
+		// release runs after the form staging is removed.
+		defer handlers.archives.staging.Register()()
 		if !handlers.browser.validMultipartForm(response, request) {
 			return
 		}

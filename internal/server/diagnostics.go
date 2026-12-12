@@ -12,11 +12,13 @@ import (
 
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/backup"
+	"github.com/dotwaffle/beamers/internal/diskspace"
 	"github.com/dotwaffle/beamers/internal/displays"
 	"github.com/dotwaffle/beamers/internal/displaystream"
 	"github.com/dotwaffle/beamers/internal/localtls"
 	"github.com/dotwaffle/beamers/internal/operations"
 	"github.com/dotwaffle/beamers/internal/replication"
+	"github.com/dotwaffle/beamers/internal/scheduledbackup"
 	"github.com/dotwaffle/beamers/internal/systemactor"
 	"github.com/dotwaffle/beamers/internal/telemetry"
 )
@@ -50,6 +52,7 @@ type diagnosticHandlers struct {
 	logger             *slog.Logger
 	dataDir            string
 	attachmentsDir     string
+	scheduledBackup    *scheduledbackup.Scheduler
 }
 
 func registerDiagnosticsRoutes(
@@ -70,6 +73,7 @@ func registerDiagnosticsRoutes(
 	attachmentsDir string,
 	meterProvider metric.MeterProvider,
 	localAuthority *localtls.Manager,
+	scheduledBackup *scheduledbackup.Scheduler,
 ) diagnosticHandlers {
 	handlers := diagnosticHandlers{
 		localAuthority:     localAuthority,
@@ -86,6 +90,7 @@ func registerDiagnosticsRoutes(
 		logger:             logger,
 		dataDir:            dataDir,
 		attachmentsDir:     attachmentsDir,
+		scheduledBackup:    scheduledBackup,
 	}
 	registerStorageGauges(registerStorageGaugesInput{
 		MeterProvider:  meterProvider,
@@ -218,14 +223,16 @@ func (handlers diagnosticHandlers) collect(
 	}
 	handlers.applyStorageDiagnostics(ctx, &diagnostics)
 	handlers.applyBackupAgeDiagnostics(ctx, &diagnostics)
+	diagnostics.Backup.Scheduled = scheduledBackupDiagnostics(handlers.scheduledBackup)
 	diagnostics.TLS = selfSignedDiagnostics(handlers.localAuthority)
 	return diagnostics
 }
 
 // diskSpaceWarningBytes is the free-space floor below which diagnostics
 // reports a warning and logs it, giving an Administrator advance notice
-// before the filesystem holding DataDir runs out mid-show.
-const diskSpaceWarningBytes uint64 = 1 << 30 // 1 GiB
+// before the filesystem holding DataDir runs out mid-show. The scheduled
+// Backup keeps the same reserve free.
+const diskSpaceWarningBytes = diskspace.ReserveBytes
 
 func (handlers diagnosticHandlers) applyStorageDiagnostics(
 	ctx context.Context,
@@ -308,11 +315,19 @@ type authenticationDiagnostics struct {
 }
 
 // backupDiagnostics reports Backup availability plus how long ago the most
-// recent Backup completed. AgeSeconds is nil when no Backup has completed
-// since the completion marker was introduced.
+// recent Backup that a person requested completed. AgeSeconds is nil when
+// no such Backup has completed since the completion marker was introduced.
+// Scheduled reports the scheduled Backup of ADR 0063.
 type backupDiagnostics struct {
-	Status     string   `json:"status"`
-	AgeSeconds *float64 `json:"age_seconds,omitempty"`
+	Status     string                  `json:"status"`
+	AgeSeconds *float64                `json:"age_seconds,omitempty"`
+	Scheduled  *scheduledbackup.Status `json:"scheduled"`
+}
+
+// scheduledBackupDiagnostics reports the scheduler, or that it is off.
+func scheduledBackupDiagnostics(scheduler *scheduledbackup.Scheduler) *scheduledbackup.Status {
+	status := scheduler.Status()
+	return &status
 }
 
 // diskSpaceDiagnostics reports free capacity on the filesystem holding

@@ -71,6 +71,7 @@ func TestAdministratorDownloadsFullFidelityBackupAfterReauthentication(t *testin
 		nil,
 		slog.New(slog.NewTextHandler(&logs, nil)),
 		&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
+		nil,
 	)
 	requestBody, err := json.Marshal(map[string]any{
 		"mode":                            backup.FullFidelity,

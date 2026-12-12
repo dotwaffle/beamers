@@ -295,7 +295,7 @@ func TestCapacityFixtureServesCanonicalPublicSchedule(t *testing.T) {
 		Locations: 2, Lanes: 2, SessionsAndEntries: 2,
 		Displays: 1, CrewConsoles: 1, PublicReaders: 1,
 	})
-	application, _ := newCapacityApplication(t, fixture)
+	application, _ := newCapacityApplication(t, fixture, nil)
 	response := httptest.NewRecorder()
 	application.ServeHTTP(
 		response,
@@ -433,7 +433,8 @@ func runCombinedCapacity(
 ) {
 	t.Helper()
 	fixture := prepareCapacityFixture(t, profile.Envelope)
-	application, displayStream := newCapacityApplication(t, fixture)
+	backupLoad := newCapacityBackupLoad(t, os.Getenv("BEAMERS_CAPACITY_BACKUP"))
+	application, displayStream := newCapacityApplication(t, fixture, backupLoad)
 	probe := newCapacityProbe(t, application)
 	origin := httptest.NewServer(probe)
 	t.Cleanup(origin.Close)
@@ -444,7 +445,9 @@ func runCombinedCapacity(
 		fixture,
 		probe.token,
 	)
+	backupLoad.start(application)
 	runCapacityLoad(t, target, duration, certify)
+	backupLoad.verify(t)
 	// prepareCapacityFixture always creates exactly two real Sessions; the
 	// rest of the envelope is Competition Entries, so only the Entry
 	// tested-maximum can be crossed here.
@@ -462,6 +465,7 @@ func runCombinedCapacity(
 func newCapacityApplication(
 	t *testing.T,
 	fixture capacityFixture,
+	backupLoad *capacityBackupLoad,
 ) (*application, *displaystream.Hub) {
 	t.Helper()
 	displayStream, err := displaystream.NewProcess(displaySubscriberQueueCapacity)
@@ -472,7 +476,7 @@ func newCapacityApplication(
 	if err != nil {
 		t.Fatalf("create Program Output stream: %v", err)
 	}
-	application, err := newApplication(t.Context(), applicationConfig{
+	config := applicationConfig{
 		Config: Config{
 			DataDir: fixture.dataDir, AttachmentsDir: filepath.Join(fixture.dataDir, "attachments"),
 			BuildVersion: "capacity", Logger: slog.New(slog.DiscardHandler),
@@ -486,7 +490,9 @@ func newCapacityApplication(
 		},
 		DisplayStream: displayStream,
 		ProgramStream: programStream,
-	})
+	}
+	backupLoad.configure(t, &config)
+	application, err := newApplication(t.Context(), config)
 	if err != nil {
 		t.Fatalf("build capacity application: %v", err)
 	}
@@ -704,7 +710,7 @@ func serveCapacityTarget(
 ) {
 	t.Helper()
 	fixture := prepareCapacityFixture(t, profile.Envelope)
-	application, _ := newCapacityApplication(t, fixture)
+	application, _ := newCapacityApplication(t, fixture, nil)
 	probe := newCapacityProbe(t, application)
 	address := os.Getenv("BEAMERS_CAPACITY_LISTEN")
 	if address == "" {

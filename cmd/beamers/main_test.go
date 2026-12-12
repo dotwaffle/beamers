@@ -646,3 +646,66 @@ func TestPrintRestoreAuthorityShowsTheSourceAndTheWarning(t *testing.T) {
 		t.Fatalf("output without a warning = %q", output.String())
 	}
 }
+
+func TestServeCommandValidatesTheScheduledBackup(t *testing.T) {
+	tests := map[string]struct {
+		flags []string
+		mode  os.FileMode
+		want  string
+	}{
+		"an interval without a directory": {
+			flags: []string{"--backup-interval", "1h"},
+			want:  "--backup-interval needs --backup-dir",
+		},
+		"retention without a directory": {
+			flags: []string{"--backup-keep-last", "3", "--backup-sanitized"},
+			want:  "--backup-keep-last, --backup-sanitized needs --backup-dir",
+		},
+		"an interval below one minute": {
+			flags: []string{"--backup-interval", "30s"},
+			mode:  0o700,
+			want:  "at least 1m0s",
+		},
+		"keep-last zero": {
+			flags: []string{"--backup-keep-last", "0"},
+			mode:  0o700,
+			want:  "keep-last",
+		},
+		"a directory open to other users": {
+			mode: 0o755,
+			want: "gives access to group or other users",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			dataDir := filepath.Join(root, "installation")
+			arguments := []string{"serve", "--data-dir", dataDir, "--listen", "127.0.0.1:0"}
+			if test.mode != 0 {
+				backupDir := filepath.Join(root, "backups")
+				if err := os.Mkdir(backupDir, test.mode); err != nil {
+					t.Fatalf("create Backup directory: %v", err)
+				}
+				if err := os.Chmod(backupDir, test.mode); err != nil {
+					t.Fatalf("chmod Backup directory: %v", err)
+				}
+				arguments = append(arguments, "--backup-dir", backupDir)
+			}
+			arguments = append(arguments, test.flags...)
+			var stdout, stderr bytes.Buffer
+			// A configuration that is not refused starts a server. The
+			// deadline stops it, and the test then fails.
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if code := run(ctx, arguments, &stdout, &stderr); code != 1 {
+				t.Fatalf("serve exit = %d, want 1; stderr = %s", code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), test.want) {
+				t.Fatalf("serve stderr = %s, want %q", stderr.String(), test.want)
+			}
+			if _, err := os.Stat(dataDir); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("data directory after a refused configuration: %v", err)
+			}
+		})
+	}
+}

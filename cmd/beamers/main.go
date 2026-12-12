@@ -21,6 +21,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/buildinfo"
 	"github.com/dotwaffle/beamers/internal/federation"
 	"github.com/dotwaffle/beamers/internal/operations"
+	"github.com/dotwaffle/beamers/internal/scheduledbackup"
 	"github.com/dotwaffle/beamers/internal/server"
 	"github.com/dotwaffle/beamers/internal/telemetry"
 )
@@ -734,6 +735,31 @@ func runServe(
 		"",
 		"full-fidelity Litestream file URL (disabled when empty)",
 	)
+	backupDir := flags.String(
+		"backup-dir",
+		"",
+		"directory of the scheduled Backup (disabled when empty); owned by the service user, mode 0700",
+	)
+	backupInterval := flags.Duration(
+		"backup-interval",
+		scheduledbackup.DefaultInterval,
+		"time between the starts of two scheduled Backups (at least 1m)",
+	)
+	backupSanitized := flags.Bool(
+		"backup-sanitized",
+		false,
+		"write Sanitized scheduled Backups in place of Full-Fidelity ones",
+	)
+	backupKeepLast := flags.Int(
+		"backup-keep-last",
+		scheduledbackup.DefaultKeepLast,
+		"number of the newest scheduled Backups to keep",
+	)
+	backupKeepDays := flags.Int(
+		"backup-keep-days",
+		scheduledbackup.DefaultKeepDays,
+		"number of UTC days for which the newest scheduled Backup of the day is kept",
+	)
 	sceneIDClientID := flags.String(
 		"sceneid-client-id",
 		"",
@@ -769,6 +795,9 @@ func runServe(
 	}
 	if flags.NArg() != 0 {
 		return fail(errors.New("serve accepts no positional arguments"))
+	}
+	if err := requireBackupDir(flags, *backupDir); err != nil {
+		return fail(err)
 	}
 	if *tlsMode != "" && *tlsMode != tlsModeSelfSigned {
 		return fail(fmt.Errorf("unknown TLS mode %q: the only mode is %s", *tlsMode, tlsModeSelfSigned))
@@ -834,11 +863,36 @@ func runServe(
 		Demo:            demo,
 		EnablePprof:     *enablePprof,
 		SceneID:         sceneID,
+		Backup: scheduledbackup.Settings{
+			Dir:       *backupDir,
+			Interval:  *backupInterval,
+			Sanitized: *backupSanitized,
+			KeepLast:  *backupKeepLast,
+			KeepDays:  *backupKeepDays,
+		},
 	})
 	if err != nil {
 		return fail(err)
 	}
 	return 0
+}
+
+// requireBackupDir refuses a flag of the scheduled Backup that is set
+// without --backup-dir: it would have no effect.
+func requireBackupDir(flags *flag.FlagSet, backupDir string) error {
+	if backupDir != "" {
+		return nil
+	}
+	var found []string
+	flags.Visit(func(set *flag.Flag) {
+		if strings.HasPrefix(set.Name, "backup-") && set.Name != "backup-dir" {
+			found = append(found, "--"+set.Name)
+		}
+	})
+	if len(found) != 0 {
+		return fmt.Errorf("%s needs --backup-dir", strings.Join(found, ", "))
+	}
+	return nil
 }
 
 func parseLogLevel(value string) (slog.Level, error) {
