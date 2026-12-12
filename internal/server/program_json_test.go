@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -461,5 +462,110 @@ func TestProgramJSONReadRefusals(t *testing.T) {
 		if failure.status != want.status || failure.body.Code != want.code || failure.body.Recorded {
 			t.Errorf("read %v = %d %+v", err, failure.status, failure.body)
 		}
+	}
+}
+
+// The console fixtures pin the JSON that control.js reads and sends to the
+// Go projection and decoders. control_test.js reads the same files.
+const (
+	consoleChannelFixture  = "../programview/testdata/channel.json"
+	consoleCommandsFixture = "../programview/testdata/commands.json"
+)
+
+func consoleFixtureView() programcontrol.View {
+	item := func(kind programcontrol.ItemKind, entryID int, title string) programcontrol.Item {
+		return programcontrol.Item{Kind: kind, EntryID: entryID, Title: title}
+	}
+	upcoming := item(programcontrol.ItemUpcoming, 0, "Final upcoming")
+	starting := item(programcontrol.ItemStarting, 0, "Final starting")
+	aurora := item(programcontrol.ItemEntry, 4, "Aurora")
+	beacon := item(programcontrol.ItemEntry, 5, "Beacon")
+	return programcontrol.View{
+		State: programcontrol.State{
+			Channel: programcontrol.Channel{
+				EventID: 1, SessionID: 2, Name: "Final", Revision: 7,
+				Items: []programcontrol.Item{
+					upcoming, starting, aurora, beacon,
+					item(programcontrol.ItemEnding, 0, "Final ending"),
+					item(programcontrol.ItemStandby, 0, "Standby"),
+				},
+				Previous: upcoming, Current: starting, Next: aurora, Output: starting,
+				TakenAt: time.Date(2026, 8, 21, 12, 0, 0, 0, time.UTC),
+			},
+			ControlRevision: 3,
+			Owner:           &programcontrol.Owner{AccountID: 1, Name: "Ada Admin", Connected: true},
+			Preview:         aurora,
+		},
+		Generation:     "generation-fixture",
+		EntryOrder:     &programcontrol.EntryOrder{Revision: 2, Fingerprint: "fingerprint-fixture"},
+		EntryRevisions: map[int]int{4: 6, 5: 1},
+	}
+}
+
+func TestProgramJSONMatchesTheConsoleFixtures(t *testing.T) {
+	t.Parallel()
+	encoded, err := json.Marshal(programJSONChannelAnswer{
+		Channel: programJSONChannelFrom(consoleFixtureView(), 1, nil),
+	})
+	if err != nil {
+		t.Fatalf("encode console channel: %v", err)
+	}
+	if os.Getenv("UPDATE_CONSOLE_FIXTURES") != "" {
+		if err = os.WriteFile(consoleChannelFixture, append(encoded, '\n'), 0o600); err != nil {
+			t.Fatalf("write console channel fixture: %v", err)
+		}
+	}
+	fixture, err := os.ReadFile(consoleChannelFixture)
+	if err != nil {
+		t.Fatalf("read console channel fixture: %v", err)
+	}
+	if string(fixture) != string(encoded)+"\n" {
+		t.Fatalf("console channel fixture differs from the projection:\n%s\n%s", fixture, encoded)
+	}
+
+	raw, err := os.ReadFile(consoleCommandsFixture)
+	if err != nil {
+		t.Fatalf("read console commands fixture: %v", err)
+	}
+	var commands []struct {
+		Route string `json:"route"`
+		Body  string `json:"body"`
+	}
+	if err = json.Unmarshal(raw, &commands); err != nil {
+		t.Fatalf("decode console commands fixture: %v", err)
+	}
+	decoders := map[string]func(*http.Request) *jsonFailure{
+		"control": func(request *http.Request) *jsonFailure {
+			var decoded programJSONCommand[programJSONControl]
+			return decodeProgramJSONCommand(validateProgramJSONControl)(request, &decoded)
+		},
+		"select-preview": func(request *http.Request) *jsonFailure {
+			var decoded programJSONCommand[programJSONSelectPreview]
+			return decodeProgramJSONCommand(validateProgramJSONSelectPreview)(request, &decoded)
+		},
+		"take": func(request *http.Request) *jsonFailure {
+			var decoded programJSONCommand[programJSONTake]
+			return decodeProgramJSONCommand(validateProgramJSONTake)(request, &decoded)
+		},
+		"defer-entry": func(request *http.Request) *jsonFailure {
+			var decoded programJSONCommand[programJSONDeferEntry]
+			return decodeProgramJSONCommand(validateProgramJSONDeferEntry)(request, &decoded)
+		},
+	}
+	seen := map[string]bool{}
+	for _, sent := range commands {
+		decode, known := decoders[sent.Route]
+		if !known {
+			t.Fatalf("console sends to unknown route %q", sent.Route)
+		}
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(sent.Body))
+		request.SetPathValue("sessionID", "2")
+		if failure := decode(request); failure != nil {
+			t.Fatalf("console %s body %s refused: %+v", sent.Route, sent.Body, failure.body)
+		}
+		seen[sent.Route] = true
+	}
+	if len(seen) != len(decoders) {
+		t.Fatalf("console fixture covers %v, want every route of the console", seen)
 	}
 }

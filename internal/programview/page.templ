@@ -21,6 +21,7 @@ templ Page(eventID int, sessionID int, channelName string, buildVersion string) 
 				<h1>{ channelName }</h1>
 				<p><a href={ templ.SafeURL("/backstage/events/" + strconv.Itoa(eventID) + "/control") }>Back to Program Output and Overrides</a></p>
 				<p id="connection-status" role="status">Loading authoritative state…</p>
+				<p id="program-notice" role="status"></p>
 			</header>
 			<main id="main-content" tabindex="-1">
 				<section class="sequence" aria-label="Program sequence">
@@ -46,6 +47,10 @@ templ Page(eventID int, sessionID int, channelName string, buildVersion string) 
 						<button type="button" id="take" class="take">Take Preview</button>
 						<button type="button" id="defer" hidden>Defer current Entry</button>
 					</div>
+				</section>
+				<section id="pending-region" aria-labelledby="pending-heading">
+					<h2 id="pending-heading">Pending commands</h2>
+					<ul id="pending-commands" role="status"></ul>
 				</section>
 				<section aria-labelledby="displays-heading">
 					<h2 id="displays-heading">Consuming Displays</h2>

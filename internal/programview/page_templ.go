@@ -115,7 +115,7 @@ func Page(eventID int, sessionID int, channelName string, buildVersion string) t
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 8, "\">Back to Program Output and Overrides</a></p><p id=\"connection-status\" role=\"status\">Loading authoritative state…</p></header><main id=\"main-content\" tabindex=\"-1\"><section class=\"sequence\" aria-label=\"Program sequence\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 8, "\">Back to Program Output and Overrides</a></p><p id=\"connection-status\" role=\"status\">Loading authoritative state…</p><p id=\"program-notice\" role=\"status\"></p></header><main id=\"main-content\" tabindex=\"-1\"><section class=\"sequence\" aria-label=\"Program sequence\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -139,7 +139,7 @@ func Page(eventID int, sessionID int, channelName string, buildVersion string) t
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 9, "</section><section aria-labelledby=\"preview-heading\"><h2 id=\"preview-heading\">Preview selection</h2><div id=\"program-items\" class=\"actions\"></div></section><section aria-labelledby=\"control-heading\"><h2 id=\"control-heading\">Control</h2><p id=\"owner\">Unowned</p><p id=\"handover-requester\"></p><div class=\"actions\"><button type=\"button\" data-control-action=\"CONTROL_ACTION_CLAIM\">Claim</button> <button type=\"button\" data-control-action=\"CONTROL_ACTION_REQUEST_HANDOVER\">Request handover</button> <button type=\"button\" data-control-action=\"CONTROL_ACTION_HANDOVER\">Hand over</button> <button type=\"button\" data-control-action=\"CONTROL_ACTION_TAKEOVER\">Confirmed takeover</button> <button type=\"button\" id=\"take\" class=\"take\">Take Preview</button> <button type=\"button\" id=\"defer\" hidden>Defer current Entry</button></div></section><section aria-labelledby=\"displays-heading\"><h2 id=\"displays-heading\">Consuming Displays</h2><ul id=\"displays\"></ul></section></main><script src=\"/crew/program/assets/control.js\" defer></script></body></html>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 9, "</section><section aria-labelledby=\"preview-heading\"><h2 id=\"preview-heading\">Preview selection</h2><div id=\"program-items\" class=\"actions\"></div></section><section aria-labelledby=\"control-heading\"><h2 id=\"control-heading\">Control</h2><p id=\"owner\">Unowned</p><p id=\"handover-requester\"></p><div class=\"actions\"><button type=\"button\" data-control-action=\"CONTROL_ACTION_CLAIM\">Claim</button> <button type=\"button\" data-control-action=\"CONTROL_ACTION_REQUEST_HANDOVER\">Request handover</button> <button type=\"button\" data-control-action=\"CONTROL_ACTION_HANDOVER\">Hand over</button> <button type=\"button\" data-control-action=\"CONTROL_ACTION_TAKEOVER\">Confirmed takeover</button> <button type=\"button\" id=\"take\" class=\"take\">Take Preview</button> <button type=\"button\" id=\"defer\" hidden>Defer current Entry</button></div></section><section id=\"pending-region\" aria-labelledby=\"pending-heading\"><h2 id=\"pending-heading\">Pending commands</h2><ul id=\"pending-commands\" role=\"status\"></ul></section><section aria-labelledby=\"displays-heading\"><h2 id=\"displays-heading\">Consuming Displays</h2><ul id=\"displays\"></ul></section></main><script src=\"/crew/program/assets/control.js\" defer></script></body></html>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -171,7 +171,7 @@ func ItemPanel(label string, role string) templ.Component {
 		var templ_7745c5c3_Var9 string
 		templ_7745c5c3_Var9, templ_7745c5c3_Err = templ.JoinStringErrs(label)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `page.templ`, Line: 62, Col: 13}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `page.templ`, Line: 67, Col: 13}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var9))
 		if templ_7745c5c3_Err != nil {
@@ -184,7 +184,7 @@ func ItemPanel(label string, role string) templ.Component {
 		var templ_7745c5c3_Var10 string
 		templ_7745c5c3_Var10, templ_7745c5c3_Err = templruntime.NewAttributeExpression(role).Resolve(ctx)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `page.templ`, Line: 63, Col: 21}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `page.templ`, Line: 68, Col: 21}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var10)
 		if templ_7745c5c3_Err != nil {

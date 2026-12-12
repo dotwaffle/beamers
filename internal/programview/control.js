@@ -1,247 +1,747 @@
-const eventId = Number(document.body.dataset.eventId);
-const sessionId = Number(document.body.dataset.sessionId);
-const build = document.querySelector('meta[name="beamers-build"]').content;
-const statusNode = document.querySelector("#connection-status");
-let channel;
-let account;
-const pendingCommands = new Map();
+"use strict";
 
-function commandId(prefix) {
-  return `${prefix}-${crypto.randomUUID()}`;
+// Program control console. It reads the channel and sends commands through
+// the Program control JSON routes. A command keeps its command ID and its
+// exact request bytes in the memory of this page until an answer proves
+// its outcome, so the operator can repeat it safely. A reload forgets
+// every pending command.
+
+// The DOM keeps the Protocol Buffer names that the browser certification
+// compares with Display evidence. The JSON routes use the domain names.
+const DOM_ITEM_KINDS = {
+  Standby: "PROGRAM_ITEM_KIND_STANDBY",
+  Upcoming: "PROGRAM_ITEM_KIND_UPCOMING",
+  Starting: "PROGRAM_ITEM_KIND_STARTING",
+  Entry: "PROGRAM_ITEM_KIND_ENTRY",
+  Ending: "PROGRAM_ITEM_KIND_ENDING",
+  Result: "PROGRAM_ITEM_KIND_RESULT",
+};
+const CONTROL_ACTIONS = {
+  CONTROL_ACTION_CLAIM: "Claim",
+  CONTROL_ACTION_REQUEST_HANDOVER: "RequestHandover",
+  CONTROL_ACTION_HANDOVER: "Handover",
+  CONTROL_ACTION_TAKEOVER: "Takeover",
+  CONTROL_ACTION_DISCONNECT: "Disconnect",
+};
+const CONTROL_LABELS = {
+  Claim: "Claim",
+  RequestHandover: "Request handover",
+  Handover: "Hand over",
+  Takeover: "Confirmed takeover",
+  Disconnect: "Disconnect",
+};
+
+// Codes of steps that are pure functions of the request bytes, its headers
+// and the server build. Such an attempt did not run.
+const ATTEMPT_REFUSED_CODES = new Set([
+  "invalid_argument",
+  "permission_denied",
+  "method_not_allowed",
+  "resource_exhausted",
+  "reload_required",
+]);
+const ATTEMPT_TIMEOUT_MS = 15000;
+const BACKOFF_BASE_MS = 1000;
+const READ_RETRY_MAX_MS = 10000;
+const STREAM_RETRY_MAX_MS = 30000;
+const REVEALING_READ_MS = 1000;
+const EVENT_SOURCE_CLOSED = 2;
+const RELOAD_KEY = "beamers-program-reload";
+const UNKNOWN_OUTCOME = "outcome unknown: check Program Output";
+
+// classifyAnswer decides what one attempt proves. answer is {thrown: true}
+// or {status, body}, where body is the parsed JSON or null.
+function classifyAnswer(answer) {
+  if (answer.thrown) return {kind: "uncertain"};
+  if (answer.status === 204) return {kind: "resolved"};
+  const body = answer.body;
+  const form = body !== null && typeof body === "object" && !Array.isArray(body) &&
+    typeof body.code === "string" && typeof body.message === "string";
+  if (!form || answer.status < 400) return {kind: "uncertain"};
+  const outcome = {code: body.code, message: body.message};
+  if (body.recorded === true) {
+    return {
+      ...outcome, kind: "resolved",
+      replayed: body.replayed === true,
+      generationChanged: body.generation_changed === true,
+    };
+  }
+  // The handler refused the command before the service ran; nothing of
+  // the command happened.
+  if (body.code === "account_mismatch") return {...outcome, kind: "account"};
+  if (ATTEMPT_REFUSED_CODES.has(body.code)) return {...outcome, kind: "refused"};
+  return {...outcome, kind: "uncertain"};
 }
 
-async function call(service, method, body, options = {}) {
-  const response = await fetch(`/beamers.${service}.v1.${method.service}/${method.name}`, {
-    method: "POST",
-    credentials: "same-origin",
-    keepalive: options.keepalive ?? false,
-    headers: {
-      "Content-Type": "application/json",
-      "Connect-Protocol-Version": "1",
-      "X-Beamers-Build": build,
-    },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({}));
-    const failure = new Error(error.message ?? `${method.name} failed`);
-    failure.responseReceived = true;
-    throw failure;
-  }
-  return response.json();
+// refKey is a canonical string for a complete item reference, so two items
+// compare equal only when every identity member is equal.
+function refKey(ref) {
+  if (!ref) return "";
+  const result = ref.result
+    ? [ref.result.kind, ref.result.competition_session_id ?? 0,
+      ref.result.award_key ?? "", ref.result.display_order]
+    : null;
+  return JSON.stringify([ref.kind, ref.entry_id ?? 0, ref.retry === true, result]);
 }
 
-async function commandCall(key, service, method, body, options = {}) {
-  let request = pendingCommands.get(key);
-  if (!request) {
-    request = {...body, commandId: commandId(`program-${method.name.toLowerCase()}`)};
-    pendingCommands.set(key, request);
-  }
-  try {
-    const result = await call(service, method, request, options);
-    pendingCommands.delete(key);
-    return result;
-  } catch (error) {
-    if (error.responseReceived) pendingCommands.delete(key);
-    throw error;
-  }
-}
-
-const programMethod = (name) => ({
-  service: "ProgramControlService",
-  name,
-});
-
-async function refresh() {
-  const response = await call("program", programMethod("GetProgramChannel"), {
-    eventId,
-    sessionId,
-  });
-  adopt(response.channel);
-}
-
-function adopt(next) {
-  if (channel &&
-      (Number(next.controlStateRevision) < Number(channel.controlStateRevision) ||
-       Number(next.liveStateRevision) < Number(channel.liveStateRevision))) {
-    return;
-  }
-  channel = next;
-  render();
+function sameRef(left, right) {
+  return Boolean(left) && Boolean(right) && refKey(left) === refKey(right);
 }
 
 function itemLabel(item) {
   if (!item) return "None";
-  return item.title || item.kind.replace("PROGRAM_ITEM_KIND_", "").toLowerCase();
+  return item.title || item.ref.kind.toLowerCase();
 }
 
-function render() {
-  for (const field of ["previous", "current", "next", "preview", "programOutput"]) {
-    const node = document.querySelector(`[data-item="${field}"]`);
-    node.textContent = itemLabel(channel[field]);
-    if (field === "programOutput") {
-      node.dataset.kind = channel[field]?.kind ?? "";
-      node.dataset.entryId = String(channel[field]?.entryId ?? "");
-      node.dataset.revision = String(channel.liveStateRevision);
+// backoffDelay doubles from one second up to max, with 20% jitter.
+function backoffDelay(failures, random, max) {
+  const base = Math.min(BACKOFF_BASE_MS * 2 ** failures, max);
+  const jittered = base * (0.8 + 0.4 * random());
+  return Math.min(Math.round(jittered), max);
+}
+
+function retryDelay(failures, random) {
+  return backoffDelay(failures, random, READ_RETRY_MAX_MS);
+}
+
+function streamDelay(failures, random) {
+  return backoffDelay(failures, random, STREAM_RETRY_MAX_MS);
+}
+
+// mintCommandID returns the random part of a command ID. randomUUID exists
+// only in a secure context; plain HTTP to a venue address is not one.
+function mintCommandID(crypto) {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function createConsole(env) {
+  const document = env.document;
+  const eventId = Number(document.body.dataset.eventId);
+  const sessionId = Number(document.body.dataset.sessionId);
+  const build = document.querySelector('meta[name="beamers-build"]').content;
+  const node = (selector) => document.querySelector(selector);
+
+  const state = {
+    channel: null,
+    lastBody: "",
+    readSequence: 0,
+    adoptedSequence: 0,
+    readFailures: 0,
+    retryTimer: null,
+    revealTimer: null,
+    stream: null,
+    streamTimer: null,
+    streamFailures: 0,
+    // epoch changes when the signed-in Account may have changed. A read
+    // of an earlier epoch is never adopted.
+    epoch: 0,
+    suspended: false,
+    signIn: false,
+    pending: new Map(),
+    inFlight: new Set(),
+    notice: "",
+  };
+
+  function pendingKey(accountId, actionKey) {
+    return `${accountId}|${actionKey}`;
+  }
+
+  function viewerAccount() {
+    return state.channel?.viewer_account_id;
+  }
+
+  // Pending entries of another Account stay in memory, hidden, and are
+  // never sent.
+  function visiblePending() {
+    const viewer = viewerAccount();
+    if (viewer === undefined) return [];
+    return [...state.pending.values()].filter((entry) => entry.accountId === viewer);
+  }
+
+  function pendingFor(actionKey) {
+    const viewer = viewerAccount();
+    if (viewer === undefined) return undefined;
+    return state.pending.get(pendingKey(viewer, actionKey));
+  }
+
+  function sendable(entry) {
+    return !state.suspended && !entry.final && entry.accountId === viewerAccount();
+  }
+
+  // ---- Reads ----
+
+  async function read() {
+    const sequence = ++state.readSequence;
+    const epoch = state.epoch;
+    let body;
+    try {
+      const response = await env.fetch(
+        `/crew/program/${sessionId}/channel?event_id=${eventId}`,
+        {
+          method: "GET",
+          credentials: "same-origin",
+          headers: {"Accept": "application/json", "X-Beamers-Build": build},
+          signal: env.timeoutSignal(ATTEMPT_TIMEOUT_MS),
+        },
+      );
+      body = await response.json().catch(() => null);
+      if (response.status !== 200 || typeof body?.channel !== "object" || body.channel === null) {
+        readRefused(response, body, epoch);
+        throw new Error("channel read failed");
+      }
+    } catch {
+      if (sequence > state.adoptedSequence) scheduleRetry();
+      return;
+    }
+    if (epoch !== state.epoch || sequence <= state.adoptedSequence) return;
+    state.adoptedSequence = sequence;
+    state.readFailures = 0;
+    if (state.retryTimer !== null) {
+      env.clearTimeout(state.retryTimer);
+      state.retryTimer = null;
+    }
+    adopt(body.channel, sequence);
+  }
+
+  function readRefused(response, body, epoch) {
+    if (epoch !== state.epoch) return;
+    if (body?.code === "reload_required") reloadOnce(response);
+    if (body?.code === "unauthenticated" && !state.suspended) {
+      suspend("Sign in again.", true);
+      return;
+    }
+    // A suspended page shows why the fresh read was refused.
+    if (state.suspended && typeof body?.message === "string") {
+      state.notice = body.message;
+      renderNotice();
     }
   }
-  const owner = channel.controlOwner;
-  document.querySelector("#owner").textContent = owner
-    ? `${owner.name} · ${owner.connected ? "connected" : "disconnected"}`
-    : "Unowned";
-  const requester = channel.handoverRequester;
-  document.querySelector("#handover-requester").textContent = requester
-    ? `Handover requested by ${requester.name} · ${requester.connected ? "connected" : "disconnected"}`
-    : "No handover request";
-  const items = document.querySelector("#program-items");
-  items.replaceChildren(...(channel.items ?? []).map((item) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = itemLabel(item);
-    const replay = item.kind === "PROGRAM_ITEM_KIND_ENTRY" &&
-      [channel.previous, channel.current, channel.programOutput].some(
-        (shown) => shown?.kind === item.kind && shown?.entryId === item.entryId,
-      );
-    button.setAttribute("aria-label", `${replay ? "Replay" : "Preview"} ${itemLabel(item)}`);
-    button.setAttribute("aria-pressed", String(
-      item.kind === channel.preview?.kind && item.entryId === channel.preview?.entryId,
-    ));
-    button.addEventListener("click", () => selectPreview(item));
-    return button;
-  }));
-  const displays = document.querySelector("#displays");
-  displays.replaceChildren(...(channel.consumingDisplays ?? []).map((display) => {
-    const item = document.createElement("li");
-    item.dataset.displayId = String(display.displayId);
-    item.dataset.delivery = display.deliveryState;
-    item.textContent = `${display.name}: ${display.deliveryState}`;
-    return item;
-  }));
-  if (!channel.consumingDisplays?.length) {
-    const item = document.createElement("li");
-    item.textContent = "No Displays consume this channel.";
-    displays.append(item);
+
+  function scheduleRetry() {
+    if (state.retryTimer !== null) return;
+    const delay = retryDelay(state.readFailures, env.random);
+    state.readFailures++;
+    state.retryTimer = env.setTimeout(() => {
+      state.retryTimer = null;
+      read();
+    }, delay);
   }
-  const deferButton = document.querySelector("#defer");
-  const retryDefer = pendingCommands.has("program-defer");
-  const deferred = retryDefer ||
-    channel.next?.kind === "PROGRAM_ITEM_KIND_ENTRY" && !channel.next.retry;
-  deferButton.hidden = !deferred;
-  deferButton.textContent = retryDefer
-    ? "Retry exact Defer command"
-    : deferred
-    ? `Defer ${itemLabel(channel.next)}`
-    : "Defer current Entry";
-  statusNode.textContent = `Live revision ${channel.liveStateRevision}; control revision ${channel.controlStateRevision}`;
-}
 
-async function changeControl(action, options = {}) {
-  if (action === "CONTROL_ACTION_TAKEOVER" &&
-      !confirm("Take control from the current owner?")) {
-    return;
+  function adopt(channel, sequence) {
+    const encoded = JSON.stringify(channel);
+    const changed = encoded !== state.lastBody;
+    state.lastBody = encoded;
+    state.channel = channel;
+    // An entry that is still uncertain after a later read can be
+    // dismissed, so it cannot hold its action key for ever.
+    for (const entry of state.pending.values()) {
+      if (entry.uncertain && entry.uncertainSequence < sequence) entry.dismissible = true;
+    }
+    if (state.suspended) resume();
+    if (changed) renderChannel();
+    renderControls();
+    renderPending();
+    scheduleRevealRead();
   }
-  const response = await commandCall(`program-control-${action}`, "program", programMethod("ChangeControl"), {
-    eventId,
-    sessionId,
-    action,
-    confirmed: action === "CONTROL_ACTION_TAKEOVER",
-    expectedControlStateRevision: channel.controlStateRevision,
-  }, options);
-  adopt(response.channel);
-}
 
-async function selectPreview(item) {
-  const response = await commandCall(
-    `program-preview-${JSON.stringify(item)}`,
-    "program",
-    programMethod("SelectPreview"),
-    {
-    eventId,
-    sessionId,
-    item,
-    expectedControlStateRevision: channel.controlStateRevision,
-    },
-  );
-  adopt(response.channel);
-}
-
-async function take() {
-  let order = {entryOrder: {revision: 0}, fingerprint: ""};
-  if (channel.preview?.kind === "PROGRAM_ITEM_KIND_ENTRY") {
-    order = await call("competition", {
-      service: "CompetitionService",
-      name: "PreviewEntryOrder",
-    }, {eventId, sessionId});
+  // A Reveal completes by server time, and no notification marks it. While
+  // Program Output is Revealing and the page is visible, the page reads
+  // once a second.
+  function scheduleRevealRead() {
+    const revealing = state.channel?.program_output?.result?.status === "Revealing";
+    if (!revealing || document.hidden || state.revealTimer !== null) return;
+    state.revealTimer = env.setTimeout(() => {
+      state.revealTimer = null;
+      if (!document.hidden) read();
+    }, REVEALING_READ_MS);
   }
-  const response = await commandCall("program-take", "program", programMethod("Take"), {
-    eventId,
-    sessionId,
-    expectedLiveStateRevision: channel.liveStateRevision,
-    expectedControlStateRevision: channel.controlStateRevision,
-    expectedEntryOrderRevision: order.entryOrder.revision,
-    entryOrderFingerprint: order.fingerprint,
-    preview: channel.preview,
-  });
-  adopt(response.channel);
-}
 
-async function deferEntry() {
-  if (pendingCommands.has("program-defer")) {
-    const response = await commandCall(
-      "program-defer",
-      "program",
-      programMethod("DeferEntry"),
-      {},
+  // ---- Stream ----
+
+  // openStream holds at most one EventSource. Each invalidation, and the
+  // one sent on connect, triggers a read.
+  function openStream() {
+    closeStream();
+    const events = new env.EventSource(`/crew/program/${sessionId}/events?event_id=${eventId}`);
+    state.stream = events;
+    events.addEventListener("invalidate", () => {
+      if (state.stream !== events) return;
+      state.streamFailures = 0;
+      read();
+    });
+    events.addEventListener("error", () => {
+      if (state.stream !== events) return;
+      // A non-200 answer closes an EventSource for good.
+      if (events.readyState === EVENT_SOURCE_CLOSED) {
+        scheduleStream();
+        return;
+      }
+      if (state.channel) {
+        state.notice = "Program stream reconnecting…";
+        renderNotice();
+      }
+    });
+  }
+
+  // scheduleStream recreates a closed stream later. A suspension clears
+  // the timer, and the resume opens the stream.
+  function scheduleStream() {
+    if (state.streamTimer !== null) return;
+    const delay = streamDelay(state.streamFailures, env.random);
+    state.streamFailures++;
+    state.streamTimer = env.setTimeout(() => {
+      state.streamTimer = null;
+      openStream();
+    }, delay);
+  }
+
+  function closeStream() {
+    if (state.streamTimer !== null) {
+      env.clearTimeout(state.streamTimer);
+      state.streamTimer = null;
+    }
+    state.stream?.close();
+    state.stream = null;
+  }
+
+  // ---- Account binding ----
+
+  // suspend stops the page at once when the signed-in Account may have
+  // changed. It resumes only after a read of the new epoch succeeds.
+  function suspend(message, signIn) {
+    state.epoch++;
+    state.suspended = true;
+    state.signIn = signIn;
+    state.notice = message;
+    closeStream();
+    renderControls();
+    renderPending();
+    read();
+  }
+
+  function resume() {
+    state.suspended = false;
+    state.signIn = false;
+    state.notice = "";
+    openStream();
+  }
+
+  // ---- Commands ----
+
+  function guards(channel, commandId) {
+    return {
+      event_id: eventId,
+      command_id: commandId,
+      expected_account_id: channel.viewer_account_id,
+      expected_control_state_revision: channel.control_state_revision,
+      control_generation: channel.control_generation,
+    };
+  }
+
+  // command runs one operator intent under its action key. An entry that is
+  // already pending sends its stored bytes and never mints a new command.
+  async function command(actionKey, label, route, makeBody) {
+    if (!state.channel || state.suspended) return;
+    let entry = pendingFor(actionKey);
+    if (!entry) {
+      const commandId = `program-${route}-${mintCommandID(env.crypto)}`;
+      const body = makeBody(commandId);
+      if (body === null) return;
+      entry = {
+        actionKey, label, route, commandId,
+        accountId: viewerAccount(),
+        body: JSON.stringify(body), uncertain: false,
+      };
+      state.pending.set(pendingKey(entry.accountId, actionKey), entry);
+    }
+    await attempt(entry);
+  }
+
+  async function attempt(entry) {
+    if (state.inFlight.has(entry.commandId) || !sendable(entry)) return;
+    state.inFlight.add(entry.commandId);
+    renderPending();
+    renderControls();
+    let answer;
+    let response;
+    try {
+      response = await env.fetch(`/crew/program/${sessionId}/${entry.route}`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Accept": "application/json",
+          "Content-Type": "application/json",
+          "X-Beamers-Build": build,
+        },
+        body: entry.body,
+        signal: env.timeoutSignal(ATTEMPT_TIMEOUT_MS),
+      });
+      const text = await response.text();
+      let body = null;
+      try {
+        body = text === "" ? null : JSON.parse(text);
+      } catch {
+        body = null;
+      }
+      answer = {status: response.status, body};
+    } catch {
+      answer = {thrown: true};
+    }
+    state.inFlight.delete(entry.commandId);
+    settle(entry, classifyAnswer(answer), response);
+    read();
+  }
+
+  // settle applies the outcome of one attempt to its entry.
+  function settle(entry, outcome, response) {
+    const key = pendingKey(entry.accountId, entry.actionKey);
+    // A late answer of an older command under the same key changes nothing.
+    if (state.pending.get(key)?.commandId !== entry.commandId) {
+      renderControls();
+      renderPending();
+      return;
+    }
+    switch (outcome.kind) {
+      case "resolved":
+        // A fresh refusal under another generation proves nothing about an
+        // earlier attempt, which a Restore may have removed together with
+        // its receipt.
+        if (entry.uncertain && outcome.code !== undefined && !outcome.replayed &&
+            outcome.generationChanged) {
+          unknownOutcome(entry, outcome.message);
+          break;
+        }
+        state.pending.delete(key);
+        state.notice = outcome.message ?? "";
+        break;
+      case "refused":
+        if (entry.uncertain) {
+          unknownOutcome(entry, outcome.message);
+          // Retry stays available, except after reload_required.
+          entry.final = outcome.code === "reload_required";
+        } else {
+          state.pending.delete(key);
+          state.notice = outcome.message;
+        }
+        if (outcome.code === "reload_required") reloadOnce(response);
+        break;
+      case "account":
+        // Nothing of the command ran; the entry stays as it was.
+        suspend(outcome.message, false);
+        return;
+      default:
+        entry.uncertain = true;
+        entry.uncertainSequence = state.readSequence;
+        entry.message = outcome.message ?? "No answer; the outcome is not known yet.";
+        if (outcome.code === "unauthenticated") {
+          suspend("Sign in again.", true);
+          return;
+        }
+    }
+    renderPending();
+    renderControls();
+  }
+
+  function unknownOutcome(entry, message) {
+    entry.outcomeUnknown = true;
+    entry.final = true;
+    entry.message = message;
+  }
+
+  // reloadOnce reloads for a new server build. The flag stops a reload
+  // loop and is the only value that the page stores.
+  function reloadOnce(response) {
+    const serverBuild = response?.headers?.get?.("X-Beamers-Build") ?? "";
+    const guard = `${build}|${serverBuild}`;
+    try {
+      if (env.sessionStorage.getItem(RELOAD_KEY) !== guard) {
+        env.sessionStorage.setItem(RELOAD_KEY, guard);
+        env.reload();
+        return;
+      }
+    } catch {
+      // Without the flag a reload could loop; show the notice instead.
+    }
+    state.notice = "Reload required";
+    renderNotice();
+  }
+
+  function dismiss(entry) {
+    const key = pendingKey(entry.accountId, entry.actionKey);
+    if (state.pending.get(key)?.commandId !== entry.commandId) return;
+    state.pending.delete(key);
+    state.notice = `Dismissed; the outcome of ${entry.label} is not known.`;
+    renderPending();
+    renderControls();
+  }
+
+  function changeControl(domAction) {
+    const action = CONTROL_ACTIONS[domAction];
+    if (!action || state.suspended) return Promise.resolve();
+    const actionKey = `program-control-${action}`;
+    const repeat = pendingFor(actionKey) !== undefined;
+    // A repeat sends the stored bytes and asks nothing again.
+    if (!repeat && action === "Takeover" &&
+        !env.confirm("Take control from the current owner?")) {
+      return Promise.resolve();
+    }
+    return command(actionKey, CONTROL_LABELS[action], "control", (commandId) => ({
+      ...guards(state.channel, commandId),
+      action,
+      confirmed: action === "Takeover",
+    }));
+  }
+
+  function selectPreview(item) {
+    return command(
+      `program-preview-${refKey(item.ref)}`,
+      `Preview ${itemLabel(item)}`,
+      "select-preview",
+      (commandId) => ({...guards(state.channel, commandId), item: item.ref}),
     );
-    adopt(response.channel);
-    return;
   }
-  const next = channel.next;
-  if (next?.kind !== "PROGRAM_ITEM_KIND_ENTRY" || next.retry) return;
-  const competition = await call("competition", {
-    service: "CompetitionService",
-    name: "GetCompetition",
-  }, {eventId, sessionId});
-  const entry = competition.entries.find(
-    (candidate) => Number(candidate.id) === Number(next.entryId),
-  );
-  if (!entry) throw new Error("Current Entry changed; refresh and try again");
-  const response = await commandCall("program-defer", "program", programMethod("DeferEntry"), {
-    eventId,
-    sessionId,
-    entryId: next.entryId,
-    expectedEntryRevision: entry.revision,
-    expectedProgramRevision: channel.liveStateRevision,
-    expectedControlStateRevision: channel.controlStateRevision,
-  });
-  adopt(response.channel);
-}
 
-async function start() {
-  account = await fetch("/auth/session", {credentials: "same-origin"}).then((response) => response.json());
-  await refresh();
-  const events = new EventSource(`/crew/program/${sessionId}/events?event_id=${eventId}`);
-  events.addEventListener("invalidate", () => refresh().catch(showError));
-  events.addEventListener("error", () => {
-    statusNode.textContent = "Program stream reconnecting…";
-  });
-}
-
-function showError(error) {
-  statusNode.textContent = error.responseReceived
-    ? error.message
-    : `${error.message}; retry the same action to replay its exact command`;
-}
-
-for (const button of document.querySelectorAll("[data-control-action]")) {
-  button.addEventListener("click", () => changeControl(button.dataset.controlAction).catch(showError));
-}
-document.querySelector("#take").addEventListener("click", () => take().catch(showError));
-document.querySelector("#defer").addEventListener("click", () => deferEntry().catch(showError));
-
-window.addEventListener("beforeunload", (event) => {
-  if (channel?.controlOwner?.name === account?.name && channel.controlOwner.connected) {
-    event.preventDefault();
+  // take reads nothing before the command: the Entry Order guard comes
+  // from the channel that the operator sees.
+  function take() {
+    return command("program-take", "Take", "take", (commandId) => {
+      const channel = state.channel;
+      const preview = channel.preview;
+      if (!preview || channel.preview_unavailable) return null;
+      const body = {
+        ...guards(channel, commandId),
+        preview: preview.ref,
+        expected_live_state_revision: channel.live_state_revision,
+      };
+      if (preview.ref.kind === "Entry" && channel.entry_order) {
+        body.expected_entry_order_revision = channel.entry_order.revision;
+        body.entry_order_fingerprint = channel.entry_order.fingerprint;
+      }
+      return body;
+    });
   }
-});
-start().catch(showError);
+
+  function deferEntry() {
+    return command("program-defer", "Defer", "defer-entry", (commandId) => {
+      const channel = state.channel;
+      const next = channel.next;
+      if (next?.ref.kind !== "Entry" || next.ref.retry || next.entry_revision === undefined) {
+        return null;
+      }
+      return {
+        ...guards(channel, commandId),
+        entry_id: next.ref.entry_id,
+        expected_entry_revision: next.entry_revision,
+        expected_program_revision: channel.live_state_revision,
+      };
+    });
+  }
+
+  // ---- Rendering ----
+
+  function renderChannel() {
+    const channel = state.channel;
+    const fields = {
+      previous: channel.previous,
+      current: channel.current,
+      next: channel.next,
+      preview: channel.preview,
+      programOutput: channel.program_output,
+    };
+    for (const [field, item] of Object.entries(fields)) {
+      const target = node(`[data-item="${field}"]`);
+      target.textContent = field === "preview" && channel.preview_unavailable
+        ? "Preview unavailable"
+        : itemLabel(item);
+      if (field === "programOutput") {
+        target.dataset.kind = item ? DOM_ITEM_KINDS[item.ref.kind] ?? "" : "";
+        target.dataset.entryId = item?.ref.entry_id === undefined ? "" : String(item.ref.entry_id);
+        target.dataset.revision = String(channel.live_state_revision);
+      }
+    }
+    const owner = channel.control_owner;
+    node("#owner").textContent = owner
+      ? `${owner.name} · ${owner.connected ? "connected" : "disconnected"}`
+      : "Unowned";
+    const requester = channel.handover_requester;
+    node("#handover-requester").textContent = requester
+      ? `Handover requested by ${requester.name} · ${requester.connected ? "connected" : "disconnected"}`
+      : "No handover request";
+    renderItems(channel);
+    renderDisplays(channel);
+    node("#connection-status").textContent =
+      `Live revision ${channel.live_state_revision}; control revision ${channel.control_state_revision}`;
+  }
+
+  // renderItems rebuilds the selection buttons and keeps keyboard focus on
+  // the button of the same item.
+  function renderItems(channel) {
+    const items = node("#program-items");
+    const focused = document.activeElement?.dataset?.ref;
+    let restore = null;
+    const shown = [channel.previous, channel.current, channel.program_output];
+    items.replaceChildren(...(channel.items ?? []).map((item) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = itemLabel(item);
+      button.dataset.ref = refKey(item.ref);
+      const replay = item.ref.kind === "Entry" && shown.some((other) => sameRef(other?.ref, item.ref));
+      button.setAttribute("aria-label", `${replay ? "Replay" : "Preview"} ${itemLabel(item)}`);
+      button.setAttribute("aria-pressed", String(sameRef(channel.preview?.ref, item.ref)));
+      button.addEventListener("click", () => selectPreview(item).catch(showError));
+      if (button.dataset.ref === focused) restore = button;
+      return button;
+    }));
+    restore?.focus();
+  }
+
+  function renderDisplays(channel) {
+    const displays = node("#displays");
+    displays.replaceChildren(...(channel.consuming_displays ?? []).map((display) => {
+      const item = document.createElement("li");
+      item.dataset.displayId = String(display.display_id);
+      item.dataset.delivery = display.delivery_state;
+      item.textContent = `${display.name}: ${display.delivery_state}`;
+      return item;
+    }));
+    if (!channel.consuming_displays?.length) {
+      const item = document.createElement("li");
+      item.textContent = "No Displays consume this channel.";
+      displays.append(item);
+    }
+  }
+
+  // entryBlocked reports whether the button of a pending entry sends
+  // nothing now.
+  function entryBlocked(entry) {
+    return state.inFlight.has(entry.commandId) || !sendable(entry);
+  }
+
+  function renderControls() {
+    const channel = state.channel;
+    if (!channel) return;
+    for (const button of document.querySelectorAll("[data-control-action]")) {
+      const action = CONTROL_ACTIONS[button.dataset.controlAction];
+      const pending = pendingFor(`program-control-${action}`);
+      button.textContent = pending ? `Retry exact ${CONTROL_LABELS[action]}` : CONTROL_LABELS[action];
+      button.disabled = state.suspended || (pending !== undefined && entryBlocked(pending));
+    }
+    for (const button of node("#program-items").children) button.disabled = state.suspended;
+    const takeButton = node("#take");
+    const pendingTake = pendingFor("program-take");
+    takeButton.textContent = pendingTake ? "Retry exact Take" : "Take Preview";
+    takeButton.disabled = state.suspended || (pendingTake
+      ? entryBlocked(pendingTake)
+      : !channel.preview || channel.preview_unavailable);
+    const deferButton = node("#defer");
+    const pendingDefer = pendingFor("program-defer");
+    const deferrable = channel.next?.ref.kind === "Entry" && !channel.next.ref.retry;
+    deferButton.hidden = !pendingDefer && !deferrable;
+    deferButton.textContent = pendingDefer
+      ? "Retry exact Defer"
+      : deferrable
+      ? `Defer ${itemLabel(channel.next)}`
+      : "Defer current Entry";
+    deferButton.disabled = state.suspended || (pendingDefer !== undefined && entryBlocked(pendingDefer));
+  }
+
+  // renderNotice writes the notice outside the Pending commands region, so
+  // a suspended page still shows it.
+  function renderNotice() {
+    const notice = node("#program-notice");
+    notice.replaceChildren(document.createTextNode(state.notice));
+    if (state.signIn) {
+      const link = document.createElement("a");
+      link.href = "/sign-in";
+      link.textContent = "Sign in";
+      notice.append(" ", link);
+    }
+  }
+
+  // renderPending shows every unresolved command of the viewer, so a
+  // command stays retryable after its ordinary button is hidden. A
+  // suspended page hides the region.
+  function renderPending() {
+    renderNotice();
+    node("#pending-region").hidden = state.suspended;
+    const shown = state.suspended ? [] : visiblePending();
+    node("#pending-commands").replaceChildren(...shown.map((entry) => {
+      const item = document.createElement("li");
+      item.dataset.commandId = entry.commandId;
+      const status = entry.outcomeUnknown
+        ? UNKNOWN_OUTCOME
+        : state.inFlight.has(entry.commandId)
+        ? "sending"
+        : "no answer yet";
+      item.append(`${entry.label}: ${status}`);
+      if (entry.message) item.append(` (${entry.message})`);
+      if (!entry.final) {
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.textContent = `Retry exact ${entry.label}`;
+        retry.disabled = entryBlocked(entry);
+        retry.addEventListener("click", () => attempt(entry).catch(showError));
+        item.append(" ", retry);
+      }
+      if (entry.outcomeUnknown || (entry.dismissible && !state.inFlight.has(entry.commandId))) {
+        const dismissButton = document.createElement("button");
+        dismissButton.type = "button";
+        dismissButton.textContent = "Dismiss";
+        dismissButton.addEventListener("click", () => dismiss(entry));
+        item.append(" ", dismissButton);
+      }
+      return item;
+    }));
+  }
+
+  function showError() {
+    state.notice = "The console hit an error; read the channel again.";
+    renderNotice();
+  }
+
+  function start() {
+    // The stream opens first; the page does not wait for the first read.
+    openStream();
+    env.addVisibilityListener(() => {
+      if (document.hidden) return;
+      read();
+    });
+    for (const button of document.querySelectorAll("[data-control-action]")) {
+      button.addEventListener("click", () => changeControl(button.dataset.controlAction).catch(showError));
+    }
+    node("#take").addEventListener("click", () => take().catch(showError));
+    node("#defer").addEventListener("click", () => deferEntry().catch(showError));
+    env.addBeforeUnloadListener((event) => {
+      const owner = state.channel?.control_owner;
+      if (owner?.connected && owner.account_id === viewerAccount()) event.preventDefault();
+    });
+    return read();
+  }
+
+  return {start, read, take, deferEntry, selectPreview, changeControl, state, attempt, dismiss};
+}
+
+function browserEnvironment() {
+  return {
+    document,
+    fetch: (url, options) => fetch(url, options),
+    sessionStorage: window.sessionStorage,
+    setTimeout: (callback, delay) => window.setTimeout(callback, delay),
+    clearTimeout: (timer) => window.clearTimeout(timer),
+    timeoutSignal: (delay) => AbortSignal.timeout(delay),
+    random: () => Math.random(),
+    crypto: window.crypto,
+    confirm: (message) => window.confirm(message),
+    reload: () => window.location.reload(),
+    EventSource: window.EventSource,
+    addVisibilityListener: (listener) => document.addEventListener("visibilitychange", listener),
+    addBeforeUnloadListener: (listener) => window.addEventListener("beforeunload", listener),
+  };
+}
+
+if (globalThis.programControlTestHook === undefined) {
+  createConsole(browserEnvironment()).start();
+}

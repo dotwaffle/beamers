@@ -1,0 +1,18 @@
+[
+  {
+    "route": "control",
+    "body": "{\"event_id\":1,\"command_id\":\"program-control-uuid-1\",\"expected_account_id\":1,\"expected_control_state_revision\":3,\"control_generation\":\"generation-fixture\",\"action\":\"Claim\",\"confirmed\":false}"
+  },
+  {
+    "route": "select-preview",
+    "body": "{\"event_id\":1,\"command_id\":\"program-select-preview-uuid-2\",\"expected_account_id\":1,\"expected_control_state_revision\":3,\"control_generation\":\"generation-fixture\",\"item\":{\"kind\":\"Entry\",\"entry_id\":5}}"
+  },
+  {
+    "route": "take",
+    "body": "{\"event_id\":1,\"command_id\":\"program-take-uuid-3\",\"expected_account_id\":1,\"expected_control_state_revision\":3,\"control_generation\":\"generation-fixture\",\"preview\":{\"kind\":\"Entry\",\"entry_id\":4},\"expected_live_state_revision\":7,\"expected_entry_order_revision\":2,\"entry_order_fingerprint\":\"fingerprint-fixture\"}"
+  },
+  {
+    "route": "defer-entry",
+    "body": "{\"event_id\":1,\"command_id\":\"program-defer-entry-uuid-4\",\"expected_account_id\":1,\"expected_control_state_revision\":3,\"control_generation\":\"generation-fixture\",\"entry_id\":4,\"expected_entry_revision\":6,\"expected_program_revision\":7}"
+  }
+]
