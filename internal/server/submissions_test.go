@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/events"
 	"github.com/dotwaffle/beamers/internal/rundown"
 )
@@ -161,16 +162,16 @@ func TestAccountSubmissionBrowserFlowKeepsEntriesPresentationsAndFilesPrivate(t 
 	attendeeSession, err := installation.Authentication().SignIn(
 		t.Context(),
 		attendee.Handle,
-		attendeePassword,
-	)
+		attendeePassword, auth.CrewSession)
+
 	if err != nil {
 		t.Fatalf("sign in attendee: %v", err)
 	}
 	otherSession, err := installation.Authentication().SignIn(
 		t.Context(),
 		other.Handle,
-		attendeePassword,
-	)
+		attendeePassword, auth.CrewSession)
+
 	if err != nil {
 		t.Fatalf("sign in other Account: %v", err)
 	}

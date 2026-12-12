@@ -93,6 +93,9 @@ func (service *Service) BeginWebAuthnRegistration(
 	actor Account,
 	rp WebAuthnRelyingParty,
 ) (WebAuthnRegistration, error) {
+	if actor.CrewAuthorityWithheld {
+		return WebAuthnRegistration{}, ErrCrewSessionRequired
+	}
 	if service.storageDegraded() {
 		return WebAuthnRegistration{}, ErrStorageDegraded
 	}
@@ -138,6 +141,9 @@ func (service *Service) FinishWebAuthnRegistration(
 	name string,
 	response []byte,
 ) (WebAuthnCredential, error) {
+	if actor.CrewAuthorityWithheld {
+		return WebAuthnCredential{}, ErrCrewSessionRequired
+	}
 	name, err := normalizeDisplayName(name)
 	if err != nil {
 		return WebAuthnCredential{}, ErrInvalidAccountDetails
@@ -277,6 +283,7 @@ func (service *Service) FinishWebAuthnSignIn(
 	rp WebAuthnRelyingParty,
 	ceremonyID string,
 	response []byte,
+	purpose SessionPurpose,
 ) (Session, error) {
 	ceremony, ok := service.takeWebAuthnCeremony(ceremonyID, "sign-in", rp)
 	if !ok {
@@ -316,6 +323,7 @@ func (service *Service) FinishWebAuthnSignIn(
 		credential.ID,
 		encoded,
 		tokenDigest(sessionToken),
+		purpose == CrewSession,
 		now,
 		expiresAt,
 	)
@@ -325,7 +333,7 @@ func (service *Service) FinishWebAuthnSignIn(
 	if err != nil {
 		return Session{}, err
 	}
-	session := newSession(sessionToken, expiresAt, found)
+	session := newSession(sessionToken, expiresAt, found, purpose)
 	service.cacheIssuedSession(issuedSession{
 		session: session, now: now, evicted: revoked, revocations: revocations,
 	})
@@ -468,6 +476,9 @@ func (service *Service) RemovePassword(
 	actor Account,
 	commandID string,
 ) error {
+	if actor.CrewAuthorityWithheld {
+		return ErrCrewSessionRequired
+	}
 	if service.storageDegraded() {
 		return ErrStorageDegraded
 	}
@@ -523,6 +534,9 @@ func (service *Service) RevokeWebAuthnCredential(
 	credentialID int,
 	commandID string,
 ) error {
+	if actor.CrewAuthorityWithheld {
+		return ErrCrewSessionRequired
+	}
 	if service.storageDegraded() {
 		return ErrStorageDegraded
 	}

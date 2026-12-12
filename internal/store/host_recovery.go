@@ -232,6 +232,7 @@ type RedeemHostSetupParams struct {
 	TokenHash     string
 	PasswordHash  string
 	SessionHash   string
+	SessionCrew   bool
 	Now           time.Time
 	SessionExpiry time.Time
 }
@@ -284,7 +285,7 @@ func (transaction *CommandTx) RedeemHostSetupToken(
 	}
 	if err = createAccountSession(
 		ctx, client.AccountSession, params.AccountID,
-		params.SessionHash, params.Now, params.SessionExpiry,
+		params.SessionHash, params.SessionCrew, params.Now, params.SessionExpiry,
 	); err != nil {
 		return AccountCredential{}, opaqueError("create host setup session", err)
 	}

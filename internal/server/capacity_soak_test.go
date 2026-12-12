@@ -1172,8 +1172,8 @@ func prepareCapacityFixture(tb testing.TB, envelope capacityEnvelope) capacityFi
 		t.Context(),
 		bootstrap,
 		"Capacity Administrator",
-		password,
-	)
+		password, auth.CrewSession)
+
 	if err != nil {
 		t.Fatalf("bootstrap capacity Administrator: %v", err)
 	}

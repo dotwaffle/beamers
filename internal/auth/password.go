@@ -19,7 +19,11 @@ import (
 
 // SignIn verifies an Account credential without distinguishing unknown,
 // disabled, and incorrect credentials.
-func (service *Service) SignIn(ctx context.Context, name, password string) (Session, error) {
+func (service *Service) SignIn(
+	ctx context.Context,
+	name, password string,
+	purpose SessionPurpose,
+) (Session, error) {
 	ctx = systemactor.NewContext(ctx, systemactor.PublicVisitor)
 	if service.storageDegraded() {
 		return Session{}, ErrStorageDegraded
@@ -70,6 +74,7 @@ func (service *Service) SignIn(ctx context.Context, name, password string) (Sess
 		credential.ID,
 		credential.PasswordHash,
 		tokenDigest(token),
+		purpose == CrewSession,
 		now,
 		expiresAt,
 	)
@@ -79,7 +84,7 @@ func (service *Service) SignIn(ctx context.Context, name, password string) (Sess
 	if err != nil {
 		return Session{}, err
 	}
-	session := newSession(token, expiresAt, credential)
+	session := newSession(token, expiresAt, credential, purpose)
 	service.cacheIssuedSession(issuedSession{
 		session: session, now: now, evicted: revoked, revocations: revocations,
 	})

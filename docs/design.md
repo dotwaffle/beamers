@@ -492,6 +492,10 @@ Each Account may hold at most eight active sessions; a successful login prunes i
 
 Browser authentication uses revocable server-side sessions in `HttpOnly`, `SameSite=Lax` cookies.
 HTTPS sessions also use `Secure`.
+A session has one of two purposes, public or Crew, with different cookie names.
+A sign-in over HTTPS, or over a transport that permits Crew access, starts a Crew session, and each other sign-in starts a public session.
+A Crew route accepts only a Crew session.
+A public session carries no Administrator authority and no Event Grant, and it cannot change the Credentials of an Account that holds either.
 State-changing requests require CSRF protection independently of htmx or complete-page submission.
 
 Administrator is installation-wide and does not imply Event access.
@@ -507,6 +511,9 @@ The Frontend and Backstage may use separate listeners so an installation can exp
 An explicitly configured insecure Frontend may bind to a non-loopback interface with persistent browser and log warnings.
 Password authentication remains available there, but WebAuthn is unavailable without a browser secure context and federation may be unavailable when provider policy requires HTTPS.
 Demo mode enables this insecure behavior automatically and announces it.
+Each Account page that a browser gets over plain HTTP shows a warning, and a non-loopback listener that serves Account routes over plain HTTP logs one at startup.
+The self-signed mode serves HTTPS with a certificate from a local certificate authority that Beamers keeps in the data directory.
+Beamers issues the server certificate in memory at each start and renews it there.
 Same-origin protections, request-size limits, deadlines, rate limits, secure cookies, and strict Content Security Policy apply independently of transport choice.
 
 Public Schedule and published Results are unauthenticated.

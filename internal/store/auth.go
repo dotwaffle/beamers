@@ -77,6 +77,9 @@ type AccountCredential struct {
 	EventNames         map[int]string            `json:"-"`
 	EventScopes        map[int]viewer.EventScope `json:"-"`
 	SessionExpiresAt   time.Time                 `json:"-"`
+	// SessionCrew is true when the session that found this Account is a
+	// Crew session.
+	SessionCrew bool `json:"-"`
 }
 
 // AccountProfile is one Account's private profile settings or public projection.
@@ -182,6 +185,7 @@ type BootstrapAdministratorParams struct {
 	WebAuthnUserHandle []byte
 	PasswordHash       string
 	SessionHash        string
+	SessionCrew        bool
 	Now                time.Time
 	SessionExpiry      time.Time
 }
@@ -204,6 +208,7 @@ type RecoverAccountParams struct {
 	SecretHash     string
 	PasswordHash   string
 	SessionHash    string
+	SessionCrew    bool
 	Now            time.Time
 	SessionExpiry  time.Time
 }
@@ -758,6 +763,7 @@ func bootstrapAdministrator(
 		transaction.AccountSession,
 		administrator.ID,
 		params.SessionHash,
+		params.SessionCrew,
 		params.Now,
 		params.SessionExpiry,
 	); err != nil {
@@ -994,6 +1000,7 @@ func (transaction *CommandTx) RecoverAccount(
 		client.AccountSession,
 		found.ID,
 		params.SessionHash,
+		params.SessionCrew,
 		params.Now,
 		params.SessionExpiry,
 	); err != nil {
@@ -1074,6 +1081,7 @@ func (installation *SQLite) CreateAccountSession(
 	accountID int,
 	passwordHash string,
 	tokenHash string,
+	crew bool,
 	now time.Time,
 	expiresAt time.Time,
 ) ([]string, error) {
@@ -1094,7 +1102,7 @@ func (installation *SQLite) CreateAccountSession(
 		if !current {
 			return nil, ErrInvalidSession
 		}
-		return createBoundedAccountSession(ctx, transaction, accountID, tokenHash, now, expiresAt)
+		return createBoundedAccountSession(ctx, transaction, accountID, tokenHash, crew, now, expiresAt)
 	})
 }
 
@@ -1103,6 +1111,7 @@ func createBoundedAccountSession(
 	transaction *ent.Tx,
 	accountID int,
 	tokenHash string,
+	crew bool,
 	now time.Time,
 	expiresAt time.Time,
 ) ([]string, error) {
@@ -1119,6 +1128,7 @@ func createBoundedAccountSession(
 		transaction.AccountSession,
 		accountID,
 		tokenHash,
+		crew,
 		now,
 		expiresAt,
 	); createErr != nil {
@@ -1217,6 +1227,7 @@ func (installation *SQLite) FindAccountSession(
 		return AccountCredential{}, err
 	}
 	credential.SessionExpiresAt = session.ExpiresAt
+	credential.SessionCrew = session.Crew
 	return credential, nil
 }
 
@@ -1290,12 +1301,14 @@ func createAccountSession(
 	sessions *ent.AccountSessionClient,
 	accountID int,
 	tokenHash string,
+	crew bool,
 	now time.Time,
 	expiresAt time.Time,
 ) error {
 	_, err := sessions.Create().
 		SetAccountID(accountID).
 		SetTokenHash(tokenHash).
+		SetCrew(crew).
 		SetCreatedAt(now).
 		SetExpiresAt(expiresAt).
 		Save(ctx)

@@ -383,8 +383,8 @@ func newDiagnosticsTestApplication(
 		t.Context(),
 		bootstrapToken,
 		"Administrator",
-		"correct horse battery staple",
-	)
+		"correct horse battery staple", auth.CrewSession)
+
 	if err != nil {
 		_ = installation.Close()
 		t.Fatalf("bootstrap Administrator: %v", err)

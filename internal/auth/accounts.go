@@ -55,8 +55,9 @@ func (service *Service) BootstrapAdministrator(
 	bootstrapToken string,
 	name string,
 	password string,
+	purpose SessionPurpose,
 ) (Session, error) {
-	return service.BootstrapFirstAccount(ctx, bootstrapToken, name, name, password)
+	return service.BootstrapFirstAccount(ctx, bootstrapToken, name, name, password, purpose)
 }
 
 // BootstrapFirstAccount consumes a bootstrap credential and creates the first
@@ -67,6 +68,7 @@ func (service *Service) BootstrapFirstAccount(
 	handle string,
 	displayName string,
 	password string,
+	purpose SessionPurpose,
 ) (Session, error) {
 	if service.storageDegraded() {
 		return Session{}, ErrStorageDegraded
@@ -102,6 +104,7 @@ func (service *Service) BootstrapFirstAccount(
 			WebAuthnUserHandle: userHandle,
 			PasswordHash:       passwordHash,
 			SessionHash:        tokenDigest(sessionToken),
+			SessionCrew:        purpose == CrewSession,
 			Now:                now,
 			SessionExpiry:      expiresAt,
 		},
@@ -112,7 +115,7 @@ func (service *Service) BootstrapFirstAccount(
 	if err != nil {
 		return Session{}, err
 	}
-	session := newSession(sessionToken, expiresAt, created)
+	session := newSession(sessionToken, expiresAt, created, purpose)
 	service.cacheIssuedSession(issuedSession{session: session, now: now, revocations: revocations})
 	return session, nil
 }

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/dotwaffle/beamers/internal/localtls"
 	"github.com/dotwaffle/beamers/internal/store"
 	"github.com/dotwaffle/beamers/internal/systemactor"
 )
@@ -582,6 +583,13 @@ func applyRestoreWithOptions(
 		return nil
 	}
 
+	// Nothing has moved yet, so a failure here needs no rollback. The
+	// journal stays prepared, and a second apply copies again. A Restore
+	// that replaces nothing also runs this, so the staged data never
+	// brings an authority of its own.
+	if keepErr := keepHostAuthority(journal.Plan.DataDir, journal.StagedData); keepErr != nil {
+		return Manifest{}, keepErr
+	}
 	if journal.Plan.ReplacesData {
 		if err = renameAndSync(journal.Plan.DataDir, journal.Plan.DataQuarantine); err != nil {
 			return Manifest{}, fail(fmt.Errorf("quarantine current installation: %w", err))
@@ -1132,4 +1140,92 @@ func pathsOverlap(first, second string) bool {
 		}
 	}
 	return false
+}
+
+// keepHostAuthority copies the local certificate authority of this host into
+// the staged data directory (ADR 0065). The authority belongs to the host and
+// a Backup does not contain it, so a Restore keeps it: each device that
+// trusts the authority keeps its trust. It copies and does not move, so a
+// rollback finds the current installation complete.
+func keepHostAuthority(dataDir, stagedData string) error {
+	source := filepath.Join(dataDir, localtls.DirectoryName)
+	destination := filepath.Join(stagedData, localtls.DirectoryName)
+	// An earlier apply that stopped here can leave a partial copy.
+	if err := os.RemoveAll(destination); err != nil {
+		return fmt.Errorf("clear staged local certificate authority: %w", err)
+	}
+	info, err := os.Lstat(source)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect local certificate authority: %w", err)
+	}
+	if !info.IsDir() {
+		return errors.New("local certificate authority path is not a directory")
+	}
+	// A directory with neither file holds no authority, as a missing
+	// directory does. The next start makes one.
+	_, certificateErr := os.Lstat(filepath.Join(source, localtls.AuthorityCertificateFile))
+	_, keyErr := os.Lstat(filepath.Join(source, localtls.AuthorityKeyFile))
+	if errors.Is(certificateErr, os.ErrNotExist) && errors.Is(keyErr, os.ErrNotExist) {
+		return nil
+	}
+	if err = os.Mkdir(destination, 0o700); err != nil {
+		return fmt.Errorf("create staged local certificate authority: %w", err)
+	}
+	// The key is private whatever mode its source has.
+	for name, mode := range map[string]os.FileMode{
+		localtls.AuthorityCertificateFile: 0o644,
+		localtls.AuthorityKeyFile:         0o600,
+	} {
+		path := filepath.Join(source, name)
+		found, statErr := os.Lstat(path)
+		// One file without the other shows that the host lost a part of
+		// its authority. A copy would hide that.
+		if errors.Is(statErr, os.ErrNotExist) {
+			return fmt.Errorf(
+				"%w: this host has no %s; put the missing files back, "+
+					"or delete the %s directory to get a new authority",
+				localtls.ErrAuthorityIncomplete, name, localtls.DirectoryName,
+			)
+		}
+		// The service writes only regular files there. Do not follow a link.
+		if statErr != nil || !found.Mode().IsRegular() {
+			return errors.Join(statErr, fmt.Errorf("local certificate authority file %s is not a regular file", name))
+		}
+		if err = copyPrivateFile(path, filepath.Join(destination, name), mode); err != nil {
+			return fmt.Errorf("keep local certificate authority file %s: %w", name, err)
+		}
+	}
+	if err = syncDirectory(destination); err != nil {
+		return fmt.Errorf("sync staged local certificate authority: %w", err)
+	}
+	return syncDirectory(stagedData)
+}
+
+// copyPrivateFile copies a small file. The copy has no permission bit that
+// is outside limit or that the source does not have.
+func copyPrivateFile(source, destination string, limit os.FileMode) error {
+	content, err := os.ReadFile(source) //nolint:gosec // A file of the data directory that this process owns.
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(source)
+	if err != nil {
+		return err
+	}
+	mode := info.Mode().Perm() & limit
+	//nolint:gosec // The staged path is reserved by this Restore.
+	file, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err = file.Write(content); err == nil {
+		err = file.Chmod(mode)
+	}
+	if err == nil {
+		err = file.Sync()
+	}
+	return errors.Join(err, file.Close())
 }

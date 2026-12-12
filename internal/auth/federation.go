@@ -31,6 +31,9 @@ func (service *Service) LinkFederatedIdentity(
 	subject string,
 	commandID string,
 ) (FederatedIdentity, error) {
+	if actor.CrewAuthorityWithheld {
+		return FederatedIdentity{}, ErrCrewSessionRequired
+	}
 	if service.storageDegraded() {
 		return FederatedIdentity{}, ErrStorageDegraded
 	}
@@ -129,6 +132,7 @@ func (service *Service) FederatedSignIn(
 	subject string,
 	displayName string,
 	allowAccountCreation bool,
+	purpose SessionPurpose,
 ) (Session, bool, error) {
 	if service.storageDegraded() {
 		return Session{}, false, ErrStorageDegraded
@@ -160,7 +164,8 @@ func (service *Service) FederatedSignIn(
 			Provider: provider, Subject: subject,
 			Name: displayName, NormalizedName: handle, WebAuthnUserHandle: userHandle,
 			AllowAccountCreation: allowAccountCreation,
-			SessionHash:          tokenDigest(token), Now: now, SessionExpiry: expiresAt,
+			SessionHash:          tokenDigest(token), SessionCrew: purpose == CrewSession,
+			Now: now, SessionExpiry: expiresAt,
 		},
 	)
 	if errors.Is(err, store.ErrInvalidSession) {
@@ -169,7 +174,7 @@ func (service *Service) FederatedSignIn(
 	if err != nil {
 		return Session{}, false, err
 	}
-	session := newSession(token, expiresAt, found)
+	session := newSession(token, expiresAt, found, purpose)
 	service.cacheIssuedSession(issuedSession{
 		session: session, now: now, evicted: revoked, revocations: revocations,
 	})

@@ -23,7 +23,7 @@ func TestDisabledAccountLeavesTheSessionCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create Account: %v", err)
 	}
-	session, err := service.SignIn(t.Context(), member.Handle, "member correct horse battery")
+	session, err := service.SignIn(t.Context(), member.Handle, "member correct horse battery", CrewSession)
 	if err != nil {
 		t.Fatalf("sign in: %v", err)
 	}
@@ -45,7 +45,7 @@ func TestDisabledAccountLeavesTheSessionCache(t *testing.T) {
 // older than a revocation cannot put the session back into the cache.
 func TestStaleLookupDoesNotCacheARevokedSession(t *testing.T) {
 	service, administrator := openHostTestService(t)
-	session, err := service.SignIn(t.Context(), administrator.Handle, "administrator password")
+	session, err := service.SignIn(t.Context(), administrator.Handle, "administrator password", CrewSession)
 	if err != nil {
 		t.Fatalf("sign in: %v", err)
 	}
@@ -56,13 +56,13 @@ func TestStaleLookupDoesNotCacheARevokedSession(t *testing.T) {
 	// Account completes before the request caches its result.
 	before := service.sessionRevocationCount()
 	service.forgetAccountSessions(administrator.ID)
-	service.rememberValidatedSession(tokenHash, administrator, expiresAt, before)
+	service.rememberValidatedSession(tokenHash, administrator, expiresAt, CrewSession, before)
 	if _, cached := service.validatedSession(tokenHash, service.now()); cached {
 		t.Fatal("a lookup older than the revocation cached the session")
 	}
 
 	// A lookup that starts after the revocation caches as before.
-	service.rememberValidatedSession(tokenHash, administrator, expiresAt, service.sessionRevocationCount())
+	service.rememberValidatedSession(tokenHash, administrator, expiresAt, CrewSession, service.sessionRevocationCount())
 	if _, cached := service.validatedSession(tokenHash, service.now()); !cached {
 		t.Fatal("a lookup after the revocation did not cache the session")
 	}
@@ -119,7 +119,9 @@ func TestIssuedSessionRespectsRevocations(t *testing.T) {
 	service, administrator := openHostTestService(t)
 	now := service.now().UTC()
 	issue := func(token string) Session {
-		return Session{Token: token, ExpiresAt: now.Add(time.Hour), Account: administrator}
+		return Session{
+			Token: token, ExpiresAt: now.Add(time.Hour), Account: administrator, Purpose: CrewSession,
+		}
 	}
 	cached := func(session Session) bool {
 		_, found := service.validatedSession(tokenDigest(session.Token), now)
@@ -159,6 +161,16 @@ func TestIssuedSessionRespectsRevocations(t *testing.T) {
 		t.Fatal("a sign-in did not cache its session, remove the evicted one and count the revocation")
 	}
 
+	// A public session is not cached: the cache answers only for a Crew route.
+	public := issue("public-session-token")
+	public.Purpose = PublicSession
+	service.cacheIssuedSession(issuedSession{
+		session: public, now: now, revocations: service.sessionRevocationCount(),
+	})
+	if cached(public) {
+		t.Fatal("a new public session was cached")
+	}
+
 	// A recovery replaces every session of the Account.
 	recovered := issue("recovered-session-token")
 	service.cacheIssuedSession(issuedSession{
@@ -167,5 +179,17 @@ func TestIssuedSessionRespectsRevocations(t *testing.T) {
 	})
 	if !cached(recovered) || cached(second) {
 		t.Fatal("a recovery did not replace the cached sessions of the Account")
+	}
+
+	// A public recovery is not cached, and it still removes the cached Crew
+	// sessions of the Account and counts the revocation.
+	publicRecovery := issue("public-recovery-token")
+	publicRecovery.Purpose = PublicSession
+	count = service.sessionRevocationCount()
+	service.cacheIssuedSession(issuedSession{
+		session: publicRecovery, now: now, replacesAccount: true, revocations: count,
+	})
+	if cached(publicRecovery) || cached(recovered) || service.sessionRevocationCount() == count {
+		t.Fatal("a public recovery did not remove the cached Crew sessions of the Account")
 	}
 }

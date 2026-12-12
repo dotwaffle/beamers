@@ -26,6 +26,9 @@ func (AccountSession) Fields() []ent.Field {
 		field.Time("created_at").Default(time.Now).Immutable(),
 		field.Time("expires_at").Immutable(),
 		field.Time("revoked_at").Optional().Nillable(),
+		// crew is true for a Crew session, which can carry Crew authority.
+		// A public session has the authority of an attendee only.
+		field.Bool("crew").Default(false).Immutable(),
 	}
 }
 

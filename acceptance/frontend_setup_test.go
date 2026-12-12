@@ -219,3 +219,22 @@ func TestBrowserSetupAndSessionSurviveRestart(t *testing.T) {
 	}
 	server.stop(t)
 }
+
+// TestSetupFollowsTheCrewTransportRules proves that the first-run setup page,
+// which makes an Administrator session, is a Crew route: the public listener
+// does not serve it.
+func TestSetupFollowsTheCrewTransportRules(t *testing.T) {
+	bin := buildBeamers(t)
+	dataDir := filepath.Join(t.TempDir(), "data")
+	runBeamers(t, bin, "init", "--data-dir", dataDir)
+	server := startBeamersWithPublicListener(t, bin, dataDir)
+	defer server.stop(t)
+	client := authenticatedClient(t)
+
+	if page := getFrontendPage(t, client, server.publicAddress, "/setup"); page.status != http.StatusNotFound {
+		t.Fatalf("setup page on the public listener = %d, want 404", page.status)
+	}
+	if page := getFrontendPage(t, client, server.address, "/setup"); page.status != http.StatusOK {
+		t.Fatalf("setup page on the Crew listener = %d, want 200", page.status)
+	}
+}

@@ -19,6 +19,9 @@ func (service *Service) ReplaceRecoveryCodes(
 	actor Account,
 	commandID string,
 ) ([]string, error) {
+	if actor.CrewAuthorityWithheld {
+		return nil, ErrCrewSessionRequired
+	}
 	if service.storageDegraded() {
 		return nil, ErrStorageDegraded
 	}
@@ -98,6 +101,7 @@ func (service *Service) Recover(
 	secret string,
 	password string,
 	commandID string,
+	purpose SessionPurpose,
 ) (Session, error) {
 	if service.storageDegraded() {
 		return Session{}, ErrStorageDegraded
@@ -169,6 +173,7 @@ func (service *Service) Recover(
 						SecretHash:     secretHash,
 						PasswordHash:   passwordHash,
 						SessionHash:    tokenDigest(sessionToken),
+						SessionCrew:    purpose == CrewSession,
 						Now:            now,
 						SessionExpiry:  expiresAt,
 					},
@@ -198,7 +203,7 @@ func (service *Service) Recover(
 	if !recovered.applied {
 		return Session{}, ErrRecoveryAlreadyCompleted
 	}
-	session := newSession(sessionToken, expiresAt, recovered.account)
+	session := newSession(sessionToken, expiresAt, recovered.account, purpose)
 	service.cacheIssuedSession(issuedSession{
 		session: session, now: now, replacesAccount: true, revocations: revocations,
 	})

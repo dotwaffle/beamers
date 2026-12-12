@@ -49,6 +49,11 @@ func (service *Service) AuthenticatePreviouslyValidated(
 	now := service.now().UTC()
 	tokenHash := tokenDigest(token)
 	cached, previouslyValidated := service.validatedSession(tokenHash, now)
+	if previouslyValidated && crewSessionRequired(ctx) &&
+		service.cachedPurpose(tokenHash) != CrewSession {
+		// A public session is no session on a Crew route, also from the cache.
+		previouslyValidated = false
+	}
 	if service.storageDegraded() {
 		if previouslyValidated {
 			return cached, nil
@@ -75,7 +80,11 @@ func (service *Service) AuthenticatePreviouslyValidated(
 		}
 		return Account{}, err
 	}
-	authenticated := account(found)
+	purpose := storedPurpose(found)
+	if purpose != CrewSession && crewSessionRequired(ctx) {
+		return Account{}, ErrInvalidSession
+	}
+	authenticated := sessionAccount(found, purpose)
 	if service.storageState != nil {
 		probeErr := service.storageState.PrepareEmergencyStorage(ctx)
 		if probeErr != nil || service.storageDegraded() {
@@ -93,6 +102,7 @@ func (service *Service) AuthenticatePreviouslyValidated(
 		tokenHash,
 		authenticated,
 		found.SessionExpiresAt,
+		purpose,
 		revocations,
 	)
 	return cloneAccount(authenticated), nil
@@ -119,11 +129,16 @@ func (service *Service) authenticate(ctx context.Context, token string) (Account
 	if err != nil {
 		return Account{}, err
 	}
-	authenticated := account(found)
+	purpose := storedPurpose(found)
+	if purpose != CrewSession && crewSessionRequired(ctx) {
+		return Account{}, ErrInvalidSession
+	}
+	authenticated := sessionAccount(found, purpose)
 	service.rememberValidatedSession(
 		tokenHash,
 		authenticated,
 		found.SessionExpiresAt,
+		purpose,
 		revocations,
 	)
 	return cloneAccount(authenticated), nil
@@ -153,6 +168,14 @@ func (service *Service) SignOut(ctx context.Context, token string) error {
 	return nil
 }
 
+// cachedPurpose returns the purpose of a cached session. A session that is
+// not in the cache has the purpose PublicSession.
+func (service *Service) cachedPurpose(tokenHash string) SessionPurpose {
+	service.sessionMu.RLock()
+	defer service.sessionMu.RUnlock()
+	return service.sessions[tokenHash].purpose
+}
+
 // sessionRevocationCount returns how many times the cache removed sessions.
 func (service *Service) sessionRevocationCount() uint64 {
 	service.sessionMu.RLock()
@@ -168,6 +191,7 @@ func (service *Service) rememberValidatedSession(
 	tokenHash string,
 	account Account,
 	expiresAt time.Time,
+	purpose SessionPurpose,
 	revocations uint64,
 ) {
 	service.sessionMu.Lock()
@@ -176,7 +200,7 @@ func (service *Service) rememberValidatedSession(
 		return
 	}
 	service.sessions[tokenHash] = validatedSession{
-		account: cloneAccount(account), expiresAt: expiresAt,
+		account: cloneAccount(account), expiresAt: expiresAt, purpose: purpose,
 	}
 }
 
@@ -235,8 +259,16 @@ func (service *Service) cacheIssuedSession(issued issuedSession) {
 	if !current || slices.Contains(issued.evicted, tokenHash) {
 		return
 	}
+	// The cache answers only for a Crew route while storage is degraded, and
+	// a public session is no session there. The Account of a new session
+	// also has no Event Grants yet, so it cannot say whether Crew authority
+	// is withheld. A lookup from storage does.
+	if issued.session.Purpose != CrewSession {
+		return
+	}
 	service.sessions[tokenHash] = validatedSession{
 		account: cloneAccount(issued.session.Account), expiresAt: issued.session.ExpiresAt,
+		purpose: issued.session.Purpose,
 	}
 }
 
@@ -277,6 +309,17 @@ func (service *Service) pruneSessionCache(now time.Time) {
 	}
 }
 
-func newSession(token string, expiresAt time.Time, found store.AccountCredential) Session {
-	return Session{Token: token, ExpiresAt: expiresAt, Account: account(found)}
+func newSession(
+	token string,
+	expiresAt time.Time,
+	found store.AccountCredential,
+	purpose SessionPurpose,
+) Session {
+	if purpose != CrewSession {
+		purpose = PublicSession
+	}
+	return Session{
+		Token: token, ExpiresAt: expiresAt,
+		Account: sessionAccount(found, purpose), Purpose: purpose,
+	}
 }

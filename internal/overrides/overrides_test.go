@@ -371,8 +371,8 @@ func TestRecoverPersistsDegradedEmergencyEvidenceExactlyOnce(t *testing.T) {
 		t.Context(),
 		bootstrap,
 		"Ada Admin",
-		"correct horse battery staple",
-	)
+		"correct horse battery staple", auth.CrewSession)
+
 	if err != nil {
 		t.Fatalf("bootstrap Administrator: %v", err)
 	}

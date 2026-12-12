@@ -108,7 +108,7 @@ func (handlers administrationHandlers) submitAuthority(
 	prologue backstagePrologue,
 	target authorityRequest,
 ) {
-	cookie, err := request.Cookie(sessionCookieName)
+	cookie, err := sessionCookie(request)
 	if err != nil {
 		http.Redirect(response, request, "/sign-in", http.StatusSeeOther)
 		return
@@ -244,7 +244,7 @@ func (handlers administrationHandlers) renderAuthority(
 		return !identity.Revoked && identity.Provider == "sceneid"
 	})
 	proven := false
-	if cookie, cookieErr := request.Cookie(sessionCookieName); cookieErr == nil {
+	if cookie, cookieErr := sessionCookie(request); cookieErr == nil {
 		proven = authentication.HasFreshProof(cookie.Value, target.change, target.account.ID)
 	}
 	handlers.browser.render(

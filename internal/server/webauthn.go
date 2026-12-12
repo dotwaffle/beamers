@@ -32,6 +32,10 @@ func (handlers authenticationHandlers) beginWebAuthnRegistration(
 		actor,
 		rp,
 	)
+	if errors.Is(err, auth.ErrCrewSessionRequired) {
+		http.Error(response, crewSessionRequiredMessage, http.StatusForbidden)
+		return
+	}
 	if err != nil {
 		handlers.webAuthnError(response, request, "begin WebAuthn registration", err)
 		return
@@ -78,6 +82,8 @@ func (handlers authenticationHandlers) finishWebAuthnRegistration(
 		input.Credential,
 	)
 	switch {
+	case errors.Is(err, auth.ErrCrewSessionRequired):
+		http.Error(response, crewSessionRequiredMessage, http.StatusForbidden)
 	case errors.Is(err, auth.ErrAuthenticationFailed):
 		http.Error(response, "WebAuthn registration failed", http.StatusUnauthorized)
 	case errors.Is(err, auth.ErrAccountExists):
@@ -164,6 +170,7 @@ func (handlers authenticationHandlers) finishWebAuthnSignIn(
 		rp,
 		input.CeremonyID,
 		input.Credential,
+		requestSessionPurpose(request),
 	)
 	if errors.Is(err, auth.ErrAuthenticationFailed) {
 		http.Error(response, "authentication failed", http.StatusUnauthorized)
@@ -184,7 +191,7 @@ func (handlers authenticationHandlers) webAuthnAccount(
 	response http.ResponseWriter,
 	request *http.Request,
 ) (auth.Account, bool) {
-	cookie, err := request.Cookie(sessionCookieName)
+	cookie, err := sessionCookie(request)
 	if err != nil {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
 		return auth.Account{}, false
@@ -281,7 +288,7 @@ func (handlers authenticationHandlers) beginWebAuthnProof(
 		http.Error(response, "WebAuthn requires a secure origin", http.StatusForbidden)
 		return
 	}
-	cookie, err := request.Cookie(sessionCookieName)
+	cookie, err := sessionCookie(request)
 	if err != nil {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
 		return
@@ -328,7 +335,7 @@ func (handlers authenticationHandlers) finishWebAuthnProof(
 		http.Error(response, "WebAuthn requires a secure origin", http.StatusForbidden)
 		return
 	}
-	cookie, err := request.Cookie(sessionCookieName)
+	cookie, err := sessionCookie(request)
 	if err != nil {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
 		return

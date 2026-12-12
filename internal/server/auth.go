@@ -17,9 +17,16 @@ import (
 )
 
 const (
-	sessionCookieName    = "beamers_session"
-	maxAuthBodyBytes     = 8 << 10
-	maxWebAuthnBodyBytes = 64 << 10
+	// sessionCookieName carries a Crew session.
+	sessionCookieName = "beamers_session"
+	// publicSessionCookieName carries a public session, which has the
+	// authority of an attendee only.
+	publicSessionCookieName = "beamers_public_session"
+	// crewSessionRequiredMessage answers a public session that tries to change
+	// the credentials of an Account that holds Crew authority.
+	crewSessionRequiredMessage = "Sign in over a secure connection to change the credentials of this Account."
+	maxAuthBodyBytes           = 8 << 10
+	maxWebAuthnBodyBytes       = 64 << 10
 )
 
 type authenticationHandlers struct {
@@ -82,6 +89,7 @@ func (handlers authenticationHandlers) bootstrap(
 		input.BootstrapToken,
 		input.Name,
 		input.Password,
+		requestSessionPurpose(request),
 	)
 	switch {
 	case errors.Is(err, auth.ErrAuthenticationBusy):
@@ -131,7 +139,7 @@ func (handlers authenticationHandlers) signIn(
 		writeAuthRateLimit(response, retryAfter)
 		return
 	}
-	session, err := handlers.service.SignIn(request.Context(), input.Name, input.Password)
+	session, err := handlers.service.SignIn(request.Context(), input.Name, input.Password, requestSessionPurpose(request))
 	if errors.Is(err, auth.ErrAuthenticationBusy) {
 		handlers.limiter.release(clientKey, accountKey)
 		writeAuthRateLimit(response, time.Second)
@@ -165,7 +173,7 @@ func (handlers authenticationHandlers) session(
 	if !handlers.authRequestAllowed(response, request, http.MethodGet) {
 		return
 	}
-	cookie, err := request.Cookie(sessionCookieName)
+	cookie, err := sessionCookie(request)
 	if err != nil {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
 		return
@@ -206,9 +214,8 @@ func (handlers authenticationHandlers) signOut(
 	if !handlers.authRequestAllowed(response, request, http.MethodPost) {
 		return
 	}
-	cookie, err := request.Cookie(sessionCookieName)
-	if err == nil {
-		if err := handlers.service.SignOut(request.Context(), cookie.Value); err != nil {
+	for _, token := range sessionTokens(request) {
+		if err := handlers.service.SignOut(request.Context(), token); err != nil {
 			handlers.logger.ErrorContext(
 				request.Context(),
 				"Account sign-out failed",
@@ -305,11 +312,17 @@ func sameOrigin(request *http.Request) bool {
 }
 
 func setSessionCookie(response http.ResponseWriter, request *http.Request, session auth.Session) {
-	// Plaintext cookies exist only on a loopback listener, where browsers need
-	// them for the documented local HTTP exception. Every TLS cookie is Secure.
-	//nolint:gosec // G124 cannot infer the listener-level loopback restriction.
+	name := publicSessionCookieName
+	if session.Purpose == auth.CrewSession {
+		name = sessionCookieName
+	}
+	// A Crew cookie travels in plaintext only where ADR 0030 permits Crew
+	// access over plain HTTP. A public cookie can travel in plaintext, and it
+	// has the authority of an attendee only (ADR 0065). Every TLS cookie is
+	// Secure.
+	//nolint:gosec // G124 cannot infer the transport rules above.
 	http.SetCookie(response, &http.Cookie{
-		Name:     sessionCookieName,
+		Name:     name,
 		Value:    session.Token,
 		Path:     "/",
 		Expires:  session.ExpiresAt,
@@ -321,16 +334,18 @@ func setSessionCookie(response http.ResponseWriter, request *http.Request, sessi
 
 func clearSessionCookie(response http.ResponseWriter, request *http.Request) {
 	// Match the creation attributes so browsers remove loopback and TLS cookies.
-	//nolint:gosec // G124 cannot infer the listener-level loopback restriction.
-	http.SetCookie(response, &http.Cookie{
-		Name:     sessionCookieName,
-		Path:     "/",
-		Expires:  time.Unix(1, 0).UTC(),
-		MaxAge:   -1,
-		HttpOnly: true,
-		Secure:   requestIsSecure(request),
-		SameSite: http.SameSiteLaxMode,
-	})
+	for _, name := range []string{sessionCookieName, publicSessionCookieName} {
+		//nolint:gosec // G124 cannot infer the listener-level loopback restriction.
+		http.SetCookie(response, &http.Cookie{
+			Name:     name,
+			Path:     "/",
+			Expires:  time.Unix(1, 0).UTC(),
+			MaxAge:   -1,
+			HttpOnly: true,
+			Secure:   requestIsSecure(request),
+			SameSite: http.SameSiteLaxMode,
+		})
+	}
 }
 
 func setAuthHeaders(response http.ResponseWriter) {

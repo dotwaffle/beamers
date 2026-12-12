@@ -80,6 +80,11 @@ func RevokedAt(v time.Time) predicate.AccountSession {
 	return predicate.AccountSession(sql.FieldEQ(FieldRevokedAt, v))
 }
 
+// Crew applies equality check predicate on the "crew" field. It's identical to CrewEQ.
+func Crew(v bool) predicate.AccountSession {
+	return predicate.AccountSession(sql.FieldEQ(FieldCrew, v))
+}
+
 // AccountIDEQ applies the EQ predicate on the "account_id" field.
 func AccountIDEQ(v int) predicate.AccountSession {
 	return predicate.AccountSession(sql.FieldEQ(FieldAccountID, v))
@@ -293,6 +298,16 @@ func RevokedAtIsNil() predicate.AccountSession {
 // RevokedAtNotNil applies the NotNil predicate on the "revoked_at" field.
 func RevokedAtNotNil() predicate.AccountSession {
 	return predicate.AccountSession(sql.FieldNotNull(FieldRevokedAt))
+}
+
+// CrewEQ applies the EQ predicate on the "crew" field.
+func CrewEQ(v bool) predicate.AccountSession {
+	return predicate.AccountSession(sql.FieldEQ(FieldCrew, v))
+}
+
+// CrewNEQ applies the NEQ predicate on the "crew" field.
+func CrewNEQ(v bool) predicate.AccountSession {
+	return predicate.AccountSession(sql.FieldNEQ(FieldCrew, v))
 }
 
 // HasAccount applies the HasEdge predicate on the "account" edge.

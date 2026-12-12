@@ -140,7 +140,7 @@ func (application *application) authenticatedUpgrade(
 		http.Error(response, "upgrade is not available", http.StatusConflict)
 		return nil, auth.Account{}, false
 	}
-	cookie, err := request.Cookie(sessionCookieName)
+	cookie, err := sessionCookie(request)
 	if err != nil {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
 		return nil, auth.Account{}, false

@@ -66,6 +66,8 @@ install -o root -g beamers -m 0640 venue.key /etc/beamers/tls.key
 ```
 
 The certificate must cover the host name used by Crew Members and Displays.
+A venue without a certificate can skip the two certificate lines and use the self-signed mode.
+See "Serve HTTPS without a certificate from the operator".
 Keep the database, Attachment Store, and their adjacent Beamers access locks inside the persistent `/var/lib/beamers` parent.
 
 Initialize once before starting any service:
@@ -98,6 +100,102 @@ sudo -u beamers /usr/local/bin/beamers serve \
 Send `SIGINT` or `SIGTERM` directly to this process.
 Do not place it behind a shell wrapper that remains PID 1.
 A direct invocation has no platform kill deadline of its own; give the process at least 35 seconds before forcing termination, matching the margin the shipped systemd and Compose profiles give it.
+
+## Serve HTTPS without a certificate from the operator
+
+The self-signed mode needs no certificate files.
+Beamers creates a local certificate authority in the `tls` directory of the data directory and serves HTTPS with a certificate from it.
+Only the authority is on disk, as `authority.pem` and `authority-key.pem`.
+The server certificate and its key exist only in memory, and each start issues a new one.
+
+```sh
+sudo -u beamers /usr/local/bin/beamers serve \
+  --data-dir=/var/lib/beamers/data \
+  --attachments-dir=/var/lib/beamers/attachments \
+  --listen=0.0.0.0:8443 \
+  --tls=self-signed \
+  --tls-name=beamers.venue.example \
+  --tls-name=192.0.2.10 \
+  --shutdown-timeout=30s
+```
+
+Give one `--tls-name` for each DNS name and IP address that a device uses to reach the server.
+With no `--tls-name`, the certificate covers the hostname of the machine, `localhost`, and the non-loopback addresses that the host has when the service starts.
+A name is a DNS hostname or a plain IP address.
+Write an IP address without brackets, without a port, and without an IPv6 zone such as `%eth0`.
+Do not combine `--tls=self-signed` with `--tls-cert` and `--tls-key`.
+
+The authority is valid for ten years and the server certificate for 90 days.
+A server certificate never lasts longer than the authority.
+Give at most 100 names.
+The Attachment Store cannot be inside the `tls` directory.
+Beamers replaces the server certificate itself when 30 days remain, without a restart.
+The Administrator diagnostics show both expiry dates and the last renewal failure in the `tls` block.
+The `status` there is `ready` only while a device that trusts the authority accepts both certificates.
+
+A browser trusts the server only after the device trusts the authority.
+An attendee phone does not, so it shows a browser warning.
+Use a public certificate when attendees must reach the server over HTTPS.
+
+### Install the authority on a Crew device or a Display
+
+1. Read the `authority` path and the `authority_sha256` value from the startup log line of the `tls` component.
+2. Copy `tls/authority.pem` from the data directory to the device.
+   This file is public.
+   Never copy `authority-key.pem`.
+3. Compare the SHA-256 fingerprint that the device shows for the certificate with the `authority_sha256` value.
+4. Add the certificate to the trusted certificate authorities of the device:
+   - Debian or Ubuntu: copy it to `/usr/local/share/ca-certificates/beamers.crt`, then run `update-ca-certificates`.
+     Firefox and Chromium on Linux can keep their own lists, so also import the file in the certificate settings of the browser.
+   - macOS: open the file in Keychain Access, add it to the System keychain, and set its trust to "Always Trust".
+   - Windows: open the file, select "Install Certificate", and put it in "Trusted Root Certification Authorities".
+   - Android and iOS: install the file as a CA certificate in the security settings, then turn on full trust for it where the system asks.
+5. Open the server address on the device and make sure that the browser shows no certificate warning.
+
+The authority can sign a certificate for any name, and each device that trusts it accepts that certificate.
+Keep the data directory readable only by the service user.
+
+### Replace the authority
+
+Replace the authority when its key is exposed, when the `tls` directory is lost, or before the authority expires.
+
+1. Stop the service.
+2. Delete the `tls` directory of the data directory.
+3. Delete each copy of the old `authority-key.pem`, also the copy in a data directory that a Restore set aside.
+4. Start the service with `--tls=self-signed`.
+   Beamers creates a new authority and a new server certificate.
+5. Remove the old authority from each Crew device and Display, and install the new one.
+
+Beamers does not start in the self-signed mode when the `tls` directory holds only one of `authority.pem` and `authority-key.pem`.
+Put the missing file back, or replace the authority.
+A `tls` directory with neither file gets a new authority, as a missing directory does.
+Beamers also does not start when the authority has expired, or when the clock of the host is before the start date of the authority.
+In local recovery mode, the self-signed mode is off and the loopback listener uses plain HTTP.
+
+### Restore and the authority
+
+No Backup holds the authority.
+A Restore keeps the authority of the host that it runs on, so each device keeps its trust.
+A Restore stops when the `tls` directory of the host holds only one of the two authority files.
+A Restore onto a different host starts with a new authority.
+Install that authority on each device.
+As an alternative, copy only `authority.pem` and `authority-key.pem` from the old host into the `tls` directory before the first start.
+Give both files to the service user, and give `authority-key.pem` the mode `0600`.
+
+### Get a public certificate with a DNS-01 challenge
+
+A public certificate works on each device with no installation.
+The DNS-01 challenge proves control of a public domain name with a DNS record, so the server needs no inbound connection from the internet.
+It needs a public domain name, and internet access when the certificate is issued and renewed, but none during the Event.
+
+1. Choose a name in a public domain that you control, for example `beamers.example.org`.
+2. Request a certificate for that name from a certificate authority that supports ACME, with the DNS-01 challenge.
+   With Certbot and manual DNS records, the command is `certbot certonly --manual --preferred-challenges dns -d beamers.example.org`.
+   An ACME client with a plugin for your DNS provider can renew without manual steps.
+3. Add the TXT record that the client names, and wait until the client completes the challenge.
+4. Install the certificate chain and the private key as `/etc/beamers/tls.crt` and `/etc/beamers/tls.key`, as "Prepare persistent state" shows.
+5. Make the name resolve to the venue address of the server on the venue network, with the venue DNS server or a public record that holds the private address.
+6. Renew the certificate before the Event when it expires in less than the length of the Event plus one week, then restart the service.
 
 ## Configure SceneID
 

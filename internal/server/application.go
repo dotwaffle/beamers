@@ -16,6 +16,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/displaystream"
 	"github.com/dotwaffle/beamers/internal/federation"
 	"github.com/dotwaffle/beamers/internal/hostsocket"
+	"github.com/dotwaffle/beamers/internal/localtls"
 	"github.com/dotwaffle/beamers/internal/operations"
 	"github.com/dotwaffle/beamers/internal/replication"
 )
@@ -31,6 +32,8 @@ type applicationConfig struct {
 	VotingStream    *displaystream.Hub
 	Replication     *replication.Adapter
 	SceneID         *federation.SceneID
+	// LocalAuthority is nil unless the self-signed mode is on.
+	LocalAuthority *localtls.Manager
 }
 
 var errRestoreInProgress = errors.New("restore already in progress")
@@ -728,6 +731,7 @@ func (application *application) buildHandler(
 		application.config.DataDir,
 		application.config.AttachmentsDir,
 		application.config.MeterProvider,
+		application.config.LocalAuthority,
 	)
 	if application.config.EnablePprof {
 		registerPprofRoutes(mux, pprofGuardInput{

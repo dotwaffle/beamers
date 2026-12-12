@@ -252,6 +252,7 @@ func (service *Service) RedeemHostSetupToken(
 	token string,
 	password string,
 	commandID string,
+	purpose SessionPurpose,
 ) (Session, error) {
 	if service.storageDegraded() {
 		return Session{}, ErrStorageDegraded
@@ -309,7 +310,8 @@ func (service *Service) RedeemHostSetupToken(
 			expiresAt = consumedAt.Add(service.sessionTTL)
 			updated, redeemErr := transaction.RedeemHostSetupToken(ctx, store.RedeemHostSetupParams{
 				AccountID: target.ID, TokenHash: tokenHash, PasswordHash: passwordHash,
-				SessionHash: tokenDigest(sessionToken), Now: consumedAt,
+				SessionHash: tokenDigest(sessionToken), SessionCrew: purpose == CrewSession,
+				Now:           consumedAt,
 				SessionExpiry: expiresAt,
 			})
 			if errors.Is(redeemErr, ErrInvalidHostSetupToken) {
@@ -324,7 +326,7 @@ func (service *Service) RedeemHostSetupToken(
 	if err != nil {
 		return Session{}, err
 	}
-	session := newSession(sessionToken, expiresAt, redeemed)
+	session := newSession(sessionToken, expiresAt, redeemed, purpose)
 	service.cacheIssuedSession(issuedSession{
 		session: session, now: now, replacesAccount: true, revocations: revocations,
 	})

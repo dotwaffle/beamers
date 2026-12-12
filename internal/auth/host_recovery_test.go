@@ -46,7 +46,7 @@ func hostAuditEntries(t *testing.T, service *Service, administrator Account, act
 func TestHostRecoveryReplacesCredentialsAndSessions(t *testing.T) {
 	service, administrator := openHostTestService(t)
 	host := HostActor{User: "uid 1000"}
-	before, err := service.SignIn(t.Context(), administrator.Handle, "administrator password")
+	before, err := service.SignIn(t.Context(), administrator.Handle, "administrator password", CrewSession)
 	if err != nil {
 		t.Fatalf("sign in before host recovery: %v", err)
 	}
@@ -68,12 +68,11 @@ func TestHostRecoveryReplacesCredentialsAndSessions(t *testing.T) {
 		t.Fatalf("second host recovery: %v", err)
 	}
 	if _, err = service.RedeemHostSetupToken(
-		t.Context(), first.Token, hostTestPassword, "redeem-replaced",
-	); !errors.Is(err, ErrInvalidHostSetupToken) {
+		t.Context(), first.Token, hostTestPassword, "redeem-replaced", CrewSession); !errors.Is(err, ErrInvalidHostSetupToken) {
 		t.Fatalf("replaced token error = %v, want %v", err, ErrInvalidHostSetupToken)
 	}
 
-	session, err := service.RedeemHostSetupToken(t.Context(), second.Token, hostTestPassword, "redeem-1")
+	session, err := service.RedeemHostSetupToken(t.Context(), second.Token, hostTestPassword, "redeem-1", CrewSession)
 	if err != nil {
 		t.Fatalf("redeem Host Setup Token: %v", err)
 	}
@@ -84,16 +83,14 @@ func TestHostRecoveryReplacesCredentialsAndSessions(t *testing.T) {
 		t.Fatal("redemption left an earlier session active")
 	}
 	if _, err = service.SignIn(
-		t.Context(), administrator.Handle, "administrator password",
-	); !errors.Is(err, ErrAuthenticationFailed) {
+		t.Context(), administrator.Handle, "administrator password", CrewSession); !errors.Is(err, ErrAuthenticationFailed) {
 		t.Fatalf("old password error = %v, want %v", err, ErrAuthenticationFailed)
 	}
-	if _, err = service.SignIn(t.Context(), administrator.Handle, hostTestPassword); err != nil {
+	if _, err = service.SignIn(t.Context(), administrator.Handle, hostTestPassword, CrewSession); err != nil {
 		t.Fatalf("sign in with the new password: %v", err)
 	}
 	if _, err = service.RedeemHostSetupToken(
-		t.Context(), second.Token, hostTestPassword, "redeem-2",
-	); !errors.Is(err, ErrInvalidHostSetupToken) {
+		t.Context(), second.Token, hostTestPassword, "redeem-2", CrewSession); !errors.Is(err, ErrInvalidHostSetupToken) {
 		t.Fatalf("reused token error = %v, want %v", err, ErrInvalidHostSetupToken)
 	}
 
@@ -142,8 +139,7 @@ func TestHostSetupTokenExpiresAtConsumption(t *testing.T) {
 		return issued.ExpiresAt.Add(time.Second)
 	}
 	if _, err = service.RedeemHostSetupToken(
-		t.Context(), issued.Token, hostTestPassword, "redeem-late",
-	); !errors.Is(err, ErrInvalidHostSetupToken) {
+		t.Context(), issued.Token, hostTestPassword, "redeem-late", CrewSession); !errors.Is(err, ErrInvalidHostSetupToken) {
 		t.Fatalf("redemption after expiry error = %v, want %v", err, ErrInvalidHostSetupToken)
 	}
 }
@@ -187,8 +183,7 @@ func TestRecoveryCountsOnlyAUsableAdministrator(t *testing.T) {
 		t.Fatalf("replace Recovery Codes: %v", err)
 	}
 	if _, err = service.Recover(
-		t.Context(), administrator.Handle, codes[0], hostTestPassword, "recover-last-usable",
-	); !errors.Is(err, ErrAuthenticationFailed) {
+		t.Context(), administrator.Handle, codes[0], hostTestPassword, "recover-last-usable", CrewSession); !errors.Is(err, ErrAuthenticationFailed) {
 		t.Fatalf("Recovery Code of the last usable Administrator error = %v, want %v", err, ErrAuthenticationFailed)
 	}
 }
@@ -208,12 +203,12 @@ func TestSignInCannotOutliveARedemption(t *testing.T) {
 	if err != nil {
 		t.Fatalf("host recovery: %v", err)
 	}
-	if _, err = service.RedeemHostSetupToken(t.Context(), issued.Token, hostTestPassword, "redeem-race"); err != nil {
+	if _, err = service.RedeemHostSetupToken(t.Context(), issued.Token, hostTestPassword, "redeem-race", CrewSession); err != nil {
 		t.Fatalf("redeem: %v", err)
 	}
 	now := service.now().UTC()
 	if _, err = service.storage.CreateAccountSession(
-		ctx, before.ID, before.PasswordHash, tokenDigest("late-session"), now, now.Add(time.Hour),
+		ctx, before.ID, before.PasswordHash, tokenDigest("late-session"), false, now, now.Add(time.Hour),
 	); !errors.Is(err, store.ErrInvalidSession) {
 		t.Fatalf("session for the replaced password error = %v, want %v", err, store.ErrInvalidSession)
 	}
@@ -249,7 +244,7 @@ func TestHostRecoveryCreatesAnAdministrator(t *testing.T) {
 	); !errors.Is(err, ErrLastAdministrator) {
 		t.Fatalf("disable before redemption error = %v, want %v", err, ErrLastAdministrator)
 	}
-	if _, err = service.RedeemHostSetupToken(t.Context(), issued.Token, hostTestPassword, "redeem-new"); err != nil {
+	if _, err = service.RedeemHostSetupToken(t.Context(), issued.Token, hostTestPassword, "redeem-new", CrewSession); err != nil {
 		t.Fatalf("redeem for the new Administrator: %v", err)
 	}
 	if err = service.DisableAccount(
@@ -282,7 +277,7 @@ func TestAdministratorAuthorityChanges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create Account: %v", err)
 	}
-	memberSession, err := service.SignIn(t.Context(), member.Handle, "member correct horse battery")
+	memberSession, err := service.SignIn(t.Context(), member.Handle, "member correct horse battery", CrewSession)
 	if err != nil {
 		t.Fatalf("sign in member: %v", err)
 	}
@@ -361,8 +356,7 @@ func TestHostCommandsRefuseDegradedStorage(t *testing.T) {
 		t.Fatalf("degraded revocation error = %v, want %v", err, ErrStorageDegraded)
 	}
 	if _, err := service.RedeemHostSetupToken(
-		t.Context(), "token", hostTestPassword, "degraded-redeem",
-	); !errors.Is(err, ErrStorageDegraded) {
+		t.Context(), "token", hostTestPassword, "degraded-redeem", CrewSession); !errors.Is(err, ErrStorageDegraded) {
 		t.Fatalf("degraded redemption error = %v, want %v", err, ErrStorageDegraded)
 	}
 }
@@ -453,7 +447,7 @@ func TestRedemptionGivesOneSessionExpiry(t *testing.T) {
 		current = current.Add(time.Second)
 		return current
 	}
-	session, err := service.RedeemHostSetupToken(t.Context(), issued.Token, hostTestPassword, "redeem-one-expiry")
+	session, err := service.RedeemHostSetupToken(t.Context(), issued.Token, hostTestPassword, "redeem-one-expiry", CrewSession)
 	if err != nil {
 		t.Fatalf("redeem: %v", err)
 	}

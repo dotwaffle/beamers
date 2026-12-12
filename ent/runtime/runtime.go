@@ -256,6 +256,10 @@ func init() {
 	accountsessionDescCreatedAt := accountsessionFields[2].Descriptor()
 	// accountsession.DefaultCreatedAt holds the default value on creation for the created_at field.
 	accountsession.DefaultCreatedAt = accountsessionDescCreatedAt.Default.(func() time.Time)
+	// accountsessionDescCrew is the schema descriptor for crew field.
+	accountsessionDescCrew := accountsessionFields[5].Descriptor()
+	// accountsession.DefaultCrew holds the default value on creation for the crew field.
+	accountsession.DefaultCrew = accountsessionDescCrew.Default.(bool)
 	attachmentMixin := schema.Attachment{}.Mixin()
 	attachment.Policy = privacy.NewPolicies(attachmentMixin[0], schema.Attachment{})
 	attachment.Hooks[0] = func(next ent.Mutator) ent.Mutator {

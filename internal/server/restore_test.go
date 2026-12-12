@@ -20,6 +20,7 @@ import (
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
 	_ "github.com/dotwaffle/beamers/ent/runtime"
+	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/backup"
 	"github.com/dotwaffle/beamers/internal/displaystream"
 	"github.com/dotwaffle/beamers/internal/operations"
@@ -162,8 +163,8 @@ func TestHealthyAdministratorPreparesAndCancelsRestoreWithoutCutover(t *testing.
 		ctx,
 		bootstrapToken,
 		"Administrator",
-		"correct horse battery staple",
-	)
+		"correct horse battery staple", auth.CrewSession)
+
 	if err != nil {
 		t.Fatalf("bootstrap Administrator: %v", err)
 	}

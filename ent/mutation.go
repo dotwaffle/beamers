@@ -3399,6 +3399,7 @@ type AccountSessionMutation struct {
 	created_at     *time.Time
 	expires_at     *time.Time
 	revoked_at     *time.Time
+	crew           *bool
 	clearedFields  map[string]struct{}
 	account        *int
 	clearedaccount bool
@@ -3698,6 +3699,42 @@ func (m *AccountSessionMutation) ResetRevokedAt() {
 	delete(m.clearedFields, accountsession.FieldRevokedAt)
 }
 
+// SetCrew sets the "crew" field.
+func (m *AccountSessionMutation) SetCrew(b bool) {
+	m.crew = &b
+}
+
+// Crew returns the value of the "crew" field in the mutation.
+func (m *AccountSessionMutation) Crew() (r bool, exists bool) {
+	v := m.crew
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCrew returns the old "crew" field's value of the AccountSession entity.
+// If the AccountSession object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AccountSessionMutation) OldCrew(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCrew is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCrew requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCrew: %w", err)
+	}
+	return oldValue.Crew, nil
+}
+
+// ResetCrew resets all changes to the "crew" field.
+func (m *AccountSessionMutation) ResetCrew() {
+	m.crew = nil
+}
+
 // ClearAccount clears the "account" edge to the Account entity.
 func (m *AccountSessionMutation) ClearAccount() {
 	m.clearedaccount = true
@@ -3759,7 +3796,7 @@ func (m *AccountSessionMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *AccountSessionMutation) Fields() []string {
-	fields := make([]string, 0, 5)
+	fields := make([]string, 0, 6)
 	if m.account != nil {
 		fields = append(fields, accountsession.FieldAccountID)
 	}
@@ -3774,6 +3811,9 @@ func (m *AccountSessionMutation) Fields() []string {
 	}
 	if m.revoked_at != nil {
 		fields = append(fields, accountsession.FieldRevokedAt)
+	}
+	if m.crew != nil {
+		fields = append(fields, accountsession.FieldCrew)
 	}
 	return fields
 }
@@ -3793,6 +3833,8 @@ func (m *AccountSessionMutation) Field(name string) (ent.Value, bool) {
 		return m.ExpiresAt()
 	case accountsession.FieldRevokedAt:
 		return m.RevokedAt()
+	case accountsession.FieldCrew:
+		return m.Crew()
 	}
 	return nil, false
 }
@@ -3812,6 +3854,8 @@ func (m *AccountSessionMutation) OldField(ctx context.Context, name string) (ent
 		return m.OldExpiresAt(ctx)
 	case accountsession.FieldRevokedAt:
 		return m.OldRevokedAt(ctx)
+	case accountsession.FieldCrew:
+		return m.OldCrew(ctx)
 	}
 	return nil, fmt.Errorf("unknown AccountSession field %s", name)
 }
@@ -3855,6 +3899,13 @@ func (m *AccountSessionMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetRevokedAt(v)
+		return nil
+	case accountsession.FieldCrew:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCrew(v)
 		return nil
 	}
 	return fmt.Errorf("unknown AccountSession field %s", name)
@@ -3931,6 +3982,9 @@ func (m *AccountSessionMutation) ResetField(name string) error {
 		return nil
 	case accountsession.FieldRevokedAt:
 		m.ResetRevokedAt()
+		return nil
+	case accountsession.FieldCrew:
+		m.ResetCrew()
 		return nil
 	}
 	return fmt.Errorf("unknown AccountSession field %s", name)

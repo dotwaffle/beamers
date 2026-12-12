@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/frontend"
 )
 
@@ -51,7 +52,10 @@ type routeContract struct {
 	persistent         bool
 	mutatesOnRead      bool
 	browserWarningPage bool
-	recoveryLimit      int
+	// plaintextWarning marks an HTML page that takes a credential, a Vote
+	// or an upload. It shows a warning when a network peer can read it.
+	plaintextWarning bool
+	recoveryLimit    int
 }
 
 func crewRoute() routeContract {
@@ -68,6 +72,13 @@ func publicRoute() routeContract {
 
 func browserPageRoute() routeContract {
 	return routeContract{kind: publicInterface, browserWarningPage: true}
+}
+
+// accountPageRoute is a public browser page for registration, sign-in,
+// recovery, Voting or uploads. ADR 0065 keeps these pages available over
+// plain HTTP, with a visible warning.
+func accountPageRoute() routeContract {
+	return routeContract{kind: publicInterface, browserWarningPage: true, plaintextWarning: true}
 }
 
 func backstagePageRoute() routeContract {
@@ -137,7 +148,11 @@ func (routes *routeMux) contract(request *http.Request) (routeContract, bool) {
 type interfaceRequestContextKey struct{}
 
 type interfaceRequest struct {
-	secure         bool
+	kind   interfaceKind
+	secure bool
+	// crewTransport is true when ADR 0030 permits Crew access over the
+	// transport of this request. Only such a request starts a Crew session.
+	crewTransport  bool
 	clientAddress  string
 	allowPlaintext bool
 	publicOnly     bool
@@ -163,7 +178,7 @@ func protectInterfaces(
 			clientAddress = request.RemoteAddr
 		}
 		if trustedPeer {
-			secure = forwardedSchemeIsHTTPS(request.Header.Get("X-Forwarded-Proto"))
+			secure = forwardedSchemeIsHTTPS(request.Header.Values("X-Forwarded-Proto"))
 			clientAddress = forwardedClientAddress(request.Header.Values("X-Forwarded-For"), peer, policy.trustedProxies)
 		}
 		setBrowserProtectionHeaders(response, secure)
@@ -205,7 +220,9 @@ func protectInterfaces(
 
 		warnings := insecureWarnings(kind, policy)
 		details := interfaceRequest{
-			secure: secure, clientAddress: clientAddress,
+			kind: kind, secure: secure, clientAddress: clientAddress,
+			crewTransport: secure || listenerIsLoopback(policy.listenerAddress) ||
+				policy.allowInsecureCrew && !policy.publicOnly,
 			allowPlaintext: allowPlaintext, publicOnly: policy.publicOnly,
 			trustedPeer: trustedPeer,
 		}
@@ -214,6 +231,10 @@ func protectInterfaces(
 			interfaceRequestContextKey{},
 			details,
 		)
+		if kind == crewInterface {
+			// A Crew route accepts only a Crew session (ADR 0065).
+			requestContext = auth.RequireCrewSession(requestContext)
+		}
 		cancel := func() {}
 		if timeout := contract.requestTimeout(); timeout > 0 {
 			requestContext, cancel = context.WithTimeout(requestContext, timeout)
@@ -275,24 +296,32 @@ func protectInterfaces(
 			}()
 		}
 		request.Body = http.MaxBytesReader(response, request.Body, contract.requestBodyLimit())
-		if contract.browserWarningPage && !contract.persistent && acceptsHTML(request) {
-			recoveryResponse := &browserRecoveryResponse{
-				ResponseWriter: response,
-				request:        request,
-			}
-			response = recoveryResponse
-			defer recoveryResponse.flush()
+		// The plain HTTP warning goes only into an HTML page. Streams,
+		// downloads and JSON responses carry no warning (ADR 0065).
+		pageWarnings := warnings
+		if contract.plaintextWarning && !contract.persistent && !policy.demo &&
+			!secure && !requestFromThisHost(request, peer, trustedPeer) {
+			pageWarnings = joinWarnings(pageWarnings, plaintextPageWarning)
 		}
-		if warnings != "" && contract.browserWarningPage {
-			warningResponse := &crewWarningResponse{
+		var warningResponse *crewWarningResponse
+		if pageWarnings != "" && contract.browserWarningPage {
+			warningResponse = &crewWarningResponse{
 				ResponseWriter: response,
 				status:         http.StatusOK,
 			}
-			next.ServeHTTP(warningResponse, request)
-			warningResponse.flush(warnings)
-			return
+			response = warningResponse
 		}
-		next.ServeHTTP(response, request)
+		// The recovery page is inside the warning wrapper, so an error page
+		// also carries the warning.
+		if contract.browserWarningPage && !contract.persistent && acceptsHTML(request) {
+			serveWithBrowserRecovery(next, response, request)
+		} else {
+			next.ServeHTTP(response, request)
+		}
+		// Not deferred: a handler that panics sends no buffered page.
+		if warningResponse != nil {
+			warningResponse.flush(pageWarnings)
+		}
 	})
 }
 
@@ -400,6 +429,14 @@ func (response *browserRecoveryResponse) flush() {
 	if response.recovering {
 		serveBrowserRecovery(response.ResponseWriter, response.request, response.status)
 	}
+}
+
+// serveWithBrowserRecovery replaces a refused or failed browser page with
+// the recovery page.
+func serveWithBrowserRecovery(next http.Handler, response http.ResponseWriter, request *http.Request) {
+	recoveryResponse := &browserRecoveryResponse{ResponseWriter: response, request: request}
+	defer recoveryResponse.flush()
+	next.ServeHTTP(recoveryResponse, request)
 }
 
 func browserRecoveryStatus(status int) bool {
@@ -526,6 +563,30 @@ func recoveryLimitKey(
 	}, true
 }
 
+// plaintextPageWarning is the warning for an Account page over plain HTTP.
+const plaintextPageWarning = "this page uses plain HTTP"
+
+func joinWarnings(warnings, warning string) string {
+	if warnings == "" {
+		return warning
+	}
+	return warnings + "; " + warning
+}
+
+// requestFromThisHost reports whether a process on this host sent the
+// request directly, so no network peer can read it. See requestIsLocal.
+func requestFromThisHost(request *http.Request, peer netip.Addr, trustedPeer bool) bool {
+	if !peer.IsValid() || !peer.IsLoopback() || trustedPeer {
+		return false
+	}
+	for _, name := range forwardingHeaders {
+		if len(request.Header.Values(name)) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func insecureWarnings(kind interfaceKind, policy interfacePolicy) string {
 	var warnings []string
 	if policy.demo {
@@ -581,6 +642,51 @@ func requestIsSecure(request *http.Request) bool {
 	return request.TLS != nil
 }
 
+// requestSessionPurpose returns the purpose of a session that starts with
+// this request. A request without interface details starts a public session.
+func requestSessionPurpose(request *http.Request) auth.SessionPurpose {
+	details, ok := request.Context().Value(interfaceRequestContextKey{}).(interfaceRequest)
+	if ok && details.crewTransport {
+		return auth.CrewSession
+	}
+	return auth.PublicSession
+}
+
+// sessionCookie returns the cookie that carries the session of the request.
+// A Crew route reads only the Crew cookie. Other routes prefer the Crew
+// cookie, because a Crew session also has the authority of an attendee.
+func sessionCookie(request *http.Request) (*http.Cookie, error) {
+	cookie, err := request.Cookie(sessionCookieName)
+	if err == nil {
+		return cookie, nil
+	}
+	details, ok := request.Context().Value(interfaceRequestContextKey{}).(interfaceRequest)
+	if ok && details.kind == crewInterface {
+		return nil, err
+	}
+	return request.Cookie(publicSessionCookieName)
+}
+
+// sessionTokens returns each session token that the request carries.
+func sessionTokens(request *http.Request) []string {
+	// The standard cookie parser returns no cookie at all for a request with
+	// very many cookies, and a sign-out would then revoke nothing. Read the
+	// header here, so each session cookie counts, also two of one name.
+	var tokens []string
+	for _, header := range request.Header.Values("Cookie") {
+		for pair := range strings.SplitSeq(header, ";") {
+			// The standard parser trims the name, so a name with a space
+			// before "=" authenticates. Trim it here too.
+			name, value, found := strings.Cut(pair, "=")
+			name = strings.TrimSpace(name)
+			if found && (name == sessionCookieName || name == publicSessionCookieName) {
+				tokens = append(tokens, strings.Trim(strings.TrimSpace(value), `"`))
+			}
+		}
+	}
+	return tokens
+}
+
 func requestPlaintextAllowed(request *http.Request) bool {
 	details, ok := request.Context().Value(interfaceRequestContextKey{}).(interfaceRequest)
 	return ok && details.allowPlaintext
@@ -598,20 +704,8 @@ var forwardingHeaders = []string{
 // request must carry no forwarding header. A proxy that is not configured as
 // trusted and adds no such header cannot be told apart from a local client.
 func requestIsLocal(request *http.Request) bool {
-	peer := remoteAddress(request.RemoteAddr)
-	if !peer.IsValid() || !peer.IsLoopback() {
-		return false
-	}
-	if details, ok := request.Context().Value(interfaceRequestContextKey{}).(interfaceRequest); ok &&
-		details.trustedPeer {
-		return false
-	}
-	for _, name := range forwardingHeaders {
-		if len(request.Header.Values(name)) != 0 {
-			return false
-		}
-	}
-	return true
+	details, _ := request.Context().Value(interfaceRequestContextKey{}).(interfaceRequest)
+	return requestFromThisHost(request, remoteAddress(request.RemoteAddr), details.trustedPeer)
 }
 
 func requestClientAddress(request *http.Request) string {
@@ -622,9 +716,11 @@ func requestClientAddress(request *http.Request) string {
 	return authClientAddressFromRemote(request.RemoteAddr)
 }
 
-func forwardedSchemeIsHTTPS(value string) bool {
-	parts := strings.Split(value, ",")
-	return len(parts) == 1 && strings.EqualFold(strings.TrimSpace(parts[0]), "https")
+// forwardedSchemeIsHTTPS reports whether a trusted proxy forwarded HTTPS. A
+// request with more than one scheme, in one header line or in several, is
+// not HTTPS: the proxy kept a value that the client supplied.
+func forwardedSchemeIsHTTPS(values []string) bool {
+	return len(values) == 1 && strings.EqualFold(strings.TrimSpace(values[0]), "https")
 }
 
 func forwardedClientAddress(values []string, peer netip.Addr, trusted []netip.Prefix) string {

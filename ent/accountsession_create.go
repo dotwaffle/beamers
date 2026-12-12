@@ -67,6 +67,20 @@ func (_c *AccountSessionCreate) SetNillableRevokedAt(v *time.Time) *AccountSessi
 	return _c
 }
 
+// SetCrew sets the "crew" field.
+func (_c *AccountSessionCreate) SetCrew(v bool) *AccountSessionCreate {
+	_c.mutation.SetCrew(v)
+	return _c
+}
+
+// SetNillableCrew sets the "crew" field if the given value is not nil.
+func (_c *AccountSessionCreate) SetNillableCrew(v *bool) *AccountSessionCreate {
+	if v != nil {
+		_c.SetCrew(*v)
+	}
+	return _c
+}
+
 // SetAccount sets the "account" edge to the Account entity.
 func (_c *AccountSessionCreate) SetAccount(v *Account) *AccountSessionCreate {
 	return _c.SetAccountID(v.ID)
@@ -116,6 +130,10 @@ func (_c *AccountSessionCreate) defaults() error {
 		v := accountsession.DefaultCreatedAt()
 		_c.mutation.SetCreatedAt(v)
 	}
+	if _, ok := _c.mutation.Crew(); !ok {
+		v := accountsession.DefaultCrew
+		_c.mutation.SetCrew(v)
+	}
 	return nil
 }
 
@@ -137,6 +155,9 @@ func (_c *AccountSessionCreate) check() error {
 	}
 	if _, ok := _c.mutation.ExpiresAt(); !ok {
 		return &ValidationError{Name: "expires_at", err: errors.New(`ent: missing required field "AccountSession.expires_at"`)}
+	}
+	if _, ok := _c.mutation.Crew(); !ok {
+		return &ValidationError{Name: "crew", err: errors.New(`ent: missing required field "AccountSession.crew"`)}
 	}
 	if len(_c.mutation.AccountIDs()) == 0 {
 		return &ValidationError{Name: "account", err: errors.New(`ent: missing required edge "AccountSession.account"`)}
@@ -182,6 +203,10 @@ func (_c *AccountSessionCreate) createSpec() (*AccountSession, *sqlgraph.CreateS
 	if value, ok := _c.mutation.RevokedAt(); ok {
 		_spec.SetField(accountsession.FieldRevokedAt, field.TypeTime, value)
 		_node.RevokedAt = &value
+	}
+	if value, ok := _c.mutation.Crew(); ok {
+		_spec.SetField(accountsession.FieldCrew, field.TypeBool, value)
+		_node.Crew = value
 	}
 	if nodes := _c.mutation.AccountIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{

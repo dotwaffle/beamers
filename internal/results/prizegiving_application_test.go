@@ -1844,8 +1844,8 @@ func openPrizegivingApplicationTest(
 			BootstrapHash: bootstrapHash,
 			Name:          "Producer", NormalizedName: "producer",
 			PasswordHash: "test-password-hash",
-			SessionHash:  fmt.Sprintf("%x", sessionDigest),
-			Now:          now, SessionExpiry: now.Add(time.Hour),
+			SessionHash:  fmt.Sprintf("%x", sessionDigest), SessionCrew: true,
+			Now: now, SessionExpiry: now.Add(time.Hour),
 		},
 	)
 	if err != nil {

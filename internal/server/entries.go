@@ -77,10 +77,10 @@ func registerEntryRoutes(
 		uploadRoute,
 		handlers.upload,
 	)
-	submissionRoute := browserPageRoute()
+	submissionRoute := accountPageRoute()
 	submissionRoute.maxBodyBytes = defaultRequestBytes
 	mux.HandleFunc("/my-participation", submissionRoute, handlers.submissions)
-	submissionUploadRoute := browserPageRoute()
+	submissionUploadRoute := accountPageRoute()
 	submissionUploadRoute.timeout = uploadRequestTimeout
 	submissionUploadRoute.maxBodyBytes = maxUploadRequestBytes
 	mux.HandleFunc(

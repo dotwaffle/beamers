@@ -188,8 +188,7 @@ func TestBackupCommandCreatesAndVerifiesSanitizedArchive(t *testing.T) {
 		t.Context(),
 		bootstrapToken,
 		"Administrator",
-		"correct horse battery staple",
-	); err != nil {
+		"correct horse battery staple", auth.CrewSession); err != nil {
 		t.Fatalf("bootstrap Administrator: %v", err)
 	}
 	if err = installation.Close(); err != nil {
@@ -322,8 +321,7 @@ func TestBackupCommandCreatesAndVerifiesSanitizedArchive(t *testing.T) {
 	if _, err = restored.Authentication().SignIn(
 		t.Context(),
 		"Administrator",
-		"correct horse battery staple",
-	); !errors.Is(err, auth.ErrAuthenticationFailed) {
+		"correct horse battery staple", auth.CrewSession); !errors.Is(err, auth.ErrAuthenticationFailed) {
 		t.Fatalf("restored old credential error = %v", err)
 	}
 	restoredBootstrap, err := restored.Authentication().IssueBootstrap(t.Context())
@@ -334,8 +332,7 @@ func TestBackupCommandCreatesAndVerifiesSanitizedArchive(t *testing.T) {
 		t.Context(),
 		restoredBootstrap,
 		"Administrator",
-		"new correct horse battery staple",
-	); err != nil {
+		"new correct horse battery staple", auth.CrewSession); err != nil {
 		t.Fatalf("re-bootstrap restored Administrator: %v", err)
 	}
 	if err = restored.Close(); err != nil {
@@ -583,6 +580,46 @@ func TestAdminCommandsRunWhileTheServiceIsStopped(t *testing.T) {
 			}
 			if !strings.Contains(stderr.String(), test.wantStderr) {
 				t.Errorf("stderr = %q, want it to contain %q", stderr.String(), test.wantStderr)
+			}
+		})
+	}
+}
+
+func TestServeCommandValidatesTheTLSMode(t *testing.T) {
+	tests := map[string]struct {
+		flags []string
+		want  string
+	}{
+		"unknown mode": {
+			flags: []string{"--tls", "automatic"},
+			want:  `unknown TLS mode \"automatic\"`,
+		},
+		"self-signed with a certificate file": {
+			flags: []string{"--tls", "self-signed", "--tls-cert", "tls.crt", "--tls-key", "tls.key"},
+			want:  "cannot be configured together",
+		},
+		"name without the self-signed mode": {
+			flags: []string{"--tls-name", "beamers.venue.test"},
+			want:  "apply only to the self-signed mode",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			dataDir := filepath.Join(t.TempDir(), "installation")
+			arguments := append([]string{"serve", "--data-dir", dataDir, "--listen", "127.0.0.1:0"}, test.flags...)
+			var stdout, stderr bytes.Buffer
+			// A configuration that is not refused starts a server. The
+			// deadline stops it, and the test then fails.
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if code := run(ctx, arguments, &stdout, &stderr); code != 1 {
+				t.Fatalf("serve exit = %d, want 1; stderr = %s", code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), test.want) {
+				t.Fatalf("serve stderr = %s, want %q", stderr.String(), test.want)
+			}
+			if _, err := os.Stat(dataDir); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("data directory after a refused configuration: %v", err)
 			}
 		})
 	}
