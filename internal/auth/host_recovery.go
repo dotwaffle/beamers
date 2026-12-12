@@ -274,6 +274,8 @@ func (service *Service) RedeemHostSetupToken(
 		return Session{}, err
 	}
 	now := service.now().UTC()
+	// Read the revocation count before storage. See cacheIssuedSession.
+	revocations := service.sessionRevocationCount()
 	// The session expiry is set when the token is consumed.
 	var expiresAt time.Time
 	tokenHash := tokenDigest(token)
@@ -322,9 +324,10 @@ func (service *Service) RedeemHostSetupToken(
 	if err != nil {
 		return Session{}, err
 	}
-	service.forgetAccountSessions(redeemed.ID)
 	session := newSession(sessionToken, expiresAt, redeemed)
-	service.rememberSession(sessionToken, session.Account, expiresAt)
+	service.cacheIssuedSession(issuedSession{
+		session: session, now: now, replacesAccount: true, revocations: revocations,
+	})
 	return session, nil
 }
 

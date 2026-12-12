@@ -91,6 +91,8 @@ func (service *Service) BootstrapFirstAccount(
 	}
 	now := service.now().UTC()
 	expiresAt := now.Add(service.sessionTTL)
+	// Read the revocation count before storage. See cacheIssuedSession.
+	revocations := service.sessionRevocationCount()
 	created, err := service.storage.BootstrapAdministrator(
 		systemactor.NewContext(ctx, systemactor.HostMaintenance),
 		store.BootstrapAdministratorParams{
@@ -111,7 +113,7 @@ func (service *Service) BootstrapFirstAccount(
 		return Session{}, err
 	}
 	session := newSession(sessionToken, expiresAt, created)
-	service.rememberSession(sessionToken, session.Account, expiresAt)
+	service.cacheIssuedSession(issuedSession{session: session, now: now, revocations: revocations})
 	return session, nil
 }
 
@@ -518,7 +520,13 @@ func (service *Service) DisableAccount(
 			return command.Success(struct{}{}, string(encoded)).WithAudit(store.AuditDetails{Reason: reason}), nil
 		},
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	// The cache answers for storage while storage is degraded, so a disabled
+	// Account must leave it now.
+	service.forgetAccountSessions(accountID)
+	return nil
 }
 
 func accountRejectionExecution[T any](reason error) command.Execution[T] {

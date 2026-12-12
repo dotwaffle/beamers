@@ -175,16 +175,19 @@ func DefaultConfig() Config {
 
 // Service owns credential hashing and session lifecycle rules.
 type Service struct {
-	storage            *store.SQLite
-	now                func() time.Time
-	random             io.Reader
-	bootstrapTTL       time.Duration
-	recoveryTokenTTL   time.Duration
-	sessionTTL         time.Duration
-	dummyHash          string
-	passwordWork       chan struct{}
-	sessionMu          sync.RWMutex
-	sessions           map[string]validatedSession
+	storage          *store.SQLite
+	now              func() time.Time
+	random           io.Reader
+	bootstrapTTL     time.Duration
+	recoveryTokenTTL time.Duration
+	sessionTTL       time.Duration
+	dummyHash        string
+	passwordWork     chan struct{}
+	sessionMu        sync.RWMutex
+	sessions         map[string]validatedSession
+	// sessionRevocations counts the removals of sessions from the cache.
+	// sessionMu guards it.
+	sessionRevocations uint64
 	webAuthnMu         sync.Mutex
 	webAuthnCeremonies map[string]webAuthnCeremony
 	// proofMu guards proofs. No code holds it while it waits for storage.

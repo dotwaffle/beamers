@@ -152,6 +152,8 @@ func (service *Service) FederatedSignIn(
 	}
 	now := service.now().UTC()
 	expiresAt := now.Add(service.sessionTTL)
+	// Read the revocation count before storage. See cacheIssuedSession.
+	revocations := service.sessionRevocationCount()
 	found, revoked, created, err := service.storage.CreateFederatedSession(
 		systemactor.NewContext(ctx, systemactor.PublicVisitor),
 		store.FederatedSessionParams{
@@ -167,9 +169,10 @@ func (service *Service) FederatedSignIn(
 	if err != nil {
 		return Session{}, false, err
 	}
-	service.pruneSessionCache(now, revoked)
 	session := newSession(token, expiresAt, found)
-	service.rememberSession(token, session.Account, expiresAt)
+	service.cacheIssuedSession(issuedSession{
+		session: session, now: now, evicted: revoked, revocations: revocations,
+	})
 	return session, created, nil
 }
 

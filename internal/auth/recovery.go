@@ -121,6 +121,8 @@ func (service *Service) Recover(
 		return Session{}, err
 	}
 	now := service.now().UTC()
+	// Read the revocation count before storage. See cacheIssuedSession.
+	revocations := service.sessionRevocationCount()
 	expiresAt := now.Add(service.sessionTTL)
 	secretHash := tokenDigest(secret)
 	ctx = systemactor.NewContext(ctx, systemactor.PublicVisitor)
@@ -196,9 +198,10 @@ func (service *Service) Recover(
 	if !recovered.applied {
 		return Session{}, ErrRecoveryAlreadyCompleted
 	}
-	service.forgetAccountSessions(recovered.account.ID)
 	session := newSession(sessionToken, expiresAt, recovered.account)
-	service.rememberSession(sessionToken, session.Account, expiresAt)
+	service.cacheIssuedSession(issuedSession{
+		session: session, now: now, replacesAccount: true, revocations: revocations,
+	})
 	return session, nil
 }
 
