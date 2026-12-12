@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dotwaffle/beamers/internal/auth"
+	"github.com/dotwaffle/beamers/internal/command"
 	"github.com/dotwaffle/beamers/internal/prizegivingvalue"
 	"github.com/dotwaffle/beamers/internal/store"
 )
@@ -499,5 +500,46 @@ func TestProgramItemIdentitySeparatesCommandPayloads(t *testing.T) {
 	plain := Item{Kind: ItemEntry, EntryID: 4}
 	if !slices.Equal(programItemIdentity(titled), programItemIdentity(plain)) {
 		t.Fatal("Program Item identity depends on a mutable Title")
+	}
+}
+
+// TestEmptyGenerationKeepsTheEarlierPayloadHash pins that a command without
+// a control generation, as a Connect RPC sends it, keeps the payload hash of
+// its receipts from before generations existed.
+func TestEmptyGenerationKeepsTheEarlierPayloadHash(t *testing.T) {
+	t.Parallel()
+	service := &Service{now: testTime, generation: "current"}
+	input := ControlInput{
+		EventID: 1, SessionID: 2, Action: ControlClaim, CommandID: "claim", ExpectedRevision: 3,
+	}
+	earlier := command.PayloadHash("1", "2", "Claim", "false", "3")
+	if got := service.controlIdentity(testOwner, input).PayloadHash; got != earlier {
+		t.Fatalf("payload hash without a generation = %q, want %q", got, earlier)
+	}
+	input.ControlGeneration = "current"
+	if got := service.controlIdentity(testOwner, input).PayloadHash; got == earlier {
+		t.Fatal("payload hash with a generation equals the hash without one")
+	}
+	identities := map[string]func(generation string) string{
+		"Select Preview": func(generation string) string {
+			return service.previewIdentity(testOwner, SelectPreviewInput{ControlGeneration: generation}).PayloadHash
+		},
+		"Take": func(generation string) string {
+			return service.takeIdentity(testOwner, TakeInput{ControlGeneration: generation}).PayloadHash
+		},
+		"Defer": func(generation string) string {
+			return service.deferIdentity(testOwner, DeferEntryInput{ControlGeneration: generation}).PayloadHash
+		},
+		"Result action": func(generation string) string {
+			return service.resultIdentity(testOwner, ResultActionInput{ControlGeneration: generation}).PayloadHash
+		},
+	}
+	for name, identity := range identities {
+		if identity("") == identity("current") {
+			t.Errorf("%s payload hash does not include the generation", name)
+		}
+	}
+	if service.staleGeneration("") || service.staleGeneration("current") || !service.staleGeneration("earlier") {
+		t.Fatal("staleGeneration must refuse only another supplied generation")
 	}
 }
