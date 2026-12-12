@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 
@@ -48,9 +49,46 @@ type operationPreview struct {
 	laneIDs       []int
 	locationIDs   []int
 	reinstatement *sessioncontrol.ReinstatePreview
+	pullForward   *sessioncontrol.PullForwardPreview
+}
+
+// shown reports whether the preview renders a confirmation section.
+func (preview operationPreview) shown() bool {
+	return preview.target != nil || preview.end != nil || preview.reinstatement != nil ||
+		preview.pullForward != nil
 }
 
 var errInvalidOperationInput = errors.New("invalid operation input")
+
+// errControlForm means a submission of a new control broke its form rules:
+// the POST URL had a query string, or the body repeated a scalar field.
+var errControlForm = errors.New("invalid control form")
+
+// controlForm returns the posted fields of a control that follows the form
+// rules of ADR 0062. It refuses a POST URL with a query string, so no field
+// can come from the URL, and a body that repeats a field other than the
+// listed multi fields.
+func controlForm(request *http.Request, multi ...string) (url.Values, error) {
+	if request.URL.RawQuery != "" || request.URL.ForceQuery {
+		return nil, errControlForm
+	}
+	for name, values := range request.PostForm {
+		if len(values) > 1 && !slices.Contains(multi, name) {
+			return nil, errControlForm
+		}
+	}
+	return request.PostForm, nil
+}
+
+// controlPositiveID parses one required positive decimal field of a
+// control form.
+func controlPositiveID(form url.Values, name string) (int, error) {
+	value := form.Get(name)
+	if !decimalIDValue.MatchString(value) {
+		return 0, errControlForm
+	}
+	return strconv.Atoi(value)
+}
 
 func registerOperationRoutes(
 	mux *routeMux,
@@ -171,6 +209,10 @@ func (handlers operationHandlers) submit(
 		err = handlers.enrollDisplay(request, actor)
 	case "assign-display":
 		err = handlers.assignDisplay(request, actor, event.ID)
+	case "preview-pull-forward":
+		err = handlers.previewPullForward(request, actor, event.ID, &preview)
+	case "pull-forward":
+		err = handlers.pullForward(request, actor, event.ID, &preview)
 	default:
 		preview.sessionID, preview.revision, err = operationSessionInput(request)
 		if err == nil {
@@ -183,7 +225,7 @@ func (handlers operationHandlers) submit(
 		)
 		return
 	}
-	if preview.target != nil || preview.end != nil || preview.reinstatement != nil {
+	if preview.shown() {
 		handlers.render(
 			response, request, actor, event, prologue,
 			http.StatusOK, nil, preview,
@@ -248,6 +290,70 @@ func (handlers operationHandlers) submitSessionAction(
 	default:
 		return errInvalidOperationInput
 	}
+}
+
+// previewPullForward reads which later Sessions an early End can move.
+// The preview carries no revision: the confirmation binds it.
+func (handlers operationHandlers) previewPullForward(
+	request *http.Request,
+	actor auth.Account,
+	eventID int,
+	preview *operationPreview,
+) error {
+	form, err := controlForm(request)
+	if err != nil {
+		return err
+	}
+	if preview.sessionID, err = controlPositiveID(form, "session_id"); err != nil {
+		return err
+	}
+	return handlers.readPullForward(request, actor, eventID, preview)
+}
+
+func (handlers operationHandlers) readPullForward(
+	request *http.Request,
+	actor auth.Account,
+	eventID int,
+	preview *operationPreview,
+) error {
+	found, err := handlers.sessions.PreviewPullForward(
+		request.Context(), actor,
+		sessioncontrol.PreviewPullForwardInput{EventID: eventID, SessionID: preview.sessionID},
+	)
+	if err != nil {
+		return err
+	}
+	preview.pullForward = &found
+	return nil
+}
+
+// pullForward confirms one Pull Forward preview. The command input comes
+// from the posted fields only, so an exact resubmit replays.
+func (handlers operationHandlers) pullForward(
+	request *http.Request,
+	actor auth.Account,
+	eventID int,
+	preview *operationPreview,
+) error {
+	form, err := controlForm(request)
+	if err != nil {
+		return err
+	}
+	if preview.sessionID, err = controlPositiveID(form, "session_id"); err != nil {
+		return err
+	}
+	// An Ended Session has passed Start and End, so its revision is positive.
+	if preview.revision, err = controlPositiveID(form, "expected_live_state_revision"); err != nil {
+		return err
+	}
+	_, err = handlers.sessions.PullForward(request.Context(), actor, sessioncontrol.PullForwardInput{
+		EventID: eventID, SessionID: preview.sessionID,
+		CommandID:                 form.Get("command_id"),
+		ExpectedLiveStateRevision: preview.revision,
+		PreviewFingerprint:        form.Get("preview_fingerprint"),
+		Confirmed:                 form.Get("confirmed") == "true",
+	})
+	return err
 }
 
 func (handlers operationHandlers) previewTarget(
@@ -461,6 +567,12 @@ func (handlers operationHandlers) refreshOperationPreview(
 			forecastStart,
 		)
 	}
+	if request.Form.Get("action") == "pull-forward" && preview.sessionID > 0 &&
+		(errors.Is(reason, sessioncontrol.ErrLiveStateRevisionConflict) ||
+			errors.Is(reason, sessioncontrol.ErrPullForwardPreviewStale) ||
+			errors.Is(reason, sessioncontrol.ErrPullForwardConfirmation)) {
+		return handlers.readPullForward(request, actor, event.ID, preview)
+	}
 	if request.Form.Get("action") == "end-session" &&
 		(errors.Is(reason, sessioncontrol.ErrLiveStateRevisionConflict) ||
 			errors.Is(reason, sessioncontrol.ErrDeferredEntriesConfirmation) ||
@@ -508,6 +620,12 @@ var operationFormErrorRules = []formErrorRule{
 		matchErrAny(sessioncontrol.ErrLiveStateRevisionConflict, sessioncontrol.ErrDeferredEntriesPreviewStale)),
 		"confirmed_deferred_entries", "Deferred Entries confirmation",
 		"The deferred Entry preview changed; review and confirm again."),
+	rule(matchAll(matchAction("pull-forward"),
+		matchErrAny(sessioncontrol.ErrLiveStateRevisionConflict, sessioncontrol.ErrPullForwardPreviewStale)),
+		"confirmed", "Pull Forward confirmation",
+		"The timing preview changed; review and confirm Pull Forward again."),
+	rule(matchAll(matchErr(sessioncontrol.ErrPullForwardConfirmation), matchAction("pull-forward")),
+		"confirmed", "Pull Forward confirmation", "Confirm Pull Forward."),
 	rule(matchAll(matchErr(sessioncontrol.ErrDeferredEntriesConfirmation), matchAction("end-session")),
 		"confirmed_deferred_entries", "Deferred Entries confirmation", "Confirm deferred Entries."),
 	rule(matchAll(matchErr(errInvalidOperationInput), matchAction("preview-adjust-target")),
@@ -617,7 +735,8 @@ func operationError(err error) (int, string, bool) {
 	switch {
 	case errors.As(err, &validation):
 		return http.StatusBadRequest, "Check the operation details and try again.", true
-	case errors.Is(err, errInvalidOperationInput):
+	case errors.Is(err, errInvalidOperationInput),
+		errors.Is(err, errControlForm):
 		return http.StatusBadRequest, "Check the operation details and try again.", true
 	case errors.Is(err, command.ErrInvalidID):
 		return http.StatusUnprocessableEntity, "A valid command identity is required.", true
@@ -657,11 +776,13 @@ func operationError(err error) (int, string, bool) {
 		errors.Is(err, sessioncontrol.ErrEventNotActive):
 		return http.StatusConflict, "Session operation is no longer available.", true
 	case errors.Is(err, sessioncontrol.ErrTargetPreviewStale),
-		errors.Is(err, sessioncontrol.ErrReinstatePreviewStale):
+		errors.Is(err, sessioncontrol.ErrReinstatePreviewStale),
+		errors.Is(err, sessioncontrol.ErrPullForwardPreviewStale):
 		return http.StatusConflict, "Timing preview is stale; run it again.", true
 	case errors.Is(err, sessioncontrol.ErrTargetConfirmation),
 		errors.Is(err, sessioncontrol.ErrHardBoundaryConfirmation),
-		errors.Is(err, sessioncontrol.ErrReinstateConfirmation):
+		errors.Is(err, sessioncontrol.ErrReinstateConfirmation),
+		errors.Is(err, sessioncontrol.ErrPullForwardConfirmation):
 		return http.StatusConflict, "Confirm the timing preview and Hard Boundary warning.", true
 	case errors.Is(err, sessioncontrol.ErrReinstatePlacement),
 		errors.Is(err, sessioncontrol.ErrPresetNotConfigured),
@@ -714,8 +835,7 @@ func (handlers operationHandlers) render(
 	commandIDs := make(map[string]string, len(state.Sessions)*5)
 	operableSessionIDs := make(map[int]bool, len(state.Sessions))
 	for _, session := range state.Sessions {
-		if session.ID == preview.sessionID &&
-			(preview.target != nil || preview.end != nil || preview.reinstatement != nil) {
+		if session.ID == preview.sessionID && preview.shown() {
 			preview.revision = session.LiveStateRevision
 		}
 		if !canAccessCompetition(actor, event.ID, session) {
@@ -728,6 +848,7 @@ func (handlers operationHandlers) render(
 			"cancel-session",
 			"adjust-target",
 			"reinstate-session",
+			"pull-forward",
 		} {
 			commandIDs[action+":"+strconv.Itoa(session.ID)], err = planningCommandID(
 				handlers.browser.random,
@@ -777,6 +898,7 @@ func (handlers operationHandlers) render(
 			PreviewRevision:       preview.revision,
 			Adjustment:            preview.adjustment,
 			ReinstatePreview:      preview.reinstatement,
+			PullForwardPreview:    preview.pullForward,
 			ForecastStart:         preview.forecastStart,
 			LaneIDs:               preview.laneIDs,
 			LocationIDs:           preview.locationIDs,

@@ -37,6 +37,7 @@ type OperationsPage struct {
 	PreviewRevision       int
 	Adjustment            time.Duration
 	ReinstatePreview      *sessioncontrol.ReinstatePreview
+	PullForwardPreview    *sessioncontrol.PullForwardPreview
 	ForecastStart         time.Time
 	LaneIDs               []int
 	LocationIDs           []int
@@ -85,6 +86,16 @@ func (page OperationsPage) checked(action string, id int, field, value string, f
 	return fallback
 }
 
+// sessionTitle returns the title of a Session of the Crew Rundown.
+func (page OperationsPage) sessionTitle(sessionID int) string {
+	for _, session := range page.Rundown.Sessions {
+		if session.ID == sessionID {
+			return session.Title
+		}
+	}
+	return "Session #" + strconv.Itoa(sessionID)
+}
+
 // Operations renders authorized Session and Display controls.
 templ Operations(page OperationsPage) {
 	<!doctype html>
@@ -114,6 +125,22 @@ templ Operations(page OperationsPage) {
 									@StateAxes(page.Rundown.PublishedRevision > 0, session.Lifecycle, session.AudienceVisibility)
 								</div>
 								<p>revision <code>{ strconv.Itoa(session.LiveStateRevision) }</code></p>
+								if session.Lifecycle == rundown.SessionScheduled {
+									<p data-forecast>
+										<span>Forecast </span>
+										@EventTime(session.ForecastStart, page.Event.Timezone, page.Event.EventLocale)
+										<span>–</span>
+										@EventTime(session.ForecastEnd, page.Event.Timezone, page.Event.EventLocale)
+									</p>
+								}
+								if session.Lifecycle == rundown.SessionEnded && page.OperableSessionIDs[session.ID] {
+									<form method="post" action={ operationsPath(page.Event.ID) }>
+										<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
+										<input type="hidden" name="action" value="preview-pull-forward"/>
+										<input type="hidden" name="session_id" value={ strconv.Itoa(session.ID) }/>
+										<button type="submit">Preview Pull Forward</button>
+									</form>
+								}
 								if session.Lifecycle == rundown.SessionScheduled && page.OperableSessionIDs[session.ID] {
 									@sessionOperationForm(page, session, "start-session", "Start Session")
 									@cancelSessionForm(page, session)
@@ -253,6 +280,48 @@ templ Operations(page OperationsPage) {
 								}
 								<button type="submit">Adjust Target</button>
 							</form>
+						</section>
+					}
+					if page.PullForwardPreview != nil {
+						<section id="pull-forward-preview">
+							<h2>Pull Forward Preview</h2>
+							if len(page.PullForwardPreview.Changes) == 0 {
+								<p role="status">No later Session can move.</p>
+							} else {
+								@timingEffects(page.PullForwardPreview.Effects, page.Event)
+								<ul>
+									for _, change := range page.PullForwardPreview.Changes {
+										<li data-pull-forward-session={ strconv.Itoa(change.SessionID) }>
+											{ page.sessionTitle(change.SessionID) }
+											<span> moves to </span>
+											@EventTime(change.ForecastStart, page.Event.Timezone, page.Event.EventLocale)
+											<span>–</span>
+											@EventTime(change.ForecastEnd, page.Event.Timezone, page.Event.EventLocale)
+										</li>
+									}
+								</ul>
+								<form method="post" action={ operationsPath(page.Event.ID) }>
+									<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
+									<input type="hidden" name="action" value="pull-forward"/>
+									<input type="hidden" name="session_id" value={ strconv.Itoa(page.PreviewSessionID) }/>
+									<input type="hidden" name="expected_live_state_revision" value={ strconv.Itoa(page.PreviewRevision) }/>
+									<input type="hidden" name="preview_fingerprint" value={ page.PullForwardPreview.Fingerprint }/>
+									<input type="hidden" name="command_id" value={ page.CommandIDs["pull-forward:"+strconv.Itoa(page.PreviewSessionID)] }/>
+									<label for={ OperationFieldID("pull-forward", page.PreviewSessionID, "confirmed") }>
+										<input
+											id={ OperationFieldID("pull-forward", page.PreviewSessionID, "confirmed") }
+											type="checkbox"
+											name="confirmed"
+											value="true"
+											required
+											{ page.Errors.Attributes(OperationFieldID("pull-forward", page.PreviewSessionID, "confirmed"))... }
+										/>
+										I reviewed this preview and confirm Pull Forward.
+									</label>
+									@FieldError(page.Errors, OperationFieldID("pull-forward", page.PreviewSessionID, "confirmed"))
+									<button type="submit">Pull Forward</button>
+								</form>
+							}
 						</section>
 					}
 					if page.EndPreflight != nil {

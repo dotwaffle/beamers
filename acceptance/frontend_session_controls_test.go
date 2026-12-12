@@ -2,11 +2,24 @@ package acceptance_test
 
 import (
 	"fmt"
+	"html"
+	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/fieldmaskpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	rundownv1 "github.com/dotwaffle/beamers/gen/beamers/rundown/v1"
+	"github.com/dotwaffle/beamers/gen/beamers/rundown/v1/rundownv1connect"
 )
 
 // sessionHistoryPanel returns the Run history panel of the Session in a
@@ -128,4 +141,296 @@ func frontendAlerts(body string) []string {
 		}
 	}
 	return alerts
+}
+
+// controlFormValues returns every hidden field of the page form that posts
+// the action.
+func controlFormValues(t *testing.T, body, action string) url.Values {
+	t.Helper()
+	marker := `name="action" value="` + action + `"`
+	for _, form := range regexp.MustCompile(`(?s)<form\b.*?</form>`).FindAllString(body, -1) {
+		if !strings.Contains(form, marker) {
+			continue
+		}
+		values := make(url.Values)
+		hidden := regexp.MustCompile(`type="hidden" name="([^"]+)" value="([^"]*)"`)
+		for _, match := range hidden.FindAllStringSubmatch(form, -1) {
+			values.Add(match[1], html.UnescapeString(match[2]))
+		}
+		return values
+	}
+	t.Fatalf("page has no %s form", action)
+	return nil
+}
+
+var frontendDateTime = regexp.MustCompile(`datetime="([^"]+)"`)
+
+// firstDateTime returns the first datetime attribute of an HTML fragment.
+func firstDateTime(t *testing.T, fragment string) string {
+	t.Helper()
+	match := frontendDateTime.FindStringSubmatch(fragment)
+	if len(match) != 2 {
+		t.Fatalf("fragment has no time element")
+	}
+	return match[1]
+}
+
+// containsInstant reports whether a time element of the page names the
+// instant, in any time zone.
+func containsInstant(t *testing.T, body, instant string) bool {
+	t.Helper()
+	want, err := time.Parse(time.RFC3339, instant)
+	if err != nil {
+		t.Fatalf("parse instant %q: %v", instant, err)
+	}
+	for _, match := range frontendDateTime.FindAllStringSubmatch(body, -1) {
+		if got, parseErr := time.Parse(time.RFC3339, match[1]); parseErr == nil && got.Equal(want) {
+			return true
+		}
+	}
+	return false
+}
+
+// pullForwardChange returns the fragment of the Pull Forward preview that
+// lists the moved Session.
+func pullForwardChange(t *testing.T, body string, sessionID int64) string {
+	t.Helper()
+	marker := `data-pull-forward-session="` + strconv.FormatInt(sessionID, 10) + `"`
+	start := strings.Index(body, marker)
+	if start == -1 {
+		t.Fatalf("Pull Forward preview does not list Session #%d", sessionID)
+	}
+	change, _, _ := strings.Cut(body[start:], "</li>")
+	return change
+}
+
+// addSoftBoundarySession publishes a Session with Soft Boundaries after the
+// Opening Keynote in the same Lane, so an early End can pull it forward.
+func addSoftBoundarySession(t *testing.T, client *http.Client, server *runningServer) int64 {
+	t.Helper()
+	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, client, server.address)
+	current, err := rundownClient.GetCrewRundown(
+		t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
+	)
+	if err != nil {
+		t.Fatalf("load Rundown before the Soft Boundary Session: %v", err)
+	}
+	plannedStart := time.Date(2099, 8, 21, 9, 0, 0, 0, time.UTC)
+	edited, err := rundownClient.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
+		EventId: 1, CommandId: "add-lightning-talks",
+		ExpectedDraftRevision: current.Msg.GetDraftRevision(),
+		Sessions: []*rundownv1.SessionDraft{{
+			Ref: "lightning", Title: "Lightning Talks",
+			Type:               rundownv1.SessionType_SESSION_TYPE_PRESENTATION,
+			AudienceVisibility: rundownv1.AudienceVisibility_AUDIENCE_VISIBILITY_PUBLIC,
+			PlannedStart:       timestamppb.New(plannedStart),
+			PlannedEnd:         timestamppb.New(plannedStart.Add(time.Hour)),
+			TimingPolicy:       rundownv1.TimingPolicy_TIMING_POLICY_FIXED_END,
+			MinimumDuration:    durationpb.New(30 * time.Minute),
+			StartBoundary:      rundownv1.Boundary_BOUNDARY_SOFT,
+			EndBoundary:        rundownv1.Boundary_BOUNDARY_SOFT,
+			Lanes: []*rundownv1.TargetRef{{
+				Target: &rundownv1.TargetRef_Id{Id: current.Msg.GetLanes()[0].GetId()},
+			}},
+			Locations: []*rundownv1.TargetRef{{
+				Target: &rundownv1.TargetRef_Id{Id: current.Msg.GetLocations()[0].GetId()},
+			}},
+		}},
+	}))
+	if err != nil {
+		t.Fatalf("add the Soft Boundary Session: %v", err)
+	}
+	publishEditedDraft(t, rundownClient, edited.Msg, "publish-lightning-talks")
+	return crewSessionID(t, rundownClient, "Lightning Talks")
+}
+
+func crewSessionID(t *testing.T, client rundownv1connect.RundownServiceClient, title string) int64 {
+	t.Helper()
+	current, err := client.GetCrewRundown(
+		t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
+	)
+	if err != nil {
+		t.Fatalf("load Rundown: %v", err)
+	}
+	for _, session := range current.Msg.GetSessions() {
+		if session.GetTitle() == title {
+			return session.GetId()
+		}
+	}
+	t.Fatalf("Rundown has no Session %q", title)
+	return 0
+}
+
+// editPublishedSession publishes one change to a Published Session.
+func editPublishedSession(
+	t *testing.T, client *http.Client, server *runningServer, commandID string, session *rundownv1.SessionDraft,
+) {
+	t.Helper()
+	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, client, server.address)
+	current, err := rundownClient.GetCrewRundown(
+		t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
+	)
+	if err != nil {
+		t.Fatalf("load Rundown before %s: %v", commandID, err)
+	}
+	edited, err := rundownClient.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
+		EventId: 1, CommandId: commandID, ExpectedDraftRevision: current.Msg.GetDraftRevision(),
+		Sessions: []*rundownv1.SessionDraft{session},
+	}))
+	if err != nil {
+		t.Fatalf("edit Draft for %s: %v", commandID, err)
+	}
+	publishEditedDraft(t, rundownClient, edited.Msg, "publish-"+commandID)
+}
+
+// TestOperationsPullsForwardLaterSessions ends a Session early, previews
+// Pull Forward and confirms it, with the refusals of an unconfirmed, a
+// stale, a crafted and a malformed submission.
+func TestOperationsPullsForwardLaterSessions(t *testing.T) {
+	administrator, server := startAuthenticatedAdministrator(t)
+	keynoteID := prepareActiveSchedule(t, administrator, server)
+	keynote := strconv.FormatInt(keynoteID, 10)
+	administrator.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	operations := "/backstage/events/1/operations"
+	for _, action := range []string{"start-session", "end-session"} {
+		page := getFrontendPage(t, administrator, server.address, operations)
+		values := controlFormValues(t, frontendSessionArticle(t, page.body, keynoteID), action)
+		if answer := postFrontendForm(t, administrator, server.address, operations, values); answer.status != http.StatusSeeOther {
+			t.Fatalf("%s = %d %q", action, answer.status, frontendAlerts(answer.body))
+		}
+	}
+	page := getFrontendPage(t, administrator, server.address, operations)
+	previewForm := controlFormValues(t, frontendSessionArticle(t, page.body, keynoteID), "preview-pull-forward")
+	// Every later Session of the Lane has a Hard Start Boundary.
+	none := postFrontendForm(t, administrator, server.address, operations, previewForm)
+	if none.status != http.StatusOK || !strings.Contains(none.body, "No later Session can move.") ||
+		strings.Contains(none.body, `name="action" value="pull-forward"`) {
+		t.Fatalf("Pull Forward preview without a movable Session = %d", none.status)
+	}
+
+	lightningID := addSoftBoundarySession(t, administrator, server)
+	lightning := strconv.FormatInt(lightningID, 10)
+	page = getFrontendPage(t, administrator, server.address, operations)
+	scheduled := firstDateTime(t, frontendSessionArticle(t, page.body, lightningID))
+
+	// Form rules: no query string, no repeated scalar field.
+	if answer := postFrontendForm(t, administrator, server.address, operations+"?session_id=1", previewForm); answer.status != http.StatusBadRequest {
+		t.Fatalf("Pull Forward preview with a query string = %d", answer.status)
+	}
+	signed := maps.Clone(previewForm)
+	signed.Set("session_id", "+"+keynote)
+	if answer := postFrontendForm(t, administrator, server.address, operations, signed); answer.status != http.StatusBadRequest {
+		t.Fatalf("Pull Forward preview of a signed Session ID = %d", answer.status)
+	}
+	preview := postFrontendForm(t, administrator, server.address, operations, previewForm)
+	change := pullForwardChange(t, preview.body, lightningID)
+	moved := firstDateTime(t, change)
+	if preview.status != http.StatusOK || !strings.Contains(change, "Lightning Talks") || moved >= scheduled {
+		t.Fatalf("Pull Forward preview = %d, %s moves from %s to %s", preview.status, lightning, scheduled, moved)
+	}
+	confirm := controlFormValues(t, preview.body, "pull-forward")
+	if confirm.Get("session_id") != keynote || confirm.Get("preview_fingerprint") == "" || confirm.Get("command_id") == "" {
+		t.Fatalf("Pull Forward form fields %v", slices.Sorted(maps.Keys(confirm)))
+	}
+	for _, repeated := range []string{"command_id", "confirmed"} {
+		values := maps.Clone(confirm)
+		values.Set("confirmed", "true")
+		values.Add(repeated, values.Get(repeated))
+		if answer := postFrontendForm(t, administrator, server.address, operations, values); answer.status != http.StatusBadRequest {
+			t.Fatalf("Pull Forward with a repeated %s = %d", repeated, answer.status)
+		}
+	}
+	signedRevision := maps.Clone(confirm)
+	signedRevision.Set("confirmed", "true")
+	signedRevision.Set("expected_live_state_revision", "+"+confirm.Get("expected_live_state_revision"))
+	if answer := postFrontendForm(t, administrator, server.address, operations, signedRevision); answer.status != http.StatusBadRequest {
+		t.Fatalf("Pull Forward with a signed revision = %d", answer.status)
+	}
+	withQuery := maps.Clone(confirm)
+	withQuery.Set("confirmed", "true")
+	if answer := postFrontendForm(t, administrator, server.address, operations+"?confirmed=true", withQuery); answer.status != http.StatusBadRequest {
+		t.Fatalf("Pull Forward with a query string = %d", answer.status)
+	}
+
+	// Without confirmation nothing moves, and the fresh form is unchecked.
+	unconfirmed := postFrontendForm(t, administrator, server.address, operations, confirm)
+	if unconfirmed.status != http.StatusConflict || strings.Contains(unconfirmed.body, `value="true" checked`) {
+		t.Fatalf("unconfirmed Pull Forward = %d %q", unconfirmed.status, frontendAlerts(unconfirmed.body))
+	}
+	assertAccessibleFormErrors(t, unconfirmed, map[string]string{
+		"pull-forward-" + keynote + "-confirmed": "Confirm Pull Forward.",
+	})
+	if after := getFrontendPage(t, administrator, server.address, operations); firstDateTime(t, frontendSessionArticle(t, after.body, lightningID)) != scheduled {
+		t.Fatalf("unconfirmed Pull Forward moved Session #%s", lightning)
+	}
+
+	// An Operator without the Session's Lane is refused and audited.
+	operator := provisionOperatorWithLanes(t, administrator, server, nil)
+	operator.CheckRedirect = administrator.CheckRedirect
+	operatorPage := getFrontendPage(t, operator, server.address, operations)
+	crafted := maps.Clone(confirm)
+	crafted.Set("csrf_token", requireFrontendCSRF(t, operatorPage))
+	crafted.Set("command_id", "operator-crafted-pull-forward")
+	crafted.Set("confirmed", "true")
+	if answer := postFrontendForm(t, operator, server.address, operations, crafted); answer.status != http.StatusForbidden {
+		t.Fatalf("Pull Forward by an Operator without the Lane = %d", answer.status)
+	}
+
+	// A timing change of a moved Session makes the preview stale.
+	retimed := time.Date(2099, 8, 21, 9, 30, 0, 0, time.UTC)
+	editPublishedSession(t, administrator, server, "retime-lightning-talks", &rundownv1.SessionDraft{
+		Id: lightningID, PlannedStart: timestamppb.New(retimed), PlannedEnd: timestamppb.New(retimed.Add(time.Hour)),
+		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"planned_start", "planned_end"}},
+	})
+	confirm = controlFormValues(t, unconfirmed.body, "pull-forward")
+	confirm.Set("confirmed", "true")
+	stale := postFrontendForm(t, administrator, server.address, operations, confirm)
+	fresh := controlFormValues(t, stale.body, "pull-forward")
+	if stale.status != http.StatusConflict || fresh.Get("command_id") == confirm.Get("command_id") ||
+		fresh.Get("preview_fingerprint") == confirm.Get("preview_fingerprint") ||
+		strings.Contains(stale.body, `value="true" checked`) {
+		t.Fatalf("stale Pull Forward = %d %q", stale.status, frontendAlerts(stale.body))
+	}
+	assertAccessibleFormErrors(t, stale, map[string]string{
+		"pull-forward-" + keynote + "-confirmed": "The timing preview changed; review and confirm Pull Forward again.",
+	})
+	moved = firstDateTime(t, pullForwardChange(t, stale.body, lightningID))
+
+	// A title-only change does not change the move, so the preview stays
+	// valid and the confirmed move is the previewed move.
+	editPublishedSession(t, administrator, server, "rename-lightning-talks", &rundownv1.SessionDraft{
+		Id: lightningID, Title: "Renamed Lightning Talks",
+		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"title"}},
+	})
+	fresh.Set("confirmed", "true")
+	for attempt := range 2 {
+		if answer := postFrontendForm(t, administrator, server.address, operations, fresh); answer.status != http.StatusSeeOther {
+			t.Fatalf("Pull Forward, attempt %d = %d %q", attempt, answer.status, frontendAlerts(answer.body))
+		}
+	}
+	after := getFrontendPage(t, administrator, server.address, operations)
+	if got := firstDateTime(t, frontendSessionArticle(t, after.body, lightningID)); got != moved {
+		t.Fatalf("Forecast Start after Pull Forward = %s, want %s", got, moved)
+	}
+	public := getFrontendPage(t, authenticatedClient(t), server.address, "/events/beamconf-2099/schedule/sessions/"+lightning)
+	if public.status != http.StatusOK || !containsInstant(t, public.body, moved) {
+		t.Fatalf("public Schedule after Pull Forward = %d, lacks %s", public.status, moved)
+	}
+	entries, _ := readAuditHistory(t, administrator, server.address)
+	outcomes := map[string]int{}
+	for _, entry := range entries {
+		if entry.Action == "PullForward" {
+			outcomes[entry.Outcome+" "+entry.Reason]++
+		}
+	}
+	// One entry per command: the double submit replays its receipt.
+	if len(outcomes) != 4 || outcomes["Succeeded "] != 1 ||
+		outcomes["Rejected session_scope_required"] != 1 ||
+		outcomes["Rejected pull_forward_confirmation_required"] != 1 ||
+		outcomes["Rejected pull_forward_preview_stale"] != 1 {
+		t.Fatalf("Pull Forward Audit Entries = %v", outcomes)
+	}
+	server.stop(t)
 }
