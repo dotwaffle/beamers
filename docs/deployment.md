@@ -287,6 +287,9 @@ Run the command again if the token is lost: the new token replaces the old one.
 
 Add `--create` to make a new Administrator Account with that handle.
 To give Administrator authority to an Account that exists, run `beamers admin grant` with the same options.
+An Administrator who can sign in does not need the host for this.
+The Accounts table in Backstage administration has a link to make an Account an Administrator, and a link to remove that authority.
+Each change asks the Administrator to authenticate again.
 
 The commands work while the service runs and while it is stopped.
 A running service accepts them on the Unix-domain socket `host.sock` in the data directory, and it reads the user of the caller from the kernel.

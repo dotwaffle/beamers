@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -29,6 +30,18 @@ type federationFlow struct {
 	expiresAt   time.Time
 	accountID   int
 	returnTo    string
+	// proof is set for a flow that proves an Administrator again for one
+	// change of Administrator authority. Such a flow signs nobody in and
+	// links nothing.
+	proof *federationProof
+}
+
+// federationProof binds a proof flow to the session that started it, the
+// change and the target Account.
+type federationProof struct {
+	sessionHash [sha256.Size]byte
+	change      auth.AuthorityChange
+	accountID   int
 }
 
 type federationHandlers struct {
@@ -92,7 +105,11 @@ func (handlers *federationHandlers) begin(
 	request *http.Request,
 ) {
 	setAuthHeaders(response)
-	var accountID int
+	var (
+		accountID     int
+		proof         *federationProof
+		proofReturnTo string
+	)
 	switch request.Method {
 	case http.MethodGet:
 		if request.URL.Query().Get("mode") != "" {
@@ -103,7 +120,8 @@ func (handlers *federationHandlers) begin(
 		if !validFormSubmission(response, request) {
 			return
 		}
-		if request.Form.Get("mode") != "link" {
+		mode := request.Form.Get("mode")
+		if mode != "link" && mode != "proof" {
 			http.Error(response, "invalid federation mode", http.StatusBadRequest)
 			return
 		}
@@ -122,6 +140,14 @@ func (handlers *federationHandlers) begin(
 			return
 		}
 		accountID = actor.ID
+		if mode == "proof" {
+			var valid bool
+			proof, proofReturnTo, valid = federationProofRequest(request, actor, cookie.Value)
+			if !valid {
+				http.Error(response, "invalid proof request", http.StatusBadRequest)
+				return
+			}
+		}
 	default:
 		frontendMethodNotAllowed(response, http.MethodGet+", "+http.MethodPost)
 		return
@@ -143,11 +169,16 @@ func (handlers *federationHandlers) begin(
 		http.Error(response, "SceneID requires HTTPS or loopback", http.StatusForbidden)
 		return
 	}
+	returnTo := safeFrontendReturnTo(request.URL.Query().Get("return_to"), "/")
+	if proof != nil {
+		returnTo = proofReturnTo
+	}
 	handlers.rememberFlow(state, federationFlow{
 		bindingHash: sha256.Sum256([]byte(binding)),
 		expiresAt:   handlers.now().UTC().Add(federationFlowTTL),
 		accountID:   accountID,
-		returnTo:    safeFrontendReturnTo(request.URL.Query().Get("return_to"), "/"),
+		returnTo:    returnTo,
+		proof:       proof,
 	})
 	//nolint:gosec // Plaintext cookies are confined to the loopback exception.
 	http.SetCookie(response, &http.Cookie{
@@ -185,6 +216,10 @@ func (handlers *federationHandlers) callback(
 	})
 	if err != nil {
 		http.Error(response, "SceneID authentication failed", http.StatusUnauthorized)
+		return
+	}
+	if flow.proof != nil {
+		handlers.finishProof(response, request, flow, identity)
 		return
 	}
 	if flow.accountID != 0 {
@@ -245,6 +280,69 @@ func (handlers *federationHandlers) finishLink(
 		handlers.failure(response, request, "link SceneID identity", err)
 	default:
 		http.Redirect(response, request, "/profile", http.StatusSeeOther)
+	}
+}
+
+// federationProofRequest reads the change and the target Account of a proof
+// flow from the form of an Administrator. It returns the page that confirms
+// the change, where the flow ends.
+func federationProofRequest(
+	request *http.Request,
+	actor auth.Account,
+	sessionToken string,
+) (*federationProof, string, bool) {
+	changeName := request.Form.Get("change")
+	change, known := authorityChangeNames[changeName]
+	accountID, _ := strconv.Atoi(request.Form.Get("account_id"))
+	if !actor.Administrator || !known || accountID < 1 {
+		return nil, "", false
+	}
+	return &federationProof{
+		sessionHash: sha256.Sum256([]byte(sessionToken)),
+		change:      change,
+		accountID:   accountID,
+	}, authorityPath + "?change=" + changeName + "&account_id=" + strconv.Itoa(accountID), true
+}
+
+// finishProof records the fresh proof of a proof flow. The callback must
+// carry the session that started the flow, and the subject must already be
+// linked to that Administrator. It creates no session, no Account and no
+// link. The confirm page then executes the change with a CSRF-protected form.
+func (handlers *federationHandlers) finishProof(
+	response http.ResponseWriter,
+	request *http.Request,
+	flow federationFlow,
+	identity federation.Identity,
+) {
+	cookie, err := request.Cookie(sessionCookieName)
+	if err != nil {
+		http.Error(response, "authentication required", http.StatusUnauthorized)
+		return
+	}
+	sessionHash := sha256.Sum256([]byte(cookie.Value))
+	actor, err := handlers.authentication.Authenticate(request.Context(), cookie.Value)
+	if errors.Is(err, auth.ErrInvalidSession) || err == nil && (actor.ID != flow.accountID ||
+		subtle.ConstantTimeCompare(sessionHash[:], flow.proof.sessionHash[:]) != 1) {
+		http.Error(response, "authentication required", http.StatusUnauthorized)
+		return
+	}
+	if err != nil {
+		handlers.failure(response, request, "authenticate SceneID proof callback", err)
+		return
+	}
+	err = handlers.authentication.ProveWithFederatedIdentity(
+		request.Context(), actor, cookie.Value, flow.proof.change, flow.proof.accountID,
+		"sceneid", identity.Subject,
+	)
+	switch {
+	case errors.Is(err, auth.ErrAdministratorRequired):
+		http.Error(response, "Administrator authority required", http.StatusForbidden)
+	case errors.Is(err, auth.ErrAuthenticationFailed):
+		http.Error(response, "This SceneID identity is not linked to your Account", http.StatusUnauthorized)
+	case err != nil:
+		handlers.failure(response, request, "record SceneID proof", err)
+	default:
+		http.Redirect(response, request, flow.returnTo, http.StatusSeeOther)
 	}
 }
 

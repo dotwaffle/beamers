@@ -213,6 +213,8 @@ func TestBrowserWebAuthnCredentialsSurviveRestartAndRevokeIndependently(t *testi
 	bin, dataDir := server.bin, server.dataDir
 	server.stop(t)
 	server = startBeamersWithPublicListener(t, bin, dataDir)
+	// Backstage answers only on the Crew listener.
+	crewAddress := server.address
 	server.address = server.publicAddress
 	_, port, splitErr = net.SplitHostPort(server.address)
 	if splitErr != nil {
@@ -338,6 +340,80 @@ func TestBrowserWebAuthnCredentialsSurviveRestartAndRevokeIndependently(t *testi
 	assertAccessibleFormErrors(t, final, nil)
 	if !strings.Contains(final.body, "The final active Credential cannot be removed.") {
 		t.Fatalf("final WebAuthn Credential failure = %q", final.body)
+	}
+
+	// The Administrator has no password now. A security key gives the fresh
+	// proof for a change of Administrator authority, and it creates no
+	// session. Ada is the last usable Administrator, so the change itself is
+	// refused, after the proof was accepted.
+	// The WebAuthn requests use the localhost origin of the relying party on
+	// the public listener. Backstage uses the same session on the Crew
+	// listener.
+	signedIn.Jar.SetCookies(
+		&url.URL{Scheme: "http", Host: crewAddress},
+		signedIn.Jar.Cookies(&url.URL{Scheme: "http", Host: webAuthnAddress}),
+	)
+	administration := getFrontendPage(t, signedIn, crewAddress, "/backstage/administration")
+	ownLink := authorityLink.FindStringSubmatch(administration.body)
+	if len(ownLink) != 3 || ownLink[1] != "revoke" {
+		t.Fatalf("administration page has no revoke link: %q", administration.body)
+	}
+	authorityPath := "/backstage/administration/authority?change=revoke&account_id=" + ownLink[2]
+	confirm := getFrontendPage(t, signedIn, crewAddress, authorityPath)
+	if confirm.status != http.StatusOK || !strings.Contains(confirm.body, "data-webauthn-proof") ||
+		strings.Contains(confirm.body, `name="password"`) {
+		t.Fatalf("authority page for an Account without a password = %d %q", confirm.status, confirm.body)
+	}
+	submitRevoke := func(page frontendResponse) frontendResponse {
+		t.Helper()
+		return postFrontendForm(t, signedIn, crewAddress, "/backstage/administration/authority", url.Values{
+			"csrf_token": {requireFrontendCSRF(t, page)},
+			"command_id": {frontendNamedValues(page.body, "command_id").Get("command_id")},
+			"change":     {"revoke"},
+			"account_id": {ownLink[2]},
+		})
+	}
+	if unproven := submitRevoke(confirm); unproven.status != http.StatusUnauthorized {
+		t.Fatalf("revoke without a proof = %d %q", unproven.status, unproven.body)
+	}
+	ownID, err := strconv.Atoi(ownLink[2])
+	if err != nil {
+		t.Fatalf("parse Account ID: %v", err)
+	}
+	proofBegin := requestJSON(
+		t.Context(), signedIn, webAuthnAddress, "/auth/webauthn/proof/begin",
+		map[string]any{"change": "revoke", "account_id": ownID},
+	)
+	var proof ceremony
+	if proofBegin.err != nil || proofBegin.status != http.StatusOK {
+		t.Fatalf("begin WebAuthn proof = %d %q, %v", proofBegin.status, proofBegin.body, proofBegin.err)
+	}
+	if err = json.Unmarshal([]byte(proofBegin.body), &proof); err != nil {
+		t.Fatalf("decode WebAuthn proof: %v", err)
+	}
+	proofOptions, err := virtualwebauthn.ParseAssertionOptions(string(proof.Options))
+	if err != nil {
+		t.Fatalf("parse WebAuthn proof options: %v", err)
+	}
+	proofFinish := requestJSON(
+		t.Context(), signedIn, webAuthnAddress, "/auth/webauthn/proof/finish",
+		map[string]any{
+			"ceremony_id": proof.ID,
+			"credential": json.RawMessage(virtualwebauthn.CreateAssertionResponse(
+				rp, secondAuthenticator, secondCredential, *proofOptions,
+			)),
+		},
+	)
+	if proofFinish.err != nil || proofFinish.status != http.StatusNoContent {
+		t.Fatalf("finish WebAuthn proof = %d %q, %v", proofFinish.status, proofFinish.body, proofFinish.err)
+	}
+	confirm = getFrontendPage(t, signedIn, crewAddress, authorityPath)
+	if !strings.Contains(confirm.body, "You authenticated again.") {
+		t.Fatalf("authority page after the proof = %q", confirm.body)
+	}
+	if proven := submitRevoke(confirm); proven.status != http.StatusConflict ||
+		!strings.Contains(proven.body, "last usable Administrator") {
+		t.Fatalf("revoke the last Administrator with a proof = %d %q", proven.status, proven.body)
 	}
 	server.stop(t)
 }

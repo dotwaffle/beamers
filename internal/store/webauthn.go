@@ -229,6 +229,43 @@ func (installation *SQLite) CreateWebAuthnSession(
 	return result.credential, result.revoked, nil
 }
 
+// VerifyWebAuthnCredential records a verified assertion that creates no
+// session. It refuses unless the Credential is active on an enabled Account,
+// and it stores the new sign counter of the Credential.
+func (installation *SQLite) VerifyWebAuthnCredential(
+	ctx context.Context,
+	accountID int,
+	credentialID []byte,
+	credentialJSON []byte,
+	now time.Time,
+) error {
+	if err := requireActor(ctx, "SQLite.VerifyWebAuthnCredential"); err != nil {
+		return err
+	}
+	_, err := withTx(ctx, installation.client, "WebAuthn proof", func(transaction *ent.Tx) (struct{}, error) {
+		stored, err := transaction.WebAuthnCredential.Query().Where(
+			webauthncredential.AccountIDEQ(accountID),
+			webauthncredential.CredentialIDEQ(credentialID),
+			webauthncredential.RevokedAtIsNil(),
+			webauthncredential.HasAccountWith(account.DisabledAtIsNil()),
+		).Only(ctx)
+		if ent.IsNotFound(err) {
+			return struct{}{}, ErrInvalidSession
+		}
+		if err != nil {
+			return struct{}{}, opaqueError("read verified WebAuthn Credential", err)
+		}
+		if _, err = stored.Update().
+			SetCredential(credentialJSON).
+			SetLastUsedAt(now).
+			Save(ctx); err != nil {
+			return struct{}{}, opaqueError("update WebAuthn Credential", err)
+		}
+		return struct{}{}, nil
+	})
+	return err
+}
+
 // RemovePassword revokes a password inside a command only when another Credential remains active.
 func (transaction *CommandTx) RemovePassword(
 	ctx context.Context,

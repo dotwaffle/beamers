@@ -322,6 +322,7 @@ That action is audited and revokes existing sessions.
 Host recovery is the recovery path for the last Administrator, and for an installation in which no Administrator can sign in.
 The host command `beamers admin recover` issues a Host Setup Token, and the person redeems it at `/host-setup` on the Crew Interface.
 The host command `beamers admin grant` gives Administrator authority to an Account.
+An Administrator can also grant and revoke Administrator authority in Backstage, after a fresh proof with a password, a passkey or security key, or SceneID.
 Beamers refuses to disable, or to revoke the authority of, the last Administrator who is enabled and has an active Credential.
 ADR 0066 decides this.
 

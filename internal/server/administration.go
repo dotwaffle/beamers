@@ -38,10 +38,12 @@ func registerAdministrationRoutes(
 	activationService *activation.Service,
 	rundownQueries *rundown.Queries,
 	logger *slog.Logger,
+	limiter *authFailureLimiter,
 ) {
 	handlers := administrationHandlers{
 		browser: frontendHandlers{
 			authentication: authentication,
+			limiter:        limiter,
 			logger:         logger,
 			random:         rand.Reader,
 		},
@@ -52,6 +54,7 @@ func registerAdministrationRoutes(
 	route := backstagePageRoute()
 	route.maxBodyBytes = maxAuthBodyBytes
 	mux.HandleFunc("/backstage/administration", route, handlers.administration)
+	mux.HandleFunc(authorityPath, route, handlers.authority)
 }
 
 func (handlers administrationHandlers) administration(

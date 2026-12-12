@@ -57,7 +57,9 @@ type WebAuthnCredential struct {
 }
 
 type webAuthnCeremony struct {
-	kind      string
+	kind string
+	// proof is the fresh proof that a ceremony of the kind "proof" records.
+	proof     proofKey
 	rp        WebAuthnRelyingParty
 	account   store.WebAuthnAccount
 	session   webauthn.SessionData
@@ -325,6 +327,115 @@ func (service *Service) FinishWebAuthnSignIn(
 	session := newSession(sessionToken, expiresAt, found)
 	service.rememberSession(sessionToken, session.Account, expiresAt)
 	return session, nil
+}
+
+// BeginWebAuthnProof starts an assertion that proves the Administrator again
+// for one change of Administrator authority. The ceremony is of its own kind:
+// it cannot finish as a sign-in, and a sign-in cannot finish as a proof.
+func (service *Service) BeginWebAuthnProof(
+	ctx context.Context,
+	actor Account,
+	sessionToken string,
+	change AuthorityChange,
+	accountID int,
+	rp WebAuthnRelyingParty,
+) (WebAuthnSignIn, error) {
+	if !actor.Administrator {
+		return WebAuthnSignIn{}, ErrAdministratorRequired
+	}
+	if service.storageDegraded() {
+		return WebAuthnSignIn{}, ErrStorageDegraded
+	}
+	normalizedName, _, err := normalizeAccountName(actor.Handle)
+	if err != nil {
+		return WebAuthnSignIn{}, ErrAuthenticationFailed
+	}
+	verifier, err := newWebAuthn(rp)
+	if err != nil {
+		return WebAuthnSignIn{}, ErrAuthenticationFailed
+	}
+	ctx = actor.Context(ctx)
+	found, err := service.storage.WebAuthnAccountByName(ctx, normalizedName)
+	if errors.Is(err, store.ErrInvalidSession) {
+		return WebAuthnSignIn{}, ErrAuthenticationFailed
+	}
+	if err != nil {
+		return WebAuthnSignIn{}, err
+	}
+	if found.Account.ID != actor.ID || len(found.Credentials) == 0 ||
+		len(found.Account.WebAuthnUserHandle) == 0 {
+		return WebAuthnSignIn{}, ErrAuthenticationFailed
+	}
+	user, err := storedWebAuthnUser(found)
+	if err != nil {
+		return WebAuthnSignIn{}, err
+	}
+	options, session, err := verifier.BeginLogin(user)
+	if err != nil {
+		return WebAuthnSignIn{}, errors.New("begin WebAuthn proof")
+	}
+	ceremonyID, err := service.newToken()
+	if err != nil {
+		return WebAuthnSignIn{}, err
+	}
+	service.rememberWebAuthnCeremony(ceremonyID, webAuthnCeremony{
+		kind: "proof", proof: newProofKey(sessionToken, change, accountID),
+		rp: rp, account: found, session: *session,
+		expiresAt: service.now().UTC().Add(webAuthnCeremonyTTL),
+	})
+	return WebAuthnSignIn{CeremonyID: ceremonyID, Options: options}, nil
+}
+
+// FinishWebAuthnProof verifies the assertion and records the fresh proof that
+// the ceremony was started for. It creates no session. The ceremony must
+// belong to the same Administrator and the same session.
+func (service *Service) FinishWebAuthnProof(
+	ctx context.Context,
+	actor Account,
+	sessionToken string,
+	rp WebAuthnRelyingParty,
+	ceremonyID string,
+	response []byte,
+) error {
+	if !actor.Administrator {
+		return ErrAdministratorRequired
+	}
+	ceremony, ok := service.takeWebAuthnCeremony(ceremonyID, "proof", rp)
+	if !ok || ceremony.account.Account.ID != actor.ID ||
+		ceremony.proof.sessionHash != tokenDigest(sessionToken) {
+		return ErrAuthenticationFailed
+	}
+	verifier, err := newWebAuthn(rp)
+	if err != nil {
+		return ErrAuthenticationFailed
+	}
+	parsed, err := protocol.ParseCredentialRequestResponseBytes(response)
+	if err != nil {
+		return ErrAuthenticationFailed
+	}
+	user, err := storedWebAuthnUser(ceremony.account)
+	if err != nil {
+		return err
+	}
+	credential, err := verifier.ValidateLogin(user, ceremony.session, parsed)
+	if err != nil {
+		return ErrAuthenticationFailed
+	}
+	encoded, err := json.Marshal(credential)
+	if err != nil {
+		return errors.New("encode verified WebAuthn Credential")
+	}
+	err = service.storage.VerifyWebAuthnCredential(
+		actor.Context(ctx), actor.ID, credential.ID, encoded, service.now().UTC(),
+	)
+	if errors.Is(err, store.ErrInvalidSession) {
+		return ErrAuthenticationFailed
+	}
+	if err != nil {
+		return err
+	}
+	service.recordProof(ceremony.proof)
+	return nil
 }
 
 // WebAuthnCredentials lists Account-visible Credential metadata.

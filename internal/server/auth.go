@@ -52,6 +52,8 @@ func registerAuthenticationRoutes(
 	mux.HandleFunc("/auth/webauthn/register/finish", webAuthnRoute, handlers.finishWebAuthnRegistration)
 	mux.HandleFunc("/auth/webauthn/sign-in/begin", webAuthnRoute, handlers.beginWebAuthnSignIn)
 	mux.HandleFunc("/auth/webauthn/sign-in/finish", webAuthnRoute, handlers.finishWebAuthnSignIn)
+	mux.HandleFunc("/auth/webauthn/proof/begin", webAuthnRoute, handlers.beginWebAuthnProof)
+	mux.HandleFunc("/auth/webauthn/proof/finish", webAuthnRoute, handlers.finishWebAuthnProof)
 }
 
 func (handlers authenticationHandlers) bootstrap(

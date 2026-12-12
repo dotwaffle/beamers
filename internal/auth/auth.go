@@ -187,8 +187,11 @@ type Service struct {
 	sessions           map[string]validatedSession
 	webAuthnMu         sync.Mutex
 	webAuthnCeremonies map[string]webAuthnCeremony
-	storageState       StorageState
-	allowDemoPassword  bool
+	// proofMu guards proofs. No code holds it while it waits for storage.
+	proofMu           sync.Mutex
+	proofs            map[proofKey]time.Time
+	storageState      StorageState
+	allowDemoPassword bool
 }
 
 type validatedSession struct {
@@ -236,6 +239,7 @@ func New(storage *store.SQLite, config Config) (*Service, error) {
 		passwordWork:       make(chan struct{}, passwordConcurrency),
 		sessions:           make(map[string]validatedSession),
 		webAuthnCeremonies: make(map[string]webAuthnCeremony),
+		proofs:             make(map[proofKey]time.Time),
 		storageState:       config.StorageState,
 		allowDemoPassword:  config.AllowDemoPassword,
 	}, nil

@@ -789,6 +789,7 @@ func (application *application) buildHandler(
 		installation.Activation(),
 		installation.RundownQueries(),
 		application.config.Logger,
+		authenticationLimiter,
 	)
 	registerVotingRoutes(
 		mux,

@@ -288,12 +288,13 @@ func TestAdministratorAuthorityChanges(t *testing.T) {
 	}
 
 	if err = service.GrantAdministrator(
-		t.Context(), member, administrator.ID, "grant-by-member",
+		t.Context(), member, proofTestSession, administrator.ID, "grant-by-member",
 	); !errors.Is(err, ErrAdministratorRequired) {
 		t.Fatalf("grant by a non-Administrator error = %v, want %v", err, ErrAdministratorRequired)
 	}
+	service.recordProof(newProofKey(proofTestSession, AuthorityRevoke, administrator.ID))
 	if err = service.RevokeAdministrator(
-		t.Context(), administrator, administrator.ID, "revoke-last",
+		t.Context(), administrator, proofTestSession, administrator.ID, "revoke-last",
 	); !errors.Is(err, ErrLastAdministrator) {
 		t.Fatalf("revoke the last Administrator error = %v, want %v", err, ErrLastAdministrator)
 	}
@@ -316,11 +317,14 @@ func TestAdministratorAuthorityChanges(t *testing.T) {
 	// The stale identity of the member still says it is no Administrator. A
 	// stale identity that says Administrator must be refused in the same way
 	// after a revocation.
-	if err = service.RevokeAdministrator(t.Context(), administrator, member.ID, "revoke-member"); err != nil {
+	service.recordProof(newProofKey(proofTestSession, AuthorityRevoke, member.ID))
+	if err = service.RevokeAdministrator(
+		t.Context(), administrator, proofTestSession, member.ID, "revoke-member",
+	); err != nil {
 		t.Fatalf("revoke: %v", err)
 	}
 	if err = service.RevokeAdministrator(
-		t.Context(), granted, administrator.ID, "revoke-by-stale-identity",
+		t.Context(), granted, proofTestSession, administrator.ID, "revoke-by-stale-identity",
 	); !errors.Is(err, ErrAdministratorRequired) {
 		t.Fatalf("revoke by a revoked Administrator error = %v, want %v", err, ErrAdministratorRequired)
 	}
@@ -352,7 +356,7 @@ func TestHostCommandsRefuseDegradedStorage(t *testing.T) {
 		t.Fatalf("degraded host grant error = %v, want %v", err, ErrStorageDegraded)
 	}
 	if err := service.RevokeAdministrator(
-		t.Context(), administrator, administrator.ID, "degraded-revoke",
+		t.Context(), administrator, proofTestSession, administrator.ID, "degraded-revoke",
 	); !errors.Is(err, ErrStorageDegraded) {
 		t.Fatalf("degraded revocation error = %v, want %v", err, ErrStorageDegraded)
 	}
@@ -460,5 +464,90 @@ func TestRedemptionGivesOneSessionExpiry(t *testing.T) {
 	}
 	if !stored.SessionExpiresAt.Equal(session.ExpiresAt) {
 		t.Fatalf("stored expiry = %s, returned expiry = %s", stored.SessionExpiresAt, session.ExpiresAt)
+	}
+}
+
+// proofTestSession is the session token that the proof tests bind to.
+const proofTestSession = "proof-test-session-token"
+
+// TestAuthorityChangeNeedsAFreshProof proves that a grant needs a proof for
+// the same session, action and Account, that a proof works one time, that it
+// expires, and that a retry of an applied command needs no new proof.
+func TestAuthorityChangeNeedsAFreshProof(t *testing.T) {
+	service, administrator := openHostTestService(t)
+	member, err := service.CreateAccount(
+		t.Context(), administrator, "Mel Member", "member correct horse battery", "create-member",
+	)
+	if err != nil {
+		t.Fatalf("create Account: %v", err)
+	}
+	other, err := service.CreateAccount(
+		t.Context(), administrator, "Olive Other", "other correct horse battery", "create-other",
+	)
+	if err != nil {
+		t.Fatalf("create Account: %v", err)
+	}
+	grant := func(session string, accountID int, commandID string) error {
+		return service.GrantAdministrator(t.Context(), administrator, session, accountID, commandID)
+	}
+
+	if err = grant(proofTestSession, member.ID, "grant-without-proof"); !errors.Is(err, ErrFreshProofRequired) {
+		t.Fatalf("grant without a proof error = %v, want %v", err, ErrFreshProofRequired)
+	}
+	refused := hostAuditEntries(t, service, administrator, "GrantAdministrator")
+	if len(refused) != 1 || refused[0].Outcome != "Rejected" || refused[0].Reason != "fresh_proof_required" {
+		t.Fatalf("Audit Entries of a grant without a proof = %+v, want one refusal", refused)
+	}
+
+	// A wrong password records no proof.
+	if err = service.ProveWithPassword(
+		t.Context(), administrator, proofTestSession, AuthorityGrant, member.ID, "wrong password here",
+	); !errors.Is(err, ErrAuthenticationFailed) {
+		t.Fatalf("proof with a wrong password error = %v, want %v", err, ErrAuthenticationFailed)
+	}
+	if service.HasFreshProof(proofTestSession, AuthorityGrant, member.ID) {
+		t.Fatal("a wrong password recorded a proof")
+	}
+
+	prove := func() {
+		t.Helper()
+		if proveErr := service.ProveWithPassword(
+			t.Context(), administrator, proofTestSession, AuthorityGrant, member.ID, "administrator password",
+		); proveErr != nil {
+			t.Fatalf("prove: %v", proveErr)
+		}
+	}
+	// The proof is bound to the session, the action and the target.
+	prove()
+	if err = grant("another-session-token", member.ID, "grant-other-session"); !errors.Is(err, ErrFreshProofRequired) {
+		t.Fatalf("grant from another session error = %v, want %v", err, ErrFreshProofRequired)
+	}
+	if err = grant(proofTestSession, other.ID, "grant-other-target"); !errors.Is(err, ErrFreshProofRequired) {
+		t.Fatalf("grant for another Account error = %v, want %v", err, ErrFreshProofRequired)
+	}
+	if err = service.RevokeAdministrator(
+		t.Context(), administrator, proofTestSession, member.ID, "revoke-with-grant-proof",
+	); !errors.Is(err, ErrFreshProofRequired) {
+		t.Fatalf("revoke with a proof for a grant error = %v, want %v", err, ErrFreshProofRequired)
+	}
+
+	// The proof expires.
+	start := service.now()
+	service.now = func() time.Time { return start.Add(proofTTL) }
+	if err = grant(proofTestSession, member.ID, "grant-expired-proof"); !errors.Is(err, ErrFreshProofRequired) {
+		t.Fatalf("grant with an expired proof error = %v, want %v", err, ErrFreshProofRequired)
+	}
+	service.now = func() time.Time { return start }
+
+	// The proof works one time, and a retry of the applied command replays.
+	prove()
+	if err = grant(proofTestSession, member.ID, "grant-member"); err != nil {
+		t.Fatalf("grant with a proof: %v", err)
+	}
+	if err = grant(proofTestSession, member.ID, "grant-member"); err != nil {
+		t.Fatalf("retry of the applied grant: %v", err)
+	}
+	if service.HasFreshProof(proofTestSession, AuthorityGrant, member.ID) {
+		t.Fatal("the grant left its proof")
 	}
 }
