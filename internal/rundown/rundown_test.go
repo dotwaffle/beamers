@@ -447,6 +447,17 @@ func TestDiscardReactivatesRemainingFactAndBaselineRevertIsNotSelectable(t *test
 	if len(reverted.Changes) != 1 || reverted.Changes[0].Status != "Reverted" {
 		t.Fatalf("baseline Revert = %+v, want Reverted evidence", reverted)
 	}
+	history, err := queries.DraftHistory(t.Context(), actor, eventID)
+	if err != nil {
+		t.Fatalf("read Draft history: %v", err)
+	}
+	if history.DraftRevision != reverted.DraftRevision || len(history.Changes) == 0 ||
+		history.Changes[0].Change.ID != reverted.Changes[0].ID || history.Changes[0].Change.Status != "Reverted" {
+		t.Fatalf("Draft history after the baseline Revert = %+v", history)
+	}
+	if _, deniedErr := queries.DraftHistory(t.Context(), revoked, eventID); !errors.Is(deniedErr, rundown.ErrEventAccessDenied) {
+		t.Errorf("Draft history without Event crew authority = %v, want %v", deniedErr, rundown.ErrEventAccessDenied)
+	}
 	none, err := queries.PublishPreview(t.Context(), actor, rundown.PublishPreviewInput{EventID: eventID})
 	if err != nil {
 		t.Fatalf("preview baseline Revert: %v", err)

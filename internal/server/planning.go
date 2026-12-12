@@ -1122,6 +1122,9 @@ func (handlers planningHandlers) submit(
 	case "discard-draft-changes":
 		err = handlers.discardDraftChanges(request, actor, eventID)
 		mutated = err == nil
+	case "revert-draft-change":
+		err = handlers.revertDraftChange(request, actor, eventID)
+		mutated = err == nil
 	default:
 		err = formValidationError("action", "must identify a planning action")
 	}
@@ -1261,6 +1264,32 @@ func (handlers planningHandlers) deleteDraftSession(
 	return err
 }
 
+// revertDraftChange appends the inverse of one Draft change from the posted
+// fields only. Revert publishes nothing, so it needs no confirmation.
+func (handlers planningHandlers) revertDraftChange(
+	request *http.Request,
+	actor auth.Account,
+	eventID int,
+) error {
+	form, err := controlForm(request)
+	if err != nil {
+		return err
+	}
+	revision, err := controlRevision(form, "expected_draft_revision")
+	if err != nil {
+		return err
+	}
+	changeID, err := controlPositiveID(form, "change_id")
+	if err != nil {
+		return err
+	}
+	_, err = handlers.commands.RevertDraftChange(request.Context(), actor, rundown.DraftHistoryInput{
+		EventID: eventID, ExpectedDraftRevision: revision,
+		CommandID: form.Get("command_id"), ChangeIDs: []int{changeID},
+	})
+	return err
+}
+
 func (handlers planningHandlers) render(
 	response http.ResponseWriter,
 	request *http.Request,
@@ -1301,6 +1330,11 @@ func (handlers planningHandlers) render(
 		handlers.browser.frontendError(response, request, "read Draft review", err)
 		return
 	}
+	history, err := handlers.queries.DraftHistory(request.Context(), actor, eventID)
+	if err != nil {
+		handlers.browser.frontendError(response, request, "read Draft change history", err)
+		return
+	}
 	commandID, err := planningCommandID(handlers.browser.random)
 	if err != nil {
 		handlers.browser.frontendError(response, request, "create command identity", err)
@@ -1320,6 +1354,7 @@ func (handlers planningHandlers) render(
 		ReducedEffects: prologue.ReducedEffects,
 		Navigation:     prologue.Navigation,
 		Event:          event, Rundown: crew, Draft: draft, SessionBases: sessionBases, CurrentPreview: current,
+		DraftHistory:   history,
 		PublishPreview: publishPreview, CSVPreview: csvPreview,
 		ICalendarPreview: icalendarPreview, CSVData: csvData, CSVMappings: csvMappings,
 		ICalendarData: icalendarData, ICalendarChoices: icalendarChoices,

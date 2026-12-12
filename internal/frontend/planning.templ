@@ -24,6 +24,7 @@ type PlanningPage struct {
 	Draft           rundown.DraftRundown
 	SessionBases    map[int]string
 	CurrentPreview  rundown.PublishPreview
+	DraftHistory    rundown.DraftHistory
 	PublishPreview  *rundown.PublishPreview
 	CSVPreview      *rundown.CSVImportPreview
 	ICalendarPreview *rundown.ICalendarImportPreview
@@ -878,6 +879,7 @@ templ Planning(page PlanningPage) {
 								</form>
 							}
 						}
+						@draftHistorySection(page)
 					</section>
 					<section>
 						<h2>Materialized Draft</h2>
@@ -1462,4 +1464,38 @@ templ discardDraftChangesForm(page PlanningPage) {
 		@FieldError(page.Errors, "discard-confirmed")
 		<button type="submit">Discard Draft changes</button>
 	</form>
+}
+
+// draftHistorySection lists every Draft change, newest first, with a Revert
+// form where the store can restore the prior value.
+templ draftHistorySection(page PlanningPage) {
+	<details id="draft-history" open?={ page.SubmittedAction == "revert-draft-change" }>
+		<summary>Draft change history</summary>
+		if len(page.DraftHistory.Changes) == 0 {
+			@EmptyState("No Draft changes.")
+		} else {
+			<ul>
+				for _, entry := range page.DraftHistory.Changes {
+					<li data-draft-change={ strconv.Itoa(entry.Change.ID) } data-status={ entry.Change.Status }>
+						@Badge(draftChangeStatusTone(entry.Change.Status), entry.Change.Status)
+						{ " " }
+						{ draftChangeSentence(entry.Change, newDraftEntityNames(page.Draft)) }
+						if entry.Change.Status == "Reverted" {
+							<p>The Draft matches the Published Rundown for this fact.</p>
+						}
+						if entry.Revertible {
+							<form method="post">
+								<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
+								<input type="hidden" name="action" value="revert-draft-change"/>
+								<input type="hidden" name="command_id" value={ page.CommandID }/>
+								<input type="hidden" name="expected_draft_revision" value={ strconv.Itoa(page.DraftHistory.DraftRevision) }/>
+								<input type="hidden" name="change_id" value={ strconv.Itoa(entry.Change.ID) }/>
+								<button type="submit">Revert</button>
+							</form>
+						}
+					</li>
+				}
+			</ul>
+		}
+	</details>
 }

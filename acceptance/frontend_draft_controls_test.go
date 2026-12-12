@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -313,7 +314,7 @@ func TestPlanningDiscardsSelectedDraftChanges(t *testing.T) {
 		}
 	}
 	after := getFrontendPage(t, administrator, server.address, planningPath)
-	if strings.Contains(after.body, "Draft Keynote Title") ||
+	if strings.Contains(discardForm(t, after.body), "Draft Keynote Title") ||
 		!strings.Contains(after.body, "Session #"+strconv.FormatInt(keynoteID, 10)+": Opening Keynote") ||
 		!strings.Contains(after.body, "Session #"+strconv.Itoa(draftID)+": Unpublished Workshop") {
 		t.Fatalf("Planning page after the discard does not show the prior title and the kept new Session")
@@ -327,6 +328,174 @@ func TestPlanningDiscardsSelectedDraftChanges(t *testing.T) {
 	}
 	if succeeded != 1 {
 		t.Fatalf("Draft discard Audit Entries = %d, want 1", succeeded)
+	}
+	server.stop(t)
+}
+
+// editDraftSession applies one Draft edit to a Session and returns the
+// change ID and the new Draft revision.
+func editDraftSession(
+	t *testing.T, client rundownv1connect.RundownServiceClient, commandID string, session *rundownv1.SessionDraft,
+) (int64, int64) {
+	t.Helper()
+	current, err := client.GetCrewRundown(
+		t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
+	)
+	if err != nil {
+		t.Fatalf("load Rundown before %s: %v", commandID, err)
+	}
+	edited, err := client.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
+		EventId: 1, CommandId: commandID, ExpectedDraftRevision: current.Msg.GetDraftRevision(),
+		Sessions: []*rundownv1.SessionDraft{session},
+	}))
+	if err != nil || len(edited.Msg.GetChanges()) != 1 {
+		t.Fatalf("Draft edit %s: %v", commandID, err)
+	}
+	return edited.Msg.GetChanges()[0].GetId(), edited.Msg.GetDraftRevision()
+}
+
+// historyEntry returns the Draft change history entry of one change.
+func historyEntry(t *testing.T, body string, changeID int64) string {
+	t.Helper()
+	start := strings.Index(body, `<li data-draft-change="`+strconv.FormatInt(changeID, 10)+`"`)
+	if start == -1 {
+		t.Fatalf("Draft change history does not list change #%d", changeID)
+	}
+	entry, _, _ := strings.Cut(body[start:], "</li>")
+	return entry
+}
+
+// revertFormChanges returns the change ID of every Revert form of the page.
+func revertFormChanges(body string) []string {
+	var changes []string
+	for _, form := range regexp.MustCompile(`(?s)<form\b.*?</form>`).FindAllString(body, -1) {
+		if strings.Contains(form, `name="action" value="revert-draft-change"`) {
+			changes = append(changes, frontendNamedValues(form, "change_id").Get("change_id"))
+		}
+	}
+	return changes
+}
+
+// revertForm returns the Revert form fields of one history entry.
+func revertForm(t *testing.T, body string, changeID int64) url.Values {
+	t.Helper()
+	form := regexp.MustCompile(`(?s)<form\b.*?</form>`).FindString(historyEntry(t, body, changeID))
+	if form == "" {
+		t.Fatalf("Draft change history has no Revert form for change #%d", changeID)
+	}
+	return frontendNamedValues(form, "csrf_token", "action", "command_id", "expected_draft_revision", "change_id")
+}
+
+// TestPlanningRevertsDraftChangesFromTheirHistory reverts a Draft change to
+// a Draft value and then to the Published value, and offers no Revert
+// without current evidence.
+func TestPlanningRevertsDraftChangesFromTheirHistory(t *testing.T) {
+	administrator, server := startAuthenticatedAdministrator(t)
+	keynoteID := prepareActiveSchedule(t, administrator, server)
+	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, administrator, server.address)
+	rename := func(commandID, title string) int64 {
+		changeID, _ := editDraftSession(t, rundownClient, commandID, &rundownv1.SessionDraft{
+			Id: keynoteID, Title: title, UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"title"}},
+		})
+		return changeID
+	}
+	changeB := rename("rename-keynote-b", "Draft B")
+	changeC := rename("rename-keynote-c", "Draft C")
+
+	// A Draft-only Session that is deleted leaves history without current
+	// evidence.
+	workshopID := addDraftSession(t, administrator, server, "Unpublished Workshop")
+	workshopRename, revision := editDraftSession(t, rundownClient, "rename-workshop", &rundownv1.SessionDraft{
+		Id: int64(workshopID), Title: "Renamed Workshop", UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"title"}},
+	})
+	if _, err := rundownClient.DiscardDraftChanges(t.Context(), connect.NewRequest(&rundownv1.DiscardDraftChangesRequest{
+		EventId: 1, CommandId: "discard-workshop-rename", ExpectedDraftRevision: revision, ChangeIds: []int64{workshopRename},
+	})); err != nil {
+		t.Fatalf("discard the workshop rename: %v", err)
+	}
+	administrator.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	page := getFrontendPage(t, administrator, server.address, planningPath)
+	if entry := historyEntry(t, page.body, workshopRename); !strings.Contains(entry, `data-status="Discarded"`) ||
+		!strings.Contains(entry, ">Discarded<") {
+		t.Fatalf("Draft change history does not show the discarded change as Discarded")
+	}
+	deletion := controlFormValues(t, draftSessionDetails(t, page.body, workshopID), "delete-draft-session")
+	deletion.Set("confirmed", "true")
+	if answer := postFrontendForm(t, administrator, server.address, planningPath, deletion); answer.status != http.StatusSeeOther {
+		t.Fatalf("delete the workshop = %d %q", answer.status, frontendAlerts(answer.body))
+	}
+
+	page = getFrontendPage(t, administrator, server.address, planningPath)
+	offered := revertFormChanges(page.body)
+	b, c := strconv.FormatInt(changeB, 10), strconv.FormatInt(changeC, 10)
+	if !slices.Contains(offered, b) || !slices.Contains(offered, c) ||
+		slices.Contains(offered, strconv.FormatInt(workshopRename, 10)) {
+		t.Fatalf("Revert forms for changes %v; want #%s and #%s, not #%d", offered, b, c, workshopRename)
+	}
+	revertC := revertForm(t, page.body, changeC)
+	for name, change := range map[string]url.Values{
+		"repeated change_id": {"change_id": {c, c}},
+		"signed change_id":   {"change_id": {"+" + c}},
+		"signed revision":    {"expected_draft_revision": {"+" + revertC.Get("expected_draft_revision")}},
+	} {
+		malformed := maps.Clone(revertC)
+		maps.Copy(malformed, change)
+		if answer := postFrontendForm(t, administrator, server.address, planningPath, malformed); answer.status != http.StatusBadRequest {
+			t.Fatalf("Revert with a %s = %d", name, answer.status)
+		}
+	}
+	if answer := postFrontendForm(t, administrator, server.address, planningPath+"?change_id="+b, revertC); answer.status != http.StatusBadRequest {
+		t.Fatalf("Revert with a query string = %d", answer.status)
+	}
+	stale := maps.Clone(revertC)
+	staleRevision, err := strconv.Atoi(revertC.Get("expected_draft_revision"))
+	if err != nil || staleRevision == 0 {
+		t.Fatalf("Draft revision %q", revertC.Get("expected_draft_revision"))
+	}
+	stale.Set("expected_draft_revision", strconv.Itoa(staleRevision-1))
+	stale.Set("command_id", "browser-stale-revert")
+	if answer := postFrontendForm(t, administrator, server.address, planningPath, stale); answer.status != http.StatusConflict ||
+		!strings.Contains(strings.Join(frontendAlerts(answer.body), " "), "Draft changed.") {
+		t.Fatalf("stale Revert = %d %q", answer.status, frontendAlerts(answer.body))
+	}
+
+	// Revert to a Draft value appends an Effective inverse, ready to
+	// publish.
+	for attempt := range 2 {
+		if answer := postFrontendForm(t, administrator, server.address, planningPath, revertC); answer.status != http.StatusSeeOther {
+			t.Fatalf("Revert to the Draft title, attempt %d = %d %q", attempt, answer.status, frontendAlerts(answer.body))
+		}
+	}
+	keynote := "Session #" + strconv.FormatInt(keynoteID, 10) + ": "
+	newestStatus := regexp.MustCompile(`<li data-draft-change="\d+" data-status="([^"]+)">`)
+	page = getFrontendPage(t, administrator, server.address, planningPath)
+	if newest := newestStatus.FindStringSubmatch(page.body); len(newest) != 2 || newest[1] != "Effective" ||
+		!strings.Contains(page.body, keynote+"Draft B") || !strings.Contains(discardForm(t, page.body), "Draft B") {
+		t.Fatalf("Planning page after the Revert to the Draft title does not offer the Effective inverse")
+	}
+
+	// Revert to the Published value: the inverse is Reverted and nothing
+	// remains to publish.
+	if answer := postFrontendForm(t, administrator, server.address, planningPath, revertForm(t, page.body, changeB)); answer.status != http.StatusSeeOther {
+		t.Fatalf("Revert to the Published title = %d %q", answer.status, frontendAlerts(answer.body))
+	}
+	page = getFrontendPage(t, administrator, server.address, planningPath)
+	if newest := newestStatus.FindStringSubmatch(page.body); len(newest) != 2 || newest[1] != "Reverted" ||
+		!strings.Contains(page.body, "The Draft matches the Published Rundown for this fact.") ||
+		!strings.Contains(page.body, "No effective Draft changes.") || !strings.Contains(page.body, keynote+"Opening Keynote") {
+		t.Fatalf("Planning page after the Revert to the Published title does not show the Reverted outcome")
+	}
+	entries, _ := readAuditHistory(t, administrator, server.address)
+	succeeded := 0
+	for _, entry := range entries {
+		if entry.Action == "RevertDraftChange" && entry.Outcome == "Succeeded" {
+			succeeded++
+		}
+	}
+	if succeeded != 2 {
+		t.Fatalf("Revert Audit Entries = %d, want 2", succeeded)
 	}
 	server.stop(t)
 }
