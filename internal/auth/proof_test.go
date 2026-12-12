@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/descope/virtualwebauthn"
 )
@@ -167,5 +168,27 @@ func TestWebAuthnProofIsItsOwnCeremony(t *testing.T) {
 		t.Context(), Account{ID: member.ID, Handle: member.Handle}, proofTestSession, AuthorityGrant, member.ID, rp,
 	); !errors.Is(err, ErrAdministratorRequired) {
 		t.Fatalf("proof by a non-Administrator error = %v, want %v", err, ErrAdministratorRequired)
+	}
+}
+
+// TestFreshProofsHaveABoundedMemory proves that the service keeps at most
+// maxProofs proofs, and that a new proof replaces the one that expires first.
+func TestFreshProofsHaveABoundedMemory(t *testing.T) {
+	service, _ := openHostTestService(t)
+	start := service.now()
+	for accountID := range maxProofs + 1 {
+		// Each proof is recorded one millisecond after the one before it.
+		service.now = func() time.Time { return start.Add(time.Duration(accountID) * time.Millisecond) }
+		service.recordProof(newProofKey(proofTestSession, AuthorityGrant, accountID+1))
+	}
+	service.proofMu.Lock()
+	held := len(service.proofs)
+	service.proofMu.Unlock()
+	if held != maxProofs {
+		t.Fatalf("proofs held = %d, want %d", held, maxProofs)
+	}
+	if service.HasFreshProof(proofTestSession, AuthorityGrant, 1) ||
+		!service.HasFreshProof(proofTestSession, AuthorityGrant, maxProofs+1) {
+		t.Fatal("the proof that expires first was not the one replaced")
 	}
 }
