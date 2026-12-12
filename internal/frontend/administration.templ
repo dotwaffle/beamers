@@ -575,6 +575,8 @@ type AdministrationAuthorityPage struct {
 	CommandID string
 	// PasswordActive reports whether the Administrator has a password.
 	PasswordActive bool
+	// SecurityKey reports whether the Administrator has a WebAuthn Credential.
+	SecurityKey bool
 	// Proven reports whether a fresh proof waits for this change.
 	Proven bool
 	Errors FormErrors
@@ -642,9 +644,19 @@ templ AdministrationAuthority(page AdministrationAuthorityPage) {
 							<button type="submit" class={ templ.KV("btn-destructive", !page.Grant) }>{ page.title() }</button>
 						}
 					</form>
+					if !page.Proven && page.SecurityKey {
+						<section class="stack" aria-labelledby="authority-security-key">
+							<h2 id="authority-security-key">Use a passkey or security key</h2>
+							<p data-webauthn-status role="status">Checking WebAuthn availability…</p>
+							<button type="button" data-webauthn-proof data-change={ page.change() } data-account-id={ strconv.Itoa(page.Target.ID) } hidden>Authenticate with passkey or security key</button>
+						</section>
+					}
 					<p><a href="/backstage/administration">Cancel</a></p>
 				</main>
 			</div>
+			if !page.Proven && page.SecurityKey {
+				<script src={ WebAuthnPath } defer></script>
+			}
 		</body>
 	</html>
 }

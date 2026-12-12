@@ -152,4 +152,33 @@
       }
     });
   }
+
+  // A proof for one change of Administrator authority. The page reloads after
+  // the proof, and then it offers the confirmation.
+  const proof = document.querySelector("[data-webauthn-proof]");
+  if (proof) {
+    proof.hidden = false;
+    status.textContent = "WebAuthn is available.";
+    proof.addEventListener("click", async () => {
+      proof.disabled = true;
+      status.textContent = "Waiting for your authenticator…";
+      try {
+        const begin = await request("/auth/webauthn/proof/begin", {
+          change: proof.dataset.change,
+          account_id: Number(proof.dataset.accountId),
+        });
+        const credential = await navigator.credentials.get(
+          assertionOptions(begin.options),
+        );
+        await request("/auth/webauthn/proof/finish", {
+          ceremony_id: begin.ceremony_id,
+          credential: assertionResponse(credential),
+        });
+        window.location.reload();
+      } catch (error) {
+        status.textContent = `WebAuthn proof failed: ${error.message}`;
+        proof.disabled = false;
+      }
+    });
+  }
 })();

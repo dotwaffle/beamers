@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 
@@ -226,6 +227,14 @@ func (handlers administrationHandlers) renderAuthority(
 		handlers.browser.frontendError(response, request, "read the password state", err)
 		return
 	}
+	credentials, err := authentication.WebAuthnCredentials(request.Context(), actor)
+	if err != nil {
+		handlers.browser.frontendError(response, request, "list WebAuthn Credentials", err)
+		return
+	}
+	securityKey := slices.ContainsFunc(credentials, func(credential auth.WebAuthnCredential) bool {
+		return !credential.Revoked
+	})
 	proven := false
 	if cookie, cookieErr := request.Cookie(sessionCookieName); cookieErr == nil {
 		proven = authentication.HasFreshProof(cookie.Value, target.change, target.account.ID)
@@ -243,6 +252,7 @@ func (handlers administrationHandlers) renderAuthority(
 			Target:         target.account,
 			CommandID:      commandID,
 			PasswordActive: passwordActive,
+			SecurityKey:    securityKey,
 			Proven:         proven,
 			Errors:         formErrors,
 		}),
