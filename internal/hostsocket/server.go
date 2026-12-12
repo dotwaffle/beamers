@@ -31,6 +31,9 @@ type Server struct {
 
 	mu     sync.Mutex
 	server *http.Server
+	// listener is the listener of server. Close and Listen close it
+	// themselves: see stop.
+	listener net.Listener
 }
 
 // NewServer returns a Server for the socket of dataDir. It accepts a peer
@@ -55,10 +58,7 @@ func (server *Server) Listen(ctx context.Context) error {
 	}
 	server.mu.Lock()
 	defer server.mu.Unlock()
-	if server.server != nil {
-		_ = server.server.Close()
-		server.server = nil
-	}
+	_ = server.stop()
 	if err := removeStaleSocket(server.path); err != nil {
 		return err
 	}
@@ -92,6 +92,7 @@ func (server *Server) Listen(ctx context.Context) error {
 		},
 	}
 	server.server = httpServer
+	server.listener = listener
 	go func() {
 		if serveErr := httpServer.Serve(listener); !errors.Is(serveErr, http.ErrServerClosed) {
 			server.logger.Error("host socket stopped", "component", "host", "error", serveErr)
@@ -104,14 +105,28 @@ func (server *Server) Listen(ctx context.Context) error {
 func (server *Server) Close() error {
 	server.mu.Lock()
 	defer server.mu.Unlock()
+	// The socket file stays. This process may no longer hold the
+	// installation lock, and then the path can belong to a later service.
+	// The next Listen, under the lock, replaces a stale socket file.
+	return server.stop()
+}
+
+// stop closes the HTTP server and its listener. The caller holds server.mu.
+//
+// The HTTP server closes only a listener that its Serve call has registered,
+// and Serve runs in a goroutine of its own. Without the direct close, a stop
+// soon after Listen returns while the socket still accepts connections, and
+// a client then gets a reset connection in place of a refused one.
+func (server *Server) stop() error {
 	if server.server == nil {
 		return nil
 	}
 	err := server.server.Close()
+	if closeErr := server.listener.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
+		err = errors.Join(err, closeErr)
+	}
 	server.server = nil
-	// The socket file stays. This process may no longer hold the
-	// installation lock, and then the path can belong to a later service.
-	// The next Listen, under the lock, replaces a stale socket file.
+	server.listener = nil
 	return err
 }
 
