@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -21,6 +23,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/displaystream"
 	"github.com/dotwaffle/beamers/internal/federation"
 	"github.com/dotwaffle/beamers/internal/hostsocket"
+	"github.com/dotwaffle/beamers/internal/localtls"
 	"github.com/dotwaffle/beamers/internal/operations"
 	"github.com/dotwaffle/beamers/internal/replication"
 	"github.com/dotwaffle/beamers/internal/telemetry"
@@ -46,6 +49,11 @@ type Config struct {
 	ReplicationSync func(context.Context) error
 	TLSCertificate  string
 	TLSPrivateKey   string
+	// TLSSelfSigned serves HTTPS with a certificate from a local authority
+	// that the service keeps in the data directory. TLSNames are the names of
+	// that certificate. With no name, the service uses the names of the host.
+	TLSSelfSigned   bool
+	TLSNames        []string
 	TrustedProxies  []netip.Prefix
 	PublicListen    string
 	InsecureCrew    bool
@@ -65,6 +73,12 @@ func Run(ctx context.Context, config Config) error {
 	}
 	if (config.TLSCertificate == "") != (config.TLSPrivateKey == "") {
 		return errors.New("TLS certificate and private key must be configured together")
+	}
+	if config.TLSSelfSigned && config.TLSCertificate != "" {
+		return errors.New("the self-signed mode and a TLS certificate file cannot be configured together")
+	}
+	if len(config.TLSNames) != 0 && !config.TLSSelfSigned {
+		return errors.New("TLS names apply only to the self-signed mode")
 	}
 	var (
 		err     error
@@ -88,6 +102,13 @@ func Run(ctx context.Context, config Config) error {
 	attachmentsDir := config.AttachmentsDir
 	if attachmentsDir == "" {
 		attachmentsDir = filepath.Join(config.DataDir, "attachments")
+	}
+	// The operator deletes the authority directory to replace the authority.
+	// Nothing else can live there.
+	if config.TLSSelfSigned && insideDirectory(
+		filepath.Join(config.DataDir, localtls.DirectoryName), attachmentsDir,
+	) {
+		return errors.New("the Attachment Store cannot be inside the tls directory of the self-signed mode")
 	}
 	displayStream, err := displaystream.NewProcess(displaySubscriberQueueCapacity)
 	if err != nil {
@@ -169,7 +190,26 @@ func Run(ctx context.Context, config Config) error {
 		replicationSync = replica.Finalize
 	}
 
+	// The authority lives in the data directory. In local recovery mode the
+	// directory can be empty or damaged, and a new file there would stop a
+	// later init. The recovery listener is loopback only, so it uses HTTP.
+	var localAuthority *localtls.Manager
+	if config.TLSSelfSigned && startupErr != nil {
+		config.Logger.Warn(
+			"self-signed mode is off in local recovery mode; the loopback listener uses plain HTTP",
+			"component", "tls",
+		)
+	}
+	if config.TLSSelfSigned && startupErr == nil {
+		localAuthority, err = openLocalAuthority(config)
+		if err != nil {
+			return errors.Join(
+				err, listener.Close(), closeListener(publicListener), installation.Close(), upgrade.Close(),
+			)
+		}
+	}
 	appConfig := applicationConfig{
+		LocalAuthority:  localAuthority,
 		Config:          config,
 		ReplicationDone: replicationContext.Done(),
 		Installation:    installation,
@@ -214,6 +254,25 @@ func Run(ctx context.Context, config Config) error {
 		}),
 	)
 	httpServer := newHTTPServer(privateHandler)
+	if localAuthority != nil {
+		httpServer.TLSConfig = &tls.Config{
+			GetCertificate: localAuthority.GetCertificate,
+			MinVersion:     tls.VersionTLS12,
+		}
+		// The renewal replaces the certificate in memory and writes no
+		// file. It ends when Run returns.
+		renewalContext, stopRenewal := context.WithCancel(ctx)
+		renewalDone := make(chan struct{})
+		defer func() {
+			stopRenewal()
+			<-renewalDone
+		}()
+		go func() {
+			defer close(renewalDone)
+			renewLocalCertificate(renewalContext, localAuthority, localCertificateCheckInterval, config.Logger)
+		}()
+	}
+	servesTLS := config.TLSCertificate != "" || localAuthority != nil
 	var publicServer *http.Server
 	if publicListener != nil {
 		publicServer = newHTTPServer(instrumentInboundHTTP(
@@ -246,7 +305,7 @@ func Run(ctx context.Context, config Config) error {
 		)
 	}
 	scheme := "http"
-	if config.TLSCertificate != "" {
+	if servesTLS {
 		scheme = "https"
 	}
 	config.Logger.Info(
@@ -255,9 +314,7 @@ func Run(ctx context.Context, config Config) error {
 		"mode", mode,
 		"scheme", scheme,
 	)
-	warnPlaintextAccountRoutes(
-		config.Logger, listener.Addr(), config.TLSCertificate != "", config.TrustedProxies,
-	)
+	warnPlaintextAccountRoutes(config.Logger, listener.Addr(), servesTLS, config.TrustedProxies)
 
 	application.hostSocket = hostsocket.NewServer(config.DataDir, application, config.Logger)
 	application.listenForHostCommands(ctx)
@@ -270,7 +327,9 @@ func Run(ctx context.Context, config Config) error {
 	serveResult := make(chan error, 2)
 	serving := 1
 	go func() {
-		if config.TLSCertificate != "" {
+		if servesTLS {
+			// In the self-signed mode both paths are empty, and the server
+			// takes its certificate from TLSConfig.
 			serveResult <- httpServer.ServeTLS(
 				listener,
 				config.TLSCertificate,
@@ -819,4 +878,64 @@ func warnPlaintextAccountRoutes(
 		"component", "interfaces",
 		"address", address.String(),
 	)
+}
+
+// localCertificateCheckInterval is how often the service checks whether the
+// self-signed server certificate is due for renewal.
+const localCertificateCheckInterval = time.Hour
+
+// openLocalAuthority loads or creates the local certificate authority and
+// the server certificate of the self-signed mode (ADR 0065).
+func openLocalAuthority(config Config) (*localtls.Manager, error) {
+	names := config.TLSNames
+	if len(names) == 0 {
+		names = localtls.DefaultNames()
+	}
+	manager, err := localtls.Open(filepath.Join(config.DataDir, localtls.DirectoryName), names, time.Now)
+	if err != nil {
+		return nil, fmt.Errorf("self-signed mode: %w", err)
+	}
+	status := manager.Status()
+	config.Logger.Info(
+		"self-signed mode: install the authority certificate on each Crew device and Display",
+		"component", "tls",
+		"authority", status.AuthorityPath,
+		"authority_sha256", status.AuthorityFingerprint,
+		"authority_expires", status.AuthorityNotAfter.Format(time.RFC3339),
+		"server_expires", status.ServerNotAfter.Format(time.RFC3339),
+		"names", status.Names,
+	)
+	return manager, nil
+}
+
+// renewLocalCertificate checks at each interval whether the self-signed
+// server certificate is due for renewal, until ctx is done.
+func renewLocalCertificate(
+	ctx context.Context,
+	authority *localtls.Manager,
+	interval time.Duration,
+	logger *slog.Logger,
+) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		attempted, err := authority.RenewIfDue()
+		switch {
+		case err != nil:
+			logger.ErrorContext(ctx, "renew self-signed server certificate", "component", "tls", "error", err)
+		case attempted:
+			logger.InfoContext(ctx, "renewed self-signed server certificate", "component", "tls")
+		}
+	}
+}
+
+// insideDirectory reports whether path is directory or a path below it.
+func insideDirectory(directory, path string) bool {
+	relative, err := filepath.Rel(directory, path)
+	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/backup"
 	"github.com/dotwaffle/beamers/internal/displays"
 	"github.com/dotwaffle/beamers/internal/displaystream"
+	"github.com/dotwaffle/beamers/internal/localtls"
 	"github.com/dotwaffle/beamers/internal/operations"
 	"github.com/dotwaffle/beamers/internal/replication"
 	"github.com/dotwaffle/beamers/internal/systemactor"
@@ -35,6 +36,7 @@ const (
 )
 
 type diagnosticHandlers struct {
+	localAuthority     *localtls.Manager
 	authentication     *auth.Service
 	installation       *operations.Installation
 	displayService     *displays.Service
@@ -67,8 +69,10 @@ func registerDiagnosticsRoutes(
 	dataDir string,
 	attachmentsDir string,
 	meterProvider metric.MeterProvider,
+	localAuthority *localtls.Manager,
 ) diagnosticHandlers {
 	handlers := diagnosticHandlers{
+		localAuthority:     localAuthority,
 		authentication:     authentication,
 		installation:       installation,
 		displayService:     displayService,
@@ -214,6 +218,7 @@ func (handlers diagnosticHandlers) collect(
 	}
 	handlers.applyStorageDiagnostics(ctx, &diagnostics)
 	handlers.applyBackupAgeDiagnostics(ctx, &diagnostics)
+	diagnostics.TLS = selfSignedDiagnostics(handlers.localAuthority)
 	return diagnostics
 }
 
@@ -347,6 +352,44 @@ type normalDiagnosticsResponse struct {
 	} `json:"displays"`
 	Capacity  capacityDiagnostics  `json:"capacity"`
 	Telemetry componentDiagnostics `json:"telemetry"`
+	// TLS is present only in the self-signed mode.
+	TLS *tlsDiagnostics `json:"tls,omitempty"`
+}
+
+// tlsDiagnostics reports the certificates of the self-signed mode.
+type tlsDiagnostics struct {
+	Mode                 string     `json:"mode"`
+	Status               string     `json:"status"`
+	Names                []string   `json:"names"`
+	AuthorityFingerprint string     `json:"authority_sha256"`
+	AuthorityExpiresAt   time.Time  `json:"authority_expires_at"`
+	ServerExpiresAt      time.Time  `json:"server_expires_at"`
+	RenewalError         string     `json:"renewal_error,omitempty"`
+	RenewalFailedAt      *time.Time `json:"renewal_failed_at,omitempty"`
+}
+
+func selfSignedDiagnostics(authority *localtls.Manager) *tlsDiagnostics {
+	if authority == nil {
+		return nil
+	}
+	status := authority.Status()
+	// The status is "ready" only when a device that trusts the authority
+	// accepts the served certificates now.
+	found := &tlsDiagnostics{
+		Mode: "self_signed", Status: "ready", Names: status.Names,
+		AuthorityFingerprint: status.AuthorityFingerprint,
+		AuthorityExpiresAt:   status.AuthorityNotAfter,
+		ServerExpiresAt:      status.ServerNotAfter,
+	}
+	if status.RenewalError != "" {
+		found.Status = "renewal_failed"
+		found.RenewalError = status.RenewalError
+		found.RenewalFailedAt = &status.RenewalFailedAt
+	}
+	if status.Validity != localtls.Valid {
+		found.Status = status.Validity
+	}
+	return found
 }
 
 type capacityWarning struct {

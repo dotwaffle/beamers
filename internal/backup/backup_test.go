@@ -22,6 +22,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/command"
 	"github.com/dotwaffle/beamers/internal/diskspace"
+	"github.com/dotwaffle/beamers/internal/localtls"
 	"github.com/dotwaffle/beamers/internal/store"
 	"github.com/dotwaffle/beamers/internal/systemactor"
 
@@ -1050,6 +1051,24 @@ func TestRestoreReplacesExistingInstallationThroughDurableJournal(t *testing.T) 
 	if err := os.WriteFile(oldMarker, []byte("old"), 0o600); err != nil {
 		t.Fatalf("write old-generation marker: %v", err)
 	}
+	// The local certificate authority belongs to the host. A Restore keeps
+	// its two files and carries no other file of the directory.
+	authorityDir := filepath.Join(targetDataDir, localtls.DirectoryName)
+	if err := os.Mkdir(authorityDir, 0o700); err != nil {
+		t.Fatalf("create authority directory: %v", err)
+	}
+	authorityFiles := map[string]os.FileMode{"authority-key.pem": 0o600, "authority.pem": 0o644}
+	for name := range authorityFiles {
+		// The key of the host is too open here. The copy must not be.
+		if err := os.WriteFile(filepath.Join(authorityDir, name), []byte("host "+name), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	for _, name := range []string{"notes.txt", ".authority.pem-123"} {
+		if err := os.WriteFile(filepath.Join(authorityDir, name), []byte("old"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
 
 	plan, err := PrepareRestore(ctx, RestoreInput{
 		InputPath:     archivePath,
@@ -1095,12 +1114,120 @@ func TestRestoreReplacesExistingInstallationThroughDurableJournal(t *testing.T) 
 	if _, err = os.Stat(plan.JournalPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("completed Restore journal remains: %v", err)
 	}
+	if info, statErr := os.Stat(authorityDir); statErr != nil || info.Mode() != os.ModeDir|0o700 {
+		t.Fatalf("restored authority directory = %v, %v", info, statErr)
+	}
+	for name, mode := range authorityFiles {
+		path := filepath.Join(authorityDir, name)
+		content, readErr := os.ReadFile(path)
+		info, statErr := os.Stat(path)
+		if readErr != nil || statErr != nil || string(content) != "host "+name || info.Mode() != mode {
+			t.Fatalf("restored %s = %q, %v, %v, %v", name, content, info, readErr, statErr)
+		}
+	}
+	if entries, readErr := os.ReadDir(authorityDir); readErr != nil || len(entries) != len(authorityFiles) {
+		t.Fatalf("restored authority directory has %d entries, %v; want %d", len(entries), readErr, len(authorityFiles))
+	}
 	restored, err := store.Open(ctx, targetDataDir)
 	if err != nil {
 		t.Fatalf("open restored installation: %v", err)
 	}
 	if err = errors.Join(restored.Ready(ctx), restored.Close()); err != nil {
 		t.Fatalf("restored installation readiness: %v", err)
+	}
+}
+
+// TestKeepHostAuthorityReplacesAPartialCopy proves that a second apply after
+// an interrupted copy starts from the authority of the host again.
+func TestKeepHostAuthorityReplacesAPartialCopy(t *testing.T) {
+	dataDir, staged := t.TempDir(), t.TempDir()
+	stale := filepath.Join(staged, localtls.DirectoryName, "stale.pem")
+	if err := os.MkdirAll(filepath.Dir(stale), 0o700); err != nil {
+		t.Fatalf("create stale copy: %v", err)
+	}
+	if err := os.WriteFile(stale, []byte("stale"), 0o600); err != nil {
+		t.Fatalf("write stale copy: %v", err)
+	}
+	// A host without an authority removes the stale copy and adds nothing.
+	if err := keepHostAuthority(dataDir, staged); err != nil {
+		t.Fatalf("keep authority of a host that has none: %v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(stale)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale staged authority remains: %v", err)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(stale), 0o700); err != nil {
+		t.Fatalf("create stale copy: %v", err)
+	}
+	if err := os.WriteFile(stale, []byte("stale"), 0o600); err != nil {
+		t.Fatalf("write stale copy: %v", err)
+	}
+	source := filepath.Join(dataDir, localtls.DirectoryName)
+	if err := os.Mkdir(source, 0o700); err != nil {
+		t.Fatalf("create authority directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "authority.pem"), []byte("host"), 0o644); err != nil {
+		t.Fatalf("write authority: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "authority-key.pem"), []byte("key"), 0o600); err != nil {
+		t.Fatalf("write authority key: %v", err)
+	}
+	if err := keepHostAuthority(dataDir, staged); err != nil {
+		t.Fatalf("keep authority: %v", err)
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale file remains in the staged authority: %v", err)
+	}
+	if content, err := os.ReadFile(filepath.Join(staged, localtls.DirectoryName, "authority.pem")); err != nil ||
+		string(content) != "host" {
+		t.Fatalf("staged authority = %q, %v", content, err)
+	}
+	// The host keeps its own copy for a rollback.
+	if _, err := os.Stat(filepath.Join(source, "authority.pem")); err != nil {
+		t.Fatalf("the copy removed the authority of the host: %v", err)
+	}
+
+	// A Restore that replaces no installation finds no authority of the
+	// host. It removes one that the staged data brings.
+	if err := keepHostAuthority(filepath.Join(t.TempDir(), "absent"), staged); err != nil {
+		t.Fatalf("keep authority of a host without a data directory: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(staged, localtls.DirectoryName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("staged authority remains for a new host: %v", err)
+	}
+
+	// A host that lost one authority file gets no Restore: the copy would
+	// hide the loss.
+	lost, lostStaged := t.TempDir(), t.TempDir()
+	lostAuthority := filepath.Join(lost, localtls.DirectoryName)
+	if err := os.Mkdir(lostAuthority, 0o700); err != nil {
+		t.Fatalf("create authority directory: %v", err)
+	}
+	// A directory with neither authority file holds no authority.
+	if err := keepHostAuthority(lost, lostStaged); err != nil {
+		t.Fatalf("Restore on a host with an empty authority directory: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(lostStaged, localtls.DirectoryName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an empty authority directory was staged: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(lostAuthority, "authority.pem"), []byte("host"), 0o600); err != nil {
+		t.Fatalf("write authority: %v", err)
+	}
+	if err := keepHostAuthority(lost, lostStaged); !errors.Is(err, localtls.ErrAuthorityIncomplete) {
+		t.Fatalf("Restore on a host that lost its authority key error = %v", err)
+	}
+
+	// A link in the place of an authority file stops the Restore.
+	if err := os.Remove(filepath.Join(source, "authority-key.pem")); err != nil {
+		t.Fatalf("remove authority key: %v", err)
+	}
+	if err := os.Symlink(
+		filepath.Join(source, "authority.pem"), filepath.Join(source, "authority-key.pem"),
+	); err != nil {
+		t.Fatalf("write link: %v", err)
+	}
+	if err := keepHostAuthority(dataDir, staged); err == nil {
+		t.Fatal("the copy followed a link in the place of the authority key")
 	}
 }
 

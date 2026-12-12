@@ -1,6 +1,7 @@
 # Warn on plaintext and offer a self-signed mode
 
-Status: accepted, not yet implemented.
+Status: accepted, partly implemented.
+The Backup entry for the authority is not implemented: see "Implementation status".
 Amends ADR-0030.
 
 Beamers continues to accept Account sign-in, registration, recovery, Voting, and uploads over plain HTTP on the public interfaces.
@@ -53,3 +54,28 @@ Strict transport security applies only to a hostname that serves no plain HTTP, 
 Each archive that holds the private key can sign a certificate that each enrolled device trusts.
 When that key is exposed, the operator must create a new authority and install it on each device again, and the deployment guide must give that procedure.
 The archive format gains the authority entry in the same change as the scheduled Backup of ADR 0063, so the format changes once.
+
+## Implementation status
+
+The session purposes, the warnings, and the self-signed mode are implemented.
+The maintainer drew these lines during the implementation on 2026-12-12:
+
+- A sign-in over a transport that permits Crew access starts one Crew session, and the public routes accept it.
+  Those transports are HTTPS, a loopback listener, and plain HTTP with `--insecure-crew`.
+  A sign-in over each other plain HTTP transport starts a public session.
+- A public session can change the password, the Recovery Codes, the passkeys, and the SceneID link of its Account only when the Account holds no Administrator authority and no Event Grant.
+  Credentials that a person set over plain HTTP before a grant stay exposed, as "Not promised" says.
+- A listener with a trusted proxy logs no startup warning.
+  The page warning still shows when the effective scheme is HTTP.
+- The host flags are `--tls=self-signed` and the repeatable `--tls-name`.
+  `--tls=self-signed` conflicts with `--tls-cert` and `--tls-key`.
+  With no name, the certificate covers the hostname of the machine, `localhost`, and the non-loopback addresses of the host when the service starts.
+- Only the authority is on disk.
+  The server certificate and its key exist in memory, each start issues a new one, and a renewal writes no file.
+
+A request from a loopback address, with no proxy headers and no trusted proxy, shows no page warning.
+
+No Backup holds the authority yet.
+Until the scheduled Backup of ADR 0063 adds that entry, a Restore keeps the authority of the host that it runs on.
+A Restore onto a new host gets a new authority, and the operator must install it on each device.
+The old data directory that a Restore sets aside keeps a copy of the authority key until the operator deletes it.

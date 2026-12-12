@@ -584,3 +584,43 @@ func TestAdminCommandsRunWhileTheServiceIsStopped(t *testing.T) {
 		})
 	}
 }
+
+func TestServeCommandValidatesTheTLSMode(t *testing.T) {
+	tests := map[string]struct {
+		flags []string
+		want  string
+	}{
+		"unknown mode": {
+			flags: []string{"--tls", "automatic"},
+			want:  `unknown TLS mode \"automatic\"`,
+		},
+		"self-signed with a certificate file": {
+			flags: []string{"--tls", "self-signed", "--tls-cert", "tls.crt", "--tls-key", "tls.key"},
+			want:  "cannot be configured together",
+		},
+		"name without the self-signed mode": {
+			flags: []string{"--tls-name", "beamers.venue.test"},
+			want:  "apply only to the self-signed mode",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			dataDir := filepath.Join(t.TempDir(), "installation")
+			arguments := append([]string{"serve", "--data-dir", dataDir, "--listen", "127.0.0.1:0"}, test.flags...)
+			var stdout, stderr bytes.Buffer
+			// A configuration that is not refused starts a server. The
+			// deadline stops it, and the test then fails.
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if code := run(ctx, arguments, &stdout, &stderr); code != 1 {
+				t.Fatalf("serve exit = %d, want 1; stderr = %s", code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), test.want) {
+				t.Fatalf("serve stderr = %s, want %q", stderr.String(), test.want)
+			}
+			if _, err := os.Stat(dataDir); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("data directory after a refused configuration: %v", err)
+			}
+		})
+	}
+}

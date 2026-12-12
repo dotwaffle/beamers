@@ -642,6 +642,20 @@ func runServe(
 	)
 	tlsCertificate := flags.String("tls-cert", "", "TLS certificate file")
 	tlsPrivateKey := flags.String("tls-key", "", "TLS private key file")
+	tlsMode := flags.String(
+		"tls",
+		"",
+		"TLS mode: self-signed serves HTTPS with a certificate from a local authority in the data directory",
+	)
+	var tlsNames []string
+	flags.Func(
+		"tls-name",
+		"DNS name or IP address for the self-signed certificate (repeatable; default: the names of this host)",
+		func(value string) error {
+			tlsNames = append(tlsNames, value)
+			return nil
+		},
+	)
 	insecureCrew := flags.Bool(
 		"insecure-crew",
 		false,
@@ -730,6 +744,9 @@ func runServe(
 	if flags.NArg() != 0 {
 		return fail(errors.New("serve accepts no positional arguments"))
 	}
+	if *tlsMode != "" && *tlsMode != tlsModeSelfSigned {
+		return fail(fmt.Errorf("unknown TLS mode %q: the only mode is %s", *tlsMode, tlsModeSelfSigned))
+	}
 	configuredLevel, err := parseLogLevel(*logLevel)
 	if err != nil {
 		return fail(err)
@@ -782,6 +799,8 @@ func runServe(
 		ReplicaURL:      *replicaURL,
 		TLSCertificate:  *tlsCertificate,
 		TLSPrivateKey:   *tlsPrivateKey,
+		TLSSelfSigned:   *tlsMode == tlsModeSelfSigned,
+		TLSNames:        tlsNames,
 		TrustedProxies:  trustedProxies,
 		PublicListen:    *publicListenAddress,
 		InsecureCrew:    *insecureCrew,
@@ -914,3 +933,7 @@ Commands:
 Run "beamers <command> -h" for the options of a command.
 `)
 }
+
+// tlsModeSelfSigned is the value of --tls that makes the service keep a
+// local certificate authority and serve HTTPS with its certificate.
+const tlsModeSelfSigned = "self-signed"
