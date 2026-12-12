@@ -1261,26 +1261,28 @@ func (installation *SQLite) findEventAccess(
 }
 
 // RevokeAccountSession makes a session durably unusable. Unknown and already
-// revoked session tokens have the same successful result.
+// revoked session tokens have the same successful result. It reports whether
+// this call revoked a session.
 func (installation *SQLite) RevokeAccountSession(
 	ctx context.Context,
 	tokenHash string,
 	now time.Time,
-) error {
+) (bool, error) {
 	if err := requireActor(ctx, "SQLite.RevokeAccountSession"); err != nil {
-		return err
+		return false, err
 	}
 
-	if _, err := installation.client.AccountSession.Update().
+	revoked, err := installation.client.AccountSession.Update().
 		Where(
 			accountsession.TokenHashEQ(tokenHash),
 			accountsession.RevokedAtIsNil(),
 		).
 		SetRevokedAt(now).
-		Save(ctx); err != nil {
-		return opaqueError("revoke Account session", err)
+		Save(ctx)
+	if err != nil {
+		return false, opaqueError("revoke Account session", err)
 	}
-	return nil
+	return revoked > 0, nil
 }
 
 func createAccountSession(

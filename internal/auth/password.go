@@ -63,6 +63,8 @@ func (service *Service) SignIn(ctx context.Context, name, password string) (Sess
 	}
 	now := service.now().UTC()
 	expiresAt := now.Add(service.sessionTTL)
+	// Read the revocation count before storage. See cacheIssuedSession.
+	revocations := service.sessionRevocationCount()
 	revoked, err := service.storage.CreateAccountSession(
 		ctx,
 		credential.ID,
@@ -77,9 +79,10 @@ func (service *Service) SignIn(ctx context.Context, name, password string) (Sess
 	if err != nil {
 		return Session{}, err
 	}
-	service.pruneSessionCache(now, revoked)
 	session := newSession(token, expiresAt, credential)
-	service.rememberSession(token, session.Account, expiresAt)
+	service.cacheIssuedSession(issuedSession{
+		session: session, now: now, evicted: revoked, revocations: revocations,
+	})
 	return session, nil
 }
 

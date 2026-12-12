@@ -308,6 +308,8 @@ func (service *Service) FinishWebAuthnSignIn(
 	}
 	now := service.now().UTC()
 	expiresAt := now.Add(service.sessionTTL)
+	// Read the revocation count before storage. See cacheIssuedSession.
+	revocations := service.sessionRevocationCount()
 	found, revoked, err := service.storage.CreateWebAuthnSession(
 		systemactor.NewContext(ctx, systemactor.PublicVisitor),
 		ceremony.account.Account.ID,
@@ -323,9 +325,10 @@ func (service *Service) FinishWebAuthnSignIn(
 	if err != nil {
 		return Session{}, err
 	}
-	service.pruneSessionCache(now, revoked)
 	session := newSession(sessionToken, expiresAt, found)
-	service.rememberSession(sessionToken, session.Account, expiresAt)
+	service.cacheIssuedSession(issuedSession{
+		session: session, now: now, evicted: revoked, revocations: revocations,
+	})
 	return session, nil
 }
 

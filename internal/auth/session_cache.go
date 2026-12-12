@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/dotwaffle/beamers/internal/store"
@@ -17,7 +18,7 @@ func (service *Service) SessionCounts(ctx context.Context) (SessionCounts, error
 	if err != nil {
 		return SessionCounts{}, err
 	}
-	service.pruneSessionCache(now, nil)
+	service.pruneSessionCache(now)
 	service.sessionMu.RLock()
 	cached := len(service.sessions)
 	service.sessionMu.RUnlock()
@@ -54,9 +55,12 @@ func (service *Service) AuthenticatePreviouslyValidated(
 		}
 		return Account{}, ErrStorageDegraded
 	}
+	// Read the revocation count before storage. A revocation that completes
+	// after this point must win over the result of this lookup.
+	revocations := service.sessionRevocationCount()
 	found, err := service.storage.FindAccountSession(ctx, tokenHash, now)
 	if errors.Is(err, store.ErrInvalidSession) {
-		service.forgetSession(tokenHash)
+		service.dropSession(tokenHash)
 		return Account{}, ErrInvalidSession
 	}
 	if err != nil {
@@ -85,10 +89,11 @@ func (service *Service) AuthenticatePreviouslyValidated(
 			return Account{}, ErrStorageDegraded
 		}
 	}
-	service.rememberSessionHash(
+	service.rememberValidatedSession(
 		tokenHash,
 		authenticated,
 		found.SessionExpiresAt,
+		revocations,
 	)
 	return cloneAccount(authenticated), nil
 }
@@ -103,19 +108,23 @@ func (service *Service) authenticate(ctx context.Context, token string) (Account
 	if service.storageDegraded() {
 		return Account{}, ErrStorageDegraded
 	}
+	// Read the revocation count before storage. A revocation that completes
+	// after this point must win over the result of this lookup.
+	revocations := service.sessionRevocationCount()
 	found, err := service.storage.FindAccountSession(ctx, tokenHash, now)
 	if errors.Is(err, store.ErrInvalidSession) {
-		service.forgetSession(tokenHash)
+		service.dropSession(tokenHash)
 		return Account{}, ErrInvalidSession
 	}
 	if err != nil {
 		return Account{}, err
 	}
 	authenticated := account(found)
-	service.rememberSessionHash(
+	service.rememberValidatedSession(
 		tokenHash,
 		authenticated,
 		found.SessionExpiresAt,
+		revocations,
 	)
 	return cloneAccount(authenticated), nil
 }
@@ -130,24 +139,42 @@ func (service *Service) SignOut(ctx context.Context, token string) error {
 		return ErrStorageDegraded
 	}
 	tokenHash := tokenDigest(token)
-	if err := service.storage.RevokeAccountSession(ctx, tokenHash, service.now().UTC()); err != nil {
+	revoked, err := service.storage.RevokeAccountSession(ctx, tokenHash, service.now().UTC())
+	if err != nil {
 		return err
+	}
+	if !revoked {
+		// An unknown token revokes nothing, so it must not stop other
+		// requests from caching.
+		service.dropSession(tokenHash)
+		return nil
 	}
 	service.forgetSession(tokenHash)
 	return nil
 }
 
-func (service *Service) rememberSession(token string, account Account, expiresAt time.Time) {
-	service.rememberSessionHash(tokenDigest(token), account, expiresAt)
+// sessionRevocationCount returns how many times the cache removed sessions.
+func (service *Service) sessionRevocationCount() uint64 {
+	service.sessionMu.RLock()
+	defer service.sessionMu.RUnlock()
+	return service.sessionRevocations
 }
 
-func (service *Service) rememberSessionHash(
+// rememberValidatedSession caches a session that storage confirmed, unless
+// the cache removed any session after the caller read revocations. The lookup
+// can be older than a revocation of this session, and the cache answers for
+// storage while storage is degraded, so a stale result must not return.
+func (service *Service) rememberValidatedSession(
 	tokenHash string,
 	account Account,
 	expiresAt time.Time,
+	revocations uint64,
 ) {
 	service.sessionMu.Lock()
 	defer service.sessionMu.Unlock()
+	if service.sessionRevocations != revocations {
+		return
+	}
 	service.sessions[tokenHash] = validatedSession{
 		account: cloneAccount(account), expiresAt: expiresAt,
 	}
@@ -162,22 +189,77 @@ func (service *Service) validatedSession(
 	service.sessionMu.RUnlock()
 	if !ok || !cached.expiresAt.After(now) {
 		if ok {
-			service.forgetSession(tokenHash)
+			service.dropSession(tokenHash)
 		}
 		return Account{}, false
 	}
 	return cloneAccount(cached.account), true
 }
 
+// issuedSession is a session that this process just created in storage.
+type issuedSession struct {
+	session Session
+	now     time.Time
+	// evicted lists the sessions that storage revoked to keep the limit of
+	// sessions for each Account.
+	evicted []string
+	// replacesAccount is true when storage revoked every other session of the
+	// Account in the same transaction.
+	replacesAccount bool
+	// revocations is the revocation count from before the storage call.
+	revocations uint64
+}
+
+// cacheIssuedSession applies the revocations that came with a new session,
+// and caches the new session. It does not cache the session when the cache
+// removed any session after the caller read the count, because a revocation
+// that committed after the session was created can include it. It also does
+// not cache a session that storage evicted in the same call.
+func (service *Service) cacheIssuedSession(issued issuedSession) {
+	tokenHash := tokenDigest(issued.session.Token)
+	service.sessionMu.Lock()
+	defer service.sessionMu.Unlock()
+	current := service.sessionRevocations == issued.revocations
+	for cachedHash, cached := range service.sessions {
+		if !cached.expiresAt.After(issued.now) ||
+			issued.replacesAccount && cached.account.ID == issued.session.Account.ID {
+			delete(service.sessions, cachedHash)
+		}
+	}
+	for _, evictedHash := range issued.evicted {
+		delete(service.sessions, evictedHash)
+	}
+	if len(issued.evicted) > 0 || issued.replacesAccount {
+		service.sessionRevocations++
+	}
+	if !current || slices.Contains(issued.evicted, tokenHash) {
+		return
+	}
+	service.sessions[tokenHash] = validatedSession{
+		account: cloneAccount(issued.session.Account), expiresAt: issued.session.ExpiresAt,
+	}
+}
+
+// dropSession removes a cache entry that is expired or that storage no longer
+// has. It is not a revocation: the call that revoked the session counted it.
+func (service *Service) dropSession(tokenHash string) {
+	service.sessionMu.Lock()
+	defer service.sessionMu.Unlock()
+	delete(service.sessions, tokenHash)
+}
+
+// forgetSession removes one session that this process revoked in storage.
 func (service *Service) forgetSession(tokenHash string) {
 	service.sessionMu.Lock()
 	defer service.sessionMu.Unlock()
+	service.sessionRevocations++
 	delete(service.sessions, tokenHash)
 }
 
 func (service *Service) forgetAccountSessions(accountID int) {
 	service.sessionMu.Lock()
 	defer service.sessionMu.Unlock()
+	service.sessionRevocations++
 	for tokenHash, session := range service.sessions {
 		if session.account.ID == accountID {
 			delete(service.sessions, tokenHash)
@@ -185,16 +267,13 @@ func (service *Service) forgetAccountSessions(accountID int) {
 	}
 }
 
-func (service *Service) pruneSessionCache(now time.Time, revoked []string) {
+func (service *Service) pruneSessionCache(now time.Time) {
 	service.sessionMu.Lock()
 	defer service.sessionMu.Unlock()
 	for tokenHash, cached := range service.sessions {
 		if !cached.expiresAt.After(now) {
 			delete(service.sessions, tokenHash)
 		}
-	}
-	for _, tokenHash := range revoked {
-		delete(service.sessions, tokenHash)
 	}
 }
 
