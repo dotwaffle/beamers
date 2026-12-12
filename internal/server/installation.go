@@ -303,7 +303,6 @@ func (handlers installationHandlers) render(
 			Label: "Displays", Status: diagnostics.Displays.Status,
 			Detail: strconv.Itoa(diagnostics.Displays.Total) + " registered",
 		},
-		{Label: "Replication", Status: diagnostics.Replication.Status},
 		{Label: "Telemetry", Status: diagnostics.Telemetry.Status},
 	}
 	warnings := make([]string, 0, len(diagnostics.Capacity.Warnings))

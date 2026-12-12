@@ -434,7 +434,7 @@ Public browsers   Crew consoles   Displays   Offline CLI
 | Ent store | Contain generated entities, transactions, migrations, and direct database access; Ent types do not cross this seam. |
 | Rendering | Produce complete and partial HTML with templ and render live Display behavior with small, purpose-built JavaScript modules. |
 | Live distribution | Send bounded, revisioned SSE notifications and heartbeats; complete state always comes from an authorized snapshot. |
-| Operations | Provide backup, restore, migration, recovery, optional replication, health, diagnostics, and telemetry adapters. |
+| Operations | Provide backup, restore, migration, recovery, health, diagnostics, and telemetry adapters. |
 
 There is no generic repository Interface solely for mocking.
 The concrete Ent store is tested against temporary real SQLite databases.
@@ -559,7 +559,7 @@ The `beamers` executable uses host operating-system authority to validate and ex
 Beamers never silently creates over, replaces, restores, or promotes data.
 Healthy administrative maintenance and host recovery are adapters over the same Backup and Restore operations.
 
-### Backup and replication
+### Backup
 
 Versioned conventional archives contain a database snapshot, every referenced immutable Attachment Version, compatibility metadata, and integrity hashes.
 The Attachment Store defaults inside the data directory but may use a separately configured local root.
@@ -584,21 +584,20 @@ The run verifies the archive before it publishes it with a hard link and a direc
 Pruning removes only confirmed Backups of the owner of this installation, and never the newest confirmed Backup with the host authority.
 A scheduled run does not start while a browser stages a Backup download or a Restore upload, and such a request stops the active run.
 
-Optional embedded Litestream replication is disabled by default and isolated behind an adapter.
-It provides asynchronous full-fidelity disaster-recovery copies, not command durability, sanitized backup, automatic failover, or a second authority.
-Its copies include authentication secrets and therefore require appropriate external storage protection.
+A scheduled Backup is not continuous replication, command durability, automatic failover, or a second authority.
+Beamers does not replicate the database.
 
 ### Health and shutdown
 
 The unauthenticated liveness probe reports only that the process responds and remains healthy during recoverable storage faults.
 Readiness requires a usable authoritative database and supported schema.
 The absence of an Active Event is an operational state, not a readiness failure.
-Detailed storage, replication, backup, telemetry, and stream diagnostics require administrative authentication or local access.
+Detailed storage, backup, telemetry, and stream diagnostics require administrative authentication or local access.
 
 Shutdown uses the hosting platform's declared grace budget.
 Readiness becomes false immediately.
 An idle service skips traffic drain; otherwise a 30-second profile may continue accepting commands for up to 10 seconds while steering converges, then rejects mutations and drains streams and requests.
-The final 10 seconds are reserved for bounded Litestream and telemetry flushes, the stop of the scheduled Backup, and storage closure.
+The final 10 seconds are reserved for a bounded telemetry flush, the stop of the scheduled Backup, and storage closure.
 A scheduled run that is blocked on the Backup directory does not hold the shutdown: storage closes when the budget ends, and the run writes nothing in the data directory after that.
 The default 10-second Docker profile begins final shutdown immediately.
 The shipped Compose profile sets a 35-second stop grace period and uses the 30-second profile.

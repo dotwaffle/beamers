@@ -31,9 +31,6 @@ func TestTheInstallationPageShowsTheAuthorityOfAPreparedRestore(t *testing.T) {
 			t.Errorf("installation page lacks %q", want)
 		}
 	}
-	if strings.Contains(page, "Replication") {
-		t.Error("the Restore preview shows replication")
-	}
 }
 
 func TestTheInstallationPageShowsAPlanOfAnEarlierVersionWithTheCancelForm(t *testing.T) {

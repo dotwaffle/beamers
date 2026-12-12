@@ -203,7 +203,6 @@ func TestBackupCommandCreatesAndVerifiesSanitizedArchive(t *testing.T) {
 	if err = listener.Close(); err != nil {
 		t.Fatalf("release native listener: %v", err)
 	}
-	replicaURL := "file://" + filepath.Join(t.TempDir(), "replica")
 	serveContext, cancelServe := context.WithCancel(t.Context())
 	defer cancelServe()
 	serveDone := make(chan int, 1)
@@ -217,7 +216,6 @@ func TestBackupCommandCreatesAndVerifiesSanitizedArchive(t *testing.T) {
 				"--listen", listenAddress,
 				"--trusted-proxy", "127.0.0.1",
 				"--insecure-crew",
-				"--replica-url", replicaURL,
 				"--shutdown-timeout", "15s",
 			},
 			&bytes.Buffer{},
@@ -707,5 +705,22 @@ func TestServeCommandValidatesTheScheduledBackup(t *testing.T) {
 				t.Fatalf("data directory after a refused configuration: %v", err)
 			}
 		})
+	}
+}
+
+func TestServeRefusesTheRemovedReplicaURLFlag(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run(
+		t.Context(),
+		[]string{
+			"serve",
+			"--data-dir", filepath.Join(t.TempDir(), "data"),
+			"--replica-url", "file:///mnt/offsite/beamers.db",
+		},
+		&stdout,
+		&stderr,
+	)
+	if code == 0 || !strings.Contains(stderr.String(), "replica-url") {
+		t.Fatalf("exit = %d, stderr = %q, want the flag refused as unknown", code, stderr.String())
 	}
 }

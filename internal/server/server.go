@@ -26,7 +26,6 @@ import (
 	"github.com/dotwaffle/beamers/internal/hostsocket"
 	"github.com/dotwaffle/beamers/internal/localtls"
 	"github.com/dotwaffle/beamers/internal/operations"
-	"github.com/dotwaffle/beamers/internal/replication"
 	"github.com/dotwaffle/beamers/internal/scheduledbackup"
 	"github.com/dotwaffle/beamers/internal/telemetry"
 )
@@ -47,8 +46,6 @@ type Config struct {
 	MeterProvider   metric.MeterProvider
 	Propagator      propagation.TextMapPropagator
 	Telemetry       *telemetry.Runtime
-	ReplicaURL      string
-	ReplicationSync func(context.Context) error
 	TLSCertificate  string
 	TLSPrivateKey   string
 	// TLSSelfSigned serves HTTPS with a certificate from a local authority
@@ -178,20 +175,6 @@ func Run(ctx context.Context, config Config) error {
 			return errors.Join(err, listener.Close(), installation.Close(), upgrade.Close())
 		}
 	}
-	var replica *replication.Adapter
-	replicationSync := config.ReplicationSync
-	replicationContext, cancelReplication := context.WithCancel(ctx)
-	defer cancelReplication()
-	if config.ReplicaURL != "" {
-		replica = replication.New(replication.Config{
-			DatabasePath:  filepath.Join(config.DataDir, "beamers.db"),
-			Destination:   config.ReplicaURL,
-			Logger:        config.Logger,
-			MeterProvider: config.MeterProvider,
-		})
-		replicationSync = replica.Finalize
-	}
-
 	// The authority lives in the data directory. In local recovery mode the
 	// directory can be empty or damaged, and a new file there would stop a
 	// later init. The recovery listener is loopback only, so it uses HTTP.
@@ -217,14 +200,12 @@ func Run(ctx context.Context, config Config) error {
 		ScheduledBackup: scheduledTarget,
 		LocalAuthority:  localAuthority,
 		Config:          config,
-		ReplicationDone: replicationContext.Done(),
 		Installation:    installation,
 		ListenerAddress: listener.Addr(),
 		DisplayStream:   displayStream,
 		ProgramStream:   programStream,
 		ScheduleStream:  scheduleStream,
 		VotingStream:    votingStream,
-		Replication:     replica,
 		SceneID:         sceneID,
 	}
 	var application *application
@@ -361,8 +342,7 @@ func Run(ctx context.Context, config Config) error {
 		}()
 	}
 	if startupErr == nil && upgrade == nil {
-		application.startReplication(application.replicationContext()) //nolint:contextcheck // Replication follows the explicit server lifetime.
-		application.startScheduledBackup()                             //nolint:contextcheck // The scheduled Backup follows the application, and shutdown stops it.
+		application.startScheduledBackup() //nolint:contextcheck // The scheduled Backup follows the application, and shutdown stops it.
 	}
 	if upgrade != nil && !upgrade.Plan().RequiresApproval {
 		result, upgradeErr := application.applyPreparedUpgrade(
@@ -381,19 +361,12 @@ func Run(ctx context.Context, config Config) error {
 
 	select {
 	case err := <-serveResult:
-		// Refuse new work before the last replication sync, so nothing
-		// commits after it.
 		application.beginShutdown()
-		cancelReplication()
 		closeContext, cancel := context.WithTimeout(
 			context.WithoutCancel(ctx),
 			config.ShutdownTimeout,
 		)
 		defer cancel()
-		var replicationErr error
-		if replicationSync != nil {
-			replicationErr = replicationSync(closeContext)
-		}
 		closeErr := errors.Join(httpServer.Close(), closeHTTPServer(publicServer))
 		return errors.Join(
 			normalizeServeError(err),
@@ -403,7 +376,6 @@ func Run(ctx context.Context, config Config) error {
 				results: serveResult,
 				count:   serving - 1,
 			}),
-			replicationErr,
 			application.shutdown(closeContext),
 		)
 	case <-ctx.Done():
@@ -473,10 +445,9 @@ func Run(ctx context.Context, config Config) error {
 				forceHTTP: func() error {
 					return errors.Join(httpServer.Close(), closeHTTPServer(publicServer))
 				},
-				replication: replicationSync,
-				backup:      scheduledBackupFinalizer(application),
-				telemetry:   telemetryFinalizer(config.Telemetry),
-				storage:     application.shutdown,
+				backup:    scheduledBackupFinalizer(application),
+				telemetry: telemetryFinalizer(config.Telemetry),
+				storage:   application.shutdown,
 			},
 			func(result finalizerResult) {
 				logShutdown(
@@ -615,9 +586,8 @@ type shutdownFinalizer struct {
 }
 
 type shutdownFinalizers struct {
-	http        func(context.Context) error
-	forceHTTP   func() error
-	replication func(context.Context) error
+	http      func(context.Context) error
+	forceHTTP func() error
 	// backup joins the scheduled Backup. It returns when its context ends,
 	// also when the run is still blocked, so it is not part of the wait for
 	// the synchronization finalizers.
@@ -643,14 +613,6 @@ func finalizeShutdown(
 	}
 
 	synchronization := make([]shutdownFinalizer, 0, 2)
-	if finalizers.replication == nil {
-		observe(finalizerResult{name: "replication", statusOverride: "skipped"})
-	} else {
-		synchronization = append(synchronization, shutdownFinalizer{
-			name: "replication",
-			run:  finalizers.replication,
-		})
-	}
 	if finalizers.telemetry == nil {
 		observe(finalizerResult{name: "telemetry", statusOverride: "skipped"})
 	} else {

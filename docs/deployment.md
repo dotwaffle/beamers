@@ -246,24 +246,16 @@ Without it, previously linked identities may sign in and authenticated Accounts 
 SceneID requires HTTPS except on a loopback listener.
 The client secret is not stored in browser configuration or Backups.
 
-## Configure continuous replication
+## Remove the replication flag
 
-Add `--replica-url=LITESTREAM-URL` to continuously replicate the authoritative SQLite database to a second local or mounted-remote path:
+Beamers no longer replicates the database with Litestream, and the server refuses `--replica-url` as an unknown flag.
+A host that passed `--replica-url` must remove the flag and set `--backup-dir`, or the server does not start.
+"Back up on a schedule" describes the replacement.
 
-```sh
---replica-url=file:///mnt/offsite/beamers.db
-```
-
-Version one accepts only an absolute, credential-free `file:` URL.
-The URL must not contain a host, user info, query, or fragment.
-Mount the destination at that path.
-
-This covers **the database only**.
-It does not replicate the Attachment Store; a Litestream replica alone cannot restore uploaded files.
-Protect Attachments with a separate mechanism sized to the venue's tolerance for loss, for example a periodic Backup or a scheduled `rsync` of `/var/lib/beamers/attachments` to off-host storage.
-`beamers backup` archives the database and Attachments together, but it needs the exclusive installation lock that `serve` holds, so stop the service before you run it.
-A Backup while the service runs needs an Administrator session in Backstage, or the scheduled Backup that "Back up on a schedule" describes.
-A restore from the database replica without a corresponding Attachment copy leaves every uploaded file permanently missing.
+A scheduled Backup holds the database and the Attachments.
+`beamers backup` archives them together too, but it needs the exclusive installation lock that `serve` holds, so stop the service before you run it.
+A Backup while the service runs needs an Administrator session in Backstage, or the scheduled Backup.
+Protect Attachments that are older than your first scheduled Backup with a Backup of the whole installation.
 
 ## Back up on a schedule
 
@@ -438,7 +430,7 @@ systemctl enable --now beamers.service
 The unit always attempts to start; it does not gate on the database file existing.
 A missing or damaged database makes `serve` enter its documented local recovery mode instead of the unit silently staying inactive, so the problem is visible at `/readyz` and in diagnostics rather than presenting as a service that never came up.
 It sends `SIGTERM` to the Beamers process and gives it the 30-second budget configured with `--shutdown-timeout`, with `TimeoutStopSec=35s` as the platform kill deadline that budget must fit inside.
-`MemoryMax=4G` leaves half of the [reference hardware](adr/0031-set-v1-capacity-envelope.md)'s 8 GB for the OS, Litestream, and other host processes while still covering the rated capacity envelope; a unit that exceeds it is killed rather than pushing the host into swap or OOM-killing something else.
+`MemoryMax=4G` leaves half of the [reference hardware](adr/0031-set-v1-capacity-envelope.md)'s 8 GB for the OS and other host processes while still covering the rated capacity envelope; a unit that exceeds it is killed rather than pushing the host into swap or OOM-killing something else.
 
 Because the unit carries no readiness awareness of its own, add an external watchdog that polls `/readyz` on a companion timer unit and pages an Administrator on sustained failure, rather than restarting blindly:
 
@@ -537,7 +529,6 @@ Without `--backup-dir`, those fields are empty.
 In self-signed mode, the receipt records the names of the server certificate, also the default names when you give no `--tls-name`.
 The default names include the hostname and the addresses of the host.
 So a Restore onto another host shows a `tls_names` difference, and the apply needs `--acknowledge-configuration-differences`.
-It does not record replication.
 Native, systemd, and Compose Backups include that receipt in the versioned archive manifest and verify its SHA-256 digest.
 The receipt contains configured TLS file paths but never certificate or private-key contents.
 
@@ -548,7 +539,7 @@ Restore preview reports differences between the archived configuration and the t
 The supplied data and Attachment Store destinations are explicit path mappings.
 Other unavailable paths or behavior differences require `--acknowledge-configuration-differences` when applying the prepared Restore.
 Before cutover, an Administrator may explicitly cancel an intact prepared Restore through `restore cancel` or `/admin/restores/cancel`.
-Restore does not rewrite native arguments, systemd units, Compose files, the certificate and key files that you give with `--tls-cert` and `--tls-key`, or replication destinations.
+Restore does not rewrite native arguments, systemd units, Compose files, the certificate and key files that you give with `--tls-cert` and `--tls-key`.
 Restore writes the certificate and the key of the local certificate authority into the `tls` directory of the restored data directory, as "Back up and restore the authority" shows.
 
 Beamers writes and reads archive format 3.

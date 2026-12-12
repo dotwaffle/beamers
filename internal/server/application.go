@@ -18,20 +18,17 @@ import (
 	"github.com/dotwaffle/beamers/internal/hostsocket"
 	"github.com/dotwaffle/beamers/internal/localtls"
 	"github.com/dotwaffle/beamers/internal/operations"
-	"github.com/dotwaffle/beamers/internal/replication"
 	"github.com/dotwaffle/beamers/internal/scheduledbackup"
 )
 
 type applicationConfig struct {
 	Config
-	ReplicationDone <-chan struct{}
 	Installation    *operations.Installation
 	ListenerAddress net.Addr
 	DisplayStream   *displaystream.Hub
 	ProgramStream   *displaystream.Hub
 	ScheduleStream  *displaystream.Hub
 	VotingStream    *displaystream.Hub
-	Replication     *replication.Adapter
 	SceneID         *federation.SceneID
 	// LocalAuthority is nil unless the self-signed mode is on.
 	LocalAuthority *localtls.Manager
@@ -311,7 +308,6 @@ func (application *application) runRestoreMaintenance(
 	if err != nil {
 		return err
 	}
-	application.stopReplication(ctx)
 	// The installation lock is released next, so stop the host socket first.
 	application.closeHostSocket()
 	if err = installation.Close(); err != nil {
@@ -349,7 +345,6 @@ func (application *application) runRestoreMaintenance(
 	application.config.DisplayStream.Notify()
 	application.config.ScheduleStream.Notify()
 	application.mu.Unlock()
-	application.startReplication(application.replicationContext()) //nolint:contextcheck // Replication follows the server, not the completed Restore request.
 	// The Restore replaced the data directory, and the socket file with it.
 	application.listenForHostCommands(context.WithoutCancel(ctx))
 	return operationErr
@@ -509,7 +504,6 @@ func (application *application) applyPreparedUpgrade(
 	application.rejectMutations = false
 	application.rejectStreams = false
 	application.mu.Unlock()
-	application.startReplication(application.replicationContext()) //nolint:contextcheck // Replication follows the server, not the completed upgrade request.
 	application.listenForHostCommands(context.WithoutCancel(ctx))
 	// The upgrade application starts with no installation, so the
 	// scheduler starts here.
@@ -568,68 +562,6 @@ func (application *application) shutdown(ctx context.Context) error {
 		installationErr = installation.Close()
 	}
 	return errors.Join(socketErr, installationErr, upgrade.Close())
-}
-
-func (application *application) startReplication(ctx context.Context) {
-	if application.config.Replication == nil {
-		return
-	}
-	if err := application.config.Replication.StartAsync(
-		ctx,
-		application.config.ShutdownTimeout,
-	); err != nil {
-		application.config.Logger.WarnContext(
-			ctx,
-			"replication unavailable; authoritative service remains active",
-			"component", "replication",
-			"status", application.config.Replication.Status().ErrorClass,
-		)
-	}
-}
-
-func (application *application) stopReplication(ctx context.Context) {
-	if application.config.Replication == nil {
-		return
-	}
-	stopContext, cancel := context.WithTimeout(ctx, application.config.ShutdownTimeout)
-	defer cancel()
-	if err := application.config.Replication.Finalize(stopContext); err != nil {
-		application.config.Logger.WarnContext(
-			stopContext,
-			"replication final synchronization failed",
-			"component", "replication",
-			"status", application.config.Replication.Status().ErrorClass,
-		)
-	}
-}
-
-func (application *application) replicationContext() context.Context {
-	return replicationLifetimeContext{done: application.config.ReplicationDone}
-}
-
-type replicationLifetimeContext struct {
-	done <-chan struct{}
-}
-
-func (ctx replicationLifetimeContext) Deadline() (time.Time, bool) {
-	return time.Time{}, false
-}
-
-func (ctx replicationLifetimeContext) Done() <-chan struct{} {
-	return ctx.done
-}
-
-func (ctx replicationLifetimeContext) Err() error {
-	select {
-	case <-ctx.done:
-		return context.Canceled
-	default:
-		return nil
-	}
-}
-
-func (replicationLifetimeContext) Value(any) any {
-	return nil
 }
 
 func (application *application) beginShutdown() {
@@ -798,7 +730,6 @@ func (application *application) buildHandler(
 		application.config.VotingStream,
 		application.scheduleMetrics,
 		application.config.Telemetry,
-		application.config.Replication,
 		application.config.Logger,
 		application.config.ListenerAddress,
 		application.config.DataDir,

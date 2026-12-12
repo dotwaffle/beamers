@@ -168,22 +168,14 @@ func TestAdministratorDownloadsFullFidelityBackupAfterReauthentication(t *testin
 	}
 }
 
-func TestBackupConfigurationRecordsSelfSignedModeAndNoReplication(t *testing.T) {
+func TestBackupConfigurationRecordsSelfSignedMode(t *testing.T) {
 	configuration := backupConfiguration(Config{
 		DataDir:       filepath.Join(t.TempDir(), "data"),
-		ReplicaURL:    "https://operator:secret@example.test/replica",
 		TLSSelfSigned: true,
 		TLSNames:      []string{"beamers.venue.test", "192.0.2.10"},
 	})
 	if !configuration.TLSSelfSigned ||
 		!slices.Equal(configuration.TLSNames, []string{"beamers.venue.test", "192.0.2.10"}) {
 		t.Fatalf("self-signed configuration = %+v", configuration)
-	}
-	content, err := json.Marshal(configuration)
-	if err != nil {
-		t.Fatalf("encode configuration: %v", err)
-	}
-	if strings.Contains(string(content), "replica") {
-		t.Fatalf("configuration records replication: %s", content)
 	}
 }

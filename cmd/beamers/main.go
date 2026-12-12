@@ -730,11 +730,6 @@ func runServe(
 		2*time.Second,
 		"maximum duration of one telemetry export",
 	)
-	replicaURL := flags.String(
-		"replica-url",
-		"",
-		"full-fidelity Litestream file URL (disabled when empty)",
-	)
 	backupDir := flags.String(
 		"backup-dir",
 		"",
@@ -851,7 +846,6 @@ func runServe(
 		MeterProvider:   telemetryRuntime.MeterProvider(),
 		Propagator:      telemetryRuntime.Propagator(),
 		Telemetry:       telemetryRuntime,
-		ReplicaURL:      *replicaURL,
 		TLSCertificate:  *tlsCertificate,
 		TLSPrivateKey:   *tlsPrivateKey,
 		TLSSelfSigned:   *tlsMode == tlsModeSelfSigned,

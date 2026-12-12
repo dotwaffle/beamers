@@ -13,7 +13,7 @@ import (
 // shutdown budget with 35 seconds of platform grace. Without that five
 // second margin, the platform's kill deadline lands before
 // internal/server/server.go finishes its drain and finalize phases, so the
-// final replication sync can be SIGKILLed at the boundary.
+// final storage close can be SIGKILLed at the boundary.
 func TestShippedProfilesUseAlignedShutdownBudgets(t *testing.T) {
 	t.Parallel()
 

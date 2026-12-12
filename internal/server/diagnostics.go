@@ -17,7 +17,6 @@ import (
 	"github.com/dotwaffle/beamers/internal/displaystream"
 	"github.com/dotwaffle/beamers/internal/localtls"
 	"github.com/dotwaffle/beamers/internal/operations"
-	"github.com/dotwaffle/beamers/internal/replication"
 	"github.com/dotwaffle/beamers/internal/scheduledbackup"
 	"github.com/dotwaffle/beamers/internal/systemactor"
 	"github.com/dotwaffle/beamers/internal/telemetry"
@@ -38,21 +37,20 @@ const (
 )
 
 type diagnosticHandlers struct {
-	localAuthority     *localtls.Manager
-	authentication     *auth.Service
-	installation       *operations.Installation
-	displayService     *displays.Service
-	displayStream      *displaystream.Hub
-	programStream      *displaystream.Hub
-	scheduleStream     *displaystream.Hub
-	votingStream       *displaystream.Hub
-	scheduleMetrics    *scheduleStreamMetrics
-	telemetryRuntime   *telemetry.Runtime
-	replicationAdapter *replication.Adapter
-	logger             *slog.Logger
-	dataDir            string
-	attachmentsDir     string
-	scheduledBackup    *scheduledbackup.Scheduler
+	localAuthority   *localtls.Manager
+	authentication   *auth.Service
+	installation     *operations.Installation
+	displayService   *displays.Service
+	displayStream    *displaystream.Hub
+	programStream    *displaystream.Hub
+	scheduleStream   *displaystream.Hub
+	votingStream     *displaystream.Hub
+	scheduleMetrics  *scheduleStreamMetrics
+	telemetryRuntime *telemetry.Runtime
+	logger           *slog.Logger
+	dataDir          string
+	attachmentsDir   string
+	scheduledBackup  *scheduledbackup.Scheduler
 }
 
 func registerDiagnosticsRoutes(
@@ -66,7 +64,6 @@ func registerDiagnosticsRoutes(
 	votingStream *displaystream.Hub,
 	scheduleMetrics *scheduleStreamMetrics,
 	telemetryRuntime *telemetry.Runtime,
-	replicationAdapter *replication.Adapter,
 	logger *slog.Logger,
 	listenerAddress net.Addr,
 	dataDir string,
@@ -76,21 +73,20 @@ func registerDiagnosticsRoutes(
 	scheduledBackup *scheduledbackup.Scheduler,
 ) diagnosticHandlers {
 	handlers := diagnosticHandlers{
-		localAuthority:     localAuthority,
-		authentication:     authentication,
-		installation:       installation,
-		displayService:     displayService,
-		displayStream:      displayStream,
-		programStream:      programStream,
-		scheduleStream:     scheduleStream,
-		votingStream:       votingStream,
-		scheduleMetrics:    scheduleMetrics,
-		telemetryRuntime:   telemetryRuntime,
-		replicationAdapter: replicationAdapter,
-		logger:             logger,
-		dataDir:            dataDir,
-		attachmentsDir:     attachmentsDir,
-		scheduledBackup:    scheduledBackup,
+		localAuthority:   localAuthority,
+		authentication:   authentication,
+		installation:     installation,
+		displayService:   displayService,
+		displayStream:    displayStream,
+		programStream:    programStream,
+		scheduleStream:   scheduleStream,
+		votingStream:     votingStream,
+		scheduleMetrics:  scheduleMetrics,
+		telemetryRuntime: telemetryRuntime,
+		logger:           logger,
+		dataDir:          dataDir,
+		attachmentsDir:   attachmentsDir,
+		scheduledBackup:  scheduledBackup,
 	}
 	registerStorageGauges(registerStorageGaugesInput{
 		MeterProvider:  meterProvider,
@@ -216,7 +212,6 @@ func (handlers diagnosticHandlers) collect(
 		handlers.votingStream.SubscriberCount(),
 		handlers.scheduleMetrics.snapshot(),
 		handlers.telemetryRuntime != nil && handlers.telemetryRuntime.Enabled(),
-		handlers.replicationAdapter,
 	)
 	if readinessErr != nil {
 		diagnostics.Readiness.Status = "not_ready"
@@ -353,7 +348,6 @@ type normalDiagnosticsResponse struct {
 	DiskSpace      diskSpaceDiagnostics      `json:"disk_space"`
 	StorageSize    storageSizeDiagnostics    `json:"storage_size"`
 	Authentication authenticationDiagnostics `json:"authentication"`
-	Replication    replication.Status        `json:"replication"`
 	Streams        struct {
 		Display  streamDiagnostics         `json:"display"`
 		Program  streamDiagnostics         `json:"program"`
@@ -433,16 +427,14 @@ func normalDiagnostics(
 	votingSubscribers int,
 	scheduleMetrics scheduleStreamMetricSnapshot,
 	telemetryEnabled bool,
-	replicationAdapter *replication.Adapter,
 ) normalDiagnosticsResponse {
 	found := normalDiagnosticsResponse{
-		Mode:        "normal",
-		Readiness:   componentDiagnostics{Status: "ready"},
-		Storage:     componentDiagnostics{Status: "ready"},
-		Backup:      backupDiagnostics{Status: "available"},
-		Replication: replication.Status{Status: "disabled"},
-		Telemetry:   componentDiagnostics{Status: "disabled"},
-		Capacity:    capacityDiagnostics{Status: "within_tested_envelope", Counts: capacity},
+		Mode:      "normal",
+		Readiness: componentDiagnostics{Status: "ready"},
+		Storage:   componentDiagnostics{Status: "ready"},
+		Backup:    backupDiagnostics{Status: "available"},
+		Telemetry: componentDiagnostics{Status: "disabled"},
+		Capacity:  capacityDiagnostics{Status: "within_tested_envelope", Counts: capacity},
 		Authentication: authenticationDiagnostics{
 			Status:          "bounded",
 			Active:          sessionCounts.Active,
@@ -478,9 +470,6 @@ func normalDiagnostics(
 	}
 	if telemetryEnabled {
 		found.Telemetry.Status = "enabled"
-	}
-	if replicationAdapter != nil {
-		found.Replication = replicationAdapter.Status()
 	}
 	if capacityErr != nil {
 		found.Capacity.Status = "unavailable"

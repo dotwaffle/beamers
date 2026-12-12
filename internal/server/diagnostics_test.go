@@ -85,11 +85,9 @@ func TestDiagnosticsRetainIndependentComponentsWhenStorageFails(t *testing.T) {
 		5,
 		scheduleStreamMetricSnapshot{Connections: 5, Resnapshots: 6},
 		true,
-		nil,
 	)
 	if found.Storage.Status != "unavailable" ||
 		found.Backup.Status != "unavailable" ||
-		found.Replication.Status != "disabled" ||
 		found.Displays.Status != "unavailable" ||
 		found.Capacity.Status != "unavailable" ||
 		found.Authentication.Status != "unavailable" ||
@@ -158,7 +156,6 @@ func TestDiagnosticsWarnBeyondTestedCapacityWithoutRefusal(t *testing.T) {
 		0,
 		scheduleStreamMetricSnapshot{},
 		false,
-		nil,
 	)
 	if found.Capacity.Status != "warning" {
 		t.Fatalf("capacity status = %q, want warning", found.Capacity.Status)

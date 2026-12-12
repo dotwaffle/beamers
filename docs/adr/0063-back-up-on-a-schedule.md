@@ -1,6 +1,6 @@
 # Back up on a schedule
 
-Status: accepted, scheduled Backup implemented, replication adapter not yet removed.
+Status: accepted, implemented.
 Supersedes ADR-0041.
 Amends ADR-0011, ADR-0012, ADR-0044, ADR-0045 and ADR-0051.
 
@@ -56,8 +56,10 @@ The interval is configurable, and it does not change by itself while a Voting Wi
 
 ## Implementation status
 
-The scheduled Backup is implemented in `internal/scheduledbackup` and runs in the server beside the replication adapter.
-The removal of the replication adapter is not implemented yet.
+The scheduled Backup is implemented in `internal/scheduledbackup` and runs in the server.
+The replication adapter is removed: the `internal/replication` package, the Litestream module and the modules that only it needed, the `--replica-url` flag, the replication step of the shutdown sequence, and the `replication` object of the diagnostics.
+The server refuses `--replica-url` as an unknown flag.
+The `System Actor` class for replication is removed with it.
 
 - The `serve` flags are `--backup-dir`, `--backup-interval` (default `15m`, minimum `1m`), `--backup-sanitized`, `--backup-keep-last` (default 8, minimum 1), and `--backup-keep-days` (default 7).
   A Backup flag without `--backup-dir` stops the start.
