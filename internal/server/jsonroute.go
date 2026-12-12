@@ -87,12 +87,18 @@ func registerAccountJSON[Input, Output any](
 	dependencies jsonDependencies,
 	route accountJSONRoute[Input, Output],
 ) {
-	contract := route.contract
-	contract.kind = crewInterface
-	contract.jsonErrors = true
+	contract := accountJSONContract(route.contract)
 	mux.HandleFunc(route.pattern, contract, func(response http.ResponseWriter, request *http.Request) {
 		serveAccountJSON(response, request, dependencies, route)
 	})
+}
+
+// accountJSONContract completes the route contract of an Account JSON
+// route: a Crew Interface whose every error uses the JSON form.
+func accountJSONContract(contract routeContract) routeContract {
+	contract.kind = crewInterface
+	contract.jsonErrors = true
+	return contract
 }
 
 func serveAccountJSON[Input, Output any](

@@ -262,16 +262,33 @@ type programJSONHandlers struct {
 	displayStream *displaystream.Hub
 }
 
+// programJSONRouteContracts maps each Program JSON route pattern to its
+// complete route contract. The application and the upgrade shell register
+// the same contracts, so during an upgrade these paths answer maintenance
+// in the JSON form.
+func programJSONRouteContracts() map[string]routeContract {
+	commands := accountJSONContract(routeContract{maxBodyBytes: maxProgramControlRPCBodyBytes})
+	return map[string]routeContract{
+		"/crew/program/{sessionID}/channel":        accountJSONContract(routeContract{mutatesOnRead: true}),
+		"/crew/program/{sessionID}/control":        commands,
+		"/crew/program/{sessionID}/select-preview": commands,
+		"/crew/program/{sessionID}/take":           commands,
+		"/crew/program/{sessionID}/defer-entry":    commands,
+		"/crew/program/{sessionID}/result-action":  commands,
+	}
+}
+
 func registerProgramJSONRoutes(
 	mux *routeMux,
 	dependencies jsonDependencies,
 	handlers programJSONHandlers,
 ) {
-	commandContract := routeContract{maxBodyBytes: maxProgramControlRPCBodyBytes}
+	contracts := programJSONRouteContracts()
+	commandContract := contracts["/crew/program/{sessionID}/control"]
 	detail := handlers.recordedDetail
 	registerAccountJSON(mux, dependencies, accountJSONRoute[programJSONRead, programJSONChannelAnswer]{
 		pattern: "/crew/program/{sessionID}/channel", method: http.MethodGet,
-		contract: routeContract{mutatesOnRead: true},
+		contract: contracts["/crew/program/{sessionID}/channel"],
 		decode:   decodeProgramJSONRead,
 		handle:   handlers.channel,
 		errors:   programJSONReadErrors,

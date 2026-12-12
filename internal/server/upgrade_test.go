@@ -116,6 +116,34 @@ func TestUpgradeShellAnswersDisplayRoutesWithMaintenance(t *testing.T) {
 	}
 }
 
+// TestUpgradeShellAnswersProgramJSONRoutesWithMaintenance guards that the
+// upgrade shell registers every Program JSON route with the contract of the
+// application, and answers it with JSON maintenance.
+func TestUpgradeShellAnswersProgramJSONRoutesWithMaintenance(t *testing.T) {
+	served := newRouteMux()
+	registerProgramJSONRoutes(served, jsonDependencies{}, programJSONHandlers{})
+	application := newUpgradeApplication(applicationConfig{}, nil)
+	for _, probe := range []struct{ method, path string }{
+		{http.MethodGet, "/crew/program/7/channel?event_id=1"},
+		{http.MethodPost, "/crew/program/7/control"},
+		{http.MethodPost, "/crew/program/7/select-preview"},
+		{http.MethodPost, "/crew/program/7/take"},
+		{http.MethodPost, "/crew/program/7/defer-entry"},
+		{http.MethodPost, "/crew/program/7/result-action"},
+	} {
+		request := httptest.NewRequestWithContext(t.Context(), probe.method, probe.path, http.NoBody)
+		want, registered := served.contract(request)
+		got, shell := application.handler.contract(request)
+		if !registered || !shell || got != want || !got.jsonErrors {
+			t.Errorf("%s %s: upgrade shell contract %+v, %t; application contract %+v, %t",
+				probe.method, probe.path, got, shell, want, registered)
+		}
+		if answer := serveMaintenanceProbe(t, application, probe.method, probe.path); answer != wantJSONMaintenance("upgrade") {
+			t.Errorf("%s %s = %+v, want JSON upgrade maintenance", probe.method, probe.path, answer)
+		}
+	}
+}
+
 // TestEveryMaintenanceKindAnswersDisplayFrameRoutesInJSON covers the
 // Restore and shutdown forms of the Display JSON routes.
 func TestEveryMaintenanceKindAnswersDisplayFrameRoutesInJSON(t *testing.T) {

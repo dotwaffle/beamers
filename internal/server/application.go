@@ -125,6 +125,14 @@ func newUpgradeApplication(
 			serveMaintenanceFor(response, request, contract, "upgrade")
 		})
 	}
+	// The Program control page keeps its last state and retries its
+	// channel read while the upgrade runs, so its JSON routes answer
+	// maintenance in the JSON form, not 404 (ADR 0062).
+	for path, contract := range programJSONRouteContracts() {
+		app.handler.HandleFunc(path, contract, func(response http.ResponseWriter, request *http.Request) {
+			serveMaintenanceFor(response, request, contract, "upgrade")
+		})
+	}
 	return app
 }
 
