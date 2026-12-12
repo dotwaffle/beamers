@@ -548,8 +548,13 @@ func (transaction *CommandTx) DisableAccount(
 // so it does not count.
 //
 // Each caller must run this in the write transaction that removes the
-// authority of accountID. SQLite serializes write transactions, so two
-// Administrators that act on each other cannot both pass.
+// authority of accountID. The installation has one writer connection and
+// starts each transaction with BEGIN IMMEDIATE, so two Administrators that act
+// on each other cannot both pass.
+//
+// A write that revokes one credential does not call this. RemovePassword and
+// RevokeWebAuthnCredential refuse to remove the final credential of an
+// Account, so they cannot make an Administrator unusable.
 func requireAnotherUsableAdministrator(
 	ctx context.Context,
 	client *ent.Client,
@@ -857,15 +862,10 @@ func (transaction *CommandTx) IssueRecoveryToken(
 		return opaqueError("load recovery Account", err)
 	}
 	if target.Administrator {
-		administrators, countErr := transaction.transaction.Account.Query().Where(
-			account.AdministratorEQ(true),
-			account.DisabledAtIsNil(),
-		).Count(authorizedContext)
-		if countErr != nil {
-			return opaqueError("count enabled Administrators for recovery", countErr)
-		}
-		if administrators <= 1 {
-			return ErrLastAdministrator
+		if lastErr := requireAnotherUsableAdministrator(
+			authorizedContext, transaction.transaction.Client(), params.AccountID,
+		); lastErr != nil {
+			return lastErr
 		}
 	}
 	if _, err = transaction.transaction.RecoveryToken.Delete().
@@ -1008,18 +1008,8 @@ func findRecoveryAccount(
 		return nil, 0, 0, err
 	}
 	if found.Administrator {
-		administrators, countErr := client.Account.Query().Where(
-			account.AdministratorEQ(true),
-			account.DisabledAtIsNil(),
-		).Count(ctx)
-		if countErr != nil {
-			return nil, 0, 0, opaqueError(
-				"count enabled Administrators for recovery",
-				countErr,
-			)
-		}
-		if administrators <= 1 {
-			return nil, 0, 0, ErrLastAdministrator
+		if lastErr := requireAnotherUsableAdministrator(ctx, client, found.ID); lastErr != nil {
+			return nil, 0, 0, lastErr
 		}
 	}
 	code, codeErr := client.RecoveryCode.Query().Where(
