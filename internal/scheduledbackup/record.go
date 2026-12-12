@@ -33,7 +33,8 @@ type record struct {
 	// Only these are retention candidates.
 	Confirmed []confirmedArchive `json:"confirmed"`
 	// Unresolved are final names that are published but not confirmed.
-	// Beamers never deletes them.
+	// Pruning does not count them or delete them while they are
+	// unresolved. Each run checks them again.
 	Unresolved []string `json:"unresolved"`
 }
 

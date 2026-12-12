@@ -535,7 +535,19 @@ func TestWritesCompleteWhileTheBackupDirectoryBlocksOrFails(t *testing.T) {
 			t.Parallel()
 			writing := make(chan struct{})
 			release := make(chan struct{})
-			var once sync.Once
+			var once, releaseOnce sync.Once
+			releaseWriter := func() { releaseOnce.Do(func() { close(release) }) }
+			// A command that waits behind the blocked write would hang the
+			// test. The watchdog releases the writer and fails the test.
+			var timedOut atomic.Bool
+			watchdog := time.AfterFunc(testWait, func() {
+				timedOut.Store(true)
+				releaseWriter()
+			})
+			t.Cleanup(func() {
+				watchdog.Stop()
+				releaseWriter()
+			})
 			points := newRunPoints("", false)
 			fixture := newScheduledFixture(t, points, func(hooks *scheduledbackup.Hooks) {
 				hooks.OpenDestination = func(path string) (scheduledbackup.Destination, error) {
@@ -561,7 +573,10 @@ func TestWritesCompleteWhileTheBackupDirectoryBlocksOrFails(t *testing.T) {
 				blockedDone := make(chan struct{})
 				close(blockedDone)
 				count, slowest := runCommands(t, fixture.application, blockedDone, nil)
-				close(release)
+				if timedOut.Load() {
+					t.Fatal("a write command waited for the blocked destination write")
+				}
+				releaseWriter()
 				points.waitRunEnd(t)
 				reportLatency(t, count, slowest)
 			} else {
@@ -571,7 +586,10 @@ func TestWritesCompleteWhileTheBackupDirectoryBlocksOrFails(t *testing.T) {
 					<-points.runEnded
 					close(runEnded)
 				}()
-				count, slowest := runCommands(t, fixture.application, runEnded, func() { close(release) })
+				count, slowest := runCommands(t, fixture.application, runEnded, releaseWriter)
+				if timedOut.Load() {
+					t.Fatal("a write command waited for the destination write")
+				}
 				reportLatency(t, count, slowest)
 			}
 			if attempt := fixture.lastAttempt(t); attempt.ReasonClass != scheduledbackup.ClassDestination {

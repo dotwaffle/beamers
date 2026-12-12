@@ -351,8 +351,11 @@ A run that cannot delete a Backup reports it in diagnostics, and the run does no
 
 Before the run deletes a Backup, it checks the file under the name through the directory handle.
 The file must be a regular file, not a link, with the size and the modification time that the record holds.
-A file that changed is not deleted.
-Diagnostics show its name in `changed`, and the next run keeps it as an unconfirmed name.
+A file that changed is not deleted in that run.
+Diagnostics show its name in `changed`, and the name becomes an unconfirmed name.
+The next run checks the name again: if it holds a valid archive with the right stamp, the run confirms it, and pruning can delete it later.
+Before it prunes, the run also checks the Backup that it published.
+If that Backup changed, the run fails with the reason class `archive_changed`, the Backup becomes an unconfirmed name, and the run prunes nothing.
 A file that another program replaces after this check and before the delete is not detected.
 A replacement with the same size and the same modification time is not detected either.
 
@@ -371,10 +374,11 @@ If the clock moved back and the new stamp is not later than the newest Backup, t
 At the start of each run, the server checks each published name of this owner that the record does not confirm.
 It verifies the archive, compares the manifest time with the stamp in the name, and syncs the file and the directory.
 The server also checks each confirmed name against the size and the modification time in the record.
-A confirmed name whose file changed leaves the confirmed set and stays as an unconfirmed name.
+A confirmed name whose file changed leaves the confirmed set and becomes an unconfirmed name.
 A name that fails a check stays as an unconfirmed name.
 The server reports it in diagnostics and checks it again in the next run.
-The server never deletes an unconfirmed name, and pruning does not count it.
+The server does not delete a name while it is unconfirmed, and pruning does not count it.
+A name that passes a later check becomes confirmed, and pruning can then delete it.
 A record that an earlier version wrote has no size and no modification time.
 The first run of this version verifies each of its names again before the name can be pruned.
 Look at each unconfirmed name.
@@ -406,6 +410,17 @@ Diagnostics show `earlier_run_blocked` as true until the run returns, and no oth
 The server checks the configured path of the Backup directory at the start of a run, before it reports success, and before it prunes.
 If the path is a link that points to another directory now, the run fails with the reason class `directory_changed`.
 Restart the service after you change the Backup directory.
+
+The Backup directory must be private to the service user.
+Beamers detects a Backup directory or an archive that changed between runs.
+It does not defend against a program with the rights of the service user or of root that changes files in the Backup directory at a chosen moment during a run.
+These cases are known:
+
+- Another program replaces an archive under a confirmed name with another valid archive that has the same stamp.
+  A later run treats the name as unknown, verifies it, and can then confirm it and prune it.
+- Another program replaces a file with a named pipe after the run checked the name and before the run opened it.
+  The open can block the run.
+- After a revocation, the run still removes its own temporary file of the state record or the owner file.
 
 A scheduled Backup is not continuous replication.
 The interval is the time between attempts, not a recovery point.

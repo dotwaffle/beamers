@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -44,10 +45,12 @@ func TestPublicationRefusesAReplacedPartialFile(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if removeErr := os.Remove(path); removeErr != nil {
-				return removeErr
+			// The replacement exists while the partial file exists, so it
+			// has another inode on every filesystem.
+			if writeErr := os.WriteFile(path+".new", make([]byte, info.Size()), 0o600); writeErr != nil {
+				return writeErr
 			}
-			return os.WriteFile(path, make([]byte, info.Size()), 0o600)
+			return os.Rename(path+".new", path)
 		},
 		"bytes added to the verified file": func(path string) error {
 			file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
@@ -529,5 +532,179 @@ func TestReconcileRefusesANameThatChangesBeforeTheOpen(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(fixture.target.Dir, first)); err != nil {
 		t.Fatalf("the changed name was deleted: %v", err)
+	}
+}
+
+// descriptorFile records when the partial file is read and closed, as seen
+// from the publish point.
+type descriptorFile struct {
+	File
+	afterPublish *atomic.Bool
+	closedEarly  *atomic.Bool
+	statLate     *atomic.Bool
+}
+
+func (file descriptorFile) Stat() (fs.FileInfo, error) {
+	if file.afterPublish.Load() {
+		file.statLate.Store(true)
+	}
+	return file.File.Stat()
+}
+
+func (file descriptorFile) Close() error {
+	if !file.afterPublish.Load() {
+		file.closedEarly.Store(true)
+	}
+	return file.File.Close()
+}
+
+// TestPublicationComparesWithTheOpenDescriptor proves step 7: the
+// descriptor that step 6 verified stays open until the published name is
+// compared with it, and the comparison reads it at that time. An open
+// descriptor keeps its inode in use, so no other file can get the number.
+func TestPublicationComparesWithTheOpenDescriptor(t *testing.T) {
+	t.Parallel()
+	fixture := newFixture(t)
+	var afterPublish, closedEarly, statLate atomic.Bool
+	fixture.wrapDestination(func(destination *failingDestination) {
+		destination.create = func(name string) (File, error) {
+			file, err := destination.Destination.Create(name)
+			if err != nil {
+				return nil, err
+			}
+			return descriptorFile{File: file, afterPublish: &afterPublish, closedEarly: &closedEarly, statLate: &statLate}, nil
+		}
+	})
+	fixture.hooks.Point = func(_ context.Context, point string) error {
+		if point == PointPublish {
+			afterPublish.Store(true)
+		}
+		return nil
+	}
+	scheduler := fixture.scheduler(t)
+	fixture.mustRun(t, scheduler)
+	if closedEarly.Load() || !statLate.Load() {
+		t.Fatalf("closed before publication %t, read at the comparison %t", closedEarly.Load(), statLate.Load())
+	}
+}
+
+// TestPruneChecksTheArchiveThatTheRunPublished proves that a run checks
+// its own archive again before retention. A changed archive leaves the
+// confirmed set, the run fails, and the earlier archive stays.
+func TestPruneChecksTheArchiveThatTheRunPublished(t *testing.T) {
+	t.Parallel()
+	changes := map[string]func(t *testing.T, path string){
+		"an unrelated file": func(t *testing.T, path string) {
+			t.Helper()
+			replaceFile(t, path, []byte("notes of the operator"))
+		},
+		// The same file, so only the recorded size tells it apart.
+		"bytes added in place": func(t *testing.T, path string) {
+			t.Helper()
+			file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatalf("open archive: %v", err)
+			}
+			_, err = file.WriteString("added")
+			if err = errors.Join(err, file.Close()); err != nil {
+				t.Fatalf("append to archive: %v", err)
+			}
+		},
+		// Another file with the same size and time, so only the identity
+		// tells it apart. It exists while the archive exists, so it has
+		// another inode on every filesystem.
+		"a copy with the same size and time": func(t *testing.T, path string) {
+			t.Helper()
+			content, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read archive: %v", err)
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatalf("inspect archive: %v", err)
+			}
+			if err = os.WriteFile(path+".new", content, 0o600); err != nil {
+				t.Fatalf("copy archive: %v", err)
+			}
+			if err = os.Chtimes(path+".new", info.ModTime(), info.ModTime()); err != nil {
+				t.Fatalf("set time: %v", err)
+			}
+			if err = os.Rename(path+".new", path); err != nil {
+				t.Fatalf("replace archive: %v", err)
+			}
+		},
+	}
+	for name, change := range changes {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fixture := newKeepOneFixture(t)
+			scheduler := fixture.scheduler(t)
+			fixture.mustRun(t, scheduler)
+			first := fixture.archives(t)[0]
+			var second string
+			scheduler.hooks.Point = func(_ context.Context, point string) error {
+				if point != PointPrune {
+					return nil
+				}
+				for _, archive := range fixture.archives(t) {
+					if archive != first {
+						second = archive
+						change(t, filepath.Join(fixture.target.Dir, archive))
+					}
+				}
+				return nil
+			}
+			fixture.clock.advance(time.Minute)
+			attempt := fixture.runNow(t, scheduler)
+			if attempt.Result != ResultFailed || attempt.ReasonClass != ClassArchiveChanged {
+				t.Fatalf("attempt = %+v", attempt)
+			}
+			if names := fixture.archives(t); !slices.Contains(names, first) || !slices.Contains(names, second) {
+				t.Fatalf("Backup directory = %v, want %s and %s", names, first, second)
+			}
+			state, _, err := readRecord(fixture.target.DataDir)
+			if err != nil {
+				t.Fatalf("read state: %v", err)
+			}
+			if len(state.Confirmed) != 1 || state.Confirmed[0].Name != first || !slices.Contains(state.Unresolved, second) {
+				t.Fatalf("state = %+v", state)
+			}
+			if status := scheduler.Status(); !slices.Contains(status.Changed, second) {
+				t.Fatalf("changed = %v, want %s", status.Changed, second)
+			}
+		})
+	}
+}
+
+// TestRemoveStagingChecksBeforeEachRemoval proves that a revoked run
+// removes no further leftover staging.
+func TestRemoveStagingChecksBeforeEachRemoval(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	root, err := ensureStagingRoot(dataDir)
+	if err != nil {
+		t.Fatalf("create staging root: %v", err)
+	}
+	owner := strings.Repeat("ab", 16)
+	stamp := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	for index := range 2 {
+		if err = os.Mkdir(filepath.Join(root, stagingName(owner, stamp.Add(time.Duration(index)*time.Minute))), 0o700); err != nil {
+			t.Fatalf("create staging: %v", err)
+		}
+	}
+	calls := 0
+	live := func() error {
+		calls++
+		if calls > 1 {
+			return ErrRevoked
+		}
+		return nil
+	}
+	if err = removeStaging(dataDir, owner, live); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("remove staging = %v, want ErrRevoked", err)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("staging after a revocation = %v, %v, want one entry", entries, err)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/dotwaffle/beamers/internal/backup"
@@ -111,14 +112,16 @@ type run struct {
 	partial  string
 	prepared *backup.PreparedArchive
 	// partialInfo describes the partial file, from the descriptor that
-	// step 6 verified.
+	// step 6 verified. partialFile is that descriptor, open until step 7
+	// compared the published name with it, so its inode cannot be reused.
 	partialInfo fs.FileInfo
+	partialFile File
 	// published is the final name that step 7 linked, and publishedInfo
 	// describes the file under it.
 	published     string
 	publishedInfo fs.FileInfo
 	// changed are confirmed names whose file changed, found by reconcile
-	// and pruning. Beamers keeps them.
+	// and pruning. This run does not delete them.
 	changed     []string
 	unresolved  []string
 	sameDevice  bool
@@ -216,10 +219,8 @@ func (current *run) cleanupAndReconcile(ctx context.Context) error {
 			return classed(ClassOwner, ownerErr)
 		}
 		current.owner = owner
-		if liveErr := current.live(ctx); liveErr != nil {
-			return liveErr
-		}
-		if cleanErr := removeStaging(target.DataDir, owner); cleanErr != nil {
+		live := func() error { return current.live(ctx) }
+		if cleanErr := removeStaging(target.DataDir, owner, live); cleanErr != nil {
 			return classed(ClassStaging, cleanErr)
 		}
 		state, found, readErr := readRecord(target.DataDir)
@@ -392,7 +393,13 @@ func (current *run) writePartial(ctx context.Context) (returnErr error) {
 	}
 	current.partial = name
 	defer func() {
-		returnErr = errors.Join(returnErr, classed(ClassDestination, file.Close()))
+		if returnErr != nil {
+			returnErr = errors.Join(returnErr, classed(ClassDestination, file.Close()))
+			return
+		}
+		// Step 7 compares the published name with this open descriptor,
+		// then closes it.
+		current.partialFile = file
 	}()
 	writer.output = file
 	if err = current.prepared.WriteTo(ctx, writer); err != nil {
@@ -473,7 +480,10 @@ func (writer *spaceWriter) Write(content []byte) (int, error) {
 }
 
 // Step 7: publish through the handle.
-func (current *run) publish(ctx context.Context) error {
+func (current *run) publish(ctx context.Context) (returnErr error) {
+	defer func() {
+		returnErr = errors.Join(returnErr, current.closePartialFile())
+	}()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -486,7 +496,8 @@ func (current *run) publish(ctx context.Context) error {
 	}
 	current.published = final
 	if err := current.checkPublished(final); err != nil {
-		// The name stays in place as unresolved and is never deleted.
+		// The name stays in place as unresolved, and this run does not
+		// delete it.
 		current.unresolved = append(current.unresolved, final)
 		return err
 	}
@@ -511,20 +522,58 @@ func (current *run) publish(ctx context.Context) error {
 	return nil
 }
 
+// closePartialFile closes the descriptor that step 6 verified.
+func (current *run) closePartialFile() error {
+	if current.partialFile == nil {
+		return nil
+	}
+	err := current.partialFile.Close()
+	current.partialFile = nil
+	return classed(ClassDestination, err)
+}
+
 // checkPublished requires the file under the published name to be the file
-// that step 6 verified: the same file, by device and inode, with the same
-// size. A file that replaced the partial name before the link fails it.
+// that step 6 verified: the same file, by device and inode, as the
+// descriptor that step 6 read and that is still open, with the size that
+// step 6 verified. A file that replaced the partial name before the link
+// fails it. The open descriptor keeps the inode of the verified file in
+// use, so another file cannot get its number.
 func (current *run) checkPublished(name string) error {
+	if current.partialFile == nil || current.partialInfo == nil {
+		return classed(ClassArchiveChanged, fmt.Errorf("publish %s: %w", name, errArchiveChanged))
+	}
+	verified, err := current.partialFile.Stat()
+	if err != nil {
+		return classed(ClassDestination, fmt.Errorf("inspect the verified Backup: %w", err))
+	}
 	info, err := current.destination.Lstat(name)
 	if err != nil {
 		return classed(ClassArchiveChanged, fmt.Errorf("inspect the published Backup: %w", err))
 	}
-	if current.partialInfo == nil || !info.Mode().IsRegular() ||
-		!os.SameFile(current.partialInfo, info) || info.Size() != current.partialInfo.Size() {
+	if !info.Mode().IsRegular() || !os.SameFile(verified, info) || info.Size() != current.partialInfo.Size() {
 		return classed(ClassArchiveChanged, fmt.Errorf("publish %s: %w", name, errArchiveChanged))
 	}
 	current.publishedInfo = info
 	return nil
+}
+
+// checkOwnPublished requires the archive that this run published to be
+// the file that step 7 checked, with the size and the time in the record,
+// before retention runs. On a difference the archive leaves the confirmed
+// set, is reported as changed, and retention is skipped.
+func (current *run) checkOwnPublished() error {
+	info, err := current.destination.Lstat(current.published)
+	confirmed := current.state.confirmedNames()[current.published]
+	if err == nil && confirmed.sameFile(info) && os.SameFile(current.publishedInfo, info) {
+		return nil
+	}
+	current.state.Confirmed = slices.DeleteFunc(slices.Clone(current.state.Confirmed), func(archive confirmedArchive) bool {
+		return archive.Name == current.published
+	})
+	current.unresolved = append(current.unresolved, current.published)
+	current.changed = append(current.changed, current.published)
+	current.scheduler.observeChanged(current.changed)
+	return classed(ClassArchiveChanged, fmt.Errorf("check %s before pruning: %w", current.published, errors.Join(errArchiveChanged, err)))
 }
 
 // checkConfiguredDir requires the configured path of the Backup directory
@@ -576,6 +625,9 @@ func (current *run) finish(ctx context.Context) error {
 	// names it.
 	if dirErr := current.checkConfiguredDir(); dirErr != nil {
 		return dirErr
+	}
+	if changedErr := current.checkOwnPublished(); changedErr != nil {
+		return changedErr
 	}
 	current.prune()
 	return nil
@@ -698,8 +750,9 @@ func checkStagingRoot(root string) error {
 }
 
 // removeStaging removes the leftover staging of owner. Only children whose
-// name is <owner>-<stamp> are removed.
-func removeStaging(dataDir, owner string) error {
+// name is <owner>-<stamp> are removed. live is called immediately before
+// each removal, so a revoked run removes nothing more.
+func removeStaging(dataDir, owner string, live func() error) error {
 	root := filepath.Join(dataDir, StagingDirName)
 	if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -714,6 +767,9 @@ func removeStaging(dataDir, owner string) error {
 	for _, entry := range entries {
 		if !isStagingName(entry.Name(), owner) {
 			continue
+		}
+		if liveErr := live(); liveErr != nil {
+			return liveErr
 		}
 		if err = os.RemoveAll(filepath.Join(root, entry.Name())); err != nil {
 			return fmt.Errorf("remove leftover Backup staging: %w", err)

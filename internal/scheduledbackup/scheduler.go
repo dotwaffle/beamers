@@ -501,8 +501,10 @@ type Status struct {
 	Unconfirmed   []string `json:"unconfirmed"`
 	ClockError    string   `json:"clock_error,omitempty"`
 	PruneFailures []string `json:"prune_failures,omitempty"`
-	// Changed are confirmed names whose file is not the archive that a run
-	// verified. Beamers keeps them and never deletes them.
+	// Changed are confirmed names whose file was not the archive that a
+	// run verified when this run checked it. This run does not delete
+	// them. A later run checks each name again as an unconfirmed name, and
+	// a valid archive with the right stamp is confirmed and can be pruned.
 	Changed []string `json:"changed,omitempty"`
 }
 

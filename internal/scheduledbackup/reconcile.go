@@ -20,15 +20,17 @@ type reconcileResult struct {
 }
 
 // errArchiveChanged means the file under a confirmed name is not the file
-// that a run verified. Beamers never deletes it.
+// that a run verified. The run that finds it does not delete it.
 var errArchiveChanged = errors.New("the file under the name is not the archive that was verified")
 
 // reconcile confirms the final names of owner in the Backup directory that
 // the record does not cover. It runs outside gated sections: it reads the
 // Backup directory through the handle and writes nothing in the data
 // directory. A confirmed name whose file changed, and a name that fails any
-// check, stays unresolved and is never deleted. A confirmed name with no
-// identity, from a record of version 1, is verified again.
+// check, becomes unresolved and is not deleted while it is unresolved. The
+// next run checks it again, so a valid archive under the name can be
+// confirmed then. A confirmed name with no identity, from a record of
+// version 1, is verified again.
 func reconcile(ctx context.Context, destination Destination, owner string, previous record) (reconcileResult, error) {
 	names, err := destination.List()
 	if err != nil {
