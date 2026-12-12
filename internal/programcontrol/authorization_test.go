@@ -200,7 +200,13 @@ func assignProgramDisplay(
 
 func openProgramAuthorizationTest(t *testing.T) (*store.SQLite, auth.Account, int) {
 	t.Helper()
-	dataDir := t.TempDir()
+	return openProgramAuthorizationTestIn(t, t.TempDir())
+}
+
+// openProgramAuthorizationTestIn opens the Program store in dataDir, so a
+// test can also reach its database file.
+func openProgramAuthorizationTestIn(t *testing.T, dataDir string) (*store.SQLite, auth.Account, int) {
+	t.Helper()
 	hostContext := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	if err := store.Initialize(hostContext, dataDir); err != nil {
 		t.Fatalf("initialize Program storage: %v", err)

@@ -82,6 +82,10 @@ type State struct {
 	Owner             *Owner
 	HandoverRequester *Owner
 	Preview           Item
+	// Unavailable means the command has its outcome, but the Program Channel
+	// could not be loaded afterwards to project it. The other fields are
+	// empty.
+	Unavailable bool
 }
 
 // ControlInput changes volatile Program Channel ownership.
@@ -693,22 +697,9 @@ func (service *Service) runControlCommand(
 			scope:    scope,
 		})
 	}
-	if _, err := service.storage.LoadProgramChannelAt(
-		actor.Context(ctx), channelCommand.eventID, channelCommand.sessionID,
-		service.now().UTC(),
-	); err != nil {
-		return State{}, err
-	}
 	owned := service.controlFor(channelCommand.sessionID)
 	owned.mu.Lock()
 	defer owned.mu.Unlock()
-	channel, err := service.storage.LoadProgramChannelAt(
-		actor.Context(ctx), channelCommand.eventID, channelCommand.sessionID,
-		service.now().UTC(),
-	)
-	if err != nil {
-		return State{}, err
-	}
 	current := owned.state
 	var executionState controlState
 	ctx = actor.Context(ctx)
@@ -733,7 +724,16 @@ func (service *Service) runControlCommand(
 			executionState = receipt.control()
 			return executionState, nil
 		},
-		Apply: func(_ *store.CommandTx) (command.Execution[controlState], error) {
+		Apply: func(transaction *store.CommandTx) (command.Execution[controlState], error) {
+			channel, loadErr := transaction.LoadProgramChannelAt(
+				ctx, channelCommand.eventID, channelCommand.sessionID, channelCommand.identity.Now,
+			)
+			if loadErr != nil {
+				if code, refusal := channelLoadRefusal(loadErr); refusal != nil {
+					return controlRejection(current, code, refusal), nil
+				}
+				return command.Execution[controlState]{}, loadErr
+			}
 			execution, applyErr := channelCommand.apply(current, channel)
 			if applyErr != nil {
 				return command.Execution[controlState]{}, applyErr
@@ -747,9 +747,56 @@ func (service *Service) runControlCommand(
 		if errors.As(err, &rejected) {
 			err = rejectionError(rejected.Rejection.Code, channelCommand.unavailable)
 		}
-		return service.state(channel, current), err
+		return service.stateAfterCommand(ctx, channelCommand.eventID, channelCommand.sessionID, current), err
 	}
-	return service.state(channel, next), nil
+	return service.stateAfterCommand(ctx, channelCommand.eventID, channelCommand.sessionID, next), nil
+}
+
+// stateAfterCommand projects the Program Channel after a command has its
+// outcome. A channel that no longer loads does not change that outcome: the
+// State reports Unavailable, and the caller keeps the command's answer.
+func (service *Service) stateAfterCommand(
+	ctx context.Context,
+	eventID, sessionID int,
+	control controlState,
+) State {
+	channel, err := service.storage.LoadProgramChannelAt(ctx, eventID, sessionID, service.now().UTC())
+	if err != nil {
+		return State{Unavailable: true}
+	}
+	return service.state(channel, control)
+}
+
+// channelLoadRefusal returns the recorded refusal for a Program Channel that a
+// command cannot load, or a nil error when the failure is not one of them.
+// Such a load fails before the command writes anything, so its receipt can
+// record it. Any other load failure stays unrecorded.
+func channelLoadRefusal(err error) (rejectionCode, error) {
+	if errors.Is(err, ErrProgramItem) {
+		return rejectionProgramItemInvalid, ErrProgramItem
+	}
+	return "", nil
+}
+
+// loadCommandChannel loads the Program Channel as the first step of a durable
+// command, inside its transaction, so an exact repeat replays its receipt
+// without it. A refusal it classifies comes back as the command's rejection.
+func loadCommandChannel(
+	ctx context.Context,
+	transaction *store.CommandTx,
+	eventID, sessionID int,
+	now time.Time,
+	control controlState,
+) (store.ProgramChannelState, *command.Execution[takeReceipt], error) {
+	channel, err := transaction.LoadProgramChannelAt(ctx, eventID, sessionID, now)
+	if err == nil {
+		return channel, nil, nil
+	}
+	if code, refusal := channelLoadRefusal(err); refusal != nil {
+		rejection := takeRejection(store.ProgramChannelState{}, control, code, refusal)
+		return store.ProgramChannelState{}, &rejection, nil
+	}
+	return store.ProgramChannelState{}, nil, err
 }
 
 // Control applies one explicit process-local ownership transition.
@@ -1020,12 +1067,6 @@ func (service *Service) runChannelCommand(
 			scope:    scope,
 		})
 	}
-	if _, err := service.storage.LoadProgramChannelAt(
-		actor.Context(ctx), durableCommand.eventID, durableCommand.sessionID,
-		service.now().UTC(),
-	); err != nil {
-		return TakeResult{}, err
-	}
 	owned := service.controlFor(durableCommand.sessionID)
 	owned.mu.Lock()
 	defer owned.mu.Unlock()
@@ -1071,7 +1112,9 @@ func (service *Service) runChannelCommand(
 		return TakeResult{}, err
 	}
 	return TakeResult{
-		State:     service.state(outcome.Channel, outcome.Control.control()),
+		State: service.stateAfterCommand(
+			ctx, durableCommand.eventID, durableCommand.sessionID, outcome.Control.control(),
+		),
 		Committed: committed,
 	}, nil
 }
@@ -1113,29 +1156,27 @@ func applyTake(
 	application takeApplication,
 ) (command.Execution[takeReceipt], error) {
 	input, control := application.input, application.control
+	current, refused, loadErr := loadCommandChannel(
+		actor.Context(ctx), application.transaction,
+		input.EventID, input.SessionID, application.now, control,
+	)
+	if refused != nil || loadErr != nil {
+		return orRejection(refused, loadErr)
+	}
 	if control.revision != input.ExpectedControlRevision {
 		return takeRejection(
-			store.ProgramChannelState{}, control, rejectionControlRevision, ErrControlRevision,
+			current, control, rejectionControlRevision, ErrControlRevision,
 		), nil
 	}
 	if !control.hasOwner || control.owner.AccountID != actor.ID {
 		return takeRejection(
-			store.ProgramChannelState{},
-			control,
-			rejectionControlOwnerRequired,
-			ErrControlOwnerRequired,
+			current, control, rejectionControlOwnerRequired, ErrControlOwnerRequired,
 		), nil
 	}
 	if !control.preview.SameIdentity(storedItem(input.Item)) {
 		return takeRejection(
-			store.ProgramChannelState{}, control, rejectionPreviewItemInvalid, ErrPreviewItem,
+			current, control, rejectionPreviewItemInvalid, ErrPreviewItem,
 		), nil
-	}
-	current, loadErr := application.transaction.LoadProgramChannelAt(
-		actor.Context(ctx), input.EventID, input.SessionID, application.now,
-	)
-	if loadErr != nil {
-		return command.Execution[takeReceipt]{}, loadErr
 	}
 	if current.Revision != input.ExpectedRevision {
 		return takeRejection(
@@ -1247,11 +1288,12 @@ func applyDeferEntry(
 	application deferApplication,
 ) (command.Execution[takeReceipt], error) {
 	input, control := application.input, application.control
-	current, loadErr := application.transaction.LoadProgramChannelAt(
-		actor.Context(ctx), input.EventID, input.SessionID, application.now,
+	current, refused, loadErr := loadCommandChannel(
+		actor.Context(ctx), application.transaction,
+		input.EventID, input.SessionID, application.now, control,
 	)
-	if loadErr != nil {
-		return command.Execution[takeReceipt]{}, loadErr
+	if refused != nil || loadErr != nil {
+		return orRejection(refused, loadErr)
 	}
 	if control.revision != input.ExpectedControlRevision {
 		return takeRejection(
@@ -1320,6 +1362,17 @@ func (service *Service) ActOnResult(
 	})
 }
 
+// orRejection returns the rejection of a command, or its failure.
+func orRejection(
+	rejection *command.Execution[takeReceipt],
+	err error,
+) (command.Execution[takeReceipt], error) {
+	if rejection != nil {
+		return *rejection, nil
+	}
+	return command.Execution[takeReceipt]{}, err
+}
+
 // channelExecution commits one advanced Program Channel with the Preview its
 // Control Owner inherits from the new canonical Next item.
 func channelExecution(
@@ -1364,11 +1417,12 @@ func (service *Service) applyResultAction(
 	application resultApplication,
 ) (command.Execution[takeReceipt], error) {
 	input, control := application.input, application.control
-	current, err := application.transaction.LoadProgramChannelAt(
-		actor.Context(ctx), input.EventID, input.SessionID, application.now,
+	current, refused, err := loadCommandChannel(
+		actor.Context(ctx), application.transaction,
+		input.EventID, input.SessionID, application.now, control,
 	)
-	if err != nil {
-		return command.Execution[takeReceipt]{}, err
+	if refused != nil || err != nil {
+		return orRejection(refused, err)
 	}
 	selected, code, validationErr := validateResultAction(
 		actor, input, current, control,

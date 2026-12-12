@@ -213,6 +213,11 @@ func (handler *Handler) channel(
 	state programcontrol.State,
 	bestEffortDisplayStatus bool,
 ) (*programv1.ProgramChannel, error) {
+	if state.Unavailable {
+		// The command has its outcome, but its channel no longer loads; the
+		// RPC answers as it did when the load failed before the command.
+		return nil, errChannelUnavailable
+	}
 	account, err := connectapi.ActorFromContext(ctx)
 	if err != nil {
 		return nil, err
@@ -358,6 +363,10 @@ func ownerMessage(found programcontrol.Owner) *programv1.ControlOwner {
 		AccountId: int64(found.AccountID), Name: found.Name, Connected: found.Connected,
 	}
 }
+
+// errChannelUnavailable reports a command outcome whose Program Channel could
+// not be projected; it answers as an internal failure.
+var errChannelUnavailable = errors.New("program channel unavailable")
 
 // ErrorInterceptor translates Program control errors into stable codes.
 func ErrorInterceptor() connect.Interceptor {
