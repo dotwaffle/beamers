@@ -152,6 +152,7 @@ templ Operations(page OperationsPage) {
 										@sessionOperationForm(page, session, "end-session", "End Session")
 									}
 									@cancelSessionForm(page, session)
+									@liveDetailsForm(page, session)
 									<form class="stack" method="post" action={ operationsPath(page.Event.ID) }>
 										<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
 										<input type="hidden" name="action" value="preview-adjust-target"/>
@@ -530,6 +531,15 @@ func operationsPath(eventID int) templ.SafeURL {
 	return templ.SafeURL("/backstage/events/" + strconv.Itoa(eventID) + "/operations")
 }
 
+func liveDetailsPath(eventID int) templ.SafeURL {
+	return templ.SafeURL("/backstage/events/" + strconv.Itoa(eventID) + "/operations/live-details")
+}
+
+// liveDetailFields are the correctable fields of a Live Session.
+var liveDetailFields = []struct{ name, label string }{
+	{"title", "Title"}, {"speaker", "Speaker"}, {"public_details", "Public details"},
+}
+
 templ sessionOperationForm(
 	page OperationsPage,
 	session rundown.CrewSession,
@@ -586,6 +596,64 @@ templ cancelSessionForm(page OperationsPage, session rundown.CrewSession) {
 		@FieldError(page.Errors, OperationFieldID("cancel-session", session.ID, "confirmed"))
 		<button class="btn-destructive" type="submit">Cancel Session</button>
 	</form>
+}
+
+// liveDetailsForm corrects the public details of a Live Session. It never
+// copies a submitted field selection or confirmation into the new form.
+templ liveDetailsForm(page OperationsPage, session rundown.CrewSession) {
+	<details open?={ page.submitted("correct-live-details", session.ID) }>
+		<summary>Correct live details</summary>
+		<form class="stack" method="post" action={ liveDetailsPath(page.Event.ID) }>
+			<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
+			<input type="hidden" name="action" value="correct-live-details"/>
+			<input type="hidden" name="command_id" value={ page.CommandIDs["correct-live-details:"+strconv.Itoa(session.ID)] }/>
+			<input type="hidden" name="session_id" value={ strconv.Itoa(session.ID) }/>
+			<input type="hidden" name="expected_live_state_revision" value={ strconv.Itoa(session.LiveStateRevision) }/>
+			<fieldset
+				id={ OperationFieldID("correct-live-details", session.ID, "update_fields") }
+				{ page.Errors.Attributes(OperationFieldID("correct-live-details", session.ID, "update_fields"))... }
+			>
+				<legend>Fields to correct</legend>
+				for _, field := range liveDetailFields {
+					<label>
+						<input type="checkbox" name="update_fields" value={ field.name }/>
+						{ field.label }
+					</label>
+				}
+			</fieldset>
+			@FieldError(page.Errors, OperationFieldID("correct-live-details", session.ID, "update_fields"))
+			<label for={ OperationFieldID("correct-live-details", session.ID, "title") }>Title</label>
+			<input
+				id={ OperationFieldID("correct-live-details", session.ID, "title") }
+				name="title"
+				value={ page.value("correct-live-details", session.ID, "title", session.Title) }
+			/>
+			<label for={ OperationFieldID("correct-live-details", session.ID, "speaker") }>Speaker</label>
+			<input
+				id={ OperationFieldID("correct-live-details", session.ID, "speaker") }
+				name="speaker"
+				value={ page.value("correct-live-details", session.ID, "speaker", session.Speaker) }
+			/>
+			<label for={ OperationFieldID("correct-live-details", session.ID, "public_details") }>Public details</label>
+			<textarea
+				id={ OperationFieldID("correct-live-details", session.ID, "public_details") }
+				name="public_details"
+			>{ page.value("correct-live-details", session.ID, "public_details", session.PublicDetails) }</textarea>
+			<label for={ OperationFieldID("correct-live-details", session.ID, "confirmed") }>
+				<input
+					id={ OperationFieldID("correct-live-details", session.ID, "confirmed") }
+					type="checkbox"
+					name="confirmed"
+					value="true"
+					required
+					{ page.Errors.Attributes(OperationFieldID("correct-live-details", session.ID, "confirmed"))... }
+				/>
+				Confirm the correction
+			</label>
+			@FieldError(page.Errors, OperationFieldID("correct-live-details", session.ID, "confirmed"))
+			<button type="submit">Correct live details</button>
+		</form>
+	</details>
 }
 
 templ timingEffects(effects []sessioncontrol.TargetEffect, event events.Event) {

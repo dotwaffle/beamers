@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/dotwaffle/beamers/internal/activation"
@@ -115,20 +116,119 @@ func registerOperationRoutes(
 	route := backstagePageRoute()
 	route.maxBodyBytes = maxOperationsFormBodyBytes
 	mux.HandleFunc("/backstage/events/{eventID}/operations", route, handlers.operations)
+	// A Live Detail Correction, at 12 bytes for each of its 10,400
+	// characters, fits in the same limit.
+	liveDetails := backstagePageRoute()
+	liveDetails.maxBodyBytes = maxOperationsFormBodyBytes
+	mux.HandleFunc("/backstage/events/{eventID}/operations/live-details", liveDetails, handlers.liveDetails)
 }
 
 func (handlers operationHandlers) operations(
 	response http.ResponseWriter,
 	request *http.Request,
 ) {
-	actor, ok := handlers.browser.browserAccount(response, request)
+	actor, event, prologue, ok := handlers.operationsAccess(response, request)
 	if !ok {
 		return
+	}
+	switch request.Method {
+	case http.MethodGet, http.MethodHead:
+		handlers.render(
+			response, request, actor, event, prologue,
+			http.StatusOK, nil, operationPreview{},
+		)
+	case http.MethodPost:
+		if !handlers.browser.validForm(response, request) {
+			return
+		}
+		handlers.submit(response, request, actor, event, prologue)
+	default:
+		frontendMethodNotAllowed(response, http.MethodGet+", "+http.MethodHead+", "+http.MethodPost)
+	}
+}
+
+// liveDetails corrects the public details of a Live Session. It answers a
+// refusal with the Operations page.
+func (handlers operationHandlers) liveDetails(
+	response http.ResponseWriter,
+	request *http.Request,
+) {
+	actor, event, prologue, ok := handlers.operationsAccess(response, request)
+	if !ok {
+		return
+	}
+	if request.Method != http.MethodPost {
+		frontendMethodNotAllowed(response, http.MethodPost)
+		return
+	}
+	if !handlers.browser.validForm(response, request) {
+		return
+	}
+	var preview operationPreview
+	if err := handlers.correctLiveDetails(request, actor, event.ID, &preview); err != nil {
+		handlers.renderOperationError(response, request, actor, event, prologue, err, preview)
+		return
+	}
+	http.Redirect(
+		response, request,
+		"/backstage/events/"+strconv.Itoa(event.ID)+"/operations",
+		http.StatusSeeOther,
+	)
+}
+
+// correctLiveDetails builds the correction from the posted fields only.
+// Form submission sends CRLF line breaks; the service counts runes and
+// hashes the text, so the handler stores LF.
+func (handlers operationHandlers) correctLiveDetails(
+	request *http.Request,
+	actor auth.Account,
+	eventID int,
+	preview *operationPreview,
+) error {
+	form, err := controlForm(request, "update_fields")
+	if err != nil {
+		return err
+	}
+	if form.Get("action") != "correct-live-details" {
+		return errControlForm
+	}
+	if preview.sessionID, err = controlPositiveID(form, "session_id"); err != nil {
+		return err
+	}
+	// A Live Session has passed Start, so its revision is positive.
+	if preview.revision, err = controlPositiveID(form, "expected_live_state_revision"); err != nil {
+		return err
+	}
+	text := func(name string) string {
+		return strings.ReplaceAll(form.Get(name), "\r\n", "\n")
+	}
+	_, err = handlers.sessions.CorrectLiveDetails(request.Context(), actor, sessioncontrol.CorrectLiveDetailsInput{
+		EventID: eventID, SessionID: preview.sessionID,
+		CommandID:                 form.Get("command_id"),
+		ExpectedLiveStateRevision: preview.revision,
+		Confirmed:                 form.Get("confirmed") == "true",
+		Title:                     text("title"),
+		Speaker:                   text("speaker"),
+		PublicDetails:             text("public_details"),
+		UpdateFields:              form["update_fields"],
+	})
+	return err
+}
+
+// operationsAccess authenticates the actor of an Operations route and loads
+// its Event and page prologue.
+func (handlers operationHandlers) operationsAccess(
+	response http.ResponseWriter,
+	request *http.Request,
+) (auth.Account, events.Event, backstagePrologue, bool) {
+	actor, ok := handlers.browser.browserAccount(response, request)
+	if !ok {
+		return auth.Account{}, events.Event{}, backstagePrologue{}, false
 	}
 	eventID, err := positivePathID(request, "eventID")
 	if err != nil {
 		http.NotFound(response, request)
-		return
+		return auth.Account{}, events.Event{}, backstagePrologue{}, false
 	}
 	var event events.Event
 	if actor.Administrator {
@@ -148,49 +248,36 @@ func (handlers operationHandlers) operations(
 	}
 	if errors.Is(err, events.ErrEventAccessDenied) {
 		http.Error(response, "Event crew authority required", http.StatusForbidden)
-		return
+		return auth.Account{}, events.Event{}, backstagePrologue{}, false
 	}
 	if errors.Is(err, events.ErrEventNotFound) {
 		http.NotFound(response, request)
-		return
+		return auth.Account{}, events.Event{}, backstagePrologue{}, false
 	}
 	if err != nil {
 		handlers.browser.frontendError(response, request, "read Event", err)
-		return
+		return auth.Account{}, events.Event{}, backstagePrologue{}, false
 	}
 	if actor.Administrator && !actor.CanOperateEvent(eventID) {
 		active, activeErr := handlers.activation.ActiveEvent(request.Context(), actor)
 		if activeErr != nil {
 			handlers.browser.frontendError(response, request, "read Active Event", activeErr)
-			return
+			return auth.Account{}, events.Event{}, backstagePrologue{}, false
 		}
 		if active.EventID != eventID {
 			http.NotFound(response, request)
-			return
+			return auth.Account{}, events.Event{}, backstagePrologue{}, false
 		}
 	}
 	if !actor.Administrator && !actor.CanOperateEvent(eventID) {
 		http.Error(response, "Session operation authority required", http.StatusForbidden)
-		return
+		return auth.Account{}, events.Event{}, backstagePrologue{}, false
 	}
 	prologue, ok := handlers.browser.backstagePagePrologue(response, request, actor)
 	if !ok {
-		return
+		return auth.Account{}, events.Event{}, backstagePrologue{}, false
 	}
-	switch request.Method {
-	case http.MethodGet, http.MethodHead:
-		handlers.render(
-			response, request, actor, event, prologue,
-			http.StatusOK, nil, operationPreview{},
-		)
-	case http.MethodPost:
-		if !handlers.browser.validForm(response, request) {
-			return
-		}
-		handlers.submit(response, request, actor, event, prologue)
-	default:
-		frontendMethodNotAllowed(response, http.MethodGet+", "+http.MethodHead+", "+http.MethodPost)
-	}
+	return actor, event, prologue, true
 }
 
 func (handlers operationHandlers) submit(
@@ -626,6 +713,11 @@ var operationFormErrorRules = []formErrorRule{
 		"The timing preview changed; review and confirm Pull Forward again."),
 	rule(matchAll(matchErr(sessioncontrol.ErrPullForwardConfirmation), matchAction("pull-forward")),
 		"confirmed", "Pull Forward confirmation", "Confirm Pull Forward."),
+	rule(matchAll(matchErr(sessioncontrol.ErrLiveDetailConfirmation), matchAction("correct-live-details")),
+		"confirmed", "Correction confirmation", "Confirm the correction."),
+	rule(matchAll(matchErr(sessioncontrol.ErrLiveDetailFields), matchAction("correct-live-details")),
+		"update_fields", "Fields to correct",
+		"Choose at least one field; a title needs 1 to 200 characters, a speaker at most 200, public details at most 10,000."),
 	rule(matchAll(matchErr(sessioncontrol.ErrDeferredEntriesConfirmation), matchAction("end-session")),
 		"confirmed_deferred_entries", "Deferred Entries confirmation", "Confirm deferred Entries."),
 	rule(matchAll(matchErr(errInvalidOperationInput), matchAction("preview-adjust-target")),
@@ -789,7 +881,9 @@ func operationError(err error) (int, string, bool) {
 		errors.Is(err, sessioncontrol.ErrTargetBeforeNow),
 		errors.Is(err, sessioncontrol.ErrNoCountdownTarget),
 		errors.Is(err, sessioncontrol.ErrCancelConfirmation),
-		errors.Is(err, sessioncontrol.ErrCancellationText):
+		errors.Is(err, sessioncontrol.ErrCancellationText),
+		errors.Is(err, sessioncontrol.ErrLiveDetailConfirmation),
+		errors.Is(err, sessioncontrol.ErrLiveDetailFields):
 		return http.StatusUnprocessableEntity, "Check the Session operation details and try again.", true
 	default:
 		return 0, "", false
@@ -849,6 +943,7 @@ func (handlers operationHandlers) render(
 			"adjust-target",
 			"reinstate-session",
 			"pull-forward",
+			"correct-live-details",
 		} {
 			commandIDs[action+":"+strconv.Itoa(session.ID)], err = planningCommandID(
 				handlers.browser.random,

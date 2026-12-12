@@ -434,3 +434,146 @@ func TestOperationsPullsForwardLaterSessions(t *testing.T) {
 	}
 	server.stop(t)
 }
+
+// TestOperationsCorrectsLiveDetails corrects a Live Session through its own
+// route, with the refusals of an unconfirmed, a stale, an oversized and a
+// malformed submission.
+func TestOperationsCorrectsLiveDetails(t *testing.T) {
+	administrator, server := startAuthenticatedAdministrator(t)
+	keynoteID := prepareActiveSchedule(t, administrator, server)
+	keynote := strconv.FormatInt(keynoteID, 10)
+	administrator.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	operations := "/backstage/events/1/operations"
+	liveDetails := operations + "/live-details"
+	page := getFrontendPage(t, administrator, server.address, operations)
+	start := controlFormValues(t, frontendSessionArticle(t, page.body, keynoteID), "start-session")
+	if answer := postFrontendForm(t, administrator, server.address, operations, start); answer.status != http.StatusSeeOther {
+		t.Fatalf("start-session = %d %q", answer.status, frontendAlerts(answer.body))
+	}
+	correction := func() url.Values {
+		t.Helper()
+		current := getFrontendPage(t, administrator, server.address, operations)
+		values := controlFormValues(t, frontendSessionArticle(t, current.body, keynoteID), "correct-live-details")
+		values.Set("confirmed", "true")
+		return values
+	}
+
+	form := frontendSessionArticle(t, getFrontendPage(t, administrator, server.address, operations).body, keynoteID)
+	for _, field := range []string{"title", "speaker", "public_details"} {
+		if !strings.Contains(form, `name="update_fields" value="`+field+`"`) || !strings.Contains(form, `name="`+field+`"`) {
+			t.Fatalf("correction form lacks the %s field", field)
+		}
+	}
+
+	// A body over the Operations limit is refused on the correction route.
+	oversized := correction()
+	oversized.Set("padding", strings.Repeat("x", 256<<10))
+	if answer := postFrontendForm(t, administrator, server.address, liveDetails, oversized); answer.status != http.StatusBadRequest {
+		t.Fatalf("256 KiB correction post = %d", answer.status)
+	}
+
+	// Form rules: no query string, no repeated scalar field.
+	values := correction()
+	values.Set("update_fields", "title")
+	values.Set("title", "Corrected Keynote")
+	if answer := postFrontendForm(t, administrator, server.address, liveDetails+"?update_fields=speaker", values); answer.status != http.StatusBadRequest {
+		t.Fatalf("correction with a query string = %d", answer.status)
+	}
+	for _, repeated := range []string{"command_id", "confirmed", "title"} {
+		twice := maps.Clone(values)
+		twice.Add(repeated, twice.Get(repeated))
+		if answer := postFrontendForm(t, administrator, server.address, liveDetails, twice); answer.status != http.StatusBadRequest {
+			t.Fatalf("correction with a repeated %s = %d", repeated, answer.status)
+		}
+	}
+	wrongAction := maps.Clone(values)
+	wrongAction.Set("action", "end-session")
+	if answer := postFrontendForm(t, administrator, server.address, liveDetails, wrongAction); answer.status != http.StatusBadRequest {
+		t.Fatalf("correction route with another action = %d", answer.status)
+	}
+	if answer := getFrontendPage(t, administrator, server.address, liveDetails); answer.status != http.StatusMethodNotAllowed {
+		t.Fatalf("GET correction route = %d", answer.status)
+	}
+	noFields := maps.Clone(values)
+	noFields.Del("update_fields")
+	noFields.Set("command_id", "browser-live-details-without-fields")
+	if answer := postFrontendForm(t, administrator, server.address, liveDetails, noFields); answer.status != http.StatusUnprocessableEntity {
+		t.Fatalf("correction without fields = %d %q", answer.status, frontendAlerts(answer.body))
+	} else {
+		assertAccessibleFormErrors(t, answer, map[string]string{
+			"correct-live-details-" + keynote + "-update-fields": "Choose at least one field;",
+		})
+	}
+	unconfirmed := maps.Clone(values)
+	unconfirmed.Del("confirmed")
+	refused := postFrontendForm(t, administrator, server.address, liveDetails, unconfirmed)
+	if refused.status != http.StatusUnprocessableEntity || strings.Contains(refused.body, "<h3>Corrected Keynote</h3>") {
+		t.Fatalf("unconfirmed correction = %d %q", refused.status, frontendAlerts(refused.body))
+	}
+	assertAccessibleFormErrors(t, refused, map[string]string{
+		"correct-live-details-" + keynote + "-confirmed": "Confirm the correction.",
+	})
+	// The refusal page offers a new command ID and an unchecked form.
+	retry := controlFormValues(t, frontendSessionArticle(t, refused.body, keynoteID), "correct-live-details")
+	if retry.Get("command_id") == values.Get("command_id") ||
+		strings.Contains(frontendSessionArticle(t, refused.body, keynoteID), `value="title" checked`) {
+		t.Fatalf("refused correction form reuses its command or its field selection")
+	}
+	for name, value := range map[string]string{"confirmed": "true", "update_fields": "title", "title": "Corrected Keynote"} {
+		retry.Set(name, value)
+	}
+	retry.Add("update_fields", "speaker")
+	retry.Set("speaker", "Corrected Speaker")
+	values = retry
+	if answer := postFrontendForm(t, administrator, server.address, liveDetails, values); answer.status != http.StatusSeeOther {
+		t.Fatalf("title correction = %d %q", answer.status, frontendAlerts(answer.body))
+	}
+	page = getFrontendPage(t, administrator, server.address, operations)
+	if !strings.Contains(frontendSessionArticle(t, page.body, keynoteID), "<h3>Corrected Keynote</h3>") {
+		t.Fatalf("Operations row after the correction lacks the corrected title")
+	}
+
+	// The stale form of the first correction answers a conflict.
+	stale := maps.Clone(values)
+	stale.Set("command_id", "browser-stale-live-details-correction")
+	if answer := postFrontendForm(t, administrator, server.address, liveDetails, stale); answer.status != http.StatusConflict {
+		t.Fatalf("stale correction = %d %q", answer.status, frontendAlerts(answer.body))
+	}
+
+	// Ten thousand runes, sent with CRLF line breaks, are stored with LF.
+	// With CRLF they would be 10,100 runes, over the limit.
+	line := strings.Repeat("x", 99)
+	details := strings.Repeat(line+"\r\n", 100)
+	long := correction()
+	long.Set("update_fields", "public_details")
+	long.Set("public_details", details)
+	if answer := postFrontendForm(t, administrator, server.address, liveDetails, long); answer.status != http.StatusSeeOther {
+		t.Fatalf("long correction = %d %q", answer.status, frontendAlerts(answer.body))
+	}
+	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, administrator, server.address)
+	current, err := rundownClient.GetCrewRundown(
+		t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
+	)
+	if err != nil {
+		t.Fatalf("load Rundown after the long correction: %v", err)
+	}
+	for _, session := range current.Msg.GetSessions() {
+		if session.GetId() == keynoteID && session.GetPublicDetails() != strings.ReplaceAll(details, "\r\n", "\n") {
+			t.Fatalf("stored public details have %d bytes, want LF line breaks", len(session.GetPublicDetails()))
+		}
+	}
+
+	// The Run history shows each Amendment with its changed field.
+	history := getFrontendPage(t, administrator, server.address, "/backstage/events/1/sessions?history="+keynote)
+	panel := sessionHistoryPanel(t, history.body, keynoteID)
+	if history.status != http.StatusOK || strings.Count(panel, "data-amendment-id=") != 2 ||
+		strings.Count(panel, `data-changed-field="title"`) != 1 ||
+		strings.Count(panel, `data-changed-field="speaker"`) != 1 ||
+		strings.Count(panel, `data-changed-field="public_details"`) != 1 ||
+		!strings.Contains(panel, "<dd>Corrected Keynote</dd>") {
+		t.Fatalf("Run history after the corrections = %d", history.status)
+	}
+	server.stop(t)
+}

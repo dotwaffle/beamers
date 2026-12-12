@@ -150,6 +150,7 @@ func TestBackstageNavigationRejectsAttendeeAndSeparatesRouteInterfaces(t *testin
 		"/backstage/events/1/settings":                 crewInterface,
 		"/backstage/events/1/planning":                 crewInterface,
 		"/backstage/events/1/operations":               crewInterface,
+		"/backstage/events/1/operations/live-details":  crewInterface,
 		"/backstage/events/1/control":                  crewInterface,
 		"/backstage/events/1/control/emergency-alerts": crewInterface,
 		"/backstage/events/1/voting-keys":              crewInterface,
