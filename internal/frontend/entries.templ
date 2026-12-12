@@ -26,6 +26,8 @@ type CompetitionEntriesPage struct {
 	Preflight     competition.Preflight
 	Attachments   attachments.CrewState
 	Program       programcontrol.State
+	// ControlGeneration names the Program control state that the page shows.
+	ControlGeneration string
 	SubmissionAccounts []competition.SubmissionAccount
 	SubmittedAction string
 	Form            url.Values
@@ -528,6 +530,8 @@ templ CompetitionEntries(page CompetitionEntriesPage) {
 								<input type="hidden" name="action" value="claim-control"/>
 								<input type="hidden" name="command_id" value={ page.CommandID }/>
 								<input type="hidden" name="expected_control_revision" value={ strconv.Itoa(page.Program.ControlRevision) }/>
+								<input type="hidden" name="control_generation" value={ page.ControlGeneration }/>
+								<input type="hidden" name="expected_account_id" value={ strconv.Itoa(page.AccountID) }/>
 								<button type="submit">Claim Control to defer Entries</button>
 							</form>
 						} else {
@@ -734,6 +738,8 @@ templ CompetitionEntries(page CompetitionEntriesPage) {
 										<input type="hidden" name="expected_revision" value={ strconv.Itoa(entry.Revision) }/>
 										<input type="hidden" name="expected_program_revision" value={ strconv.Itoa(page.Program.Channel.Revision) }/>
 										<input type="hidden" name="expected_control_revision" value={ strconv.Itoa(page.Program.ControlRevision) }/>
+										<input type="hidden" name="control_generation" value={ page.ControlGeneration }/>
+										<input type="hidden" name="expected_account_id" value={ strconv.Itoa(page.AccountID) }/>
 										<button class="btn-secondary" type="submit">Defer Entry</button>
 									</form>
 								}

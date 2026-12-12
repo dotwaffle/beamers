@@ -13,6 +13,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/events"
 	"github.com/dotwaffle/beamers/internal/frontend"
 	"github.com/dotwaffle/beamers/internal/presentation"
+	"github.com/dotwaffle/beamers/internal/programcontrol"
 	"github.com/dotwaffle/beamers/internal/results"
 )
 
@@ -128,6 +129,20 @@ func TestEntryFormErrorsClassifiesTailCases(t *testing.T) {
 			field:   "confirm_close",
 			label:   "Early closure confirmation",
 			message: "Check the Attachment details and try again.",
+		},
+		{
+			name:    "Program form of another Account",
+			err:     errProgramFormAccount,
+			values:  url.Values{"action": {"claim-control"}},
+			field:   "",
+			message: "Another Account is signed in; reload the page.",
+		},
+		{
+			name:    "Program form of an earlier control generation",
+			err:     programcontrol.ErrControlGeneration,
+			values:  url.Values{"action": {"defer-entry"}},
+			field:   "",
+			message: "Program control changed. Reload and try again.",
 		},
 		{
 			name:    "unrecognized error falls back to message-only",
@@ -374,5 +389,36 @@ func TestOperationErrorPresent(t *testing.T) {
 	status, _, known := operationError(errInvalidOperationInput)
 	if !known || status != http.StatusBadRequest {
 		t.Fatalf("got status %d known %v", status, known)
+	}
+}
+
+// TestProgramFormBindingRequiresGenerationAndAccount pins that an Entries
+// Program form names both its control generation and the Account it was
+// rendered for, and that another Account refuses it.
+func TestProgramFormBindingRequiresGenerationAndAccount(t *testing.T) {
+	t.Parallel()
+	actor := auth.Account{ID: 7}
+	for _, testCase := range []struct {
+		name   string
+		values url.Values
+		want   error
+	}{
+		{name: "bound", values: url.Values{"control_generation": {"g"}, "expected_account_id": {"7"}}},
+		{name: "no generation", values: url.Values{"expected_account_id": {"7"}}, want: competition.ErrInvalidInput},
+		{name: "no Account", values: url.Values{"control_generation": {"g"}}, want: competition.ErrInvalidInput},
+		{
+			name:   "another Account",
+			values: url.Values{"control_generation": {"g"}, "expected_account_id": {"8"}},
+			want:   errProgramFormAccount,
+		},
+	} {
+		request := &http.Request{Form: testCase.values}
+		generation, err := programFormBinding(request, actor)
+		if !errors.Is(err, testCase.want) || (err == nil && generation != "g") {
+			t.Errorf("%s: binding = %q, %v, want %v", testCase.name, generation, err, testCase.want)
+		}
+	}
+	if status, _ := entryError(errProgramFormAccount); status != http.StatusConflict {
+		t.Errorf("Account mismatch status = %d, want %d", status, http.StatusConflict)
 	}
 }

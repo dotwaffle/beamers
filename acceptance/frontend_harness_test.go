@@ -363,6 +363,23 @@ func assertAccessibleFormErrors(
 	}
 }
 
+var (
+	frontendControlGeneration = regexp.MustCompile(`name="control_generation" value="([^"]+)"`)
+	frontendExpectedAccount   = regexp.MustCompile(`name="expected_account_id" value="(\d+)"`)
+)
+
+// frontendProgramBinding returns the control generation and the Account that
+// a Program form of the page names.
+func frontendProgramBinding(t *testing.T, response frontendResponse) (generation, accountID string) {
+	t.Helper()
+	generationMatch := frontendControlGeneration.FindStringSubmatch(response.body)
+	accountMatch := frontendExpectedAccount.FindStringSubmatch(response.body)
+	if len(generationMatch) != 2 || len(accountMatch) != 2 {
+		t.Fatalf("Program form binding page = %d %q", response.status, response.body)
+	}
+	return generationMatch[1], accountMatch[1]
+}
+
 func requireFrontendCSRF(t *testing.T, response frontendResponse) string {
 	t.Helper()
 	match := frontendCSRFInput.FindStringSubmatch(response.body)

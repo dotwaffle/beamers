@@ -1800,12 +1800,39 @@ func TestBrowserDefersAndResolvesCompetitionEntries(t *testing.T) {
 		strings.Contains(page.body, `name="action" value="resolve-entry"`) {
 		t.Fatalf("Operator Competition Entry controls = %d %q", page.status, page.body)
 	}
-	claimed := postFrontendForm(t, operator, server.address, path, url.Values{
-		"csrf_token":                {requireFrontendCSRF(t, page)},
-		"action":                    {"claim-control"},
-		"command_id":                {"browser-claim-control"},
-		"expected_control_revision": {"0"},
-	})
+	generation, accountID := frontendProgramBinding(t, page)
+	claimForm := func(commandID, generation, accountID string) url.Values {
+		return url.Values{
+			"csrf_token":                {requireFrontendCSRF(t, page)},
+			"action":                    {"claim-control"},
+			"command_id":                {commandID},
+			"expected_control_revision": {"0"},
+			"control_generation":        {generation},
+			"expected_account_id":       {accountID},
+		}
+	}
+	// A form of another Account, or of an earlier control generation, claims
+	// nothing.
+	otherAccount := postFrontendForm(t, operator, server.address, path,
+		claimForm("browser-claim-other-account", generation, accountID+"0"))
+	if otherAccount.status != http.StatusConflict ||
+		!strings.Contains(otherAccount.body, "Another Account is signed in; reload the page.") {
+		t.Fatalf("claim with another Account = %d %q", otherAccount.status, otherAccount.body)
+	}
+	staleGeneration := postFrontendForm(t, operator, server.address, path,
+		claimForm("browser-claim-stale-generation", "earlier-"+generation, accountID))
+	if staleGeneration.status != http.StatusConflict ||
+		!strings.Contains(staleGeneration.body, "Program control changed. Reload and try again.") {
+		t.Fatalf("claim from an earlier generation = %d %q", staleGeneration.status, staleGeneration.body)
+	}
+	missingBinding := claimForm("browser-claim-without-binding", "", accountID)
+	missingBinding.Del("control_generation")
+	if unbound := postFrontendForm(t, operator, server.address, path, missingBinding); unbound.status !=
+		http.StatusUnprocessableEntity {
+		t.Fatalf("claim without a generation = %d %q", unbound.status, unbound.body)
+	}
+	claimed := postFrontendForm(t, operator, server.address, path,
+		claimForm("browser-claim-control", generation, accountID))
 	if claimed.status != http.StatusSeeOther {
 		t.Fatalf("claim browser Program Control = %d %q", claimed.status, claimed.body)
 	}
@@ -1836,6 +1863,39 @@ func TestBrowserDefersAndResolvesCompetitionEntries(t *testing.T) {
 
 	firstDeferredID := channel.GetNext().GetEntryId()
 	page = getFrontendPage(t, operator, server.address, path)
+	if deferGeneration, deferAccountID := frontendProgramBinding(t, page); deferGeneration != generation ||
+		deferAccountID != accountID {
+		t.Fatalf("Defer form binding = %q, %q, want %q, %q", deferGeneration, deferAccountID, generation, accountID)
+	}
+	staleDefer := postFrontendForm(t, operator, server.address, path, url.Values{
+		"csrf_token":                {requireFrontendCSRF(t, page)},
+		"action":                    {"defer-entry"},
+		"command_id":                {"browser-defer-stale-generation"},
+		"entry_id":                  {strconv.FormatInt(firstDeferredID, 10)},
+		"expected_revision":         {frontendEntryRevision(t, page.body, int(firstDeferredID))},
+		"expected_program_revision": {strconv.FormatInt(channel.GetLiveStateRevision(), 10)},
+		"expected_control_revision": {strconv.FormatInt(channel.GetControlStateRevision(), 10)},
+		"control_generation":        {"earlier-" + generation},
+		"expected_account_id":       {accountID},
+	})
+	if staleDefer.status != http.StatusConflict {
+		t.Fatalf("defer from an earlier generation = %d %q", staleDefer.status, staleDefer.body)
+	}
+	otherDefer := postFrontendForm(t, operator, server.address, path, url.Values{
+		"csrf_token":                {requireFrontendCSRF(t, page)},
+		"action":                    {"defer-entry"},
+		"command_id":                {"browser-defer-other-account"},
+		"entry_id":                  {strconv.FormatInt(firstDeferredID, 10)},
+		"expected_revision":         {frontendEntryRevision(t, page.body, int(firstDeferredID))},
+		"expected_program_revision": {strconv.FormatInt(channel.GetLiveStateRevision(), 10)},
+		"expected_control_revision": {strconv.FormatInt(channel.GetControlStateRevision(), 10)},
+		"control_generation":        {generation},
+		"expected_account_id":       {accountID + "0"},
+	})
+	if otherDefer.status != http.StatusConflict ||
+		!strings.Contains(otherDefer.body, "Another Account is signed in; reload the page.") {
+		t.Fatalf("defer with another Account = %d %q", otherDefer.status, otherDefer.body)
+	}
 	deferred := postFrontendForm(t, operator, server.address, path, url.Values{
 		"csrf_token":                {requireFrontendCSRF(t, page)},
 		"action":                    {"defer-entry"},
@@ -1844,6 +1904,8 @@ func TestBrowserDefersAndResolvesCompetitionEntries(t *testing.T) {
 		"expected_revision":         {frontendEntryRevision(t, page.body, int(firstDeferredID))},
 		"expected_program_revision": {strconv.FormatInt(channel.GetLiveStateRevision(), 10)},
 		"expected_control_revision": {strconv.FormatInt(channel.GetControlStateRevision(), 10)},
+		"control_generation":        {generation},
+		"expected_account_id":       {accountID},
 	})
 	if deferred.status != http.StatusSeeOther {
 		t.Fatalf("defer first browser Entry = %d %q", deferred.status, deferred.body)
@@ -1898,6 +1960,8 @@ func TestBrowserDefersAndResolvesCompetitionEntries(t *testing.T) {
 		"expected_revision":         {frontendEntryRevision(t, page.body, int(secondDeferredID))},
 		"expected_program_revision": {strconv.FormatInt(channel.GetLiveStateRevision(), 10)},
 		"expected_control_revision": {strconv.FormatInt(channel.GetControlStateRevision(), 10)},
+		"control_generation":        {generation},
+		"expected_account_id":       {accountID},
 	})
 	if deferred.status != http.StatusSeeOther {
 		t.Fatalf("defer second browser Entry = %d %q", deferred.status, deferred.body)

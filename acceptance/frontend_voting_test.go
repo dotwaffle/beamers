@@ -410,11 +410,14 @@ func TestLiveCompetitionBallotUpdatesAndSurvivesRestart(t *testing.T) {
 	}
 
 	page = getFrontendPage(t, administrator, server.address, entriesPath)
+	generation, accountID := frontendProgramBinding(t, page)
 	claimed := postFrontendForm(t, administrator, server.address, entriesPath, url.Values{
 		"csrf_token":                {requireFrontendCSRF(t, page)},
 		"action":                    {"claim-control"},
 		"command_id":                {"claim-live-ballot-control"},
 		"expected_control_revision": {"0"},
+		"control_generation":        {generation},
+		"expected_account_id":       {accountID},
 	})
 	if claimed.status != http.StatusSeeOther {
 		t.Fatalf("claim live Ballot Program control = %d %q", claimed.status, claimed.body)
