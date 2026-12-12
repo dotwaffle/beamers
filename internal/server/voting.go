@@ -39,7 +39,7 @@ func registerVotingRoutes(
 		},
 		events: eventService, voting: votingService, limiter: limiter, stream: stream,
 	}
-	redemptionRoute := browserPageRoute()
+	redemptionRoute := accountPageRoute()
 	redemptionRoute.maxBodyBytes = maxAuthBodyBytes
 	mux.HandleFunc("/voting", redemptionRoute, handlers.redeem)
 	mux.HandleFunc("/voting/{sessionID}", redemptionRoute, handlers.ballot)

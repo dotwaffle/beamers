@@ -255,6 +255,9 @@ func Run(ctx context.Context, config Config) error {
 		"mode", mode,
 		"scheme", scheme,
 	)
+	warnPlaintextAccountRoutes(
+		config.Logger, listener.Addr(), config.TLSCertificate != "", config.TrustedProxies,
+	)
 
 	application.hostSocket = hostsocket.NewServer(config.DataDir, application, config.Logger)
 	application.listenForHostCommands(ctx)
@@ -284,6 +287,7 @@ func Run(ctx context.Context, config Config) error {
 			"mode", mode,
 			"scheme", "http",
 		)
+		warnPlaintextAccountRoutes(config.Logger, publicListener.Addr(), false, config.TrustedProxies)
 		serving++
 		go func() {
 			serveResult <- publicServer.Serve(publicListener)
@@ -787,4 +791,32 @@ func normalizeServeError(err error) error {
 		return nil
 	}
 	return err
+}
+
+// plaintextAccountRoutes reports whether a listener serves the Account routes
+// to network peers over plain HTTP. A loopback listener has no network peer.
+// With a trusted proxy the service cannot know the scheme of a listener, so
+// each affected page carries the warning for its own request.
+func plaintextAccountRoutes(address net.Addr, servesTLS bool, trustedProxies []netip.Prefix) bool {
+	return !servesTLS && !listenerIsLoopback(address) && len(trustedProxies) == 0
+}
+
+// warnPlaintextAccountRoutes logs one warning for a listener that accepts
+// registration, sign-in, recovery, Voting and uploads over plain HTTP
+// (ADR 0065).
+func warnPlaintextAccountRoutes(
+	logger *slog.Logger,
+	address net.Addr,
+	servesTLS bool,
+	trustedProxies []netip.Prefix,
+) {
+	if !plaintextAccountRoutes(address, servesTLS, trustedProxies) {
+		return
+	}
+	logger.Warn(
+		"listener accepts sign-in, registration, recovery, Voting and uploads over plain HTTP; "+
+			"network peers can read passwords, sessions and Votes",
+		"component", "interfaces",
+		"address", address.String(),
+	)
 }

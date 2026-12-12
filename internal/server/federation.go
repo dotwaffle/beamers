@@ -72,11 +72,12 @@ func registerFederationRoutes(
 		now:            time.Now,
 		flows:          make(map[string]federationFlow),
 	}
-	route := browserPageRoute()
+	// A SceneID sign-in is a sign-in, so its pages warn over plain HTTP.
+	route := accountPageRoute()
 	route.maxBodyBytes = maxAuthBodyBytes
 	mux.HandleFunc("/auth/federation/providers", publicRoute(), handlers.providers)
 	mux.HandleFunc("/auth/federation/sceneid/begin", route, handlers.begin)
-	mux.HandleFunc("/auth/federation/sceneid/callback", browserPageRoute(), handlers.callback)
+	mux.HandleFunc("/auth/federation/sceneid/callback", accountPageRoute(), handlers.callback)
 }
 
 func (handlers *federationHandlers) providers(

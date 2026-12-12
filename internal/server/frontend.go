@@ -67,12 +67,15 @@ func registerFrontendRoutes(
 	formRoute := browserPageRoute()
 	formRoute.maxBodyBytes = maxAuthBodyBytes
 	mux.HandleFunc("/{$}", browserPageRoute(), handlers.root)
-	mux.HandleFunc("/register", formRoute, handlers.register)
-	mux.HandleFunc("/sign-in", formRoute, handlers.signIn)
-	mux.HandleFunc("/recover", formRoute, handlers.recover)
+	accountFormRoute := accountPageRoute()
+	accountFormRoute.maxBodyBytes = maxAuthBodyBytes
+	mux.HandleFunc("/register", accountFormRoute, handlers.register)
+	mux.HandleFunc("/sign-in", accountFormRoute, handlers.signIn)
+	mux.HandleFunc("/recover", accountFormRoute, handlers.recover)
 	mux.HandleFunc("/sign-out", formRoute, handlers.signOut)
 	mux.HandleFunc("/effects", formRoute, handlers.effects)
-	mux.HandleFunc("/profile", formRoute, handlers.profile)
+	// The Profile page changes the password and the Recovery Codes.
+	mux.HandleFunc("/profile", accountFormRoute, handlers.profile)
 	mux.HandleFunc("/people/{handle}", browserPageRoute(), handlers.publicProfile)
 	mux.HandleFunc("/events/{slug}", browserPageRoute(), handlers.publicEvent)
 	mux.HandleFunc("/backstage", backstagePageRoute(), handlers.backstage)
