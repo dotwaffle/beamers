@@ -1,8 +1,13 @@
 package server
 
 import (
+	"context"
+	"crypto/rand"
 	"encoding/json"
+	"mime"
 	"net/http"
+	"strconv"
+	"strings"
 )
 
 // The error codes of a JSON route (ADR 0062). A client decides by the code
@@ -14,6 +19,7 @@ const (
 	jsonCodeNotFound          = "not_found"
 	jsonCodeMethodNotAllowed  = "method_not_allowed"
 	jsonCodeResourceExhausted = "resource_exhausted"
+	jsonCodeMaintenance       = "maintenance"
 	jsonCodeUnavailable       = "unavailable"
 	jsonCodeDeadlineExceeded  = "deadline_exceeded"
 	jsonCodeInternal          = "internal"
@@ -77,4 +83,54 @@ func jsonCodeForStatus(status int) string {
 	default:
 		return jsonCodeInternal
 	}
+}
+
+type requestIDContextKey struct{}
+
+// withRequestID returns the request with the ID that the server minted.
+func withRequestID(request *http.Request, id string) *http.Request {
+	return request.WithContext(context.WithValue(request.Context(), requestIDContextKey{}, id))
+}
+
+// requestIDFrom returns the ID that the server minted for the request, or
+// an empty string for a route without the JSON error form.
+func requestIDFrom(request *http.Request) string {
+	id, _ := request.Context().Value(requestIDContextKey{}).(string)
+	return id
+}
+
+// writeJSONNotFound answers a path that has no route, or a route that this
+// listener does not serve, in the JSON form.
+func writeJSONNotFound(response http.ResponseWriter, request *http.Request) {
+	id := requestIDFrom(request)
+	if id == "" {
+		id = rand.Text()
+	}
+	writeJSONError(response, http.StatusNotFound, jsonError{
+		Code: jsonCodeNotFound, Message: "not found", RequestID: id,
+	})
+}
+
+// prefersJSON reports whether an unmatched request asks for JSON: its Accept
+// header lists application/json and does not accept HTML.
+func prefersJSON(request *http.Request) bool {
+	if acceptsHTML(request) {
+		return false
+	}
+	for _, value := range request.Header.Values("Accept") {
+		for item := range strings.SplitSeq(value, ",") {
+			mediaType, parameters, err := mime.ParseMediaType(strings.TrimSpace(item))
+			if err != nil || mediaType != "application/json" {
+				continue
+			}
+			quality := 1.0
+			if value := parameters["q"]; value != "" {
+				quality, err = strconv.ParseFloat(value, 64)
+			}
+			if err == nil && quality > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }

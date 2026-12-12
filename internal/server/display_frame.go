@@ -42,7 +42,6 @@ const (
 	codeMethodNotAllowed       = "method_not_allowed"
 	codeSecureTransport        = "secure_transport_required"
 	codeCrossOriginRequest     = "cross_origin_request_rejected"
-	codeMaintenance            = "maintenance"
 	displayFrameOutcomeOK      = "ok"
 	displayFrameMeterName      = "github.com/dotwaffle/beamers/internal/server"
 	displayFramesCounter       = "beamers.display.frames"

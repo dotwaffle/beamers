@@ -179,6 +179,10 @@ func (application *application) ServeHTTP(
 	contract, found := handler.contract(request)
 	if !found {
 		application.mu.Unlock()
+		if prefersJSON(request) {
+			writeJSONNotFound(response, request)
+			return
+		}
 		http.NotFound(response, request)
 		return
 	}
@@ -647,9 +651,9 @@ func (application *application) openConfig() operations.OpenConfig {
 	return config
 }
 
-// serveMaintenanceFor answers maintenance in the error form of the route.
-// A JSON route gets the JSON form with the code maintenance. Both forms
-// keep the 503 status and the maintenance header.
+// serveMaintenanceFor refuses a request during a shutdown, a maintenance
+// cycle or a drain. A JSON route gets the JSON form with the code
+// maintenance, also for GET; every other route gets serveMaintenance.
 func serveMaintenanceFor(
 	response http.ResponseWriter,
 	request *http.Request,
@@ -666,7 +670,8 @@ func serveMaintenanceFor(
 	response.Header().Set("Retry-After", "1")
 	response.Header().Set("X-Beamers-Maintenance", kind)
 	writeJSONError(response, http.StatusServiceUnavailable, jsonError{
-		Code: codeMaintenance, Message: "maintenance in progress",
+		Code: jsonCodeMaintenance, Message: "maintenance in progress",
+		RequestID: requestIDFrom(request),
 	})
 }
 
