@@ -21,8 +21,8 @@ func (Account) Mixin() []ent.Mixin {
 // Fields defines Account persistence.
 func (Account) Fields() []ent.Field {
 	return []ent.Field{
-		field.String("name").NotEmpty().MaxLen(200),
-		field.String("normalized_name").NotEmpty().MaxLen(200).Unique(),
+		field.String("name").NotEmpty().MaxRuneLen(200),
+		field.String("normalized_name").NotEmpty().MaxRuneLen(200).Unique(),
 		field.Bytes("webauthn_user_handle").Optional().Unique().Immutable().Sensitive(),
 		field.Bool("administrator"),
 		field.Time("created_at").Default(time.Now).Immutable(),

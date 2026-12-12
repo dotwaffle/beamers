@@ -22,7 +22,7 @@ func (EventSlug) Mixin() []ent.Mixin {
 func (EventSlug) Fields() []ent.Field {
 	return []ent.Field{
 		field.Int("event_id").Immutable(),
-		field.String("slug").NotEmpty().MaxLen(200).Unique().Immutable(),
+		field.String("slug").NotEmpty().MaxRuneLen(200).Unique().Immutable(),
 		field.Bool("exposed").Default(false),
 		field.Time("created_at").Default(time.Now).Immutable(),
 	}

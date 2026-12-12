@@ -31,7 +31,7 @@ func (LanePublishedVersion) Fields() []ent.Field {
 		field.Int("lane_id").Immutable(),
 		field.Int("location_id").Immutable(),
 		field.Int("published_revision").NonNegative().Immutable(),
-		field.String("name").NotEmpty().MaxLen(200).Immutable(),
+		field.String("name").NotEmpty().MaxRuneLen(200).Immutable(),
 		field.Bool("retired").Default(false).Immutable(),
 		field.Time("created_at").Default(time.Now).Immutable(),
 	}

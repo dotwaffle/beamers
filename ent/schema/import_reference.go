@@ -25,7 +25,7 @@ func (ImportReference) Fields() []ent.Field {
 		field.Int("event_id").Immutable(),
 		field.Enum("source_format").Values("CSV", "ICalendar").Immutable(),
 		field.Enum("record_type").Values("Session", "CompetitionEntry").Immutable(),
-		field.String("external_key").NotEmpty().MaxLen(500).Immutable(),
+		field.String("external_key").NotEmpty().MaxRuneLen(500).Immutable(),
 		field.String("target_type").NotEmpty().MaxLen(100).Immutable(),
 		field.Int("target_id").Positive().Immutable(),
 		field.Time("created_at").Default(time.Now).Immutable(),

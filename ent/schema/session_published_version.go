@@ -30,14 +30,14 @@ func (SessionPublishedVersion) Fields() []ent.Field {
 	return []ent.Field{
 		field.Int("session_id").Immutable(),
 		field.Int("published_revision").NonNegative().Immutable(),
-		field.String("title").NotEmpty().MaxLen(200).Immutable(),
-		field.String("speaker").Optional().MaxLen(200).Immutable(),
+		field.String("title").NotEmpty().MaxRuneLen(200).Immutable(),
+		field.String("speaker").Optional().MaxRuneLen(200).Immutable(),
 		field.Enum("type").Values(
 			"Presentation", "Competition", "Break", "Activity", "Ceremony", "Performance", "Hold",
 		).Immutable(),
 		field.Enum("audience_visibility").Values("Public", "CrewOnly").Immutable(),
-		field.String("public_details").Optional().MaxLen(10000).Immutable(),
-		field.String("crew_notes").Optional().MaxLen(10000).Immutable(),
+		field.String("public_details").Optional().MaxRuneLen(10000).Immutable(),
+		field.String("crew_notes").Optional().MaxRuneLen(10000).Immutable(),
 		field.Time("planned_start").Immutable(),
 		field.Time("planned_end").Immutable(),
 		field.Enum("timing_policy").Values("FixedEnd", "FixedDuration", "ManualEnd").Immutable(),

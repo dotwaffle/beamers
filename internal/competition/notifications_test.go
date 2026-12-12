@@ -441,7 +441,13 @@ func TestProgramEntryTakeSelectsDisplayProgramAndVotingNotifications(t *testing.
 
 func openNotificationTest(t *testing.T) (*store.SQLite, auth.Account, int) {
 	t.Helper()
-	dataDir := t.TempDir()
+	return openNotificationTestIn(t, t.TempDir())
+}
+
+// openNotificationTestIn opens the Competition fixture in dataDir, so a
+// test can reach the database file.
+func openNotificationTestIn(t *testing.T, dataDir string) (*store.SQLite, auth.Account, int) {
+	t.Helper()
 	if err := store.Initialize(systemactor.NewContext(t.Context(), systemactor.HostMaintenance), dataDir); err != nil {
 		t.Fatalf("initialize Competition storage: %v", err)
 	}

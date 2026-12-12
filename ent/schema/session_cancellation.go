@@ -24,8 +24,8 @@ func (SessionCancellation) Fields() []ent.Field {
 	return []ent.Field{
 		field.Int("session_id").Immutable(),
 		field.Int("session_run_id").Optional().Nillable().Immutable(),
-		field.String("public_message").Optional().MaxLen(10000).Immutable(),
-		field.String("crew_notes").Optional().MaxLen(10000).Immutable(),
+		field.String("public_message").Optional().MaxRuneLen(10000).Immutable(),
+		field.String("crew_notes").Optional().MaxRuneLen(10000).Immutable(),
 		field.Time("forecast_start").Immutable(),
 		field.Time("created_at").Default(time.Now).Immutable(),
 	}

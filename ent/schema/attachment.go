@@ -25,7 +25,7 @@ func (Attachment) Fields() []ent.Field {
 		field.Int("event_id").Immutable(),
 		field.Enum("owner_type").Values("Presentation", "Entry").Immutable(),
 		field.Int("owner_id").Positive().Immutable(),
-		field.String("name").NotEmpty().MaxLen(200).Immutable(),
+		field.String("name").NotEmpty().MaxRuneLen(200).Immutable(),
 		field.Time("created_at").Default(time.Now).Immutable(),
 	}
 }

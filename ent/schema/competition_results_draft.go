@@ -30,11 +30,11 @@ func (CompetitionResultsDraft) Fields() []ent.Field {
 		field.Enum("disposition").
 			Values("Pending", "Publish", "NoPublicResults").
 			Immutable(),
-		field.String("no_public_crew_reason").Optional().MaxLen(10000).Immutable(),
-		field.String("public_explanation").Optional().MaxLen(10000).Immutable(),
+		field.String("no_public_crew_reason").Optional().MaxRuneLen(10000).Immutable(),
+		field.String("public_explanation").Optional().MaxRuneLen(10000).Immutable(),
 		field.Enum("score_type").Values("None", "Decimal", "Duration").Immutable(),
 		field.Enum("score_visibility").Values("Public", "CrewOnly").Default("Public").Immutable(),
-		field.String("score_unit").Optional().MaxLen(100).Immutable(),
+		field.String("score_unit").Optional().MaxRuneLen(100).Immutable(),
 		field.Int("score_precision").Default(0).NonNegative().Immutable(),
 		field.Enum("score_requirement").Values("Optional", "Required").Default("Optional").Immutable(),
 		field.Enum("score_interpretation").
@@ -43,7 +43,7 @@ func (CompetitionResultsDraft) Fields() []ent.Field {
 			Immutable(),
 		field.JSON("awards", []awardvalue.Competition{}).Optional().Immutable(),
 		field.Int("voting_tally_id").Optional().Nillable().Positive().Immutable(),
-		field.String("tally_override_crew_reason").Optional().MaxLen(1000).Immutable(),
+		field.String("tally_override_crew_reason").Optional().MaxRuneLen(1000).Immutable(),
 		field.Int("ready_by_account_id").Optional().Nillable().Positive(),
 		field.Time("ready_at").Optional().Nillable(),
 		field.Int("created_by_account_id").Positive().Immutable(),

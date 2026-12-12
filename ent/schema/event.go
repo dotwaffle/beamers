@@ -21,8 +21,8 @@ func (Event) Mixin() []ent.Mixin {
 // Fields defines Event persistence.
 func (Event) Fields() []ent.Field {
 	return []ent.Field{
-		field.String("name").NotEmpty().MaxLen(200),
-		field.String("public_slug").Optional().MaxLen(200).Unique(),
+		field.String("name").NotEmpty().MaxRuneLen(200),
+		field.String("public_slug").Optional().MaxRuneLen(200).Unique(),
 		field.Bool("public").Default(false),
 		field.String("planned_start_date").NotEmpty().MaxLen(10),
 		field.String("planned_end_date").NotEmpty().MaxLen(10),
