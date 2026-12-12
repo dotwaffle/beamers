@@ -35,6 +35,11 @@ import (
 // testWait bounds each wait of these tests. A pass never waits this long.
 const testWait = 10 * time.Second
 
+// fixtureWait bounds the wait for a run to reach its first step after the
+// fixture starts. The whole package runs in parallel under the race
+// detector, so this step can take much longer than a command.
+const fixtureWait = 2 * time.Minute
+
 // manualClock fires the timer of the scheduler only when a test calls fire.
 // Its time moves one second at each new timer, so each run has a later
 // stamp.
@@ -538,14 +543,15 @@ func TestWritesCompleteWhileTheBackupDirectoryBlocksOrFails(t *testing.T) {
 			var once, releaseOnce sync.Once
 			releaseWriter := func() { releaseOnce.Do(func() { close(release) }) }
 			// A command that waits behind the blocked write would hang the
-			// test. The watchdog releases the writer and fails the test.
+			// test. The watchdog releases the writer and fails the test. It
+			// starts when the write is blocked, so the time that the fixture
+			// needs on a loaded machine does not count.
 			var timedOut atomic.Bool
-			watchdog := time.AfterFunc(testWait, func() {
-				timedOut.Store(true)
-				releaseWriter()
-			})
+			var watchdog atomic.Pointer[time.Timer]
 			t.Cleanup(func() {
-				watchdog.Stop()
+				if timer := watchdog.Load(); timer != nil {
+					timer.Stop()
+				}
 				releaseWriter()
 			})
 			points := newRunPoints("", false)
@@ -563,9 +569,13 @@ func TestWritesCompleteWhileTheBackupDirectoryBlocksOrFails(t *testing.T) {
 			fixture.clock.fire(t)
 			select {
 			case <-writing:
-			case <-time.After(testWait):
+			case <-time.After(fixtureWait):
 				t.Fatal("the run did not write")
 			}
+			watchdog.Store(time.AfterFunc(testWait, func() {
+				timedOut.Store(true)
+				releaseWriter()
+			}))
 			runEnded := make(chan struct{})
 			if mode == "blocked" {
 				// Commands run while the write is blocked, then the write
