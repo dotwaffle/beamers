@@ -1,8 +1,6 @@
 # Grant and recover Administrator authority
 
-Status: accepted, partly implemented.
-The host commands, the Host Setup Token and the last usable Administrator check are implemented.
-The Backstage controls and their fresh authentication are not implemented.
+Status: accepted, implemented.
 Amends ADR-0011, ADR-0013 and ADR-0054.
 
 A host command grants Administrator authority to an Account and recovers an installation in which no Administrator can sign in.
@@ -46,6 +44,17 @@ An Administrator authenticates again before a grant or a revocation in Backstage
 The fresh proof uses any authentication method that the Account has, and it is bound to the session, the action, and the target.
 A change of Administrator authority revokes the sessions of the target Account.
 
+These rules hold for the fresh proof:
+
+1. A password, a passkey or security key, and a SceneID round trip each give a proof.
+2. A proof is for one session, one action and one target Account, works one time, and lasts five minutes.
+3. The command consumes the proof inside its transaction, after it looks for a Command Receipt, so a retry of an applied command needs no new proof.
+4. A command without a proof is refused, and the refusal writes an Audit Entry.
+5. A passkey proof is a WebAuthn ceremony of its own kind: it cannot finish as a sign-in, and a sign-in cannot finish as a proof.
+6. A SceneID proof accepts only a subject that is already linked to the Administrator, and the callback must carry the session that started the flow.
+7. A proof creates no session, no Account and no link.
+8. A failed password and a failed passkey assertion count against the client and against the Administrator in the authentication rate limit.
+
 Each grant, revocation, host recovery, and redemption writes an Audit Entry, and so does each refused attempt.
 A host command is attributed to the host, with the operating-system user, and not to the target Account.
 Command Receipts gain the host as an actor for this purpose, and the baseline migration is regenerated as ADR 0034 requires.
@@ -69,4 +78,11 @@ An operator who prepares a Restore at the same moment can lose the change of aut
 A retry of a host command is matched by the Account handle, as ADR 0028 decides, and not by the Account identifier.
 A redemption that names no known token, or that has an invalid password or Command ID, writes no Audit Entry.
 The service leaves its socket file in the data directory when it stops, and the next service replaces it.
+
+A fresh proof lives in process memory.
+A restart, a Restore or an upgrade discards it, and the Administrator authenticates again.
+A command that is refused after it consumed the proof, for example for the last usable Administrator, uses the proof up.
+SceneID gives no time of authentication.
+A SceneID round trip proves that the browser has a live SceneID session, and not that the person entered a credential again.
+An Administrator who can use none of the three methods asks the host operator to run `beamers admin grant`.
 After a Sanitized Restore, an Administrator Account has no credential and does not count as usable until a host recovery gives it one.
