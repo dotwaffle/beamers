@@ -51,12 +51,14 @@ func registerThemeRoutes(
 	route := backstagePageRoute()
 	route.maxBodyBytes = maxAuthBodyBytes
 	mux.HandleFunc("/backstage/themes", route, handlers.administration)
+	eventThemes := eventThemeHandlers{browser: handlers.browser, themes: eventService}
+	mux.HandleFunc("/backstage/events/{eventID}/theme", route, eventThemes.administration)
+	// The preview is a document inside the Event Theme page, so it carries no
+	// page warning of its own.
 	mux.HandleFunc(
-		"/backstage/events/{eventID}/theme",
-		route,
-		eventThemeHandlers{
-			browser: handlers.browser, themes: eventService,
-		}.administration,
+		"/backstage/events/{eventID}/theme/display-preview",
+		routeContract{kind: crewInterface},
+		eventThemes.displayPreview,
 	)
 }
 

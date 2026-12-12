@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -409,6 +411,7 @@ func TestProducerActivatesInheritedEventThemeAcrossPublicSchedule(t *testing.T) 
 		!strings.Contains(body, `data-theme-variant="crew-overview"`) {
 		t.Fatalf("Event Theme preview = %d %q", status, body)
 	}
+	assertEventThemeDisplayPreview(t, producer, server)
 	assertGETContains(
 		t,
 		producer,
@@ -594,6 +597,14 @@ func TestProducerActivatesInheritedEventThemeAcrossPublicSchedule(t *testing.T) 
 		!strings.Contains(body, "4.5:1") {
 		t.Fatalf("inaccessible Event Theme preview = %q", body)
 	}
+	// The contrast finding blocks activation, not the Display Theme Preview.
+	assertGETContains(
+		t,
+		producer,
+		server.address,
+		"/backstage/events/1/theme/display-preview?revision=2&variant=event-overview",
+		"--display-foreground:#777777",
+	)
 	blocked := eventThemeForm(csrf, "activate", "activate-inaccessible-event-theme")
 	blocked.Set("revision_id", "2")
 	blocked.Set("expected_active_revision_id", "1")
@@ -698,4 +709,37 @@ func TestProducerActivatesInheritedEventThemeAcrossPublicSchedule(t *testing.T) 
 		t.Fatalf("Emergency Alert inherited Event Theme: %s", displayPage)
 	}
 	server.stop(t)
+}
+
+// assertEventThemeDisplayPreview checks the Display Theme Preview of Draft
+// Revision 1 (ADR 0064). A Producer gets the Display document with the
+// variant's Theme and no script, framed only by this origin. A Crew Member
+// without ManageEventThemes gets 403.
+func assertEventThemeDisplayPreview(t *testing.T, producer *http.Client, server *runningServer) {
+	t.Helper()
+	const path = "/backstage/events/1/theme/display-preview?revision=1&variant=location-signage"
+	preview := get(t, producer, server.address, path)
+	body, readErr := io.ReadAll(preview.Body)
+	closeErr := preview.Body.Close()
+	if err := errors.Join(readErr, closeErr); err != nil {
+		t.Fatalf("read Display Theme Preview: %v", err)
+	}
+	if preview.StatusCode != http.StatusOK ||
+		!strings.Contains(string(body), "--display-signal:#ffdf6e") ||
+		!strings.Contains(string(body), `href="/display/assets/`) ||
+		strings.Contains(string(body), "<script") {
+		t.Fatalf("Display Theme Preview = %d %q", preview.StatusCode, body)
+	}
+	if got := preview.Header.Get("X-Frame-Options"); got != "SAMEORIGIN" ||
+		!strings.Contains(preview.Header.Get("Content-Security-Policy"), "frame-ancestors 'self'") {
+		t.Errorf("Display Theme Preview framing = %q, %q", got, preview.Header.Get("Content-Security-Policy"))
+	}
+	operator := provisionOperator(t, producer, server)
+	refused := get(t, operator, server.address, path)
+	if closeErr = refused.Body.Close(); closeErr != nil {
+		t.Errorf("close refused Display Theme Preview: %v", closeErr)
+	}
+	if refused.StatusCode != http.StatusForbidden {
+		t.Errorf("Display Theme Preview without ManageEventThemes = %d, want %d", refused.StatusCode, http.StatusForbidden)
+	}
 }

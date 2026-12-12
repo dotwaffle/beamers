@@ -474,6 +474,12 @@ td[data-numeric] {
   color: var(--preview-muted);
 }
 
+.theme-preview-display {
+  aspect-ratio: 16 / 9;
+  border: 1px solid var(--preview-border);
+  inline-size: 100%;
+}
+
 .theme-preview-controls {
   align-items: center;
   display: flex;

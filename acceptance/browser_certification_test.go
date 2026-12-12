@@ -917,6 +917,7 @@ func TestBrowserCertification(t *testing.T) {
 	assertResponsivePageWidths(t, crewDriver, origin+"/backstage/events/1/final-files", 320, 1440)
 	assertResponsivePageZoom(t, crewDriver, origin+"/backstage/events/1/results", 1280, 4)
 	assertBackstageNavigationModes(t, crewDriver, origin)
+	certifyDisplayThemePreview(t, crewDriver, origin)
 	report.Pages = append(
 		report.Pages,
 		certifyInteractivePage(t, crewDriver, origin+"/backstage", "backstage"),
@@ -1843,14 +1844,12 @@ func startCertifiedBrowserDisplay(
 	if err := display.driver.navigate(t.Context(), origin+"/events/beamconf-2099/schedule"); err != nil {
 		t.Fatalf("navigate to Display cookie origin: %v", err)
 	}
-	for _, path := range []string{"/display", "/beamers.display.v1.DisplayService"} {
-		addBrowserCookie(t, display.driver, &http.Cookie{
-			Name:     "beamers_display",
-			Value:    display.credential,
-			Path:     path,
-			HttpOnly: true,
-		})
-	}
+	addBrowserCookie(t, display.driver, &http.Cookie{
+		Name:     "beamers_display",
+		Value:    display.credential,
+		Path:     "/display",
+		HttpOnly: true,
+	})
 	if err := display.driver.navigate(t.Context(), origin+"/display"); err != nil {
 		t.Fatalf("navigate to Display: %v", err)
 	}
@@ -1875,7 +1874,7 @@ func captureBrowserDisplayOutput(
 ) browserDisplayOutputEvidence {
 	t.Helper()
 	outputScript := `return document.querySelector(` +
-		`'[data-widget="program-output"] h1')?.textContent === ` +
+		`'[data-widget="program-output"] h2')?.textContent === ` +
 		strconv.Quote(programOutput.Title) + `;`
 	if err := display.driver.waitFor(
 		t.Context(), 15*time.Second, outputScript,
@@ -1890,7 +1889,7 @@ func captureBrowserDisplayOutput(
 			`program_output: {`+
 			`kind: main.dataset.programOutputKind, `+
 			`entry_id: main.dataset.programOutputEntryId, `+
-			`title: document.querySelector('[data-widget="program-output"] h1').textContent, `+
+			`title: document.querySelector('[data-widget="program-output"] h2').textContent, `+
 			`revision: main.dataset.programOutputRevision`+
 			`}, `+
 			`stream_id: main.dataset.streamId, `+
@@ -1905,6 +1904,19 @@ func captureBrowserDisplayOutput(
 	if err = json.Unmarshal([]byte(outputJSON), &output); err != nil {
 		t.Fatalf("decode Display Program Output: %v", err)
 	}
+	// The Display main names the domain kind, and Crew control names the
+	// wire kind.
+	output.ProgramOutput.Kind = browserProgramItemWireKind(output.ProgramOutput.Kind)
+	acknowledgment, err := display.driver.evaluateString(
+		t.Context(),
+		`return document.documentElement.dataset.acknowledgment ?? "";`,
+	)
+	if err != nil {
+		t.Fatalf("read Display acknowledgment state: %v", err)
+	}
+	if acknowledgment == "failing" {
+		t.Fatal("the server refused three Display acknowledgments in a row")
+	}
 	display.committedFrame, err = display.driver.evaluateString(
 		t.Context(),
 		`return document.querySelector("main").textContent;`,
@@ -1913,6 +1925,15 @@ func captureBrowserDisplayOutput(
 		t.Fatalf("read committed Display frame: %v", err)
 	}
 	return output
+}
+
+// browserProgramItemWireKind converts the domain kind that the Display
+// main names to the wire kind that Crew control names.
+func browserProgramItemWireKind(kind string) string {
+	if kind == "" || strings.HasPrefix(kind, "PROGRAM_ITEM_KIND_") {
+		return kind
+	}
+	return "PROGRAM_ITEM_KIND_" + strings.ToUpper(kind)
 }
 
 func assertBrowserDisplayFrame(
@@ -2563,6 +2584,58 @@ func certifyFrontendTheme(
 		t.Fatalf("certify base Frontend Theme = %t, %v", themeReady, err)
 	}
 	return evidence
+}
+
+// certifyDisplayThemePreview checks the Display Theme Preview of the Event
+// Theme page (ADR 0064). The sandboxed frame loads the Display document with
+// its stylesheet and font, and runs no script.
+func certifyDisplayThemePreview(t *testing.T, driver *webDriver, origin string) {
+	t.Helper()
+	if err := driver.navigate(t.Context(), origin+"/backstage/events/1/theme"); err != nil {
+		t.Fatalf("navigate to Event Theme: %v", err)
+	}
+	const frame = `const frame = document.querySelector("iframe.theme-preview-display");`
+	if err := driver.execute(t.Context(), frame+`frame.scrollIntoView();`); err != nil {
+		t.Fatalf("show Display Theme Preview: %v", err)
+	}
+	if err := driver.waitFor(
+		t.Context(),
+		15*time.Second,
+		frame+`const preview = frame?.contentDocument;`+
+			`return Boolean(preview) && preview.readyState === "complete" && `+
+			`preview.querySelector("main.display-view") !== null;`,
+	); err != nil {
+		t.Fatalf("load Display Theme Preview: %v", err)
+	}
+	// The Theme chooses the bundled type, so the check loads both faces.
+	if err := driver.execute(
+		t.Context(),
+		frame+`frame.contentDocument.fonts.load('16px "Open Sans"');`+
+			`frame.contentDocument.fonts.load('16px "Chakra Petch"');`,
+	); err != nil {
+		t.Fatalf("request Display Theme Preview fonts: %v", err)
+	}
+	if err := driver.waitFor(
+		t.Context(),
+		10*time.Second,
+		frame+`const preview = frame.contentDocument;`+
+			`return preview.fonts.status === "loaded" && `+
+			`preview.fonts.check('16px "Open Sans"') && preview.fonts.check('16px "Chakra Petch"');`,
+	); err != nil {
+		t.Fatalf("load Display Theme Preview fonts: %v", err)
+	}
+	ready, err := driver.evaluateBool(
+		t.Context(),
+		frame+`const preview = frame.contentDocument;`+
+			`const family = frame.contentWindow.getComputedStyle(preview.querySelector("main")).fontFamily;`+
+			`return frame.getAttribute("sandbox") === "allow-same-origin" && `+
+			`preview.scripts.length === 0 && `+
+			`preview.styleSheets.length === 1 && preview.styleSheets[0].cssRules.length > 0 && `+
+			`(family.includes("Open Sans") || family.includes("Chakra Petch"));`,
+	)
+	if err != nil || !ready {
+		t.Fatalf("certify Display Theme Preview = %t, %v", ready, err)
+	}
 }
 
 func certifyForcedColors(

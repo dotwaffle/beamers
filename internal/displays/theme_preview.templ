@@ -1,0 +1,20 @@
+package displays
+
+// ThemePreviewPage is the Display document of a Theme Preview. It uses the
+// renderer of the Display frames, and it loads no script, so it opens no
+// stream and sends no acknowledgment.
+templ ThemePreviewPage(snapshot Snapshot) {
+	<!doctype html>
+	<html lang="en" data-theme-preview>
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<link rel="stylesheet" href={ StylesheetPath() }/>
+			<title>Display Theme Preview</title>
+		</head>
+		<body>
+			@FrameMain(snapshot, snapshot.At)
+			@FrameOverlays(snapshot)
+		</body>
+	</html>
+}
