@@ -48,6 +48,8 @@ type Request struct {
 	// Authenticated distinguishes an absent identity from a zero one, so an
 	// unauthenticated caller cannot be mistaken for an Account with no grants.
 	Authenticated bool
+	// Host means the caller proved host authority and acts without an Account.
+	Host bool
 	// Action is the name recorded in the Command Receipt.
 	Action string
 	// Facts are the scope facts the command's plan phase loaded.
@@ -76,6 +78,12 @@ func Evaluate(request Request) error {
 		if !slices.Contains(row.TargetCapabilities, demanded) {
 			return fmt.Errorf("%w: %s demanded %s", ErrUndeclaredDemand, request.Action, demanded)
 		}
+	}
+	if row.Host || request.Host {
+		if row.Host && request.Host {
+			return nil
+		}
+		return &RefusalError{Action: request.Action, Code: row.hostCode()}
 	}
 
 	required := append(append([]Capability{}, row.Capabilities...), request.Facts.demanded...)

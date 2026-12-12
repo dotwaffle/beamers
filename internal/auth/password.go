@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/crypto/argon2"
 
+	"github.com/dotwaffle/beamers/internal/store"
 	"github.com/dotwaffle/beamers/internal/systemactor"
 )
 
@@ -65,10 +66,14 @@ func (service *Service) SignIn(ctx context.Context, name, password string) (Sess
 	revoked, err := service.storage.CreateAccountSession(
 		ctx,
 		credential.ID,
+		credential.PasswordHash,
 		tokenDigest(token),
 		now,
 		expiresAt,
 	)
+	if errors.Is(err, store.ErrInvalidSession) {
+		return Session{}, ErrAuthenticationFailed
+	}
 	if err != nil {
 		return Session{}, err
 	}

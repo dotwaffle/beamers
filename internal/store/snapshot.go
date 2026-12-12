@@ -53,7 +53,32 @@ func (installation *SQLite) Snapshot(ctx context.Context, destination string) er
 
 // SanitizeSnapshot removes authentication material from a closed snapshot,
 // including the bytes of the deleted rows.
-func SanitizeSnapshot(ctx context.Context, path string) (returnErr error) {
+func SanitizeSnapshot(ctx context.Context, path string) error {
+	return eraseSnapshotRows(ctx, path, []string{
+		"DELETE FROM account_sessions",
+		"DELETE FROM bootstrap_credentials",
+		"DELETE FROM password_credentials",
+		"DELETE FROM web_authn_credentials",
+		"DELETE FROM federated_identities",
+		"DELETE FROM recovery_codes",
+		"DELETE FROM recovery_tokens",
+		"DELETE FROM host_setup_tokens",
+		"DELETE FROM display_credentials",
+		"DELETE FROM display_enrollments",
+		"DELETE FROM voting_keys",
+	})
+}
+
+// RemoveHostSetupTokens erases each Host Setup Token from a closed snapshot.
+// Each Backup calls it, so a Restore cannot bring back a token: the tokens of
+// the replaced database go with that database, and the archive holds none.
+func RemoveHostSetupTokens(ctx context.Context, path string) error {
+	return eraseSnapshotRows(ctx, path, []string{"DELETE FROM host_setup_tokens"})
+}
+
+// eraseSnapshotRows runs each DELETE statement on a closed snapshot and
+// removes the bytes of the deleted rows from the file.
+func eraseSnapshotRows(ctx context.Context, path string, deletes []string) (returnErr error) {
 	database, err := openDatabase(ctx, path)
 	if err != nil {
 		return err
@@ -68,18 +93,7 @@ func SanitizeSnapshot(ctx context.Context, path string) (returnErr error) {
 	defer func() {
 		_ = transaction.Rollback()
 	}()
-	for _, statement := range []string{
-		"DELETE FROM account_sessions",
-		"DELETE FROM bootstrap_credentials",
-		"DELETE FROM password_credentials",
-		"DELETE FROM web_authn_credentials",
-		"DELETE FROM federated_identities",
-		"DELETE FROM recovery_codes",
-		"DELETE FROM recovery_tokens",
-		"DELETE FROM display_credentials",
-		"DELETE FROM display_enrollments",
-		"DELETE FROM voting_keys",
-	} {
+	for _, statement := range deletes {
 		if _, err = transaction.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("sanitize Backup authentication material: %w", err)
 		}
@@ -114,6 +128,40 @@ func ValidateSnapshot(ctx context.Context, path string) (returnErr error) {
 	return validateStorage(ctx, database, migrations)
 }
 
+// ValidateNoHostSetupTokens proves that a closed snapshot holds no Host Setup
+// Token, whether or not this binary supports its schema. A Backup that Beamers writes holds none,
+// so a Restore refuses an archive that does.
+func ValidateNoHostSetupTokens(ctx context.Context, path string) (returnErr error) {
+	database, err := openValidationDatabase(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		returnErr = errors.Join(returnErr, database.Close())
+	}()
+	// A schema that this binary does not support can lack the table. Ask
+	// SQLite itself whether it resolves the name, and do not read the
+	// catalog: an edited catalog row can hide a table from a comparison.
+	var found bool
+	if err = database.QueryRowContext(
+		ctx, "SELECT EXISTS(SELECT 1 FROM pragma_table_info('host_setup_tokens'))",
+	).Scan(&found); err != nil {
+		return fmt.Errorf("inspect Backup for Host Setup Tokens: %w", err)
+	}
+	if !found {
+		return nil
+	}
+	if err = database.QueryRowContext(
+		ctx, "SELECT EXISTS(SELECT 1 FROM host_setup_tokens)",
+	).Scan(&found); err != nil {
+		return fmt.Errorf("inspect Backup for Host Setup Tokens: %w", err)
+	}
+	if found {
+		return errors.New("backup holds a Host Setup Token")
+	}
+	return nil
+}
+
 // ValidateSanitizedSnapshot proves that a closed snapshot contains no authentication material.
 func ValidateSanitizedSnapshot(ctx context.Context, path string) (returnErr error) {
 	database, err := openValidationDatabase(ctx, path)
@@ -131,6 +179,7 @@ func ValidateSanitizedSnapshot(ctx context.Context, path string) (returnErr erro
 		"SELECT EXISTS(SELECT 1 FROM federated_identities)",
 		"SELECT EXISTS(SELECT 1 FROM recovery_codes)",
 		"SELECT EXISTS(SELECT 1 FROM recovery_tokens)",
+		"SELECT EXISTS(SELECT 1 FROM host_setup_tokens)",
 		"SELECT EXISTS(SELECT 1 FROM display_credentials)",
 		"SELECT EXISTS(SELECT 1 FROM display_enrollments)",
 		"SELECT EXISTS(SELECT 1 FROM voting_keys)",

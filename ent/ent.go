@@ -40,6 +40,7 @@ import (
 	"github.com/dotwaffle/beamers/ent/eventthemerevision"
 	"github.com/dotwaffle/beamers/ent/favoritesession"
 	"github.com/dotwaffle/beamers/ent/federatedidentity"
+	"github.com/dotwaffle/beamers/ent/hostsetuptoken"
 	"github.com/dotwaffle/beamers/ent/importreference"
 	"github.com/dotwaffle/beamers/ent/installation"
 	"github.com/dotwaffle/beamers/ent/installationthemerevision"
@@ -165,6 +166,7 @@ func checkColumn(t, c string) error {
 			eventthemerevision.Table:          eventthemerevision.ValidColumn,
 			favoritesession.Table:             favoritesession.ValidColumn,
 			federatedidentity.Table:           federatedidentity.ValidColumn,
+			hostsetuptoken.Table:              hostsetuptoken.ValidColumn,
 			importreference.Table:             importreference.ValidColumn,
 			installation.Table:                installation.ValidColumn,
 			installationthemerevision.Table:   installationthemerevision.ValidColumn,

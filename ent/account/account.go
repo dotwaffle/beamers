@@ -43,6 +43,8 @@ const (
 	EdgeRecoveryCodes = "recovery_codes"
 	// EdgeRecoveryTokens holds the string denoting the recovery_tokens edge name in mutations.
 	EdgeRecoveryTokens = "recovery_tokens"
+	// EdgeHostSetupTokens holds the string denoting the host_setup_tokens edge name in mutations.
+	EdgeHostSetupTokens = "host_setup_tokens"
 	// EdgeEventGrants holds the string denoting the event_grants edge name in mutations.
 	EdgeEventGrants = "event_grants"
 	// EdgeFavoriteSessions holds the string denoting the favorite_sessions edge name in mutations.
@@ -121,6 +123,13 @@ const (
 	RecoveryTokensInverseTable = "recovery_tokens"
 	// RecoveryTokensColumn is the table column denoting the recovery_tokens relation/edge.
 	RecoveryTokensColumn = "account_id"
+	// HostSetupTokensTable is the table that holds the host_setup_tokens relation/edge.
+	HostSetupTokensTable = "host_setup_tokens"
+	// HostSetupTokensInverseTable is the table name for the HostSetupToken entity.
+	// It exists in this package in order to avoid circular dependency with the "hostsetuptoken" package.
+	HostSetupTokensInverseTable = "host_setup_tokens"
+	// HostSetupTokensColumn is the table column denoting the host_setup_tokens relation/edge.
+	HostSetupTokensColumn = "account_id"
 	// EventGrantsTable is the table that holds the event_grants relation/edge.
 	EventGrantsTable = "event_grants"
 	// EventGrantsInverseTable is the table name for the EventGrant entity.
@@ -355,6 +364,20 @@ func ByRecoveryTokens(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
 	}
 }
 
+// ByHostSetupTokensCount orders the results by host_setup_tokens count.
+func ByHostSetupTokensCount(opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborsCount(s, newHostSetupTokensStep(), opts...)
+	}
+}
+
+// ByHostSetupTokens orders the results by host_setup_tokens terms.
+func ByHostSetupTokens(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newHostSetupTokensStep(), append([]sql.OrderTerm{term}, terms...)...)
+	}
+}
+
 // ByEventGrantsCount orders the results by event_grants count.
 func ByEventGrantsCount(opts ...sql.OrderTermOption) OrderOption {
 	return func(s *sql.Selector) {
@@ -548,6 +571,13 @@ func newRecoveryTokensStep() *sqlgraph.Step {
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(RecoveryTokensInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.O2M, false, RecoveryTokensTable, RecoveryTokensColumn),
+	)
+}
+func newHostSetupTokensStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(HostSetupTokensInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.O2M, false, HostSetupTokensTable, HostSetupTokensColumn),
 	)
 }
 func newEventGrantsStep() *sqlgraph.Step {

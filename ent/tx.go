@@ -70,6 +70,8 @@ type Tx struct {
 	FavoriteSession *FavoriteSessionClient
 	// FederatedIdentity is the client for interacting with the FederatedIdentity builders.
 	FederatedIdentity *FederatedIdentityClient
+	// HostSetupToken is the client for interacting with the HostSetupToken builders.
+	HostSetupToken *HostSetupTokenClient
 	// ImportReference is the client for interacting with the ImportReference builders.
 	ImportReference *ImportReferenceClient
 	// Installation is the client for interacting with the Installation builders.
@@ -303,6 +305,7 @@ func (tx *Tx) init() {
 	tx.EventThemeRevision = NewEventThemeRevisionClient(tx.config)
 	tx.FavoriteSession = NewFavoriteSessionClient(tx.config)
 	tx.FederatedIdentity = NewFederatedIdentityClient(tx.config)
+	tx.HostSetupToken = NewHostSetupTokenClient(tx.config)
 	tx.ImportReference = NewImportReferenceClient(tx.config)
 	tx.Installation = NewInstallationClient(tx.config)
 	tx.InstallationThemeRevision = NewInstallationThemeRevisionClient(tx.config)

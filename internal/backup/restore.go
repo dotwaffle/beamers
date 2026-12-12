@@ -197,6 +197,14 @@ func PrepareRestore(
 		ctx,
 		filepath.Join(stagedData, "beamers.db"),
 	)
+	// A token is refused apart from every other check, so no other failure
+	// and no force option can let an archive with a token through.
+	if tokenErr := store.ValidateNoHostSetupTokens(
+		ctx,
+		filepath.Join(stagedData, "beamers.db"),
+	); tokenErr != nil {
+		return RestorePlan{}, tokenErr
+	}
 	if manifest.Mode == Sanitized {
 		validationErr = errors.Join(
 			validationErr,
@@ -664,6 +672,9 @@ func validatePreparedRestore(ctx context.Context, journal restoreJournal) error 
 			return sanitizedErr
 		}
 	}
+	if tokenErr := store.ValidateNoHostSetupTokens(ctx, databasePath); tokenErr != nil {
+		return tokenErr
+	}
 	if journal.Plan.ForcedUnsupported {
 		inspection, inspectErr := store.InspectUnsupportedSnapshot(ctx, databasePath)
 		if inspectErr != nil ||
@@ -726,13 +737,19 @@ func validateStagedAttachments(
 	return nil
 }
 
+// RestoreJournalPath returns the path of the Restore journal for an absolute
+// data directory. The journal exists while a Restore is prepared or applied.
+func RestoreJournalPath(absoluteDataDir string) string {
+	return absoluteDataDir + ".beamers-restore.json"
+}
+
 // RecoverRestore rolls back an interrupted cutover before an installation opens.
 func RecoverRestore(dataDir string) (returnErr error) {
 	absoluteDataDir, err := filepath.Abs(dataDir)
 	if err != nil {
 		return fmt.Errorf("resolve Restore recovery path: %w", err)
 	}
-	journalPath := absoluteDataDir + ".beamers-restore.json"
+	journalPath := RestoreJournalPath(absoluteDataDir)
 	journal, err := readRestoreJournal(journalPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

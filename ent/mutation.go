@@ -39,6 +39,7 @@ import (
 	"github.com/dotwaffle/beamers/ent/eventthemerevision"
 	"github.com/dotwaffle/beamers/ent/favoritesession"
 	"github.com/dotwaffle/beamers/ent/federatedidentity"
+	"github.com/dotwaffle/beamers/ent/hostsetuptoken"
 	"github.com/dotwaffle/beamers/ent/importreference"
 	"github.com/dotwaffle/beamers/ent/installation"
 	"github.com/dotwaffle/beamers/ent/installationthemerevision"
@@ -121,6 +122,7 @@ const (
 	TypeEventThemeRevision          = "EventThemeRevision"
 	TypeFavoriteSession             = "FavoriteSession"
 	TypeFederatedIdentity           = "FederatedIdentity"
+	TypeHostSetupToken              = "HostSetupToken"
 	TypeImportReference             = "ImportReference"
 	TypeInstallation                = "Installation"
 	TypeInstallationThemeRevision   = "InstallationThemeRevision"
@@ -194,6 +196,9 @@ type AccountMutation struct {
 	recovery_tokens                map[int]struct{}
 	removedrecovery_tokens         map[int]struct{}
 	clearedrecovery_tokens         bool
+	host_setup_tokens              map[int]struct{}
+	removedhost_setup_tokens       map[int]struct{}
+	clearedhost_setup_tokens       bool
 	event_grants                   map[int]struct{}
 	removedevent_grants            map[int]struct{}
 	clearedevent_grants            bool
@@ -954,6 +959,60 @@ func (m *AccountMutation) ResetRecoveryTokens() {
 	m.recovery_tokens = nil
 	m.clearedrecovery_tokens = false
 	m.removedrecovery_tokens = nil
+}
+
+// AddHostSetupTokenIDs adds the "host_setup_tokens" edge to the HostSetupToken entity by ids.
+func (m *AccountMutation) AddHostSetupTokenIDs(ids ...int) {
+	if m.host_setup_tokens == nil {
+		m.host_setup_tokens = make(map[int]struct{})
+	}
+	for i := range ids {
+		m.host_setup_tokens[ids[i]] = struct{}{}
+	}
+}
+
+// ClearHostSetupTokens clears the "host_setup_tokens" edge to the HostSetupToken entity.
+func (m *AccountMutation) ClearHostSetupTokens() {
+	m.clearedhost_setup_tokens = true
+}
+
+// HostSetupTokensCleared reports if the "host_setup_tokens" edge to the HostSetupToken entity was cleared.
+func (m *AccountMutation) HostSetupTokensCleared() bool {
+	return m.clearedhost_setup_tokens
+}
+
+// RemoveHostSetupTokenIDs removes the "host_setup_tokens" edge to the HostSetupToken entity by IDs.
+func (m *AccountMutation) RemoveHostSetupTokenIDs(ids ...int) {
+	if m.removedhost_setup_tokens == nil {
+		m.removedhost_setup_tokens = make(map[int]struct{})
+	}
+	for i := range ids {
+		delete(m.host_setup_tokens, ids[i])
+		m.removedhost_setup_tokens[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedHostSetupTokens returns the removed IDs of the "host_setup_tokens" edge to the HostSetupToken entity.
+func (m *AccountMutation) RemovedHostSetupTokensIDs() (ids []int) {
+	for id := range m.removedhost_setup_tokens {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// HostSetupTokensIDs returns the "host_setup_tokens" edge IDs in the mutation.
+func (m *AccountMutation) HostSetupTokensIDs() (ids []int) {
+	for id := range m.host_setup_tokens {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetHostSetupTokens resets all changes to the "host_setup_tokens" edge.
+func (m *AccountMutation) ResetHostSetupTokens() {
+	m.host_setup_tokens = nil
+	m.clearedhost_setup_tokens = false
+	m.removedhost_setup_tokens = nil
 }
 
 // AddEventGrantIDs adds the "event_grants" edge to the EventGrant entity by ids.
@@ -1729,7 +1788,7 @@ func (m *AccountMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *AccountMutation) AddedEdges() []string {
-	edges := make([]string, 0, 18)
+	edges := make([]string, 0, 19)
 	if m.password_credential != nil {
 		edges = append(edges, account.EdgePasswordCredential)
 	}
@@ -1753,6 +1812,9 @@ func (m *AccountMutation) AddedEdges() []string {
 	}
 	if m.recovery_tokens != nil {
 		edges = append(edges, account.EdgeRecoveryTokens)
+	}
+	if m.host_setup_tokens != nil {
+		edges = append(edges, account.EdgeHostSetupTokens)
 	}
 	if m.event_grants != nil {
 		edges = append(edges, account.EdgeEventGrants)
@@ -1833,6 +1895,12 @@ func (m *AccountMutation) AddedIDs(name string) []ent.Value {
 			ids = append(ids, id)
 		}
 		return ids
+	case account.EdgeHostSetupTokens:
+		ids := make([]ent.Value, 0, len(m.host_setup_tokens))
+		for id := range m.host_setup_tokens {
+			ids = append(ids, id)
+		}
+		return ids
 	case account.EdgeEventGrants:
 		ids := make([]ent.Value, 0, len(m.event_grants))
 		for id := range m.event_grants {
@@ -1899,7 +1967,7 @@ func (m *AccountMutation) AddedIDs(name string) []ent.Value {
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *AccountMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 18)
+	edges := make([]string, 0, 19)
 	if m.removedwebauthn_credentials != nil {
 		edges = append(edges, account.EdgeWebauthnCredentials)
 	}
@@ -1914,6 +1982,9 @@ func (m *AccountMutation) RemovedEdges() []string {
 	}
 	if m.removedrecovery_tokens != nil {
 		edges = append(edges, account.EdgeRecoveryTokens)
+	}
+	if m.removedhost_setup_tokens != nil {
+		edges = append(edges, account.EdgeHostSetupTokens)
 	}
 	if m.removedevent_grants != nil {
 		edges = append(edges, account.EdgeEventGrants)
@@ -1979,6 +2050,12 @@ func (m *AccountMutation) RemovedIDs(name string) []ent.Value {
 	case account.EdgeRecoveryTokens:
 		ids := make([]ent.Value, 0, len(m.removedrecovery_tokens))
 		for id := range m.removedrecovery_tokens {
+			ids = append(ids, id)
+		}
+		return ids
+	case account.EdgeHostSetupTokens:
+		ids := make([]ent.Value, 0, len(m.removedhost_setup_tokens))
+		for id := range m.removedhost_setup_tokens {
 			ids = append(ids, id)
 		}
 		return ids
@@ -2048,7 +2125,7 @@ func (m *AccountMutation) RemovedIDs(name string) []ent.Value {
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *AccountMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 18)
+	edges := make([]string, 0, 19)
 	if m.clearedpassword_credential {
 		edges = append(edges, account.EdgePasswordCredential)
 	}
@@ -2072,6 +2149,9 @@ func (m *AccountMutation) ClearedEdges() []string {
 	}
 	if m.clearedrecovery_tokens {
 		edges = append(edges, account.EdgeRecoveryTokens)
+	}
+	if m.clearedhost_setup_tokens {
+		edges = append(edges, account.EdgeHostSetupTokens)
 	}
 	if m.clearedevent_grants {
 		edges = append(edges, account.EdgeEventGrants)
@@ -2126,6 +2206,8 @@ func (m *AccountMutation) EdgeCleared(name string) bool {
 		return m.clearedrecovery_codes
 	case account.EdgeRecoveryTokens:
 		return m.clearedrecovery_tokens
+	case account.EdgeHostSetupTokens:
+		return m.clearedhost_setup_tokens
 	case account.EdgeEventGrants:
 		return m.clearedevent_grants
 	case account.EdgeFavoriteSessions:
@@ -2194,6 +2276,9 @@ func (m *AccountMutation) ResetEdge(name string) error {
 		return nil
 	case account.EdgeRecoveryTokens:
 		m.ResetRecoveryTokens()
+		return nil
+	case account.EdgeHostSetupTokens:
+		m.ResetHostSetupTokens()
 		return nil
 	case account.EdgeEventGrants:
 		m.ResetEventGrants()
@@ -7523,6 +7608,7 @@ type CommandReceiptMutation struct {
 	actor_kind              *commandreceipt.ActorKind
 	actor_upload_link_id    *int
 	addactor_upload_link_id *int
+	actor_host_user         *string
 	command_id              *string
 	payload_hash            *string
 	action                  *string
@@ -7789,6 +7875,55 @@ func (m *CommandReceiptMutation) ResetActorUploadLinkID() {
 	m.actor_upload_link_id = nil
 	m.addactor_upload_link_id = nil
 	delete(m.clearedFields, commandreceipt.FieldActorUploadLinkID)
+}
+
+// SetActorHostUser sets the "actor_host_user" field.
+func (m *CommandReceiptMutation) SetActorHostUser(s string) {
+	m.actor_host_user = &s
+}
+
+// ActorHostUser returns the value of the "actor_host_user" field in the mutation.
+func (m *CommandReceiptMutation) ActorHostUser() (r string, exists bool) {
+	v := m.actor_host_user
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldActorHostUser returns the old "actor_host_user" field's value of the CommandReceipt entity.
+// If the CommandReceipt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CommandReceiptMutation) OldActorHostUser(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldActorHostUser is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldActorHostUser requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldActorHostUser: %w", err)
+	}
+	return oldValue.ActorHostUser, nil
+}
+
+// ClearActorHostUser clears the value of the "actor_host_user" field.
+func (m *CommandReceiptMutation) ClearActorHostUser() {
+	m.actor_host_user = nil
+	m.clearedFields[commandreceipt.FieldActorHostUser] = struct{}{}
+}
+
+// ActorHostUserCleared returns if the "actor_host_user" field was cleared in this mutation.
+func (m *CommandReceiptMutation) ActorHostUserCleared() bool {
+	_, ok := m.clearedFields[commandreceipt.FieldActorHostUser]
+	return ok
+}
+
+// ResetActorHostUser resets all changes to the "actor_host_user" field.
+func (m *CommandReceiptMutation) ResetActorHostUser() {
+	m.actor_host_user = nil
+	delete(m.clearedFields, commandreceipt.FieldActorHostUser)
 }
 
 // SetCommandID sets the "command_id" field.
@@ -8117,7 +8252,7 @@ func (m *CommandReceiptMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *CommandReceiptMutation) Fields() []string {
-	fields := make([]string, 0, 10)
+	fields := make([]string, 0, 11)
 	if m.actor != nil {
 		fields = append(fields, commandreceipt.FieldActorAccountID)
 	}
@@ -8126,6 +8261,9 @@ func (m *CommandReceiptMutation) Fields() []string {
 	}
 	if m.actor_upload_link_id != nil {
 		fields = append(fields, commandreceipt.FieldActorUploadLinkID)
+	}
+	if m.actor_host_user != nil {
+		fields = append(fields, commandreceipt.FieldActorHostUser)
 	}
 	if m.command_id != nil {
 		fields = append(fields, commandreceipt.FieldCommandID)
@@ -8162,6 +8300,8 @@ func (m *CommandReceiptMutation) Field(name string) (ent.Value, bool) {
 		return m.ActorKind()
 	case commandreceipt.FieldActorUploadLinkID:
 		return m.ActorUploadLinkID()
+	case commandreceipt.FieldActorHostUser:
+		return m.ActorHostUser()
 	case commandreceipt.FieldCommandID:
 		return m.CommandID()
 	case commandreceipt.FieldPayloadHash:
@@ -8191,6 +8331,8 @@ func (m *CommandReceiptMutation) OldField(ctx context.Context, name string) (ent
 		return m.OldActorKind(ctx)
 	case commandreceipt.FieldActorUploadLinkID:
 		return m.OldActorUploadLinkID(ctx)
+	case commandreceipt.FieldActorHostUser:
+		return m.OldActorHostUser(ctx)
 	case commandreceipt.FieldCommandID:
 		return m.OldCommandID(ctx)
 	case commandreceipt.FieldPayloadHash:
@@ -8234,6 +8376,13 @@ func (m *CommandReceiptMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetActorUploadLinkID(v)
+		return nil
+	case commandreceipt.FieldActorHostUser:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetActorHostUser(v)
 		return nil
 	case commandreceipt.FieldCommandID:
 		v, ok := value.(string)
@@ -8335,6 +8484,9 @@ func (m *CommandReceiptMutation) ClearedFields() []string {
 	if m.FieldCleared(commandreceipt.FieldActorUploadLinkID) {
 		fields = append(fields, commandreceipt.FieldActorUploadLinkID)
 	}
+	if m.FieldCleared(commandreceipt.FieldActorHostUser) {
+		fields = append(fields, commandreceipt.FieldActorHostUser)
+	}
 	return fields
 }
 
@@ -8355,6 +8507,9 @@ func (m *CommandReceiptMutation) ClearField(name string) error {
 	case commandreceipt.FieldActorUploadLinkID:
 		m.ClearActorUploadLinkID()
 		return nil
+	case commandreceipt.FieldActorHostUser:
+		m.ClearActorHostUser()
+		return nil
 	}
 	return fmt.Errorf("unknown CommandReceipt nullable field %s", name)
 }
@@ -8371,6 +8526,9 @@ func (m *CommandReceiptMutation) ResetField(name string) error {
 		return nil
 	case commandreceipt.FieldActorUploadLinkID:
 		m.ResetActorUploadLinkID()
+		return nil
+	case commandreceipt.FieldActorHostUser:
+		m.ResetActorHostUser()
 		return nil
 	case commandreceipt.FieldCommandID:
 		m.ResetCommandID()
@@ -30569,6 +30727,627 @@ func (m *FederatedIdentityMutation) ResetEdge(name string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown FederatedIdentity edge %s", name)
+}
+
+// HostSetupTokenMutation represents an operation that mutates the HostSetupToken nodes in the graph.
+type HostSetupTokenMutation struct {
+	config
+	op             Op
+	typ            string
+	id             *int
+	token_hash     *string
+	created_at     *time.Time
+	expires_at     *time.Time
+	used_at        *time.Time
+	clearedFields  map[string]struct{}
+	account        *int
+	clearedaccount bool
+	done           bool
+	oldValue       func(context.Context) (*HostSetupToken, error)
+	predicates     []predicate.HostSetupToken
+}
+
+var _ ent.Mutation = (*HostSetupTokenMutation)(nil)
+
+// hostsetuptokenOption allows management of the mutation configuration using functional options.
+type hostsetuptokenOption func(*HostSetupTokenMutation)
+
+// newHostSetupTokenMutation creates new mutation for the HostSetupToken entity.
+func newHostSetupTokenMutation(c config, op Op, opts ...hostsetuptokenOption) *HostSetupTokenMutation {
+	m := &HostSetupTokenMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeHostSetupToken,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withHostSetupTokenID sets the ID field of the mutation.
+func withHostSetupTokenID(id int) hostsetuptokenOption {
+	return func(m *HostSetupTokenMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *HostSetupToken
+		)
+		m.oldValue = func(ctx context.Context) (*HostSetupToken, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().HostSetupToken.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withHostSetupToken sets the old HostSetupToken of the mutation.
+func withHostSetupToken(node *HostSetupToken) hostsetuptokenOption {
+	return func(m *HostSetupTokenMutation) {
+		m.oldValue = func(context.Context) (*HostSetupToken, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m HostSetupTokenMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m HostSetupTokenMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *HostSetupTokenMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *HostSetupTokenMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().HostSetupToken.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetAccountID sets the "account_id" field.
+func (m *HostSetupTokenMutation) SetAccountID(i int) {
+	m.account = &i
+}
+
+// AccountID returns the value of the "account_id" field in the mutation.
+func (m *HostSetupTokenMutation) AccountID() (r int, exists bool) {
+	v := m.account
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAccountID returns the old "account_id" field's value of the HostSetupToken entity.
+// If the HostSetupToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *HostSetupTokenMutation) OldAccountID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAccountID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAccountID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAccountID: %w", err)
+	}
+	return oldValue.AccountID, nil
+}
+
+// ResetAccountID resets all changes to the "account_id" field.
+func (m *HostSetupTokenMutation) ResetAccountID() {
+	m.account = nil
+}
+
+// SetTokenHash sets the "token_hash" field.
+func (m *HostSetupTokenMutation) SetTokenHash(s string) {
+	m.token_hash = &s
+}
+
+// TokenHash returns the value of the "token_hash" field in the mutation.
+func (m *HostSetupTokenMutation) TokenHash() (r string, exists bool) {
+	v := m.token_hash
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTokenHash returns the old "token_hash" field's value of the HostSetupToken entity.
+// If the HostSetupToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *HostSetupTokenMutation) OldTokenHash(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTokenHash is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTokenHash requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTokenHash: %w", err)
+	}
+	return oldValue.TokenHash, nil
+}
+
+// ResetTokenHash resets all changes to the "token_hash" field.
+func (m *HostSetupTokenMutation) ResetTokenHash() {
+	m.token_hash = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *HostSetupTokenMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *HostSetupTokenMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the HostSetupToken entity.
+// If the HostSetupToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *HostSetupTokenMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *HostSetupTokenMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetExpiresAt sets the "expires_at" field.
+func (m *HostSetupTokenMutation) SetExpiresAt(t time.Time) {
+	m.expires_at = &t
+}
+
+// ExpiresAt returns the value of the "expires_at" field in the mutation.
+func (m *HostSetupTokenMutation) ExpiresAt() (r time.Time, exists bool) {
+	v := m.expires_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExpiresAt returns the old "expires_at" field's value of the HostSetupToken entity.
+// If the HostSetupToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *HostSetupTokenMutation) OldExpiresAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExpiresAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExpiresAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExpiresAt: %w", err)
+	}
+	return oldValue.ExpiresAt, nil
+}
+
+// ResetExpiresAt resets all changes to the "expires_at" field.
+func (m *HostSetupTokenMutation) ResetExpiresAt() {
+	m.expires_at = nil
+}
+
+// SetUsedAt sets the "used_at" field.
+func (m *HostSetupTokenMutation) SetUsedAt(t time.Time) {
+	m.used_at = &t
+}
+
+// UsedAt returns the value of the "used_at" field in the mutation.
+func (m *HostSetupTokenMutation) UsedAt() (r time.Time, exists bool) {
+	v := m.used_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUsedAt returns the old "used_at" field's value of the HostSetupToken entity.
+// If the HostSetupToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *HostSetupTokenMutation) OldUsedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUsedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUsedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUsedAt: %w", err)
+	}
+	return oldValue.UsedAt, nil
+}
+
+// ClearUsedAt clears the value of the "used_at" field.
+func (m *HostSetupTokenMutation) ClearUsedAt() {
+	m.used_at = nil
+	m.clearedFields[hostsetuptoken.FieldUsedAt] = struct{}{}
+}
+
+// UsedAtCleared returns if the "used_at" field was cleared in this mutation.
+func (m *HostSetupTokenMutation) UsedAtCleared() bool {
+	_, ok := m.clearedFields[hostsetuptoken.FieldUsedAt]
+	return ok
+}
+
+// ResetUsedAt resets all changes to the "used_at" field.
+func (m *HostSetupTokenMutation) ResetUsedAt() {
+	m.used_at = nil
+	delete(m.clearedFields, hostsetuptoken.FieldUsedAt)
+}
+
+// ClearAccount clears the "account" edge to the Account entity.
+func (m *HostSetupTokenMutation) ClearAccount() {
+	m.clearedaccount = true
+	m.clearedFields[hostsetuptoken.FieldAccountID] = struct{}{}
+}
+
+// AccountCleared reports if the "account" edge to the Account entity was cleared.
+func (m *HostSetupTokenMutation) AccountCleared() bool {
+	return m.clearedaccount
+}
+
+// AccountIDs returns the "account" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// AccountID instead. It exists only for internal usage by the builders.
+func (m *HostSetupTokenMutation) AccountIDs() (ids []int) {
+	if id := m.account; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetAccount resets all changes to the "account" edge.
+func (m *HostSetupTokenMutation) ResetAccount() {
+	m.account = nil
+	m.clearedaccount = false
+}
+
+// Where appends a list predicates to the HostSetupTokenMutation builder.
+func (m *HostSetupTokenMutation) Where(ps ...predicate.HostSetupToken) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the HostSetupTokenMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *HostSetupTokenMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.HostSetupToken, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *HostSetupTokenMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *HostSetupTokenMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (HostSetupToken).
+func (m *HostSetupTokenMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *HostSetupTokenMutation) Fields() []string {
+	fields := make([]string, 0, 5)
+	if m.account != nil {
+		fields = append(fields, hostsetuptoken.FieldAccountID)
+	}
+	if m.token_hash != nil {
+		fields = append(fields, hostsetuptoken.FieldTokenHash)
+	}
+	if m.created_at != nil {
+		fields = append(fields, hostsetuptoken.FieldCreatedAt)
+	}
+	if m.expires_at != nil {
+		fields = append(fields, hostsetuptoken.FieldExpiresAt)
+	}
+	if m.used_at != nil {
+		fields = append(fields, hostsetuptoken.FieldUsedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *HostSetupTokenMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case hostsetuptoken.FieldAccountID:
+		return m.AccountID()
+	case hostsetuptoken.FieldTokenHash:
+		return m.TokenHash()
+	case hostsetuptoken.FieldCreatedAt:
+		return m.CreatedAt()
+	case hostsetuptoken.FieldExpiresAt:
+		return m.ExpiresAt()
+	case hostsetuptoken.FieldUsedAt:
+		return m.UsedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *HostSetupTokenMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case hostsetuptoken.FieldAccountID:
+		return m.OldAccountID(ctx)
+	case hostsetuptoken.FieldTokenHash:
+		return m.OldTokenHash(ctx)
+	case hostsetuptoken.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case hostsetuptoken.FieldExpiresAt:
+		return m.OldExpiresAt(ctx)
+	case hostsetuptoken.FieldUsedAt:
+		return m.OldUsedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown HostSetupToken field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *HostSetupTokenMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case hostsetuptoken.FieldAccountID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAccountID(v)
+		return nil
+	case hostsetuptoken.FieldTokenHash:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTokenHash(v)
+		return nil
+	case hostsetuptoken.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case hostsetuptoken.FieldExpiresAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExpiresAt(v)
+		return nil
+	case hostsetuptoken.FieldUsedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUsedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown HostSetupToken field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *HostSetupTokenMutation) AddedFields() []string {
+	var fields []string
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *HostSetupTokenMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *HostSetupTokenMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown HostSetupToken numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *HostSetupTokenMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(hostsetuptoken.FieldUsedAt) {
+		fields = append(fields, hostsetuptoken.FieldUsedAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *HostSetupTokenMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *HostSetupTokenMutation) ClearField(name string) error {
+	switch name {
+	case hostsetuptoken.FieldUsedAt:
+		m.ClearUsedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown HostSetupToken nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *HostSetupTokenMutation) ResetField(name string) error {
+	switch name {
+	case hostsetuptoken.FieldAccountID:
+		m.ResetAccountID()
+		return nil
+	case hostsetuptoken.FieldTokenHash:
+		m.ResetTokenHash()
+		return nil
+	case hostsetuptoken.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case hostsetuptoken.FieldExpiresAt:
+		m.ResetExpiresAt()
+		return nil
+	case hostsetuptoken.FieldUsedAt:
+		m.ResetUsedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown HostSetupToken field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *HostSetupTokenMutation) AddedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.account != nil {
+		edges = append(edges, hostsetuptoken.EdgeAccount)
+	}
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *HostSetupTokenMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case hostsetuptoken.EdgeAccount:
+		if id := m.account; id != nil {
+			return []ent.Value{*id}
+		}
+	}
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *HostSetupTokenMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 1)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *HostSetupTokenMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *HostSetupTokenMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.clearedaccount {
+		edges = append(edges, hostsetuptoken.EdgeAccount)
+	}
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *HostSetupTokenMutation) EdgeCleared(name string) bool {
+	switch name {
+	case hostsetuptoken.EdgeAccount:
+		return m.clearedaccount
+	}
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *HostSetupTokenMutation) ClearEdge(name string) error {
+	switch name {
+	case hostsetuptoken.EdgeAccount:
+		m.ClearAccount()
+		return nil
+	}
+	return fmt.Errorf("unknown HostSetupToken unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *HostSetupTokenMutation) ResetEdge(name string) error {
+	switch name {
+	case hostsetuptoken.EdgeAccount:
+		m.ResetAccount()
+		return nil
+	}
+	return fmt.Errorf("unknown HostSetupToken edge %s", name)
 }
 
 // ImportReferenceMutation represents an operation that mutates the ImportReference nodes in the graph.

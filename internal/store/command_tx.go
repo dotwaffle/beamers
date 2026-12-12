@@ -31,6 +31,10 @@ func (conflict *DraftRevisionConflictError) Unwrap() error { return ErrDraftRevi
 
 // CommandIdentity contains one command's durable replay identity.
 type CommandIdentity struct {
+	// Actor is the kind of caller. The zero value is an Account.
+	Actor CommandActor
+	// HostUser names the operating-system user when the actor is the host.
+	HostUser       string
 	ActorAccountID int
 	CommandID      string
 	PayloadHash    string
@@ -39,6 +43,16 @@ type CommandIdentity struct {
 	TargetID       string
 	Now            time.Time
 }
+
+// CommandActor is the kind of caller that a command acts for.
+type CommandActor uint8
+
+const (
+	// CommandActorAccount is a signed-in Account, named by ActorAccountID.
+	CommandActorAccount CommandActor = iota
+	// CommandActorHost is the holder of host authority. It has no Account.
+	CommandActorHost
+)
 
 // CommandTx owns one command's persistence transaction.
 type CommandTx struct {
@@ -139,7 +153,7 @@ func (transaction *CommandTx) LookupReceipt(
 	}
 
 	return findCommandReceipt(ctx, transaction.transaction, commandReceiptParams{
-		ActorAccountID: identity.ActorAccountID, CommandID: identity.CommandID,
+		Actor: identity.Actor, HostUser: identity.HostUser, ActorAccountID: identity.ActorAccountID, CommandID: identity.CommandID,
 		PayloadHash: identity.PayloadHash, Action: identity.Action,
 	})
 }
@@ -171,7 +185,7 @@ func (transaction *CommandTx) RecordOutcomeWithAudit(
 		result = auditentry.ResultRejected
 	}
 	if err := createCommandReceipt(ctx, transaction.transaction, commandReceiptParams{
-		ActorAccountID: identity.ActorAccountID, CommandID: identity.CommandID,
+		Actor: identity.Actor, HostUser: identity.HostUser, ActorAccountID: identity.ActorAccountID, CommandID: identity.CommandID,
 		PayloadHash: identity.PayloadHash, Action: identity.Action,
 		TargetType: identity.TargetType, TargetID: identity.TargetID,
 		OutcomeJSON: outcomeJSON, Now: identity.Now,
@@ -186,8 +200,7 @@ func (transaction *CommandTx) RecordOutcomeWithAudit(
 		SetResult(result).
 		SetReason(auditReason(outcomeJSON, rejected, details.Reason)).
 		SetNote(details.Note)
-	audit.SetActorKind(auditentry.ActorKindAccount).
-		SetActorAccountID(identity.ActorAccountID)
+	setAuditActor(audit, identity)
 	if _, err := audit.Save(ctx); err != nil {
 		return opaqueError("record command Audit Entry", err)
 	}
@@ -214,7 +227,18 @@ func (transaction *CommandTx) RecordRejection(
 	identity CommandIdentity,
 	rejection CommandRejection,
 ) error {
-	if err := requireActor(ctx, "CommandTx.RecordRejection"); err != nil {
+	return transaction.RecordRejectionWithAudit(ctx, identity, rejection, AuditDetails{})
+}
+
+// RecordRejectionWithAudit appends one stable rejected outcome and an Audit
+// Entry that carries the note of the command.
+func (transaction *CommandTx) RecordRejectionWithAudit(
+	ctx context.Context,
+	identity CommandIdentity,
+	rejection CommandRejection,
+	details AuditDetails,
+) error {
+	if err := requireActor(ctx, "CommandTx.RecordRejectionWithAudit"); err != nil {
 		return err
 	}
 
@@ -222,7 +246,7 @@ func (transaction *CommandTx) RecordRejection(
 	if err != nil {
 		return opaqueError("encode rejected command outcome", err)
 	}
-	return transaction.RecordOutcome(ctx, identity, string(encoded), true)
+	return transaction.RecordOutcomeWithAudit(ctx, identity, string(encoded), true, details)
 }
 
 // CommitConflict records one conflicting Command ID reuse without altering its receipt.

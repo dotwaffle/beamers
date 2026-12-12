@@ -296,3 +296,60 @@ func assertRefusal(t *testing.T, err error, wantCode string) {
 		t.Fatalf("refusal code = %s, want %s", refusal.Code, wantCode)
 	}
 }
+
+// TestEvaluateSeparatesHostAuthority proves that a Host row admits only the
+// host, and that the host reaches no row that belongs to an Account.
+func TestEvaluateSeparatesHostAuthority(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		request  authz.Request
+		wantCode string
+	}{
+		{
+			name:    "the host runs a Host action",
+			request: authz.Request{Host: true, Action: "HostRecoverAccount", Facts: authz.Installation()},
+		},
+		{
+			name: "an Administrator runs a Host action",
+			request: authz.Request{
+				Identity: administrator(), Authenticated: true,
+				Action: "HostRecoverAccount", Facts: authz.Installation(),
+			},
+			wantCode: "host_authority_required",
+		},
+		{
+			name:     "an unauthenticated caller runs a Host action",
+			request:  authz.Request{Action: "HostGrantAdministrator", Facts: authz.Installation()},
+			wantCode: "host_authority_required",
+		},
+		{
+			name:     "the host runs an Administrator action",
+			request:  authz.Request{Host: true, Action: "DisableAccount", Facts: authz.Installation()},
+			wantCode: "host_not_permitted",
+		},
+		{
+			name:     "the host runs an action with no required Capability",
+			request:  authz.Request{Host: true, Action: "RecoverAccount", Facts: authz.Installation()},
+			wantCode: "host_not_permitted",
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			err := authz.Evaluate(testCase.request)
+			if testCase.wantCode == "" {
+				if err != nil {
+					t.Fatalf("Evaluate = %v, want admission", err)
+				}
+				return
+			}
+			var refusal *authz.RefusalError
+			if !errors.As(err, &refusal) || refusal.Code != testCase.wantCode {
+				t.Fatalf("Evaluate = %v, want refusal code %s", err, testCase.wantCode)
+			}
+		})
+	}
+}

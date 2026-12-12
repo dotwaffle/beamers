@@ -58,7 +58,8 @@ func (execution Execution[T]) ReturnError() error {
 	return execution.returnError
 }
 
-// WithAudit attaches domain-required evidence to a successful outcome.
+// WithAudit attaches domain-required evidence to the outcome. On a rejection
+// from Reject, the Reason stays the rejection code unless details name one.
 func (execution Execution[T]) WithAudit(details store.AuditDetails) Execution[T] {
 	execution.auditDetails = details
 	return execution
@@ -180,7 +181,9 @@ func Execute[T any](ctx context.Context, plan Plan[T]) (T, error) {
 	}
 	switch {
 	case execution.rejection != nil:
-		err = transaction.RecordRejection(receiptContext, identity, *execution.rejection)
+		err = transaction.RecordRejectionWithAudit(
+			receiptContext, identity, *execution.rejection, execution.auditDetails,
+		)
 	case execution.outcomeJSON == "":
 		err = errors.New("command outcome is required")
 	default:
@@ -265,6 +268,7 @@ func (plan Plan[T]) authorize(
 	evaluation := authz.Evaluate(authz.Request{
 		Identity:      identity,
 		Authenticated: authenticated,
+		Host:          plan.hostAuthority(ctx),
 		Action:        plan.Identity.Action,
 		Facts:         facts,
 	})
@@ -272,6 +276,16 @@ func (plan Plan[T]) authorize(
 		return false, nil
 	}
 	return plan.refuse(ctx, transaction, evaluation)
+}
+
+// hostAuthority reports whether this command acts for the host. The plan must
+// name the host as its actor, and its caller must have established host
+// maintenance where it proved host authority. One without the other is not
+// host authority.
+func (plan Plan[T]) hostAuthority(ctx context.Context) bool {
+	actor, named := systemactor.FromContext(ctx)
+	return plan.Identity.Actor == store.CommandActorHost &&
+		named && actor == systemactor.HostMaintenance
 }
 
 // refuse commits the table's refusal and returns the domain error this

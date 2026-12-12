@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -157,5 +159,60 @@ func TestConcurrentDisablesKeepOneAdministrator(t *testing.T) {
 	}
 	if disabled != 1 || refused != 1 {
 		t.Fatalf("disabled %d and refused %d Administrators, want 1 and 1", disabled, refused)
+	}
+}
+
+// TestValidateNoHostSetupTokensRefusesAToken proves the check that a Restore
+// runs on the database of an archive.
+func TestValidateNoHostSetupTokensRefusesAToken(t *testing.T) {
+	installation, ctx := openAdministratorTestInstallation(t)
+	snapshot := func(name string) string {
+		path := filepath.Join(t.TempDir(), name)
+		if err := installation.Snapshot(ctx, path); err != nil {
+			t.Fatalf("snapshot: %v", err)
+		}
+		return path
+	}
+	if err := ValidateNoHostSetupTokens(ctx, snapshot("empty.db")); err != nil {
+		t.Fatalf("snapshot without a token: %v", err)
+	}
+	now := time.Date(2026, time.December, 12, 10, 0, 0, 0, time.UTC)
+	target := createTestAdministrator(ctx, t, installation.client, "target")
+	installation.client.HostSetupToken.Create().SetAccountID(target.ID).
+		SetTokenHash(strings.Repeat("a", 64)).SetCreatedAt(now).SetExpiresAt(now.Add(time.Hour)).SaveX(ctx)
+	if err := ValidateNoHostSetupTokens(ctx, snapshot("token.db")); err == nil {
+		t.Fatal("a snapshot with a Host Setup Token passed the check")
+	}
+	// SQLite matches a table name without regard to case.
+	renamed := snapshot("renamed.db")
+	database, err := sql.Open("sqlite", renamed)
+	if err != nil {
+		t.Fatalf("open snapshot: %v", err)
+	}
+	if _, err = database.ExecContext(ctx, "ALTER TABLE host_setup_tokens RENAME TO renamed_tokens; ALTER TABLE renamed_tokens RENAME TO HOST_SETUP_TOKENS"); err != nil {
+		t.Fatalf("rename table: %v", err)
+	}
+	if err = database.Close(); err != nil {
+		t.Fatalf("close snapshot: %v", err)
+	}
+	if err = ValidateNoHostSetupTokens(ctx, renamed); err == nil {
+		t.Fatal("a snapshot with a renamed token table passed the check")
+	}
+	// An edited catalog row stores the type of the table as a BLOB. SQLite
+	// still reads the table.
+	edited := snapshot("edited.db")
+	if database, err = sql.Open("sqlite", edited); err != nil {
+		t.Fatalf("open snapshot: %v", err)
+	}
+	if _, err = database.ExecContext(ctx, `PRAGMA writable_schema = ON;
+UPDATE sqlite_master SET type = CAST('table' AS BLOB) WHERE name = 'host_setup_tokens';
+PRAGMA writable_schema = OFF;`); err != nil {
+		t.Fatalf("edit catalog: %v", err)
+	}
+	if err = database.Close(); err != nil {
+		t.Fatalf("close snapshot: %v", err)
+	}
+	if err = ValidateNoHostSetupTokens(ctx, edited); err == nil {
+		t.Fatal("a snapshot with an edited catalog row passed the check")
 	}
 }

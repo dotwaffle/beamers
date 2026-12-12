@@ -90,6 +90,9 @@ type FavoriteSession func(*sql.Selector)
 // FederatedIdentity is the predicate function for federatedidentity builders.
 type FederatedIdentity func(*sql.Selector)
 
+// HostSetupToken is the predicate function for hostsetuptoken builders.
+type HostSetupToken func(*sql.Selector)
+
 // ImportReference is the predicate function for importreference builders.
 type ImportReference func(*sql.Selector)
 

@@ -63,6 +63,20 @@ func (_c *CommandReceiptCreate) SetNillableActorUploadLinkID(v *int) *CommandRec
 	return _c
 }
 
+// SetActorHostUser sets the "actor_host_user" field.
+func (_c *CommandReceiptCreate) SetActorHostUser(v string) *CommandReceiptCreate {
+	_c.mutation.SetActorHostUser(v)
+	return _c
+}
+
+// SetNillableActorHostUser sets the "actor_host_user" field if the given value is not nil.
+func (_c *CommandReceiptCreate) SetNillableActorHostUser(v *string) *CommandReceiptCreate {
+	if v != nil {
+		_c.SetActorHostUser(*v)
+	}
+	return _c
+}
+
 // SetCommandID sets the "command_id" field.
 func (_c *CommandReceiptCreate) SetCommandID(v string) *CommandReceiptCreate {
 	_c.mutation.SetCommandID(v)
@@ -193,6 +207,11 @@ func (_c *CommandReceiptCreate) check() error {
 			return &ValidationError{Name: "actor_kind", err: fmt.Errorf(`ent: validator failed for field "CommandReceipt.actor_kind": %w`, err)}
 		}
 	}
+	if v, ok := _c.mutation.ActorHostUser(); ok {
+		if err := commandreceipt.ActorHostUserValidator(v); err != nil {
+			return &ValidationError{Name: "actor_host_user", err: fmt.Errorf(`ent: validator failed for field "CommandReceipt.actor_host_user": %w`, err)}
+		}
+	}
 	if _, ok := _c.mutation.CommandID(); !ok {
 		return &ValidationError{Name: "command_id", err: errors.New(`ent: missing required field "CommandReceipt.command_id"`)}
 	}
@@ -277,6 +296,10 @@ func (_c *CommandReceiptCreate) createSpec() (*CommandReceipt, *sqlgraph.CreateS
 	if value, ok := _c.mutation.ActorUploadLinkID(); ok {
 		_spec.SetField(commandreceipt.FieldActorUploadLinkID, field.TypeInt, value)
 		_node.ActorUploadLinkID = value
+	}
+	if value, ok := _c.mutation.ActorHostUser(); ok {
+		_spec.SetField(commandreceipt.FieldActorHostUser, field.TypeString, value)
+		_node.ActorHostUser = value
 	}
 	if value, ok := _c.mutation.CommandID(); ok {
 		_spec.SetField(commandreceipt.FieldCommandID, field.TypeString, value)

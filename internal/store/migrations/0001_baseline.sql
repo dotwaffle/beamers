@@ -546,6 +546,7 @@ CREATE TABLE `command_receipts` (
   `id` integer NOT NULL PRIMARY KEY AUTOINCREMENT,
   `actor_kind` text NOT NULL DEFAULT 'Account',
   `actor_upload_link_id` integer NULL,
+  `actor_host_user` text NULL,
   `command_id` text NOT NULL,
   `payload_hash` text NOT NULL,
   `action` text NOT NULL,
@@ -825,6 +826,18 @@ CREATE TABLE `recovery_tokens` (
 );
 -- Create index "recovery_tokens_token_hash_key" to table: "recovery_tokens"
 CREATE UNIQUE INDEX `recovery_tokens_token_hash_key` ON `recovery_tokens` (`token_hash`);
+-- Create "host_setup_tokens" table
+CREATE TABLE `host_setup_tokens` (
+  `id` integer NOT NULL PRIMARY KEY AUTOINCREMENT,
+  `token_hash` text NOT NULL,
+  `created_at` datetime NOT NULL,
+  `expires_at` datetime NOT NULL,
+  `used_at` datetime NULL,
+  `account_id` integer NOT NULL,
+  CONSTRAINT `host_setup_tokens_accounts_host_setup_tokens` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION
+);
+-- Create index "host_setup_tokens_token_hash_key" to table: "host_setup_tokens"
+CREATE UNIQUE INDEX `host_setup_tokens_token_hash_key` ON `host_setup_tokens` (`token_hash`);
 -- Create "web_authn_credentials" table
 CREATE TABLE `web_authn_credentials` (
   `id` integer NOT NULL PRIMARY KEY AUTOINCREMENT,

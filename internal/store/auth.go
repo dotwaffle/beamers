@@ -17,6 +17,7 @@ import (
 	"github.com/dotwaffle/beamers/ent/eventgrant"
 	"github.com/dotwaffle/beamers/ent/favoritesession"
 	"github.com/dotwaffle/beamers/ent/federatedidentity"
+	"github.com/dotwaffle/beamers/ent/hostsetuptoken"
 	"github.com/dotwaffle/beamers/ent/passwordcredential"
 	"github.com/dotwaffle/beamers/ent/recoverycode"
 	"github.com/dotwaffle/beamers/ent/recoverytoken"
@@ -495,6 +496,11 @@ func (transaction *CommandTx) DisableAccount(
 		Where(recoverytoken.AccountIDEQ(accountID)).
 		Exec(ctx); deleteErr != nil {
 		return DisabledAccount{}, opaqueError("detach Recovery Tokens", deleteErr)
+	}
+	if _, deleteErr := transaction.transaction.HostSetupToken.Delete().
+		Where(hostsetuptoken.AccountIDEQ(accountID)).
+		Exec(ctx); deleteErr != nil {
+		return DisabledAccount{}, opaqueError("detach Host Setup Tokens", deleteErr)
 	}
 	updated, err := transaction.transaction.Account.Update().Where(
 		account.IDEQ(accountID),
@@ -1056,10 +1062,17 @@ func findEnabledRecoveryAccount(
 	return found, nil
 }
 
-// CreateAccountSession persists a new session for an authenticated Account.
+// CreateAccountSession persists a new session for an Account whose password
+// the caller verified against passwordHash.
+//
+// The caller read that hash before this transaction. A recovery can replace
+// the password and revoke each session in between, so the transaction checks
+// that the Account is enabled and that the same hash is still its active
+// password. It returns ErrInvalidSession when it is not.
 func (installation *SQLite) CreateAccountSession(
 	ctx context.Context,
 	accountID int,
+	passwordHash string,
 	tokenHash string,
 	now time.Time,
 	expiresAt time.Time,
@@ -1069,6 +1082,18 @@ func (installation *SQLite) CreateAccountSession(
 	}
 
 	return withTx(ctx, installation.client, "Account session creation", func(transaction *ent.Tx) ([]string, error) {
+		current, err := transaction.PasswordCredential.Query().Where(
+			passwordcredential.AccountIDEQ(accountID),
+			passwordcredential.PasswordHashEQ(passwordHash),
+			passwordcredential.RevokedAtIsNil(),
+			passwordcredential.HasAccountWith(account.DisabledAtIsNil()),
+		).Exist(ctx)
+		if err != nil {
+			return nil, opaqueError("check the verified password", err)
+		}
+		if !current {
+			return nil, ErrInvalidSession
+		}
 		return createBoundedAccountSession(ctx, transaction, accountID, tokenHash, now, expiresAt)
 	})
 }
