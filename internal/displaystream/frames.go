@@ -66,6 +66,9 @@ type ProofState struct {
 	Standby                       bool      `json:"standby"`
 	IssuedAt                      time.Time `json:"issued_at"`
 	ValidUntil                    time.Time `json:"valid_until"`
+	// NextRefreshAt is the content boundary of the frame: the first instant
+	// at which its content is no longer current. Zero means no boundary.
+	NextRefreshAt time.Time `json:"next_refresh_at,omitzero"`
 }
 
 // AcknowledgmentOrder places a proof relative to the frame that the
@@ -87,6 +90,10 @@ const (
 type acknowledgmentRecord struct {
 	lock     chan struct{}
 	sequence uint64
+	// contentBoundary is the content boundary of the recorded frame. The
+	// hub mutex guards it, because ContentBoundary reads it outside the
+	// section.
+	contentBoundary time.Time
 }
 
 // FrameTicket returns the stream cursor and the next frame sequence. The
@@ -201,15 +208,22 @@ func (hub *Hub) SequenceAcknowledgment(
 		entry = &acknowledgmentRecord{lock: make(chan struct{}, 1)}
 		hub.ledger[state.DisplayID] = entry
 	}
-	queued := hub.acknowledgmentQueued
+	queued, contended := hub.acknowledgmentQueued, hub.acknowledgmentContended
 	hub.mu.Unlock()
 	if queued != nil {
 		queued(state.DisplayID)
 	}
 	select {
 	case entry.lock <- struct{}{}:
-	case <-ctx.Done():
-		return context.Cause(ctx)
+	default:
+		if contended != nil {
+			contended(state.DisplayID)
+		}
+		select {
+		case entry.lock <- struct{}{}:
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		}
 	}
 	defer func() { <-entry.lock }()
 	order := AcknowledgmentSame
@@ -225,8 +239,24 @@ func (hub *Hub) SequenceAcknowledgment(
 	}
 	if advance && order == AcknowledgmentHigher {
 		entry.sequence = state.FrameSequence
+		hub.mu.Lock()
+		entry.contentBoundary = state.NextRefreshAt
+		hub.mu.Unlock()
 	}
 	return nil
+}
+
+// ContentBoundary returns the content boundary of the frame that the ledger
+// last recorded for a Display. It is zero when the frame has no boundary,
+// and when the ledger holds no record: after a restart or a proof epoch
+// rotation, until the next fresh acknowledgment.
+func (hub *Hub) ContentBoundary(displayID int64) time.Time {
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	if entry := hub.ledger[displayID]; entry != nil {
+		return entry.contentBoundary
+	}
+	return time.Time{}
 }
 
 // AcknowledgmentRecordCount returns the number of Displays in the ledger.

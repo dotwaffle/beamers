@@ -88,7 +88,7 @@ func (test *frameAcknowledgmentTest) proof(t *testing.T, sequence uint64, urgent
 
 func (test *frameAcknowledgmentTest) status(t *testing.T) Status {
 	t.Helper()
-	statuses, err := test.service.List(t.Context(), test.administrator, test.hub.Cursor())
+	statuses, err := test.service.List(t.Context(), test.administrator, test.hub)
 	if err != nil {
 		t.Fatalf("list Displays: %v", err)
 	}
@@ -257,22 +257,14 @@ func TestAcknowledgeFrameRecordsTheNewestOfTwoOverlappingFrames(t *testing.T) {
 	<-sequencer.entered["older"]
 	go acknowledge("newer", newer)
 	<-sequencer.queued["newer"]
-	var olderErr, newerErr error
-	select {
-	case <-sequencer.entered["newer"]:
-		// Only a broken section lets 42 in while 41 is inside. Let 42
-		// write first, which is the interleaving the section prevents.
-		close(sequencer.release["newer"])
-		newerErr = <-done["newer"]
-		close(sequencer.release["older"])
-		olderErr = <-done["older"]
-	case <-time.After(20 * time.Millisecond):
-		close(sequencer.release["older"])
-		olderErr = <-done["older"]
-		<-sequencer.entered["newer"]
-		close(sequencer.release["newer"])
-		newerErr = <-done["newer"]
-	}
+	// The hub test TestSequenceAcknowledgmentSerializesOneDisplay proves
+	// through its contended seam that 42 waits here. This test runs the
+	// decisions of both acknowledgments in that order.
+	close(sequencer.release["older"])
+	olderErr := <-done["older"]
+	<-sequencer.entered["newer"]
+	close(sequencer.release["newer"])
+	newerErr := <-done["newer"]
 	if newerErr != nil {
 		t.Fatalf("acknowledge sequence 42: %v", newerErr)
 	}
@@ -282,5 +274,52 @@ func TestAcknowledgeFrameRecordsTheNewestOfTwoOverlappingFrames(t *testing.T) {
 	if got := test.status(t); got.AppliedUrgentNoticeID != 8 {
 		t.Fatalf("applied Urgent Notice = %d after overlapping acknowledgments, want 8 of sequence 42",
 			got.AppliedUrgentNoticeID)
+	}
+}
+
+// laterSectionSequencer runs the section of the real hub, and moves the
+// clock to at before the section records. It models an acknowledgment that
+// waited behind another one.
+type laterSectionSequencer struct {
+	test *frameAcknowledgmentTest
+	at   time.Time
+}
+
+func (sequencer laterSectionSequencer) SequenceAcknowledgment(
+	ctx context.Context,
+	state displaystream.ProofState,
+	record func(displaystream.AcknowledgmentOrder) (bool, error),
+) error {
+	return sequencer.test.hub.SequenceAcknowledgment(ctx, state, func(order displaystream.AcknowledgmentOrder) (bool, error) {
+		sequencer.test.setClock(sequencer.at)
+		return record(order)
+	})
+}
+
+// TestAcknowledgeFrameJudgesExpiryAndAppliedAtInsideTheSection guards the
+// clock of an acknowledgment (final review, finding 3). A proof that was
+// valid when the request arrived, but expired while it waited for its
+// section, is refused. A fresh acknowledgment gets the time of its section
+// as AppliedAt.
+func TestAcknowledgeFrameJudgesExpiryAndAppliedAtInsideTheSection(t *testing.T) {
+	test := openFrameAcknowledgmentTest(t)
+	issued := test.clock()
+	first := test.proof(t, 41, 7)
+	test.setClock(issued.Add(proofLifetime - time.Second))
+	_, err := test.service.AcknowledgeFrame(t.Context(), test.credential, first, FrameHealth{},
+		laterSectionSequencer{test: test, at: issued.Add(proofLifetime + time.Second)})
+	if !errors.Is(err, ErrStaleFrame) {
+		t.Fatalf("acknowledgment that expired in its wait = %v, want ErrStaleFrame", err)
+	}
+
+	test.setClock(issued.Add(time.Hour))
+	second := test.proof(t, 42, 8)
+	section := issued.Add(time.Hour + 2*time.Second)
+	if _, err = test.service.AcknowledgeFrame(t.Context(), test.credential, second, FrameHealth{},
+		laterSectionSequencer{test: test, at: section}); err != nil {
+		t.Fatalf("acknowledge sequence 42: %v", err)
+	}
+	if got := appliedAt(t, test.status(t)); !got.Equal(section) {
+		t.Errorf("AppliedAt = %v, want the section time %v", got, section)
 	}
 }

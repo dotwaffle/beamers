@@ -9,6 +9,9 @@ const clientSource = fs.readFileSync(
 );
 const markupVersion = "beamers.display.markup.v1";
 const fixtureStart = Date.parse("2026-08-21T09:30:00.000Z");
+// Browsers store a timer delay as a signed 32-bit integer, and a longer
+// delay fires at once.
+const maximumTimerDelay = 2147483647;
 
 // Frame fixtures are the unbound markup that the Go renderer writes, so the
 // client binds real server markup.
@@ -260,6 +263,114 @@ test("a maintenance answer to an acknowledgment sets Stale and is not a refusal"
   assert.equal(browser.indicator.dataset.connection, "stale");
 });
 
+test("a maintenance answer that arrives while a frame body loads keeps Stale", async () => {
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "standby"}, {fixture: "location-signage", bodyDeferred: true}],
+    acknowledgmentStatuses: [{status: 503, maintenance: "shutdown", deferred: true}],
+  });
+  browser.eventSources[0].emit("open");
+  assert.equal(browser.indicator.dataset.connection, "connected");
+  browser.invalidate();
+  await browser.flush();
+  assert.equal(browser.frameRequests, 2);
+  browser.releaseAcknowledgment();
+  await browser.flush();
+  assert.equal(browser.indicator.dataset.connection, "stale");
+  browser.releaseBody();
+  await browser.flush();
+  assertOtherNode(browser.document.querySelector("main"), browser.entryMain);
+  assert.equal(browser.indicator.dataset.connection, "stale");
+});
+
+test("a 200 frame clears Stale only after its body is read and valid", async () => {
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [
+      {status: 503, maintenance: "upgrade"},
+      {fixture: "standby", nextRefreshAt: "soon"},
+      {fixture: "location-signage", bodyDeferred: true},
+    ],
+  });
+  assert.equal(browser.indicator.dataset.connection, "stale");
+  await browser.advance(500);
+  assert.equal(browser.frameRequests, 2);
+  assert.equal(browser.indicator.dataset.connection, "stale");
+  await browser.advance(1000);
+  assert.equal(browser.frameRequests, 3);
+  assert.equal(browser.indicator.dataset.connection, "stale");
+  browser.releaseBody();
+  await browser.flush();
+  assertOtherNode(browser.document.querySelector("main"), browser.entryMain);
+  assert.notEqual(browser.indicator.dataset.connection, "stale");
+});
+
+test("a preflight that started before a maintenance answer keeps Stale", async () => {
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "standby"}],
+    acknowledgmentStatuses: [{status: 503, maintenance: "upgrade", deferred: true}],
+    preflight: {deferred: true, asset: "asset-current", markup: markupVersion},
+  });
+  browser.invalidate({markup_version: "beamers.display.markup.v2"});
+  await browser.flush();
+  assert.equal(browser.entryRequests, 1);
+  browser.releaseAcknowledgment();
+  await browser.flush();
+  assert.equal(browser.indicator.dataset.connection, "stale");
+  browser.releasePreflight();
+  await browser.flush();
+  assert.equal(browser.reloads, 0);
+  assert.equal(browser.indicator.dataset.connection, "stale");
+});
+
+test("one acknowledgment is in flight, and only the newest proof waits", async () => {
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "standby"}],
+    acknowledgmentStatuses: [{status: 204, deferred: true}, 204],
+  });
+  for (let refresh = 0; refresh < 3; refresh++) {
+    browser.invalidate();
+    await browser.flush();
+  }
+  assert.equal(browser.frameRequests, 4);
+  assert.equal(browser.acknowledgments.length, 1);
+  assert.equal(browser.maximumAcknowledgmentsInFlight, 1);
+  browser.releaseAcknowledgment();
+  await browser.flush();
+  assert.equal(browser.acknowledgments.length, 2);
+  assert.ok(browser.acknowledgments[1].acknowledgment_proof === browser.lastProof(), "the waiting acknowledgment is not the newest proof");
+  assert.equal(browser.maximumAcknowledgmentsInFlight, 1);
+});
+
+test("an acknowledgment that never answers is aborted after five seconds", async () => {
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "standby"}],
+    acknowledgmentStatuses: [{status: 204, hang: true}, 204],
+  });
+  browser.invalidate();
+  await browser.flush();
+  await browser.advance(4999);
+  assert.equal(browser.acknowledgments.length, 1);
+  await browser.advance(1);
+  assert.equal(browser.acknowledgmentAborts, 1);
+  assert.equal(browser.acknowledgments.length, 2);
+  assert.ok(browser.acknowledgments[1].acknowledgment_proof === browser.lastProof(), "the waiting acknowledgment is not the newest proof");
+});
+
+test("a clock offset beyond the accepted limit is reported at the limit", async () => {
+  const day = 24 * 60 * 60 * 1000;
+  for (const [skew, reported] of [[2 * day, day], [-2 * day, -day]]) {
+    const browser = await startBrowser({
+      entry: "standby",
+      frames: [{fixture: "standby", serverSkew: skew}],
+    });
+    assert.equal(browser.acknowledgments[0].clock_offset_milliseconds, reported);
+  }
+});
+
 test("invalidation requests a frame instead of treating SSE as authority", async () => {
   const browser = await startBrowser({
     entry: "standby",
@@ -486,6 +597,38 @@ test("a longer rotation interval keeps the nearer deadline", async () => {
   await browser.advance(8999);
   assert.equal(pages[0].hidden, false);
   await browser.advance(1);
+  assert.equal(pages[0].hidden, true);
+  assert.equal(pages[1].hidden, false);
+});
+
+test("a rotation interval beyond the timer limit never turns the page early", async () => {
+  // 30 days is longer than the largest browser timer delay. The frame has
+  // only the rotation, so no other bound element schedules updates.
+  const interval = 30 * 24 * 60 * 60 * 1000;
+  const main = '<main class="display-view">' +
+    `<section data-widget="rotation" data-rotation-seconds="${interval / 1000}">` +
+    '<article data-rotation-page data-rotation-key="first">First</article>' +
+    '<article data-rotation-page data-rotation-key="second">Second</article>' +
+    "</section></main>";
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "standby", main, digest: "distant"}],
+  });
+  const pages = browser.document.querySelector("main").querySelectorAll("article[data-rotation-page]");
+  assert.equal(pages[0].hidden, false);
+  assert.ok(browser.timerDelays().every((delay) => delay <= maximumTimerDelay));
+  await browser.advance(1000);
+  assert.equal(pages[1].hidden, true);
+
+  // A request that never ends stops the periodic refresh, so the test can
+  // pass the timer cap. The capped timer waits for the rest.
+  browser.setFrames([{deferred: true}]);
+  browser.invalidate();
+  await browser.flush();
+  await browser.advance(maximumTimerDelay);
+  assert.equal(pages[0].hidden, false);
+  assert.equal(pages[1].hidden, true);
+  await browser.advance(interval - maximumTimerDelay - 1000);
   assert.equal(pages[0].hidden, true);
   assert.equal(pages[1].hidden, false);
 });
@@ -850,6 +993,66 @@ test("a response past its own next refresh is not installed and asks again with 
   assert.equal(browser.acknowledgments.length, 2);
 });
 
+test("an expired response after a fired boundary waits for the skew guard", async () => {
+  // Every answer names the same boundary. After the boundary it is expired.
+  const boundary = iso(fixtureStart + 55000);
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "standby", nextRefreshAt: boundary}],
+  });
+  await browser.advance(55375);
+  const fired = browser.frameRequests;
+  assert.equal(browser.requestTimes.at(-1), 55375);
+  await browser.advance(249);
+  assert.equal(browser.frameRequests, fired);
+  await browser.advance(1);
+  assert.equal(browser.frameRequests, fired + 1);
+  await browser.advance(499);
+  assert.equal(browser.frameRequests, fired + 1);
+  await browser.advance(1);
+  assert.equal(browser.frameRequests, fired + 2);
+});
+
+test("a malformed response after a fired boundary waits for the retry backoff", async () => {
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "standby", nextRefreshAt: iso(fixtureStart + 55000)}],
+  });
+  await browser.advance(55000);
+  browser.setFrames([{
+    fixture: "standby", digest: "malformed", main: "<div>no main</div>",
+    nextRefreshAt: iso(fixtureStart + 120000),
+  }]);
+  await browser.advance(375);
+  const fired = browser.frameRequests;
+  assert.equal(browser.requestTimes.at(-1), 55375);
+  await browser.advance(499);
+  assert.equal(browser.frameRequests, fired);
+  await browser.advance(1);
+  assert.equal(browser.frameRequests, fired + 1);
+  assert.equal(browser.requestTimes.at(-1), 55875);
+});
+
+test("a distant Forecast End never overflows the boundary timer", async () => {
+  const distant = fixtureStart + (30 * 24 * 60 * 60 * 1000);
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "standby", nextRefreshAt: iso(distant)}],
+  });
+  assert.ok(browser.timerDelays().every((delay) => delay <= maximumTimerDelay));
+  await browser.advance(1000);
+  assert.equal(browser.frameRequests, 1);
+
+  // A request that never ends stops the periodic refresh, so the test can
+  // pass the timer cap. The capped timer checks the deadline again.
+  browser.setFrames([{deferred: true}]);
+  browser.invalidate();
+  await browser.flush();
+  await browser.advance(maximumTimerDelay);
+  const remaining = distant - browser.now;
+  assert.ok(browser.timerDelays().some((delay) => delay > remaining && delay <= remaining + 1000));
+});
+
 test("the margin and the jitter after a boundary never exceed one second", async () => {
   const boundary = fixtureStart + 60000;
   const browser = await startBrowser({
@@ -1118,6 +1321,9 @@ async function startBrowser(options = {}) {
   let frames = options.frames ?? [{fixture: options.entry ?? "standby"}];
   let frameIndex = 0;
   let releaseDeferred;
+  let releaseBody;
+  let releasePreflightAnswer;
+  let releaseAcknowledgmentAnswer;
 
   const document = new FakeDocument();
   const html = document.documentElement;
@@ -1195,6 +1401,24 @@ async function startBrowser(options = {}) {
       releaseDeferred = undefined;
       release?.();
     },
+    releasePreflight() {
+      const release = releasePreflightAnswer;
+      releasePreflightAnswer = undefined;
+      release?.();
+    },
+    releaseBody() {
+      const release = releaseBody;
+      releaseBody = undefined;
+      release?.();
+    },
+    releaseAcknowledgment() {
+      const release = releaseAcknowledgmentAnswer;
+      releaseAcknowledgmentAnswer = undefined;
+      release?.();
+    },
+    acknowledgmentsInFlight: 0,
+    maximumAcknowledgmentsInFlight: 0,
+    acknowledgmentAborts: 0,
     invalidate(fields = {}) {
       browser.eventSources.at(-1).emit("invalidate", {
         data: JSON.stringify({
@@ -1341,6 +1565,12 @@ async function startBrowser(options = {}) {
         status: 200,
         headers: headers({}),
         async json() {
+          // {bodyDeferred: true} holds the body until browser.releaseBody().
+          if (spec.bodyDeferred) {
+            await new Promise((resolve) => {
+              releaseBody = resolve;
+            });
+          }
           return JSON.parse(JSON.stringify(body));
         },
       };
@@ -1348,10 +1578,33 @@ async function startBrowser(options = {}) {
     if (url === "/display/acknowledgment") {
       const parsed = JSON.parse(request.body);
       acknowledgments.push(parsed);
-      // An answer is a status, or {status, maintenance}.
+      // An answer is a status, or {status, maintenance, deferred, hang}.
+      // {deferred: true} waits for browser.releaseAcknowledgment(), and
+      // {hang: true} never answers and only ends by the abort signal.
       const statuses = options.acknowledgmentStatuses ?? [204];
       const answer = statuses[Math.min(acknowledgments.length - 1, statuses.length - 1)];
       const status = answer.status ?? answer;
+      browser.acknowledgmentsInFlight++;
+      browser.maximumAcknowledgmentsInFlight = Math.max(
+        browser.maximumAcknowledgmentsInFlight, browser.acknowledgmentsInFlight,
+      );
+      try {
+        if (answer.hang) {
+          try {
+            await aborted(request.signal);
+          } catch (error) {
+            browser.acknowledgmentAborts++;
+            throw error;
+          }
+        }
+        if (answer.deferred) {
+          await new Promise((resolve) => {
+            releaseAcknowledgmentAnswer = resolve;
+          });
+        }
+      } finally {
+        browser.acknowledgmentsInFlight--;
+      }
       return {
         ok: status >= 200 && status < 300,
         status,
@@ -1369,6 +1622,12 @@ async function startBrowser(options = {}) {
           browser.preflightAborts++;
           throw error;
         }
+      }
+      // {deferred: true} waits for browser.releasePreflight().
+      if (preflight.deferred) {
+        await new Promise((resolve) => {
+          releasePreflightAnswer = resolve;
+        });
       }
       if (preflight.maintenance) {
         return {ok: false, status: 503, headers: headers({"X-Beamers-Maintenance": preflight.maintenance})};
@@ -1417,7 +1676,8 @@ async function startBrowser(options = {}) {
     },
     setTimeout(callback, delay) {
       const id = ++nextTimerID;
-      timers.set(id, {callback, due: browser.monotonicNow + Math.max(0, delay ?? 0)});
+      const effective = (delay ?? 0) > maximumTimerDelay ? 0 : Math.max(0, delay ?? 0);
+      timers.set(id, {callback, due: browser.monotonicNow + effective});
       return id;
     },
     window: {

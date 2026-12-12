@@ -386,6 +386,8 @@ func TestSequenceAcknowledgmentSerializesOneDisplay(t *testing.T) {
 	first.FrameSequence, second.FrameSequence = 41, 42
 	queued := make(chan struct{}, 2)
 	hub.acknowledgmentQueued = func(int64) { queued <- struct{}{} }
+	contended := make(chan struct{}, 2)
+	hub.acknowledgmentContended = func(int64) { contended <- struct{}{} }
 
 	var store fakeAcknowledgmentStore
 	firstEntered := make(chan struct{}, 1)
@@ -410,7 +412,8 @@ func TestSequenceAcknowledgmentSerializesOneDisplay(t *testing.T) {
 		// Only a broken lock lets 42 in while 41 is inside. Let it finish
 		// first, which is the interleaving the lock must prevent.
 		secondErr, secondFinished = <-secondDone, true
-	case <-time.After(20 * time.Millisecond):
+	case <-contended:
+		// 42 found the lock held by 41, and waits for it.
 	}
 	close(releaseFirst)
 	if err := <-firstDone; err != nil {

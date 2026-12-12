@@ -74,4 +74,16 @@ During a Restore, an upgrade, and a shutdown, `/display/frame` and `/display/ack
 During an upgrade, `/display` and `/display/events` answer 503 with the same header.
 The shutdown drain refuses frame requests with shutdown maintenance.
 The client treats each maintenance kind as maintenance: it keeps the frame and shows Stale.
-Stale stays across retries, the preflight, and the acknowledgment until a frame with status 200, a refused credential, or a preflight that names the available versions.
+Stale stays across retries, the preflight, and the acknowledgment until a valid frame with status 200, a refused credential, or a preflight that names the available versions.
+Such an answer clears Stale only when no maintenance answer arrived after its request started.
+
+While storage is degraded, a cached state with an expired timed Override gets 503 `display_frame_unavailable`.
+One exception applies: when a degraded Emergency Alert that targeted the Display is cleared, the frame shows the cached state without its expired Overrides, so the cleared alert leaves the screen.
+Every capture of a Display state takes the capture lock of that Display, also the captures of the entry document and the event stream, so the degraded cache never goes back to an older Assignment.
+
+An acknowledgment reads the clock inside its section: its expiry and its AppliedAt come from the time it records.
+An expired or equal proof can still report an unstable renderer, which records the renderer health and does not renew AppliedAt.
+The Crew list shows a Display as lagging from the next refresh of its acknowledged frame until a fresh acknowledgment.
+That boundary is kept in process memory, so after a restart the delivery state follows only the stored acknowledgment until the next fresh acknowledgment.
+The client keeps at most one acknowledgment request in flight, aborts it after 5 seconds, and sends only the newest waiting proof after it.
+It reports a clock offset beyond 24 hours as 24 hours, so the acknowledgment records and Crew sees the excessive skew.

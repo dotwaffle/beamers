@@ -434,6 +434,8 @@ func TestFrameProofBindsTheFrame(t *testing.T) {
 		StageMessageID: 24, StageMessageRevision: 1, UrgentNoticeID: 25, UrgentNoticeRevision: 1,
 		// The next refresh is 20 minutes away, so the lifetime bounds it.
 		IssuedAt: at, ValidUntil: at.Add(proofLifetime),
+		// The proof carries the content boundary for the delivery ledger.
+		NextRefreshAt: at.Add(20 * time.Minute),
 	}
 	if proof != want {
 		t.Fatalf("frame proof = %+v, want %+v", proof, want)
@@ -599,6 +601,7 @@ func TestFrameCapturesOfOneDisplayAreSerialized(t *testing.T) {
 	})
 	service := newFrameTestService(t, clock, projector)
 	queued := map[string]chan struct{}{"A": make(chan struct{}, 1), "B": make(chan struct{}, 1)}
+	contended := map[string]chan struct{}{"A": make(chan struct{}, 1), "B": make(chan struct{}, 1)}
 	ticketed := map[string]chan struct{}{"A": make(chan struct{}, 1), "B": make(chan struct{}, 1)}
 	release := map[string]chan struct{}{"A": make(chan struct{}), "B": make(chan struct{})}
 	service.frameHook = func(ctx context.Context, point string) {
@@ -606,6 +609,8 @@ func TestFrameCapturesOfOneDisplayAreSerialized(t *testing.T) {
 		switch point {
 		case frameSeamQueued:
 			queued[label] <- struct{}{}
+		case frameSeamContended:
+			contended[label] <- struct{}{}
 		case frameSeamTicketed:
 			ticketed[label] <- struct{}{}
 			<-release[label]
@@ -635,7 +640,8 @@ func TestFrameCapturesOfOneDisplayAreSerialized(t *testing.T) {
 		frames["B"] = <-results["B"]
 		close(release["A"])
 		frames["A"] = <-results["A"]
-	case <-time.After(20 * time.Millisecond):
+	case <-contended["B"]:
+		// B found the capture lock held by A, and waits for it.
 		close(release["A"])
 		<-ticketed["B"]
 		close(release["B"])

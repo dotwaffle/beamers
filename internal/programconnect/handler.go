@@ -217,7 +217,7 @@ func (handler *Handler) channel(
 	if err != nil {
 		return nil, err
 	}
-	statuses, err := handler.displays.List(ctx, account, handler.displayStream.Cursor())
+	statuses, err := handler.displays.List(ctx, account, handler.displayStream)
 	if err != nil {
 		if !bestEffortDisplayStatus {
 			return nil, err

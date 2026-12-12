@@ -226,7 +226,7 @@ func (handlers displayHandlers) list(response http.ResponseWriter, request *http
 	if !ok {
 		return
 	}
-	statuses, err := handlers.service.List(request.Context(), actor, handlers.stream.Cursor())
+	statuses, err := handlers.service.List(request.Context(), actor, handlers.stream)
 	if errors.Is(err, displays.ErrCrewRequired) {
 		http.Error(response, "Active Event crew authority required", http.StatusForbidden)
 		return

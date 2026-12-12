@@ -48,6 +48,10 @@ type Hub struct {
 	// acknowledgmentQueued is a test seam. It runs when an acknowledgment
 	// section is about to wait for the lock of its Display.
 	acknowledgmentQueued func(displayID int64)
+	// acknowledgmentContended is a test seam. It runs when the lock of the
+	// Display is held at the moment the section tries to take it, so the
+	// section waits.
+	acknowledgmentContended func(displayID int64)
 }
 
 // New creates one process-local Display stream.

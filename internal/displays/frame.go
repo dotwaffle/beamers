@@ -32,8 +32,9 @@ const (
 
 // Seam points of a frame capture, for tests that order concurrent captures.
 const (
-	frameSeamQueued   = "capture-queued"
-	frameSeamTicketed = "capture-ticketed"
+	frameSeamQueued    = "capture-queued"
+	frameSeamContended = "capture-contended"
+	frameSeamTicketed  = "capture-ticketed"
 )
 
 // FrameTickets issues the ticket of each frame capture. The Display stream
@@ -104,26 +105,48 @@ func (service *Service) captureFrame(
 	credentialHash string,
 	tickets FrameTickets,
 ) (capturedState, displaystream.FrameTicket, time.Time, error) {
-	lock := service.captureLocks[captureSlot(credentialHash)]
-	if lock == nil {
-		return capturedState{}, displaystream.FrameTicket{}, time.Time{},
-			errors.New("display capture locks are not initialized")
-	}
-	service.frameSeam(ctx, frameSeamQueued)
-	select {
-	case lock <- struct{}{}:
-	case <-ctx.Done():
-		return capturedState{}, displaystream.FrameTicket{}, time.Time{}, context.Cause(ctx)
-	}
-	defer func() { <-lock }()
-	ticket := tickets.FrameTicket()
-	service.frameSeam(ctx, frameSeamTicketed)
-	at := service.now().UTC()
-	captured, err := service.capture(ctx, credentialHash, at)
+	var (
+		captured capturedState
+		ticket   displaystream.FrameTicket
+		at       time.Time
+	)
+	err := service.withCaptureLock(ctx, credentialHash, func() error {
+		ticket = tickets.FrameTicket()
+		service.frameSeam(ctx, frameSeamTicketed)
+		at = service.now().UTC()
+		var captureErr error
+		captured, captureErr = service.capture(ctx, credentialHash, at)
+		return captureErr
+	})
 	if err != nil {
 		return capturedState{}, displaystream.FrameTicket{}, time.Time{}, err
 	}
 	return captured, ticket, at, nil
+}
+
+// withCaptureLock runs fn under the capture lock of one Display. Every
+// capture takes it, because each capture can write the degraded snapshot
+// cache. Under the lock, a later write always comes from a later store
+// read, so the cache never goes back to an older Assignment. When another
+// capture holds the lock, the frameSeamContended seam runs before the wait.
+func (service *Service) withCaptureLock(ctx context.Context, credentialHash string, fn func() error) error {
+	lock := service.captureLocks[captureSlot(credentialHash)]
+	if lock == nil {
+		return errors.New("display capture locks are not initialized")
+	}
+	service.frameSeam(ctx, frameSeamQueued)
+	select {
+	case lock <- struct{}{}:
+	default:
+		service.frameSeam(ctx, frameSeamContended)
+		select {
+		case lock <- struct{}{}:
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		}
+	}
+	defer func() { <-lock }()
+	return fn()
 }
 
 func (service *Service) frameSeam(ctx context.Context, point string) {
@@ -203,6 +226,7 @@ func frameProof(frame Frame) displaystream.ProofState {
 		Standby:                   snapshot.Standby,
 		IssuedAt:                  snapshot.At,
 		ValidUntil:                validUntil,
+		NextRefreshAt:             frame.NextRefreshAt,
 	}
 	state.StageMessageID, state.StageMessageRevision = overrideIdentity(snapshot.StageMessage)
 	state.TechnicalDifficultiesID, state.TechnicalDifficultiesRevision =

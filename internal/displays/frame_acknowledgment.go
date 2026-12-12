@@ -88,12 +88,15 @@ func (service *Service) AcknowledgeFrame(
 	if int64(found.ID) != proof.DisplayID {
 		return "", ErrInvalidAcknowledgment
 	}
-	now := service.now().UTC()
-	expired := !now.Before(proof.ValidUntil)
-	applied := frameAcknowledgment(found.ID, proof, health)
-	applied.AppliedAt = now
 	var outcome FrameAcknowledgmentOutcome
 	err = sequencer.SequenceAcknowledgment(ctx, proof, func(order displaystream.AcknowledgmentOrder) (bool, error) {
+		// The clock is read inside the section. An acknowledgment that
+		// waited behind another one is judged at the time it records,
+		// and AppliedAt never goes back within one Display.
+		now := service.now().UTC()
+		expired := !now.Before(proof.ValidUntil)
+		applied := frameAcknowledgment(found.ID, proof, health)
+		applied.AppliedAt = now
 		switch {
 		case order == displaystream.AcknowledgmentLower:
 			return false, ErrStaleFrame

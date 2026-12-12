@@ -26,6 +26,11 @@ const clockHoldMilliseconds = 1000;
 // delays, so a client clock that is ahead does not cause a request loop.
 const skewGuardMilliseconds = [250, 500, 1000, 2000];
 const failureLimit = 3;
+// The server refuses a clock offset or uncertainty beyond 24 hours.
+const maximumReportedClockMilliseconds = 24 * 60 * 60 * 1000;
+// Browsers store a timer delay as a signed 32-bit integer, and a longer
+// delay fires at once. A longer wait chains timers of this length.
+const maximumTimerDelayMilliseconds = 2147483647;
 
 // bindingContractVersion and bindingContract name the elements and the
 // attributes that this client binds. They must equal the binding contract
@@ -76,6 +81,14 @@ let updateFailing = false;
 // with status 200, a refused credential, or a preflight that names the
 // available versions. Transport failures and retries keep it.
 let maintenanceLatched = false;
+// maintenanceAnswers counts maintenance answers. An authoritative answer
+// clears the latch only when no maintenance answer arrived after its
+// request started, so the later answer always decides.
+let maintenanceAnswers = 0;
+// acknowledgmentInFlight bounds the acknowledgment POSTs to one. A later
+// proof waits in acknowledgmentQueued, and only the newest one is kept.
+let acknowledgmentInFlight = false;
+let acknowledgmentQueued;
 
 let requestGeneration = 0;
 let requestActive = false;
@@ -85,6 +98,10 @@ let retryTimer;
 let refreshTimer;
 let boundaryTimer;
 let boundaryDelay = 0;
+// boundaryDeadline is the next refresh of the last accepted frame, in server
+// time, until its timer fires. A fired boundary is consumed, so a response
+// that is not accepted never arms it again.
+let boundaryDeadline;
 
 let recoveryAttempt = 0;
 let authenticationFailures = 0;
@@ -212,6 +229,7 @@ async function fetchFrame() {
 
 async function fetchFrameOnce() {
   const startedAt = performance.now();
+  const answersAtStart = maintenanceAnswers;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), requestTimeoutMilliseconds);
   try {
@@ -226,11 +244,10 @@ async function fetchFrameOnce() {
         throw new MaintenanceError();
       }
       if (response.status === 401) {
-        leaveMaintenance();
+        leaveMaintenance(answersAtStart);
       }
       throw new FrameRequestError(response.status);
     }
-    leaveMaintenance();
     const frame = await response.json();
     const completedAt = performance.now();
     const elapsed = completedAt - startedAt;
@@ -238,6 +255,8 @@ async function fetchFrameOnce() {
     if (!Number.isFinite(serverTime) || !frameWellFormed(frame)) {
       throw new Error("frame response is invalid");
     }
+    // The frame is consumed when its whole body is read.
+    leaveMaintenance(answersAtStart);
     return {
       frame,
       offset: Math.round(serverTime - (Date.now() - (elapsed / 2))),
@@ -318,7 +337,7 @@ function applyFrame(fetched, generation) {
   recoveryAttempt = 0;
   skewAttempt = 0;
   updateFailing = false;
-  if (streamConnected) {
+  if (streamConnected && !maintenanceLatched) {
     setConnection("connected", "Connected");
   }
   boundaryDelay = Math.min(
@@ -326,6 +345,7 @@ function applyFrame(fetched, generation) {
     Math.max(boundaryMarginMilliseconds, clockUncertaintyMilliseconds) +
       (Math.random() * boundaryJitterMilliseconds),
   );
+  boundaryDeadline = nextRefreshAt;
   scheduleBoundary();
   clearTimeout(refreshTimer);
   refreshTimer = undefined;
@@ -410,18 +430,25 @@ function ensureRefresh() {
 
 // scheduleBoundary keeps one absolute deadline in server time, from the
 // last accepted frame. Recovery never clears it, so the boundary request
-// runs with or without the event stream.
+// runs with or without the event stream. The timer is capped, and a timer
+// that fires before the deadline arms the rest of the wait.
 function scheduleBoundary() {
   clearTimeout(boundaryTimer);
   boundaryTimer = undefined;
-  if (onScreen.nextRefreshAt === undefined) {
+  if (boundaryDeadline === undefined) {
     return;
   }
-  const delay = Math.max(0, onScreen.nextRefreshAt - estimatedServerNow() + boundaryDelay);
+  const delay = Math.max(0, boundaryDeadline - estimatedServerNow() + boundaryDelay);
   boundaryTimer = setTimeout(() => {
     boundaryTimer = undefined;
+    // A remainder below one millisecond is timer resolution, not a wait.
+    if (boundaryDeadline - estimatedServerNow() + boundaryDelay >= 1) {
+      scheduleBoundary();
+      return;
+    }
+    boundaryDeadline = undefined;
     void requestFrame();
-  }, delay);
+  }, Math.min(delay, maximumTimerDelayMilliseconds));
 }
 
 function ensureEventStream(frame) {
@@ -493,6 +520,7 @@ async function controlledReload(assetVersion, markupVersion) {
   if (!maintenanceLatched) {
     setConnection("incompatible", "Updating Display…");
   }
+  const answersAtStart = maintenanceAnswers;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), requestTimeoutMilliseconds);
   try {
@@ -510,7 +538,7 @@ async function controlledReload(assetVersion, markupVersion) {
     const availableAsset = response.headers.get("X-Beamers-Display-Asset");
     const availableMarkup = response.headers.get("X-Beamers-Display-Markup");
     if (response.ok && availableAsset && availableMarkup) {
-      leaveMaintenance();
+      leaveMaintenance(answersAtStart);
     }
     if (!response.ok || !availableAsset || !availableMarkup ||
         (assetVersion && availableAsset !== assetVersion) ||
@@ -546,12 +574,15 @@ function maintenanceAnswer(response) {
 }
 
 function enterMaintenance() {
+  maintenanceAnswers++;
   maintenanceLatched = true;
   setConnection("stale", "Stale during maintenance. Retrying…");
 }
 
-function leaveMaintenance() {
-  if (!maintenanceLatched) {
+// leaveMaintenance clears the latch for an authoritative answer to a
+// request that started when maintenanceAnswers was answersAtStart.
+function leaveMaintenance(answersAtStart) {
+  if (!maintenanceLatched || maintenanceAnswers !== answersAtStart) {
     return;
   }
   maintenanceLatched = false;
@@ -789,11 +820,16 @@ function planRotation(rotations, previous) {
 }
 
 function scheduleTrackedUpdate(callback, delay) {
+  const capped = Math.min(delay, maximumTimerDelayMilliseconds);
   let handle;
   handle = setTimeout(() => {
     updateTimers.delete(handle);
+    if (capped < delay) {
+      scheduleTrackedUpdate(callback, delay - capped);
+      return;
+    }
     callback();
-  }, delay);
+  }, capped);
   updateTimers.add(handle);
   return handle;
 }
@@ -959,10 +995,42 @@ function formatClockTime(formatter, value) {
   return `${parts.hour}:${parts.minute}`;
 }
 
+// acknowledgeFrame sends one acknowledgment. While a POST is in flight, a
+// later proof waits, and a newer proof replaces a waiting one. Applied-state
+// reporting never replaces the frame on screen.
 async function acknowledgeFrame(proof, rendererUnstable) {
   if (!proof) {
     return;
   }
+  if (acknowledgmentInFlight) {
+    acknowledgmentQueued = {proof, rendererUnstable};
+    return;
+  }
+  acknowledgmentInFlight = true;
+  try {
+    await postAcknowledgment(proof, rendererUnstable);
+  } finally {
+    acknowledgmentInFlight = false;
+  }
+  const next = acknowledgmentQueued;
+  acknowledgmentQueued = undefined;
+  if (next) {
+    await acknowledgeFrame(next.proof, next.rendererUnstable);
+  }
+}
+
+// reportedClockMilliseconds saturates a clock offset at the limit that the
+// server accepts, so the acknowledgment still records and Crew sees the
+// excessive skew. The uncertainty needs no limit: it is half the round trip
+// of a frame request, which aborts after requestTimeoutMilliseconds.
+function reportedClockMilliseconds(value) {
+  return Math.max(-maximumReportedClockMilliseconds,
+    Math.min(maximumReportedClockMilliseconds, Math.round(value)));
+}
+
+async function postAcknowledgment(proof, rendererUnstable) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), requestTimeoutMilliseconds);
   let response;
   try {
     response = await fetch(acknowledgmentPath, {
@@ -971,14 +1039,16 @@ async function acknowledgeFrame(proof, rendererUnstable) {
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({
         acknowledgment_proof: proof,
-        clock_offset_milliseconds: Math.round(clockOffsetMilliseconds),
+        clock_offset_milliseconds: reportedClockMilliseconds(clockOffsetMilliseconds),
         clock_uncertainty_milliseconds: Math.max(0, Math.round(clockUncertaintyMilliseconds)),
         renderer_unstable: rendererUnstable,
       }),
+      signal: controller.signal,
     });
   } catch {
-    // Applied-state reporting never replaces the frame on screen.
     return;
+  } finally {
+    clearTimeout(timeout);
   }
   // A maintenance answer is not a refusal. It sets Stale, and the periodic
   // refresh finds the end of the maintenance.

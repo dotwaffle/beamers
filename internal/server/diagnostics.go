@@ -170,7 +170,7 @@ func (handlers diagnosticHandlers) collect(
 	statuses, statusErr := handlers.displayService.List(
 		ctx,
 		actor,
-		handlers.displayStream.Cursor(),
+		handlers.displayStream,
 	)
 	if statusErr != nil {
 		handlers.logger.ErrorContext(

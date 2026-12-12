@@ -91,6 +91,11 @@ func (service *Service) DegradedCause() error {
 // state that holds a timed Override which has expired at that instant is
 // refused with ErrCachedOverrideExpired, unless an Emergency Alert covers
 // every Override. The cache cannot tell which lower Override takes the slot.
+//
+// One exception applies. When a degraded Emergency Alert that targets the
+// Display is cleared, a refusal would keep the cleared alert on screen. So
+// the Display gets the cached state without the expired Overrides, and the
+// slot of each expired Override shows what lies beneath it in the View.
 func (service *Service) ProjectDisplaySnapshot(
 	credentialHash string,
 	current store.DisplaySnapshotState,
@@ -122,9 +127,37 @@ func (service *Service) ProjectDisplaySnapshot(
 	}
 	current = service.overlayDegradedEmergencyLocked(current)
 	if fromCache && cachedOverrideExpired(current, at) {
-		return store.DisplaySnapshotState{}, ErrCachedOverrideExpired
+		if !service.degradedEmergencyClearedLocked(current) {
+			return store.DisplaySnapshotState{}, ErrCachedOverrideExpired
+		}
+		current = withoutExpiredOverrides(current, at)
 	}
 	return current, nil
+}
+
+// degradedEmergencyClearedLocked reports whether the process-owned
+// Emergency Alert targeted the Display and is cleared. The caller holds
+// degradedMu.
+func (service *Service) degradedEmergencyClearedLocked(current store.DisplaySnapshotState) bool {
+	emergency := service.degradedCurrent
+	return emergency != nil && !emergency.ClearedAt.IsZero() &&
+		degradedTargetMatches(current, emergency.EventID, emergency.Target)
+}
+
+// withoutExpiredOverrides removes each Override that has expired at the
+// instant at.
+func withoutExpiredOverrides(current store.DisplaySnapshotState, at time.Time) store.DisplaySnapshotState {
+	for _, slot := range []**store.DisplayOverride{
+		&current.StageMessage,
+		&current.TechnicalDifficulties,
+		&current.UrgentNotice,
+		&current.EmergencyAlert,
+	} {
+		if *slot != nil && overrideExpired(**slot, at) {
+			*slot = nil
+		}
+	}
+	return current
 }
 
 // overlayDegradedEmergencyLocked applies the process-owned Emergency Alert.

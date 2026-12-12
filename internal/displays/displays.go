@@ -373,8 +373,20 @@ func (service *Service) Current(ctx context.Context, credential string) (Snapsho
 		return Snapshot{}, ErrDisplayAuthentication
 	}
 	ctx = systemactor.NewContext(ctx, systemactor.Display)
-	now := service.now().UTC()
-	captured, err := service.capture(ctx, digest(credential), now)
+	credentialHash := digest(credential)
+	var (
+		captured capturedState
+		now      time.Time
+	)
+	// The entry document and the event stream share the capture lock with
+	// the frame route, because this capture can also write the degraded
+	// snapshot cache.
+	err := service.withCaptureLock(ctx, credentialHash, func() error {
+		now = service.now().UTC()
+		var captureErr error
+		captured, captureErr = service.capture(ctx, credentialHash, now)
+		return captureErr
+	})
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -675,11 +687,18 @@ func timerThresholds(found []displayviews.TimerThreshold) []stagetimer.Threshold
 	return result
 }
 
+// DeliveryLedger is the process memory of Display delivery. The Display
+// stream hub implements it.
+type DeliveryLedger interface {
+	Cursor() displaystream.Cursor
+	ContentBoundary(displayID int64) time.Time
+}
+
 // List returns current Display routing summaries to the Active Event's Crew Members.
 func (service *Service) List(
 	ctx context.Context,
 	actor auth.Account,
-	cursor displaystream.Cursor,
+	ledger DeliveryLedger,
 ) ([]Status, error) {
 	activeEventID, stored, err := service.storage.ListDisplayStatuses(actor.Context(ctx))
 	if err != nil {
@@ -688,9 +707,11 @@ func (service *Service) List(
 	if !actor.Administrator && !authz.Holds(actor.Identity(), activeEventID, authz.ViewEventCrew) {
 		return nil, ErrCrewRequired
 	}
+	cursor := ledger.Cursor()
 	result := make([]Status, 0, len(stored))
 	for _, item := range stored {
-		result = append(result, status(item, cursor, service.now().UTC()))
+		boundary := ledger.ContentBoundary(int64(item.ID))
+		result = append(result, status(item, cursor, boundary, service.now().UTC()))
 	}
 	return result, nil
 }
@@ -967,7 +988,7 @@ const (
 	unstableClockUncertainty = time.Second
 )
 
-func status(found store.DisplayStatus, cursor displaystream.Cursor, now time.Time) Status {
+func status(found store.DisplayStatus, cursor displaystream.Cursor, boundary, now time.Time) Status {
 	result := Status{
 		ID: found.ID, Name: found.Name, ActiveEventID: found.ActiveEventID, Standby: found.Standby,
 		EventName: found.EventName, LocationName: found.LocationName, ViewKey: found.ViewKey,
@@ -989,7 +1010,7 @@ func status(found store.DisplayStatus, cursor displaystream.Cursor, now time.Tim
 		ClockOffset:      found.ClockOffsetMilliseconds,
 		ClockUncertainty: found.ClockUncertaintyMilliseconds,
 	}
-	result.DeliveryState = displayDeliveryState(found, cursor, now)
+	result.DeliveryState = displayDeliveryState(found, cursor, boundary, now)
 	return result
 }
 
@@ -1009,7 +1030,17 @@ const (
 	DeliveryApplied = "applied"
 )
 
-func displayDeliveryState(found store.DisplayStatus, cursor displaystream.Cursor, now time.Time) string {
+// displayDeliveryState classifies one Display. The content boundary comes
+// from the acknowledgment ledger in process memory. From that instant the
+// acknowledged content is no longer current, so the Display lags until a
+// fresh acknowledgment records a newer frame. A zero boundary, also the one
+// of an empty ledger after a restart, adds no condition.
+func displayDeliveryState(
+	found store.DisplayStatus,
+	cursor displaystream.Cursor,
+	boundary time.Time,
+	now time.Time,
+) string {
 	if found.AppliedAt == nil || now.Sub(*found.AppliedAt) > displayOfflineAfter {
 		return DeliveryOffline
 	}
@@ -1028,7 +1059,8 @@ func displayDeliveryState(found store.DisplayStatus, cursor displaystream.Cursor
 		found.AppliedActiveEventID != found.ActiveEventID ||
 		found.AppliedActivationGeneration != found.ActivationGeneration ||
 		found.AppliedPublishedRevision != found.PublishedRevision ||
-		found.AppliedStandby != found.Standby {
+		found.AppliedStandby != found.Standby ||
+		!boundary.IsZero() && !now.Before(boundary) {
 		return DeliveryLagging
 	}
 	return DeliveryApplied
