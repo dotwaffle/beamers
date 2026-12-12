@@ -75,7 +75,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		printUsage(stderr)
 		return 2
 	}
-	if err == nil || errors.Is(err, context.Canceled) {
+	// A request for help is not a failure. The flag package has already
+	// written the options of the command.
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, flag.ErrHelp) {
 		return 0
 	}
 	logger.Error("command failed", "command", args[0], "error", err)
@@ -616,7 +618,7 @@ func runServe(
 ) int {
 	logger := slog.New(slog.NewJSONHandler(stderr, nil))
 	fail := func(err error) int {
-		if errors.Is(err, context.Canceled) {
+		if errors.Is(err, context.Canceled) || errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		logger.Error("command failed", "command", "serve", "error", err)
@@ -894,8 +896,18 @@ func loadSceneIDConfig(
 }
 
 func printUsage(output io.Writer) {
-	_, _ = fmt.Fprintln(
-		output,
-		"usage: beamers <init|bootstrap|backup|restore|export-final-files|upgrade|serve|demo> [options]",
-	)
+	_, _ = fmt.Fprint(output, `usage: beamers <command> [options]
+
+Commands:
+  init                Create a new installation in a data directory.
+  bootstrap           Issue the setup credential for the first Administrator.
+  serve               Run the server.
+  demo                Run a disposable installation with sample data.
+  backup              Write a Backup archive, or verify one (backup verify).
+  restore             Preview, apply or cancel a Restore.
+  upgrade             Preview or apply a schema upgrade.
+  export-final-files  Preview or apply an export of final Attachment files.
+
+Run "beamers <command> -h" for the options of a command.
+`)
 }
