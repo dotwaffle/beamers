@@ -469,14 +469,10 @@ func (transaction *CommandTx) DisableAccount(
 		return DisabledAccount{}, opaqueError("load Account to disable", err)
 	}
 	if target.Administrator {
-		administrators, countErr := transaction.transaction.Account.Query().Where(
-			account.AdministratorEQ(true), account.DisabledAtIsNil(),
-		).Count(authorizedContext)
-		if countErr != nil {
-			return DisabledAccount{}, opaqueError("count enabled Administrators", countErr)
-		}
-		if administrators <= 1 {
-			return DisabledAccount{}, ErrLastAdministrator
+		if lastErr := requireAnotherUsableAdministrator(
+			authorizedContext, transaction.transaction.Client(), accountID,
+		); lastErr != nil {
+			return DisabledAccount{}, lastErr
 		}
 	}
 	placeholder := "\x1fdisabled-account-" + strconv.Itoa(accountID)
@@ -543,6 +539,39 @@ func (transaction *CommandTx) DisableAccount(
 		return DisabledAccount{}, opaqueError("revoke Account Event Grants", err)
 	}
 	return DisabledAccount{ID: target.ID, Name: target.Name}, nil
+}
+
+// requireAnotherUsableAdministrator refuses with ErrLastAdministrator unless
+// an Administrator other than accountID can still sign in. A usable
+// Administrator is enabled and has at least one active credential. An
+// Administrator Account that a Sanitized Restore preserved has no credential,
+// so it does not count.
+//
+// Each caller must run this in the write transaction that removes the
+// authority of accountID. SQLite serializes write transactions, so two
+// Administrators that act on each other cannot both pass.
+func requireAnotherUsableAdministrator(
+	ctx context.Context,
+	client *ent.Client,
+	accountID int,
+) error {
+	usable, err := client.Account.Query().Where(
+		account.IDNEQ(accountID),
+		account.AdministratorEQ(true),
+		account.DisabledAtIsNil(),
+		account.Or(
+			account.HasPasswordCredentialWith(passwordcredential.RevokedAtIsNil()),
+			account.HasWebauthnCredentialsWith(webauthncredential.RevokedAtIsNil()),
+			account.HasFederatedIdentitiesWith(federatedidentity.RevokedAtIsNil()),
+		),
+	).Exist(ctx)
+	if err != nil {
+		return opaqueError("find another usable Administrator", err)
+	}
+	if !usable {
+		return ErrLastAdministrator
+	}
+	return nil
 }
 
 // CreateAccount mutates Account state without owning command lifecycle evidence.
