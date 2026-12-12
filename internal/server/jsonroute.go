@@ -73,6 +73,9 @@ type accountJSONRoute[Input, Output any] struct {
 	handle    func(context.Context, auth.Account, *http.Request, Input) (Output, error)
 	errors    []jsonErrorRule
 	noContent bool
+	// recordedDetail, when set, adds route members to a recorded answer.
+	// It gets the decoded input and the handler error.
+	recordedDetail func(input any, err error, body *jsonError)
 }
 
 // registerAccountJSON registers one Account JSON route. The steps run in
@@ -164,7 +167,11 @@ func runAccountJSON[Input, Output any](
 	}
 	output, err := route.handle(request.Context(), actor, request, input)
 	if err != nil {
-		return output, route.failure(err)
+		failure := route.failure(err)
+		if failure.body.Recorded && route.recordedDetail != nil {
+			route.recordedDetail(input, err, &failure.body)
+		}
+		return output, failure
 	}
 	return output, nil
 }
@@ -230,8 +237,8 @@ func (route accountJSONRoute[Input, Output]) failure(err error) *jsonFailure {
 		if !errors.Is(err, rule.err) {
 			continue
 		}
-		if !recorded && (rule.recordedOnly ||
-			rule.code == jsonCodeAborted || rule.code == jsonCodeFailedPrecondition) {
+		if !recorded && (rule.recordedOnly || rule.code == jsonCodeAborted ||
+			rule.code == jsonCodeFailedPrecondition || rule.code == jsonCodeControlGenerationStale) {
 			break
 		}
 		failure := failJSON(rule.status, rule.code, rule.message)

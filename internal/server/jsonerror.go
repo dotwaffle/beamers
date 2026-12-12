@@ -24,11 +24,17 @@ const (
 	jsonCodeAborted            = "aborted"
 	jsonCodeFailedPrecondition = "failed_precondition"
 	jsonCodeReloadRequired     = "reload_required"
-	jsonCodeResourceExhausted  = "resource_exhausted"
-	jsonCodeMaintenance        = "maintenance"
-	jsonCodeUnavailable        = "unavailable"
-	jsonCodeDeadlineExceeded   = "deadline_exceeded"
-	jsonCodeInternal           = "internal"
+	// jsonCodeControlGenerationStale refuses a Program command of an
+	// earlier ownership state. It is answered only with recorded.
+	jsonCodeControlGenerationStale = "control_generation_stale"
+	// jsonCodeAccountMismatch refuses a command that names another Account
+	// than the signed-in one. It is never recorded.
+	jsonCodeAccountMismatch   = "account_mismatch"
+	jsonCodeResourceExhausted = "resource_exhausted"
+	jsonCodeMaintenance       = "maintenance"
+	jsonCodeUnavailable       = "unavailable"
+	jsonCodeDeadlineExceeded  = "deadline_exceeded"
+	jsonCodeInternal          = "internal"
 )
 
 // requestIDHeader carries the request ID that the server mints.
@@ -44,6 +50,13 @@ type jsonError struct {
 	// Recorded is true only when a Command Receipt records this refusal
 	// for this actor and command ID.
 	Recorded bool `json:"recorded,omitempty"`
+	// Replayed is present on a recorded answer of a Program command: true
+	// when the answer replays a Command Receipt from an earlier request.
+	Replayed *bool `json:"replayed,omitempty"`
+	// GenerationChanged is present on a recorded answer of a Program
+	// command: true when the command names another control generation
+	// than the running service.
+	GenerationChanged *bool `json:"generation_changed,omitempty"`
 }
 
 // writeJSONError writes the error form with its status. It writes the

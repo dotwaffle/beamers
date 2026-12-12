@@ -57,6 +57,16 @@ func registerProgramControlRoutes(
 	}); err != nil {
 		return err
 	}
+	responses, counterErr := newJSONResponseCounter(meterProvider)
+	if counterErr != nil {
+		return counterErr
+	}
+	registerProgramJSONRoutes(mux, jsonDependencies{
+		authentication: authentication, buildVersion: buildVersion,
+		logger: logger, responses: responses,
+	}, programJSONHandlers{
+		service: service, displays: displayService, displayStream: displayStream,
+	})
 	handlers := programViewHandlers{
 		authentication: authentication,
 		service:        service, logger: logger,
