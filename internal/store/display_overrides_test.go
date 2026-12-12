@@ -387,28 +387,6 @@ func TestPersistDegradedEmergencyAlertKeepsProcessIdentityAndClearOrder(t *testi
 	}
 }
 
-func TestSameCursorAcknowledgmentAllowsOnlyOverrideExpiry(t *testing.T) {
-	current := DisplayAcknowledgment{
-		ProtocolVersion: "v1", AssetVersion: "asset", StreamID: "stream",
-		StreamPosition: 3, ActiveEventID: 1, ActivationGeneration: 2,
-		PublishedRevision: 4, StageMessageID: 7, StageMessageRevision: 1,
-		TechnicalDifficultiesID: 8, TechnicalDifficultiesRevision: 2,
-	}
-	expired := current
-	expired.StageMessageID, expired.StageMessageRevision = 0, 0
-	if !sameStateWithExpiredOverrides(current, expired) {
-		t.Fatal("same-cursor Stage Message expiry was rejected")
-	}
-	if sameStateWithExpiredOverrides(expired, current) {
-		t.Fatal("same-cursor stale Stage Message was accepted after expiry")
-	}
-	changed := current
-	changed.StageMessageID = 9
-	if sameStateWithExpiredOverrides(current, changed) {
-		t.Fatal("same-cursor replacement Stage Message was accepted")
-	}
-}
-
 func TestPriorityOverridesResolveTargetsAndRequireEmergencyConfirmation(t *testing.T) {
 	client := openEntTestClient(t)
 	installationStore := &SQLite{client: client}

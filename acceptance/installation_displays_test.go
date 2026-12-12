@@ -1168,13 +1168,14 @@ func TestEventOverviewRendersCommittedPublicSchedule(t *testing.T) {
 		t.Fatalf("Display client = %d %q, want %d", clientScript.StatusCode, scriptBody, http.StatusOK)
 	}
 	for _, want := range []string{
-		"GetSnapshot",
-		"renderSnapshot(snapshot, offset)",
-		"Acknowledge",
+		`"/display/frame"`,
+		`"/display/acknowledgment"`,
+		"installFrame(frame)",
+		"acknowledgment_proof",
 		"new EventSource",
 		"controlledReload",
 		"sessionStorage",
-		"rendererUnstable",
+		"renderer_unstable",
 	} {
 		if !strings.Contains(string(scriptBody), want) {
 			t.Errorf("Display client missing %q: %s", want, scriptBody)
@@ -1224,12 +1225,20 @@ func TestDisplayEntryUsesRecoverableContentAddressedAssets(t *testing.T) {
 	if got := asset.Header.Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
 		t.Errorf("content-addressed Display client Cache-Control = %q", got)
 	}
+	// A page from an earlier release asks for its own script digest. It gets
+	// the current script, uncached, so its version check starts the
+	// controlled reload (ADR 0064).
 	stale := get(t, displayClient, server.address, "/display/assets/"+strings.Repeat("0", 64)+"/client.js")
-	if stale.StatusCode != http.StatusNotFound {
-		t.Errorf("stale Display client asset = %d, want %d", stale.StatusCode, http.StatusNotFound)
+	staleBody, readErr := io.ReadAll(stale.Body)
+	closeErr = stale.Body.Close()
+	if err := errors.Join(readErr, closeErr); err != nil {
+		t.Fatalf("read stale Display client asset: %v", err)
 	}
-	if staleCloseErr := stale.Body.Close(); staleCloseErr != nil {
-		t.Errorf("close stale Display client response: %v", staleCloseErr)
+	if stale.StatusCode != http.StatusOK || !bytes.Equal(staleBody, assetBody) {
+		t.Errorf("stale Display client asset = %d, want %d with the current client", stale.StatusCode, http.StatusOK)
+	}
+	if got := stale.Header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("stale Display client asset Cache-Control = %q, want no-store", got)
 	}
 
 	// ADR 0048 puts every Display asset behind one version, so the stylesheet

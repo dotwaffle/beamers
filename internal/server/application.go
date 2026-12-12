@@ -923,17 +923,6 @@ func (application *application) buildHandler(
 	); err != nil {
 		return nil, err
 	}
-	if err := registerDisplayConnectRoutes(
-		mux,
-		installation.Displays(),
-		application.config.DisplayStream,
-		application.config.ListenerAddress,
-		application.config.TracerProvider,
-		application.config.MeterProvider,
-		application.config.Propagator,
-	); err != nil {
-		return nil, err
-	}
 	if err := registerRundownRoutes(
 		mux,
 		installation.Authentication(),

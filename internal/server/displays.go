@@ -22,7 +22,6 @@ const (
 	displayCookieName           = "beamers_display"
 	displayEnrollmentCookieName = "beamers_display_enrollment"
 	displayClaimRecoveryCookie  = "beamers_display_claim_recovery"
-	displayConnectCookiePath    = "/beamers.display.v1.DisplayService"
 	displayPreflightHeader      = "X-Beamers-Display-Preflight"
 )
 
@@ -174,20 +173,41 @@ func (handlers displayHandlers) clientJavaScript(response http.ResponseWriter, r
 	if !requestAllowed(response, request, http.MethodGet, handlers.allowPlaintextDisplay) {
 		return
 	}
-	if request.URL.Path != "/display/client.js" &&
-		request.URL.Path != displays.ClientJavaScriptPath() {
+	var cacheControl string
+	switch path := request.URL.Path; {
+	case path == displays.ClientJavaScriptPath():
+		cacheControl = "public, max-age=31536000, immutable"
+	case path == "/display/client.js":
+		cacheControl = "no-cache"
+	case staleDisplayClientPath(path):
+		// A page from an earlier release asks for its own script digest.
+		// The current script answers, and the client's version check then
+		// starts the controlled reload. It must not be cached under the
+		// earlier digest.
+		cacheControl = "no-store"
+	default:
 		http.NotFound(response, request)
 		return
-	}
-	cacheControl := "no-cache"
-	if request.URL.Path == displays.ClientJavaScriptPath() {
-		cacheControl = "public, max-age=31536000, immutable"
 	}
 	response.Header().Set("Cache-Control", cacheControl)
 	response.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 	if _, err := response.Write(displays.ClientJavaScript); err != nil {
 		handlers.logger.ErrorContext(request.Context(), "write Display client", "error", err)
 	}
+}
+
+// staleDisplayClientPath reports whether path names a Display client script
+// by a digest that is not the current one: a lowercase hexadecimal SHA-256.
+func staleDisplayClientPath(path string) bool {
+	digest, found := strings.CutPrefix(path, "/display/assets/")
+	if !found {
+		return false
+	}
+	digest, found = strings.CutSuffix(digest, "/client.js")
+	if !found || len(digest) != 64 {
+		return false
+	}
+	return strings.Trim(digest, "0123456789abcdef") == ""
 }
 
 // stylesheet serves the content-addressed Display stylesheet. Only the digest
@@ -509,12 +529,6 @@ func setDisplayCookies(response http.ResponseWriter, request *http.Request, enro
 		//nolint:gosec // G124 cannot infer the listener-level loopback restriction.
 		{
 			Name: displayCookieName, Value: enrollment.Credential, Path: "/display",
-			Expires: enrollment.CredentialExpires, HttpOnly: true,
-			Secure: requestIsSecure(request), SameSite: http.SameSiteStrictMode,
-		},
-		//nolint:gosec // G124 cannot infer the listener-level loopback restriction.
-		{
-			Name: displayCookieName, Value: enrollment.Credential, Path: displayConnectCookiePath,
 			Expires: enrollment.CredentialExpires, HttpOnly: true,
 			Secure: requestIsSecure(request), SameSite: http.SameSiteStrictMode,
 		},

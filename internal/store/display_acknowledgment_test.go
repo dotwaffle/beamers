@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dotwaffle/beamers/ent"
 	"github.com/dotwaffle/beamers/internal/systemactor"
 )
 
@@ -36,9 +37,9 @@ func TestFrameAcknowledgmentAcceptsAReplacementAtOnePosition(t *testing.T) {
 	}
 	stored := func() DisplayAcknowledgment {
 		t.Helper()
-		return acknowledgment(client.Display.GetX(maintenance, display.ID))
+		return storedAcknowledgment(client.Display.GetX(maintenance, display.ID))
 	}
-	if got := stored(); !sameAcknowledgment(got, applied) || !got.AppliedAt.Equal(start) {
+	if got := stored(); !sameStoredAcknowledgment(got, applied) || !got.AppliedAt.Equal(start) {
 		t.Fatalf("first frame stored = %+v", got)
 	}
 
@@ -52,13 +53,6 @@ func TestFrameAcknowledgmentAcceptsAReplacementAtOnePosition(t *testing.T) {
 	if got := stored(); got.UrgentNoticeID != 8 || !got.AppliedAt.Equal(replaced.AppliedAt) {
 		t.Fatalf("replacement stored = %+v", got)
 	}
-	// The legacy path still refuses the same replacement.
-	legacy := applied
-	legacy.UrgentNoticeID, legacy.UrgentNoticeRevision = 9, 1
-	if _, err := installationStore.RecordDisplayAcknowledgment(ctx, credentialHash, legacy); !errors.Is(err, ErrDisplayAcknowledgmentConflict) {
-		t.Fatalf("legacy replacement at one position error = %v, want a conflict", err)
-	}
-
 	// A fresh frame with an identical state and health renews AppliedAt.
 	renewed := replaced
 	renewed.AppliedAt = start.Add(2 * time.Second)
@@ -109,4 +103,38 @@ func TestFrameAcknowledgmentAcceptsAReplacementAtOnePosition(t *testing.T) {
 	if err := installationStore.RecordDisplayFrameAcknowledgment(ctx, strings.Repeat("e", 64), renewed, true); !errors.Is(err, ErrDisplayCredential) {
 		t.Fatalf("unknown credential error = %v, want ErrDisplayCredential", err)
 	}
+}
+
+// storedAcknowledgment reads the applied state that a Display row holds.
+func storedAcknowledgment(found *ent.Display) DisplayAcknowledgment {
+	result := DisplayAcknowledgment{
+		DisplayID: found.ID, ProtocolVersion: found.AppliedProtocolVersion,
+		AssetVersion: found.AppliedAssetVersion,
+		StreamID:     found.AppliedStreamID, StreamPosition: found.AppliedStreamPosition,
+		ActiveEventID:                 found.AppliedActiveEventID,
+		ActivationGeneration:          found.AppliedActivationGeneration,
+		PublishedRevision:             found.AppliedPublishedRevision,
+		StageMessageID:                found.AppliedStageMessageID,
+		StageMessageRevision:          found.AppliedStageMessageRevision,
+		TechnicalDifficultiesID:       found.AppliedTechnicalDifficultiesID,
+		TechnicalDifficultiesRevision: found.AppliedTechnicalDifficultiesRevision,
+		UrgentNoticeID:                found.AppliedUrgentNoticeID,
+		UrgentNoticeRevision:          found.AppliedUrgentNoticeRevision,
+		EmergencyAlertID:              found.AppliedEmergencyAlertID,
+		EmergencyAlertRevision:        found.AppliedEmergencyAlertRevision,
+		AppliedStandby:                found.AppliedStandby,
+		ClockOffsetMilliseconds:       found.ClockOffsetMilliseconds,
+		ClockUncertaintyMilliseconds:  found.ClockUncertaintyMilliseconds,
+		RendererUnstable:              found.RendererUnstable,
+	}
+	if found.AppliedAt != nil {
+		result.AppliedAt = *found.AppliedAt
+	}
+	return result
+}
+
+// sameStoredAcknowledgment compares two acknowledgments except AppliedAt.
+func sameStoredAcknowledgment(first, second DisplayAcknowledgment) bool {
+	first.AppliedAt, second.AppliedAt = time.Time{}, time.Time{}
+	return first == second
 }

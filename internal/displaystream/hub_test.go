@@ -87,26 +87,6 @@ func TestHubCountsConnectedDisplayIdentities(t *testing.T) {
 	}
 }
 
-func TestHubAuthenticatesExactSnapshotTuple(t *testing.T) {
-	hub, err := New("test-stream", 1)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	state := SnapshotState{
-		Cursor:    Cursor{StreamID: "test-stream", Position: 3},
-		DisplayID: 7, ProtocolVersion: "beamers.display.v1",
-		ActiveEventID: 11, ActivationGeneration: 2, PublishedRevision: 5,
-	}
-	token := hub.SnapshotToken(state)
-	if !hub.ValidSnapshotToken(token, state) {
-		t.Fatal("issued snapshot token did not validate")
-	}
-	state.PublishedRevision++
-	if hub.ValidSnapshotToken(token, state) {
-		t.Fatal("snapshot token validated a different revision tuple")
-	}
-}
-
 func TestFrameTicketTakesCursorAndSequenceTogether(t *testing.T) {
 	hub, err := New("test-stream", 1)
 	if err != nil {
@@ -187,9 +167,6 @@ func TestAcknowledgmentProofRoundTripsAndRefusesForgery(t *testing.T) {
 	tampered[0] ^= 1
 	forgedPayload := []byte(payload)
 	forgedPayload[len(forgedPayload)/2] ^= 1
-	snapshotToken := hub.SnapshotToken(SnapshotState{
-		Cursor: Cursor{StreamID: "test-stream", Position: 41}, DisplayID: 7,
-	})
 	// A payload signed with the right key but without the domain, or with
 	// the right key and another epoch, does not verify.
 	decodedPayload, err := base64.RawURLEncoding.DecodeString(payload)
@@ -210,14 +187,13 @@ func TestAcknowledgmentProofRoundTripsAndRefusesForgery(t *testing.T) {
 		"other epoch": version + "." +
 			base64.RawURLEncoding.EncodeToString(otherEpochPayload) + "." +
 			base64.RawURLEncoding.EncodeToString(proofMAC(hub.proofKey[:], otherEpochPayload)),
-		"forged MAC":        version + "." + payload + "." + string(tampered),
-		"forged payload":    version + "." + string(forgedPayload) + "." + mac,
-		"other version":     "v2." + rest,
-		"missing MAC":       version + "." + payload,
-		"other process":     other.AcknowledgmentProof(state),
-		"snapshot token":    snapshotToken,
-		"token in MAC slot": version + "." + payload + "." + snapshotToken,
-		"oversized":         proof + strings.Repeat("A", maxProofBytes),
+		"forged MAC":     version + "." + payload + "." + string(tampered),
+		"forged payload": version + "." + string(forgedPayload) + "." + mac,
+		"other version":  "v2." + rest,
+		"missing MAC":    version + "." + payload,
+		"other process":  other.AcknowledgmentProof(state),
+		"bare MAC":       base64.RawURLEncoding.EncodeToString(proofMAC(hub.proofKey[:], decodedPayload)),
+		"oversized":      proof + strings.Repeat("A", maxProofBytes),
 	} {
 		if _, err := hub.VerifyAcknowledgmentProof(candidate); !errors.Is(err, ErrInvalidProof) {
 			t.Errorf("%s verified with error %v, want ErrInvalidProof", name, err)

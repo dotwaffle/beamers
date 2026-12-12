@@ -443,10 +443,6 @@ func TestBrowserAdministersDisplaysAndRecovery(t *testing.T) {
 	}
 	displayClient.Jar.SetCookies(displayURL, []*http.Cookie{
 		{Name: "beamers_display", Value: recoveryCredential, Path: "/display"},
-		{
-			Name: "beamers_display", Value: recoveryCredential,
-			Path: "/beamers.display.v1.DisplayService",
-		},
 	})
 	_ = readDisplaySnapshot(t, displayClient, server.address)
 	page = getFrontendPage(t, administrator, server.address, path)

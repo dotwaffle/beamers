@@ -204,7 +204,7 @@ templ EnrollmentClaimedPage(display Display) {
 
 templ DisplayPage(snapshot Snapshot) {
 	<!doctype html>
-	<html lang="en" data-protocol-version={ snapshot.ProtocolVersion } data-asset-version={ snapshot.AssetVersion }>
+	<html lang="en" data-protocol-version={ snapshot.ProtocolVersion } data-asset-version={ snapshot.AssetVersion } data-markup-version={ MarkupContractVersion } data-server-time={ bindTime(snapshot.At) }>
 		<head>
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
@@ -226,28 +226,28 @@ templ DisplayPage(snapshot Snapshot) {
 // without script paints correctly.
 templ FrameMain(snapshot Snapshot, bindAt time.Time) {
 	if snapshot.EmergencyAlert != nil {
-		<main class="display-view emergency-alert display-override-replace" data-override-kind="EmergencyAlert" { frameMainAttributes(snapshot)... }>
+		<main class="display-view emergency-alert display-override-replace" data-override-kind="EmergencyAlert" { frameMainAttributes(snapshot)... } { entryFrameAttributes(ctx, snapshot, bindAt)... }>
 			<section role="alert" aria-live="assertive">
 				<h1>Emergency Alert</h1>
 				<p class="display-override-text">{ snapshot.EmergencyAlert.Text }</p>
 			</section>
 		</main>
 	} else if snapshot.UrgentNotice != nil && snapshot.UrgentNotice.Presentation == "Replace" {
-		<main class={ displayPageClass(snapshot) + " display-override-replace urgent-notice-replace" } style={ displayThemeStyle(snapshot) } data-override-kind="UrgentNotice" { frameMainAttributes(snapshot)... }>
+		<main class={ displayPageClass(snapshot) + " display-override-replace urgent-notice-replace" } style={ displayThemeStyle(snapshot) } data-override-kind="UrgentNotice" { frameMainAttributes(snapshot)... } { entryFrameAttributes(ctx, snapshot, bindAt)... }>
 			<section role="alert" aria-live="assertive">
 				<h1>Urgent Notice</h1>
 				<p class="display-override-text">{ snapshot.UrgentNotice.Text }</p>
 			</section>
 		</main>
 	} else if snapshot.TechnicalDifficulties != nil {
-		<main class={ displayPageClass(snapshot) + " display-override-replace" } style={ displayThemeStyle(snapshot) } data-override-kind="TechnicalDifficulties" { frameMainAttributes(snapshot)... }>
+		<main class={ displayPageClass(snapshot) + " display-override-replace" } style={ displayThemeStyle(snapshot) } data-override-kind="TechnicalDifficulties" { frameMainAttributes(snapshot)... } { entryFrameAttributes(ctx, snapshot, bindAt)... }>
 			<section>
 				<h1>Technical Difficulties</h1>
 				<p class="display-override-text">{ snapshot.TechnicalDifficulties.Text }</p>
 			</section>
 		</main>
 	} else {
-		<main class={ displayPageClass(snapshot) } style={ displayThemeStyle(snapshot) } { frameMainAttributes(snapshot)... }>
+		<main class={ displayPageClass(snapshot) } style={ displayThemeStyle(snapshot) } { frameMainAttributes(snapshot)... } { entryFrameAttributes(ctx, snapshot, bindAt)... }>
 			for _, region := range snapshot.Composition.Layout.Regions {
 				@displayRegion(snapshot, bindAt, region.Name, region.Widget, region.Persistent)
 			}

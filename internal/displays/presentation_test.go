@@ -766,33 +766,6 @@ func TestDisplayClockStartsInEventTimezone(t *testing.T) {
 	}
 }
 
-// TestClientAcceptsEveryBuiltInLayoutKey guards a cross-language duplication.
-// client.js validates the Layout key against its own allowlist, so a View added
-// to internal/displayviews but not to that list composes on the server and then
-// throws in the client, leaving the Display stuck on its last frame. The list
-// cannot be shared across languages, so it is pinned instead.
-func TestClientAcceptsEveryBuiltInLayoutKey(t *testing.T) {
-	t.Parallel()
-
-	source := string(ClientJavaScript)
-	start := strings.Index(source, "display-layout-${controlledToken(")
-	if start < 0 {
-		t.Fatal("client.js no longer validates the Layout key against an allowlist")
-	}
-	end := strings.Index(source[start:], "])}")
-	if end < 0 {
-		t.Fatal("client.js Layout key allowlist is unterminated")
-	}
-	allowlist := source[start : start+end]
-
-	// Standby is a Layout without being an assignable View.
-	for _, key := range append(displayviews.Normal(), "standby") {
-		if !strings.Contains(allowlist, `"`+key+`"`) {
-			t.Errorf("client.js rejects built-in Layout %q: %s", key, allowlist)
-		}
-	}
-}
-
 // TestFrameTakesTheClientVisibleOutput pins the places where the templ took
 // the output of the former client renderer, and the evidence attributes that
 // the browser certification test reads on main.

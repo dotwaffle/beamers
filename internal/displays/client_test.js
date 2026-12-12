@@ -7,1126 +7,913 @@ const clientSource = fs.readFileSync(
   new URL("./client.js", `file://${__filename}`),
   "utf8",
 );
+const markupVersion = "beamers.display.markup.v1";
+const fixtureStart = Date.parse("2026-08-21T09:30:00.000Z");
 
-test("transport failure retains the frame and resnapshots before reconnecting", async () => {
-  const browser = await startBrowser();
-  const committedFrame = browser.document.main;
-  assert.equal(browser.eventSources.length, 1);
+// Frame fixtures are the unbound markup that the Go renderer writes, so the
+// client binds real server markup.
+function fixture(name) {
+  return JSON.parse(fs.readFileSync(
+    new URL(`./testdata/frames/${name}.json`, `file://${__filename}`),
+    "utf8",
+  ));
+}
 
-  browser.eventSources[0].emit("error");
-  assert.equal(browser.document.main, committedFrame);
+// withRotationSeconds changes the rotation interval of a fixture's markup.
+function withRotationSeconds(markup, seconds) {
+  return markup.replace(/data-rotation-seconds="\d+"/, `data-rotation-seconds="${seconds}"`);
+}
+
+// showRotationPage marks one rotation page visible in a fixture's markup, as
+// the templ renders the first page visible.
+function showRotationPage(markup, key) {
+  return markup
+    .replace(/<article data-rotation-page(?: hidden)?/g, "<article data-rotation-page hidden")
+    .replace(
+      new RegExp(`<article data-rotation-page hidden([^>]*data-rotation-key="${key}")`),
+      "<article data-rotation-page$1",
+    );
+}
+
+function iso(milliseconds) {
+  return new Date(milliseconds).toISOString();
+}
+
+// The fake DOM is one linked graph. A failed assert.equal on two nodes
+// inspects that graph and can use memory without bound, so node identity
+// is checked without inspection.
+function assertSameNode(actual, expected) {
+  assert.ok(actual === expected, "the document shows another node than expected");
+}
+
+function assertOtherNode(actual, unexpected) {
+  assert.ok(actual !== unexpected, "the document still shows the earlier node");
+}
+
+test("startup binds the entry document and runs without any frame", async () => {
+  const browser = await startBrowser({
+    entry: "crew-overview",
+    frames: [{fail: true}],
+  });
+  const main = browser.document.querySelector("main");
+  const clock = main.querySelector("time[data-display-clock]");
+  const timer = main.querySelector("time[data-stage-timer-clock]");
+  const bar = main.querySelector("div.display-progress");
+  const pages = main.querySelectorAll("article[data-rotation-page]");
+  assert.equal(clock.textContent, "11:30");
+  assert.equal(timer.textContent, "45:00");
+  assert.equal(bar.style.properties.get("--display-progress"), "0.4");
+  assert.deepEqual(pages.map((page) => page.hidden), [false, true, true]);
+
+  await browser.advance(61000);
+  assertSameNode(browser.document.querySelector("main"), main);
+  assert.equal(clock.textContent, "11:31");
+  assert.equal(timer.textContent, "43:59");
+  assert.notEqual(bar.style.properties.get("--display-progress"), "0.4");
+  assert.equal(pages.filter((page) => !page.hidden).length, 1);
+  assert.equal(pages[0].hidden, true);
+  assert.equal(browser.acknowledgments.length, 0);
   assert.equal(browser.indicator.dataset.connection, "disconnected");
-
-  await browser.runTimer((delay) => delay < 10000);
-  assert.equal(browser.snapshotRequests, 2);
-  assert.equal(browser.eventSources.length, 2);
-  assert.equal(browser.document.main, committedFrame);
 });
 
-test("snapshot failure retains the frame and retries with bounded backoff", async () => {
-  const browser = await startBrowser({snapshotFailures: 1});
-  assert.equal(browser.document.main, browser.initialMain);
+test("an equivalent first frame keeps the entry document and acknowledges it", async () => {
+  const browser = await startBrowser({entry: "event-overview", frames: [{fixture: "event-overview"}]});
+  const main = browser.document.querySelector("main");
+  assertSameNode(browser.document.querySelector("main"), browser.entryMain);
+  assert.equal(main.getAttribute("data-stream-id"), "stream-1");
+  assert.equal(main.getAttribute("data-stream-position"), "1");
+  assert.equal(main.getAttribute("data-frame-sequence"), "1");
+  assert.deepEqual(browser.acknowledgments.map((body) => body.acknowledgment_proof), ["proof-1"]);
+  assert.deepEqual(Object.keys(browser.acknowledgments[0]).sort(), [
+    "acknowledgment_proof",
+    "clock_offset_milliseconds",
+    "clock_uncertainty_milliseconds",
+    "renderer_unstable",
+  ]);
+  assert.ok(Number.isInteger(browser.acknowledgments[0].clock_offset_milliseconds));
+  assert.ok(Number.isInteger(browser.acknowledgments[0].clock_uncertainty_milliseconds));
+  assert.equal(browser.acknowledgments[0].renderer_unstable, false);
+  assert.equal(browser.eventSources.length, 1);
+  assert.match(browser.eventSources[0].url, /stream_id=stream-1&after=1$/);
+});
+
+test("transport failure retains the frame and requests a frame before reconnecting", async () => {
+  const browser = await startBrowser({entry: "standby", frames: [{fixture: "standby"}]});
+  const committed = browser.document.querySelector("main");
+  browser.eventSources[0].emit("open");
+  assert.equal(browser.indicator.dataset.connection, "connected");
+
+  browser.eventSources[0].emit("error");
+  assertSameNode(browser.document.querySelector("main"), committed);
+  assert.equal(browser.indicator.dataset.connection, "disconnected");
+  assert.equal(browser.eventSources[0].closed, true);
+
+  await browser.advance(500);
+  assert.equal(browser.frameRequests, 2);
+  assert.equal(browser.eventSources.length, 2);
+  assertSameNode(browser.document.querySelector("main"), committed);
+});
+
+test("frame failure retains the frame and retries with bounded backoff", async () => {
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fail: true}, {fixture: "location-signage"}],
+  });
+  assertSameNode(browser.document.querySelector("main"), browser.entryMain);
   assert.equal(browser.eventSources.length, 0);
   assert.equal(browser.indicator.dataset.connection, "disconnected");
-  assert.ok(browser.timerDelays().some((delay) => delay >= 375 && delay <= 625));
+  assert.ok(browser.timerDelays().includes(500));
 
-  await browser.runTimer((delay) => delay >= 375 && delay <= 625);
-  assert.equal(browser.snapshotRequests, 2);
+  await browser.advance(499);
+  assert.equal(browser.frameRequests, 1);
+  await browser.advance(1);
+  assert.equal(browser.frameRequests, 2);
   assert.equal(browser.eventSources.length, 1);
-  assert.notEqual(browser.document.main, browser.initialMain);
+  assertOtherNode(browser.document.querySelector("main"), browser.entryMain);
 });
 
 test("maintenance retains the frame and reports Stale instead of Disconnected", async () => {
-  const browser = await startBrowser({snapshotMaintenance: 1});
-  assert.equal(browser.document.main, browser.initialMain);
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{status: 503, maintenance: "upgrade"}, {fixture: "standby"}],
+  });
+  assertSameNode(browser.document.querySelector("main"), browser.entryMain);
   assert.equal(browser.eventSources.length, 0);
   assert.equal(browser.indicator.dataset.connection, "stale");
   assert.equal(browser.indicator.textContent, "Stale during maintenance. Retrying…");
 
-  await browser.runTimer((delay) => delay >= 375 && delay <= 625);
-  assert.equal(browser.snapshotRequests, 2);
+  await browser.advance(500);
+  assert.equal(browser.frameRequests, 2);
   assert.equal(browser.eventSources.length, 1);
 });
 
-test("invalidation resnapshots instead of treating SSE as authority", async () => {
+test("invalidation requests a frame instead of treating SSE as authority", async () => {
   const browser = await startBrowser({
-    snapshots: [
-      displaySnapshot(),
-      displaySnapshot({publishedRevision: "2"}),
-    ],
+    entry: "standby",
+    frames: [{fixture: "standby"}, {fixture: "location-signage", position: 9}],
   });
-  const committedFrame = browser.document.main;
-
-  browser.eventSources[0].emit("invalidate", {
-    data: JSON.stringify({
-      protocol_version: "beamers.display.v1",
-      asset_version: "asset-current",
-      stream_position: 9,
-    }),
-  });
-  assert.equal(browser.document.main, committedFrame);
-
-  await browser.runTimer((delay) => delay === 0);
-  assert.equal(browser.snapshotRequests, 2);
-  assert.notEqual(browser.document.main, committedFrame);
-});
-
-test("renderer failure retains the frame and reports instability", async () => {
-  const clockComposition = displayComposition({
-    regions: [
-      {name: "branding", widget: "branding", persistent: true},
-      {name: "message", widget: "standby", persistent: true},
-      {name: "clock", widget: "clock", persistent: true},
-    ],
-  });
-  const browser = await startBrowser({
-    snapshots: [
-      displaySnapshot({composition: clockComposition}),
-      displaySnapshot({composition: clockComposition, publishedRevision: "2"}),
-      displaySnapshot({composition: clockComposition, publishedRevision: "2"}),
-    ],
-  });
-  const committedFrame = browser.document.main;
-  const clock = committedFrame.children.find(
-    (region) => region.dataset.widget === "clock",
-  ).children[0];
-  const clockBeforeFailure = clock.textContent;
-  browser.failRendering = true;
-
-  browser.eventSources[0].emit("invalidate", {
-    data: JSON.stringify({
-      protocol_version: "beamers.display.v1",
-      asset_version: "asset-current",
-      stream_position: 2,
-    }),
-  });
-  await browser.runTimer((delay) => delay === 0);
-  assert.equal(browser.document.main, committedFrame);
-  assert.equal(browser.acknowledgments.at(-1).rendererUnstable, true);
-  // The clock re-renders on the true minute boundary rather than a flat 60s
-  // interval, so its next tick lands somewhere in (0, 60000].
-  await browser.runTimer((delay) => delay > 0 && delay <= 60000);
-  assert.notEqual(clock.textContent, clockBeforeFailure);
-
-  browser.failRendering = false;
-  await browser.runTimer((delay) => delay > 0 && delay < 10000);
-  assert.notEqual(browser.document.main, committedFrame);
-});
-
-test("controlled reload verifies the entry document and prevents reload loops", async () => {
-  const browser = await startBrowser({
-    snapshot: displaySnapshot({assetVersion: "asset-next"}),
-    availableAsset: "asset-next",
-  });
-  assert.equal(browser.reloads, 1);
-  assert.equal(browser.entryRequests, 1);
-
-  await vm.runInContext('controlledReload("asset-next")', browser.context);
+  const committed = browser.document.querySelector("main");
+  browser.invalidate({stream_position: 9});
+  assertSameNode(browser.document.querySelector("main"), committed);
   await browser.flush();
+  assert.equal(browser.frameRequests, 2);
+  assertOtherNode(browser.document.querySelector("main"), committed);
+  assert.equal(browser.document.querySelector("main").getAttribute("data-stream-position"), "9");
+});
+
+test("three refused credentials start the preflight, and transport failures never do", async () => {
+  const failing = await startBrowser({entry: "standby", frames: [{fail: true}]});
+  await failing.advance(60000);
+  assert.ok(failing.frameRequests > 3);
+  assert.equal(failing.entryRequests, 0);
+
+  const refused = await startBrowser({
+    entry: "standby",
+    frames: [{status: 401}],
+    preflight: {hang: true},
+  });
+  assert.equal(refused.entryRequests, 0);
+  await refused.advance(500);
+  assert.equal(refused.entryRequests, 0);
+  await refused.advance(1000);
+  assert.equal(refused.frameRequests, 3);
+  assert.equal(refused.entryRequests, 1);
+});
+
+test("frameIsNewer orders by sequence within a stream and by request across streams", async () => {
+  const browser = await startBrowser({frames: [{fail: true}]});
+  const frameIsNewer = (current, candidate, latest) => vm.runInContext(
+    `frameIsNewer(${JSON.stringify(current)}, ${JSON.stringify(candidate)}, ${latest})`,
+    browser.context,
+  );
+  const onScreen = {streamId: "a", sequence: 5};
+  assert.equal(frameIsNewer(onScreen, {streamId: "a", sequence: 4, generation: 9}, 9), false);
+  assert.equal(frameIsNewer(onScreen, {streamId: "a", sequence: 5, generation: 9}, 9), false);
+  assert.equal(frameIsNewer(onScreen, {streamId: "a", sequence: 6, generation: 1}, 9), true);
+  assert.equal(frameIsNewer(onScreen, {streamId: "b", sequence: 1, generation: 9}, 9), true);
+  assert.equal(frameIsNewer(onScreen, {streamId: "b", sequence: 99, generation: 8}, 9), false);
+  assert.equal(frameIsNewer({digest: "entry"}, {streamId: "a", sequence: 1, generation: 3}, 3), true);
+  assert.equal(frameIsNewer({digest: "entry"}, {streamId: "a", sequence: 1, generation: 2}, 3), false);
+});
+
+test("a response older than the frame on screen is dropped and not acknowledged", async () => {
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "standby", sequence: 7}, {fixture: "location-signage", sequence: 6}],
+  });
+  const committed = browser.document.querySelector("main");
+  browser.invalidate();
+  await browser.flush();
+  assert.equal(browser.frameRequests, 2);
+  assertSameNode(browser.document.querySelector("main"), committed);
+  assert.equal(committed.getAttribute("data-frame-sequence"), "7");
+  assert.equal(browser.acknowledgments.length, 1);
+});
+
+test("three triggers during one request cause exactly one further request", async () => {
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [
+      {fixture: "standby"},
+      {fixture: "location-signage", deferred: true},
+      {fixture: "location-signage", digest: "third"},
+    ],
+  });
+  browser.invalidate();
+  await browser.flush();
+  assert.equal(browser.frameRequests, 2);
+  browser.invalidate();
+  browser.invalidate();
+  browser.invalidate();
+  await browser.flush();
+  assert.equal(browser.frameRequests, 2);
+
+  browser.release();
+  await browser.flush();
+  assert.equal(browser.frameRequests, 3);
+  await browser.advance(5000);
+  assert.equal(browser.frameRequests, 3);
+  assert.equal(browser.document.querySelector("main").getAttribute("data-frame-digest"), "third");
+});
+
+test("a boundary trigger during a failing periodic request is served by the backoff retry", async () => {
+  const boundary = fixtureStart + 10200;
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [
+      {fixture: "standby", nextRefreshAt: iso(boundary)},
+      {fail: true, deferred: true},
+      {fixture: "location-signage"},
+    ],
+  });
+  await browser.advance(10000);
+  assert.equal(browser.frameRequests, 2);
+  // The boundary timer fires while the periodic request is still in flight.
+  await browser.advance(575);
+  assert.equal(browser.frameRequests, 2);
+  browser.release();
+  await browser.flush();
+  assert.equal(browser.frameRequests, 2);
+  assertSameNode(browser.document.querySelector("main"), browser.entryMain);
+
+  await browser.advance(500);
+  assert.equal(browser.frameRequests, 3);
+  assertOtherNode(browser.document.querySelector("main"), browser.entryMain);
+});
+
+test("a version mismatch during a request drops the pending request", async () => {
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [
+      {fixture: "standby"},
+      {fixture: "location-signage", markupVersion: "beamers.display.markup.v2", deferred: true},
+    ],
+    preflight: {hang: true},
+  });
+  browser.invalidate();
+  await browser.flush();
+  browser.invalidate();
+  browser.release();
+  await browser.flush();
+  assert.equal(browser.entryRequests, 1);
+  assert.equal(browser.frameRequests, 2);
+  assert.equal(browser.indicator.dataset.connection, "incompatible");
+  assertSameNode(browser.document.querySelector("main"), browser.entryMain);
+});
+
+test("an equivalent frame keeps main and the rotation deadline and acknowledges the new proof", async () => {
+  const browser = await startBrowser({
+    entry: "event-overview",
+    frames: [{fixture: "event-overview"}],
+  });
+  const main = browser.document.querySelector("main");
+  const pages = main.querySelectorAll("article[data-rotation-page]");
+  await browser.advance(10000);
+  assert.equal(browser.frameRequests, 2);
+  browser.setFrames([{fixture: "event-overview", position: 4}]);
+  browser.invalidate({stream_position: 4});
+  await browser.flush();
+  assertSameNode(browser.document.querySelector("main"), main);
+  assert.equal(main.getAttribute("data-stream-position"), "4");
+  assert.equal(main.getAttribute("data-frame-sequence"), "3");
+  assert.deepEqual(
+    browser.acknowledgments.map((body) => body.acknowledgment_proof),
+    ["proof-1", "proof-2", "proof-3"],
+  );
+
+  await browser.advance(4999);
+  assert.equal(pages[0].hidden, false);
+  await browser.advance(1);
+  assert.equal(pages[0].hidden, true);
+  assert.equal(pages[1].hidden, false);
+});
+
+test("a changed frame keeps the rotation page and its remaining time", async () => {
+  const thirty = withRotationSeconds(fixture("event-overview").main, 30);
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "event-overview", main: thirty}],
+  });
+  await browser.advance(9000);
+  browser.setFrames([
+    {fixture: "event-overview", main: thirty.replace("Beamers Conference", "Beamers Summit"), digest: "theme"},
+  ]);
+  browser.invalidate();
+  await browser.flush();
+  const main = browser.document.querySelector("main");
+  assert.match(main.textContent, /Beamers Summit/);
+  assert.equal(browser.acknowledgments.at(-1).acknowledgment_proof, "proof-2");
+  const pages = main.querySelectorAll("article[data-rotation-page]");
+  assert.deepEqual(pages.map((page) => page.hidden), [false, true, true]);
+
+  await browser.advance(20999);
+  assert.equal(pages[0].hidden, false);
+  await browser.advance(1);
+  assert.deepEqual(pages.map((page) => page.hidden), [true, false, true]);
+});
+
+test("a new frame that shows the first page keeps the page that is on screen", async () => {
+  const markup = withRotationSeconds(fixture("event-overview").main, 30);
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "event-overview", main: markup}],
+  });
+  await browser.advance(30000);
+  const before = browser.document.querySelector("main").querySelectorAll("article[data-rotation-page]");
+  assert.deepEqual(before.map((page) => page.hidden), [true, false, true]);
+
+  browser.setFrames([{fixture: "event-overview", main: showRotationPage(markup, "41"), digest: "changed"}]);
+  browser.invalidate();
+  await browser.flush();
+  const pages = browser.document.querySelector("main").querySelectorAll("article[data-rotation-page]");
+  assertOtherNode(pages[0], before[0]);
+  assert.deepEqual(pages.map((page) => page.hidden), [true, false, true]);
+});
+
+test("a longer rotation interval keeps the nearer deadline", async () => {
+  const markup = fixture("event-overview").main;
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "event-overview", main: withRotationSeconds(markup, 30)}],
+  });
+  await browser.advance(20000);
+  browser.setFrames([{fixture: "event-overview", main: withRotationSeconds(markup, 60), digest: "sixty"}]);
+  browser.invalidate();
+  await browser.flush();
+  await browser.advance(1000);
+  browser.setFrames([{
+    fixture: "event-overview",
+    main: withRotationSeconds(markup, 60).replace("Beamers", "Beamer"),
+    digest: "again",
+  }]);
+  browser.invalidate();
+  await browser.flush();
+  const pages = browser.document.querySelector("main").querySelectorAll("article[data-rotation-page]");
+  assert.equal(browser.document.querySelector("main").getAttribute("data-frame-digest"), "again");
+  await browser.advance(8999);
+  assert.equal(pages[0].hidden, false);
+  await browser.advance(1);
+  assert.equal(pages[0].hidden, true);
+  assert.equal(pages[1].hidden, false);
+});
+
+test("an Override removes the rotation, and the View restarts at the first page", async () => {
+  const markup = withRotationSeconds(fixture("event-overview").main, 30);
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "event-overview", main: markup}],
+  });
+  await browser.advance(30000);
+  browser.setFrames([{fixture: "technical-difficulties"}]);
+  browser.invalidate();
+  await browser.flush();
+  assert.equal(browser.document.querySelector("main").getAttribute("data-override-kind"), "TechnicalDifficulties");
+  browser.setFrames([{fixture: "event-overview", main: markup, digest: "after"}]);
+  browser.invalidate();
+  await browser.flush();
+  const pages = browser.document.querySelector("main").querySelectorAll("article[data-rotation-page]");
+  assert.deepEqual(pages.map((page) => page.hidden), [false, true, true]);
+});
+
+test("install replaces main and the overlays in one step", async () => {
+  const browser = await startBrowser({
+    entry: "location-signage",
+    frames: [{fixture: "location-signage"}, {fixture: "overlays"}, {fixture: "location-signage", digest: "clear"}],
+  });
+  const observed = [];
+  browser.onReplace = () => {
+    queueMicrotask(() => observed.push(browser.overlayTexts()));
+  };
+  browser.invalidate();
+  await browser.flush();
+  assert.deepEqual(observed, [["Stage message:Wrap up", "Urgent Notice:Lunch moved"]]);
+  browser.invalidate();
+  await browser.flush();
+  assert.deepEqual(observed.at(-1), []);
+  assert.deepEqual(browser.overlayTexts(), []);
+});
+
+test("a frame that does not parse keeps both parts and reports instability", async () => {
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [
+      {fixture: "overlays"},
+      {fixture: "location-signage", main: "<main></main><main></main>", digest: "broken"},
+      {fixture: "location-signage", digest: "valid"},
+    ],
+  });
+  browser.eventSources[0].emit("open");
+  const committed = browser.document.querySelector("main");
+  const overlays = browser.overlayTexts();
+  assert.equal(overlays.length, 2);
+
+  browser.invalidate();
+  await browser.flush();
+  assertSameNode(browser.document.querySelector("main"), committed);
+  assert.deepEqual(browser.overlayTexts(), overlays);
+  assert.equal(browser.acknowledgments.at(-1).renderer_unstable, true);
+  assert.equal(browser.acknowledgments.at(-1).acknowledgment_proof, "proof-1");
+  assert.equal(browser.indicator.dataset.connection, "disconnected");
+  assert.equal(browser.indicator.textContent, "Display update failed. Retrying…");
+  // Stream events do not hide the failure.
+  browser.eventSources[0].emit("open");
+  assert.equal(browser.indicator.textContent, "Display update failed. Retrying…");
+
+  await browser.advance(500);
+  assertOtherNode(browser.document.querySelector("main"), committed);
+  assert.deepEqual(browser.overlayTexts(), []);
+  assert.equal(browser.indicator.dataset.connection, "connected");
+  assert.equal(browser.acknowledgments.at(-1).renderer_unstable, false);
+  // The valid frame ends the failure, so a later stream error shows again.
+  browser.eventSources.at(-1).emit("error");
+  assert.equal(browser.indicator.textContent, "Connection lost. Reconnecting…");
+});
+
+test("a renderer failure before the first frame sends no acknowledgment", async () => {
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "standby", main: "<p>not a frame</p>", digest: "broken"}],
+  });
+  assertSameNode(browser.document.querySelector("main"), browser.entryMain);
+  assert.equal(browser.indicator.textContent, "Display update failed. Retrying…");
+  assert.equal(browser.acknowledgments.length, 0);
+});
+
+test("three renderer failures start one controlled reload", async () => {
+  const broken = {fixture: "standby", overlays: "<aside>loose</aside>", digest: "broken"};
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "standby"}, broken],
+    preflight: {asset: "asset-current"},
+  });
+  browser.invalidate();
+  await browser.flush();
+  await browser.advance(500);
+  assert.equal(browser.entryRequests, 0);
+  await browser.advance(1000);
+  assert.equal(browser.entryRequests, 1);
   assert.equal(browser.reloads, 1);
-  assert.equal(browser.entryRequests, 2);
 });
 
-test("rotation advances configured pages without replacing persistent regions", async () => {
-  const browser = await startBrowser({
-    snapshot: displaySnapshot({
-      standby: false,
-      viewKey: "event-overview",
-      composition: displayComposition({
-        key: "event-overview",
-        rotationSeconds: 30,
-        regions: [
-          {name: "header", widget: "branding", persistent: true},
-          {name: "schedule", widget: "rotation", persistent: false},
-          {name: "clock", widget: "clock", persistent: true},
-        ],
-      }),
-      sessions: [
-        displaySession("Opening Keynote"),
-        displaySession("Closing Keynote"),
-      ],
-    }),
-  });
-  const committedFrame = browser.document.main;
-  const header = committedFrame.children[0];
-  const rotation = committedFrame.children[1];
-  const clock = committedFrame.children[2];
-  assert.equal(rotation.children[0].hidden, false);
-  assert.equal(rotation.children[1].hidden, true);
-  // The server document marks rotation pages the same way, so a reconnect
-  // repaints the Region without shifting its presentation.
-  assert.equal(rotation.children[0].dataset.slot, "rotation");
-  assert.equal(rotation.children[1].dataset.slot, "rotation");
-
-  await browser.runTimer((delay) => delay === 30000);
-  assert.equal(browser.document.main, committedFrame);
-  assert.equal(committedFrame.children[0], header);
-  assert.equal(committedFrame.children[2], clock);
-  assert.equal(rotation.children[0].hidden, true);
-  assert.equal(rotation.children[1].hidden, false);
-});
-
-test("rotation position survives a snapshot re-render, carried from the outgoing DOM", async () => {
-  const composition = displayComposition({
-    key: "event-overview",
-    rotationSeconds: 30,
-    regions: [
-      {name: "schedule", widget: "rotation", persistent: false},
-    ],
-  });
-  const firstSnapshot = displaySnapshot({
-    standby: false,
-    viewKey: "event-overview",
-    composition,
-    sessions: [
-      displaySession("Opening Keynote", {rotationKey: "1"}),
-      displaySession("Closing Keynote", {rotationKey: "2"}),
-    ],
-  });
-  // A forecast nudge changes Session content (and so the render key) without
-  // changing which Sessions exist or their order.
-  const nudgedSnapshot = displaySnapshot({
-    standby: false,
-    viewKey: "event-overview",
-    composition,
-    publishedRevision: "2",
-    sessions: [
-      displaySession("Opening Keynote", {rotationKey: "1"}),
-      displaySession("Closing Keynote", {rotationKey: "2", forecastEnd: "2099-08-21T09:15:00Z"}),
-    ],
-  });
-  const browser = await startBrowser({snapshots: [firstSnapshot, nudgedSnapshot]});
-
-  // Advance rotation to the second page before the nudge lands.
-  await browser.runTimer((delay) => delay === 30000);
-  const rotatedFrame = browser.document.main;
-  assert.equal(rotatedFrame.children[0].children[0].hidden, true);
-  assert.equal(rotatedFrame.children[0].children[1].hidden, false);
-
-  browser.eventSources[0].emit("invalidate", {
-    data: JSON.stringify({
-      protocol_version: "beamers.display.v1",
-      asset_version: "asset-current",
-      stream_position: 2,
-    }),
-  });
-  await browser.runTimer((delay) => delay === 0);
-
-  const renderedFrame = browser.document.main;
-  assert.notEqual(renderedFrame, rotatedFrame);
-  const rotation = renderedFrame.children[0];
-  assert.equal(rotation.children[0].dataset.sessionId, "1");
-  assert.equal(rotation.children[1].dataset.sessionId, "2");
-  assert.equal(rotation.children[0].hidden, true);
-  assert.equal(rotation.children[1].hidden, false);
-});
-
-test("rotation carry-over keys suppressed pages by rotationKey, not the shared redacted id", async () => {
-  // Every suppressed Session reports id 0 (the server redacts it); without a
-  // separate identity, both pages below would collapse to the same
-  // rotation slot and a viewer's position could never survive a re-render.
-  const composition = displayComposition({
-    key: "location-signage",
-    rotationSeconds: 30,
-    regions: [
-      {name: "event-content", widget: "rotation", persistent: false},
-    ],
-  });
-  const suppressed = (rotationKey) => ({
-    unavailable: true,
-    availabilityMessage: "Location unavailable until Aug 21, 2099 10:15 UTC",
-    forecastStart: "2099-08-21T09:45:00Z",
-    forecastEnd: "2099-08-21T10:15:00Z",
-    rotationKey,
-  });
-  const browser = await startBrowser({
-    snapshot: displaySnapshot({
-      standby: false,
-      viewKey: "location-signage",
-      composition,
-      sessions: [suppressed("unavailable-1"), suppressed("unavailable-2")],
-    }),
-  });
-
-  const rotation = browser.document.main.children[0];
-  assert.equal(rotation.children[0].dataset.sessionId, "unavailable-1");
-  assert.equal(rotation.children[1].dataset.sessionId, "unavailable-2");
-});
-
-test("Override firing hard-cuts rather than crossfading the incoming frame", () => {
-  const stylesheet = fs.readFileSync(
-    new URL("./display.css", `file://${__filename}`),
+test("the client binds exactly the attributes of the binding contract", async () => {
+  const browser = await startBrowser({frames: [{fail: true}]});
+  const version = vm.runInContext("bindingContractVersion", browser.context);
+  assert.equal(version, markupVersion);
+  const rows = fs.readFileSync(
+    new URL(`./testdata/binding-contract/${version}.txt`, `file://${__filename}`),
     "utf8",
-  );
-  // The incoming-frame crossfade excludes any Override via
-  // [data-override-kind], and every Override branch in client.js sets that
-  // dataset attribute on main, so an Emergency Alert, Urgent Notice, or
-  // Technical Difficulties firing is always a hard cut regardless of the
-  // Theme's transition choice.
-  assert.match(
-    stylesheet,
-    /\.display-transition-fade:not\(\[data-override-kind\]\)\s*\{\s*animation: display-fade/,
-  );
-});
-
-test("timeline renderer uses the projected Event-day geometry", async () => {
-  const suppressed = {
-    unavailable: true,
-    availabilityMessage: "Location unavailable until Aug 21, 2099 10:15 UTC",
-    forecastStart: "2099-08-21T09:45:00Z",
-    forecastEnd: "2099-08-21T10:15:00Z",
-    timelineDay: "2099-08-21",
-    timelineOffset: 7292,
-    timelineWidth: 2083,
-    timelineLane: 0,
-    timelineLaneCount: 1,
-  };
-  const browser = await startBrowser({
-    snapshot: displaySnapshot({
-      standby: false,
-      viewKey: "timeline",
-      composition: displayComposition({
-        key: "timeline",
-        regions: [
-          {name: "timeline", widget: "timeline", persistent: true},
-        ],
-      }),
-      sessions: [
-        {
-          ...displaySession("Opening Keynote"),
-          timelineDay: "2099-08-21",
-          timelineOffset: 1042,
-          timelineWidth: 6250,
-          timelineLane: 0,
-          timelineLaneCount: 1,
-        },
-        suppressed,
-      ],
-    }),
-  });
-
-  const day = browser.document.main.children[0].children[0].children[0];
-  assert.match(nodeText(day), /2099-08-21/);
-  const timeline = day.children[1];
-  assert.equal(timeline.className, "display-timeline");
-  // The single visual overlap lane gets one small label, drawn before any
-  // block so it never depends on which Session happens to render first.
-  const laneLabels = timeline.children.filter(
-    (child) => child.className === "display-timeline-lane-label",
-  );
-  assert.equal(laneLabels.length, 1);
-  assert.equal(laneLabels[0].textContent, "Lane 1");
-  const blocks = timeline.children.filter(
-    (child) => child.className === "display-timeline-block",
-  );
-  assert.equal(blocks[0].style.properties.get("--display-offset"), "1042");
-  assert.equal(blocks[0].style.properties.get("--display-width"), "6250");
-  assert.equal(blocks[1].style.properties.get("--display-offset"), "7292");
-  assert.equal(blocks[1].style.properties.get("--display-width"), "2083");
-  // A suppressed span reports that it is taken, never the Session in it.
-  assert.equal(blocks[1].dataset.unavailable, "true");
-  assert.match(nodeText(blocks[1]), /Location unavailable until/);
-  assert.doesNotMatch(nodeText(timeline), /Private/);
-});
-
-test("Timeline draws the now-line, hour gridlines, and Live signal-color fill", async () => {
-  const browser = await startBrowser({
-    snapshot: displaySnapshot({
-      standby: false,
-      viewKey: "timeline",
-      composition: displayComposition({
-        key: "timeline",
-        regions: [
-          {name: "timeline", widget: "timeline", persistent: true},
-        ],
-      }),
-      sessions: [
-        {
-          ...displaySession("Opening Keynote"),
-          lifecycle: "Live",
-          timelineDay: "2099-08-21",
-          timelineOffset: 0,
-          timelineWidth: 5000,
-          timelineLane: 0,
-          timelineLaneCount: 1,
-          timelineNowOffset: 2500,
-          timelineGridlines: [
-            {offset: 417, label: "07:00"},
-            {offset: 833, label: "08:00"},
-          ],
-        },
-      ],
-    }),
-  });
-
-  const day = browser.document.main.children[0].children[0].children[0];
-  const timeline = day.children[1];
-
-  const now = timeline.children.find((child) => child.className === "display-timeline-now");
-  assert.ok(now, "now-line missing from the Timeline");
-  assert.equal(now.style.properties.get("--display-offset"), "2500");
-
-  const gridlines = timeline.children.filter(
-    (child) => child.className === "display-timeline-gridline",
-  );
-  assert.equal(gridlines.length, 2);
-  assert.equal(gridlines[0].style.properties.get("--display-offset"), "417");
-  assert.equal(gridlines[0].children[0].textContent, "07:00");
-
-  const block = timeline.children.find((child) => child.className === "display-timeline-block");
-  assert.equal(block.dataset.lifecycle, "Live");
-  // The signal-color fill is a color-only cue; a Live block also carries the
-  // same proven-contrast text badge the Now/Next and rotation views use, so
-  // forced-colors mode and low-vision viewers still get the state.
-  const badge = block.children.find((child) => child.className === "display-badge");
-  assert.ok(badge, "Live Timeline block missing its lifecycle badge");
-  assert.equal(badge.dataset.lifecycle, "Live");
-  assert.equal(badge.textContent, "Live");
-});
-
-test("Timeline now-line tracks the synchronized clock between snapshots", async () => {
-  const browser = await startBrowser({
-    snapshot: displaySnapshot({
-      // Exactly a quarter into a whole 24h Event day, matching the fixture's
-      // timelineNowOffset below, so the immediate render-time recomputation
-      // (see startRegionUpdates in client.js) reproduces the same value
-      // instead of visibly correcting it.
-      serverTime: "2099-08-21T12:00:00Z",
-      standby: false,
-      viewKey: "timeline",
-      composition: displayComposition({
-        key: "timeline",
-        regions: [
-          {name: "timeline", widget: "timeline", persistent: true},
-        ],
-      }),
-      sessions: [
-        {
-          ...displaySession("Opening Keynote"),
-          lifecycle: "Live",
-          timelineDay: "2099-08-21",
-          timelineOffset: 0,
-          timelineWidth: 5000,
-          timelineLane: 0,
-          timelineLaneCount: 1,
-          timelineNowOffset: 2500,
-          timelineDayStart: "2099-08-21T06:00:00Z",
-          timelineDayEnd: "2099-08-22T06:00:00Z",
-        },
-      ],
-    }),
-  });
-
-  const day = browser.document.main.children[0].children[0].children[0];
-  const timeline = day.children[1];
-  const now = timeline.children.find((child) => child.className === "display-timeline-now");
-  assert.equal(now.style.properties.get("--display-offset"), "2500");
-
-  // 60 one-minute ticks (one simulated hour) with no new snapshot must
-  // still advance the now-line, or it would sit frozen next to a
-  // persistent clock and Stage Timer that keep advancing on the same
-  // Display. One hour of a 24h day is 417 further basis points.
-  for (let minute = 0; minute < 60; minute++) {
-    await browser.runTimer((delay) => delay === 60000);
-  }
-  assert.equal(now.style.properties.get("--display-offset"), "2917");
-});
-
-test("Timeline omits the now-line when the server projected no NowOffset for the Event day", async () => {
-  const browser = await startBrowser({
-    snapshot: displaySnapshot({
-      standby: false,
-      viewKey: "timeline",
-      composition: displayComposition({
-        key: "timeline",
-        regions: [
-          {name: "timeline", widget: "timeline", persistent: true},
-        ],
-      }),
-      sessions: [
-        {
-          ...displaySession("Opening Keynote"),
-          timelineDay: "2099-08-21",
-          timelineOffset: 0,
-          timelineWidth: 5000,
-          timelineLane: 0,
-          timelineLaneCount: 1,
-        },
-      ],
-    }),
-  });
-
-  const day = browser.document.main.children[0].children[0].children[0];
-  const timeline = day.children[1];
-  assert.equal(
-    timeline.children.some((child) => child.className === "display-timeline-now"),
-    false,
-  );
-});
-
-test("live renderer uses server-selected public time labels", async () => {
-  const browser = await startBrowser({
-    snapshot: displaySnapshot({
-      standby: false,
-      viewKey: "event-overview",
-      composition: displayComposition({
-        key: "event-overview",
-        regions: [
-          {name: "schedule", widget: "rotation", persistent: false},
-        ],
-      }),
-      sessions: [{
-        ...displaySession("Opening Keynote"),
-        lifecycle: "Live",
-        presentedStart: "2099-08-21T08:04:00Z",
-        presentedStartLabel: "Actual Start",
-      }],
-    }),
-  });
-
-  const schedule = nodeText(browser.document.main.children[0]);
-  assert.match(schedule, /Actual Start/);
-  assert.match(schedule, /Forecast End/);
-  assert.doesNotMatch(schedule, /Forecast Time/);
-});
-
-test("health refresh preserves an unchanged composition and its rotation", async () => {
-  const browser = await startBrowser({
-    snapshot: displaySnapshot({
-      standby: false,
-      viewKey: "event-overview",
-      composition: displayComposition({
-        key: "event-overview",
-        rotationSeconds: 15,
-        regions: [
-          {name: "schedule", widget: "rotation", persistent: false},
-        ],
-      }),
-      sessions: [
-        displaySession("First"),
-        displaySession("Second"),
-      ],
-    }),
-  });
-  const committedFrame = browser.document.main;
-
-  await browser.runTimer((delay) => delay === 10000);
-  assert.equal(browser.document.main, committedFrame);
-  assert.ok(browser.timerDelays().includes(15000));
-});
-
-test("Competition Output renders committed Program Output", async () => {
-  const browser = await startBrowser({
-    snapshot: displaySnapshot({
-      standby: false,
-      viewKey: "competition-output",
-      composition: displayComposition({
-        key: "competition-output",
-        regions: [
-          {name: "program", widget: "program-output", persistent: true},
-        ],
-      }),
-      programOutput: {
-        kind: "PROGRAM_ITEM_KIND_ENTRY",
-        entryId: "42",
-        title: "Aurora",
-      },
-    }),
-  });
-  const program = browser.document.main.children[0];
-  assert.match(nodeText(program), /Aurora/);
-  assert.match(nodeText(program), /Entry/);
-});
-
-test("Competition Output rerenders after a durable Take", async () => {
-  const snapshot = {
-    standby: false,
-    viewKey: "competition-output",
-    composition: displayComposition({
-      key: "competition-output",
-      regions: [
-        {name: "program", widget: "program-output", persistent: true},
-      ],
-    }),
-  };
-  const browser = await startBrowser({
-    snapshots: [
-      displaySnapshot({
-        ...snapshot,
-        programOutputRevision: "1",
-        programOutput: {kind: "PROGRAM_ITEM_KIND_STARTING", title: "Starting"},
-      }),
-      displaySnapshot({
-        ...snapshot,
-        programOutputRevision: "2",
-        streamPosition: "2",
-        programOutput: {kind: "PROGRAM_ITEM_KIND_UPCOMING", title: "Upcoming"},
-      }),
-    ],
-  });
-
-  browser.eventSources[0].emit("invalidate", {
-    data: JSON.stringify({
-      protocol_version: "beamers.display.v1",
-      asset_version: "asset-current",
-      stream_position: 2,
-    }),
-  });
-  await browser.runTimer((delay) => delay === 0);
-
-  assert.match(nodeText(browser.document.main.children[0]), /Upcoming/);
-  assert.equal(browser.document.main.dataset.programOutputKind, "PROGRAM_ITEM_KIND_UPCOMING");
-  assert.equal(browser.document.main.dataset.programOutputRevision, "2");
-  assert.equal(browser.document.main.dataset.streamPosition, "2");
-  assert.equal(browser.acknowledgments.at(-1).streamPosition, "2");
-});
-
-test("persistent clock advances without replacing the committed frame", async () => {
-  const browser = await startBrowser({
-    snapshot: displaySnapshot({
-      serverTime: "2099-08-21T08:00:00Z",
-      eventTimezone: "UTC",
-      composition: displayComposition({
-        regions: [
-          {name: "clock", widget: "clock", persistent: true},
-        ],
-      }),
-    }),
-  });
-  const committedFrame = browser.document.main;
-  const clock = committedFrame.children.find(
-    (region) => region.dataset.widget === "clock",
-  );
-  assert.ok(clock);
-  const time = clock.children[0];
-  const before = time.textContent;
-
-  await browser.runTimer((delay) => delay === 60000);
-  assert.equal(browser.document.main, committedFrame);
-  assert.notEqual(time.textContent, before);
-});
-
-test("persistent clock re-renders aligned to the true minute boundary", async () => {
-  const browser = await startBrowser({
-    snapshot: displaySnapshot({
-      serverTime: "2099-08-21T08:00:47Z",
-      eventTimezone: "UTC",
-      composition: displayComposition({
-        regions: [
-          {name: "clock", widget: "clock", persistent: true},
-        ],
-      }),
-    }),
-  });
-  // The clock synchronized 47 seconds into the minute, so the next re-render
-  // has to land on the minute boundary (13s away), never a flat 60s later --
-  // otherwise the digits sit up to 59s stale between paints.
-  assert.ok(browser.timerDelays().some((delay) => delay === 13000));
-  assert.ok(!browser.timerDelays().includes(60000));
-
-  await browser.runTimer((delay) => delay === 13000);
-  // Once aligned, the following re-render is a full minute later.
-  assert.ok(browser.timerDelays().some((delay) => delay === 60000));
-});
-
-test("progress bar carries its initial fraction before insertion into the frame", async () => {
-  const capturedAtInsertion = [];
-  const originalAppend = FakeNode.prototype.append;
-  FakeNode.prototype.append = function append(...children) {
-    for (const child of children) {
-      if (child.dataset?.progressStart) {
-        capturedAtInsertion.push(child.style.properties.get("--display-progress"));
-      }
-    }
-    return originalAppend.apply(this, children);
-  };
-  try {
-    await startBrowser({
-      snapshot: displaySnapshot({
-        serverTime: "2099-08-21T08:30:00Z",
-        standby: false,
-        viewKey: "location-signage",
-        composition: displayComposition({
-          key: "location-signage",
-          regions: [
-            {name: "now-next", widget: "now-next", persistent: true},
-          ],
-        }),
-        sessions: [{
-          ...displaySession("Current Session"),
-          lifecycle: "Live",
-          presentedStart: "2099-08-21T08:00:00Z",
-          presentedEnd: "2099-08-21T09:00:00Z",
-        }],
-      }),
+  ).split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && !line.startsWith("#"))
+    .map((line) => {
+      const [selector, ...fields] = line.split(/\s+/);
+      return {
+        selector,
+        attributes: Object.fromEntries(fields.map((field) => {
+          const separator = field.indexOf("=");
+          return [field.slice(0, separator), field.slice(separator + 1)];
+        })),
+      };
     });
-  } finally {
-    FakeNode.prototype.append = originalAppend;
+  const bound = JSON.parse(JSON.stringify(vm.runInContext("bindingContract", browser.context)));
+  assert.deepEqual(bound, rows);
+
+  const contractAttributes = new Set();
+  for (const row of rows) {
+    for (const name of Object.keys(row.attributes)) {
+      contractAttributes.add(name);
+    }
+    for (const match of row.selector.matchAll(/\[(data-[a-z-]+)/g)) {
+      contractAttributes.add(match[1]);
+    }
   }
-  assert.ok(capturedAtInsertion.length > 0, "expected a progress bar to be inserted");
-  // Set before parent.append(bar) runs, or a re-render's bar starts painted at
-  // zero and animates up to its true value instead of showing it immediately.
-  assert.equal(capturedAtInsertion[0], "0.5");
-});
-
-test("Now / Next kicker reads NOW only when Live, otherwise UP NEXT with the start time", async () => {
-  const browser = await startBrowser({
-    snapshot: displaySnapshot({
-      serverTime: "2099-08-21T08:00:00Z",
-      eventTimezone: "UTC",
-      standby: false,
-      viewKey: "location-signage",
-      composition: displayComposition({
-        key: "location-signage",
-        regions: [
-          {name: "now-next", widget: "now-next", persistent: true},
-        ],
-      }),
-      sessions: [
-        {...displaySession("Current Session"), lifecycle: "Live"},
-        {
-          ...displaySession("Next Session"),
-          forecastStart: "2099-08-21T10:00:00Z",
-          forecastEnd: "2099-08-21T11:00:00Z",
-          presentedStart: "2099-08-21T10:00:00Z",
-        },
-      ],
-    }),
-  });
-  const nowNext = browser.document.main.children[0];
-  const nowCard = nowNext.children.find((child) => child.dataset.slot === "now");
-  const nextCard = nowNext.children.find((child) => child.dataset.slot === "next");
-  const kicker = (card) => card.children.find(
-    (child) => child.className === "display-kicker",
-  );
-  assert.equal(kicker(nowCard).textContent, "NOW");
-  assert.equal(kicker(nextCard).textContent, "UP NEXT · 2099-08-21 10:00");
-});
-
-test("Stage Timer advances from the synchronized monotonic clock into overtime", async () => {
-  const browser = await startBrowser({
-    snapshot: stageTimerSnapshot({
-      serverTime: "2099-08-21T08:00:00Z",
-      stageTimer: {
-        sessionId: "42",
-        title: "Closing Keynote",
-        mode: "STAGE_TIMER_MODE_COUNTDOWN",
-        anchor: "2099-08-21T08:00:02Z",
-        thresholds: [],
-      },
-    }),
-  });
-  const region = browser.document.main.children[1];
-  assert.match(nodeText(region), /Closing Keynote/);
-  assert.match(nodeText(region), /00:02/);
-
-  for (let tick = 0; tick < 12; tick++) {
-    await browser.runTimer((delay) => delay === 250);
+  // The client also reads the versions of its document and the overlay roots,
+  // and it writes the frame identity, the Stage Timer state, the connection
+  // and the acknowledgment state. It binds no other attribute.
+  const allowed = new Set([
+    ...contractAttributes,
+    "data-protocol-version", "data-asset-version", "data-markup-version", "data-server-time",
+    "data-stage-message", "data-urgent-notice",
+    "data-stream-id", "data-stream-position", "data-frame-sequence", "data-frame-digest",
+    "data-timer-emphasis", "data-timer-overtime", "data-connection", "data-acknowledgment",
+  ]);
+  const used = new Set(clientSource.match(/data-[a-z][a-z-]*/g));
+  for (const match of clientSource.matchAll(/dataset\.([a-zA-Z]+)/g)) {
+    used.add(`data-${match[1].replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`);
   }
-  assert.match(nodeText(region), /\+00:01/);
-  assert.equal(browser.document.main.children[1], region);
-  assert.equal(
-    vm.runInContext("updateTimers.size", browser.context),
-    1,
-    "completed timer handles are not retained",
-  );
-});
-
-test("Stage Timer shows manual elapsed time and accessible threshold emphasis", async () => {
-  const browser = await startBrowser({
-    snapshot: stageTimerSnapshot({
-      serverTime: "2099-08-21T08:01:05Z",
-      stageTimer: {
-        sessionId: "42",
-        title: "Closing Keynote",
-        mode: "STAGE_TIMER_MODE_ELAPSED",
-        anchor: "2099-08-21T08:00:00Z",
-        forecastEnd: "2099-08-21T09:00:00Z",
-        thresholds: [],
-      },
-    }),
-  });
-  const elapsedRegion = browser.document.main.children[1];
-  assert.match(nodeText(elapsedRegion), /Elapsed/);
-  assert.match(nodeText(elapsedRegion), /01:05/);
-  assert.match(nodeText(elapsedRegion), /Forecast End/);
-  assert.match(nodeText(elapsedRegion), /09:00/);
-
-  const urgent = await startBrowser({
-    snapshot: stageTimerSnapshot({
-      serverTime: "2099-08-21T08:00:30Z",
-      stageTimer: {
-        sessionId: "42",
-        title: "Closing Keynote",
-        mode: "STAGE_TIMER_MODE_COUNTDOWN",
-        anchor: "2099-08-21T08:01:00Z",
-        thresholds: [{
-          remainingSeconds: "60",
-          emphasis: "TIMER_EMPHASIS_URGENT",
-        }],
-      },
-    }),
-  });
-  const urgentRegion = urgent.document.main.children[1];
-  assert.equal(urgentRegion.dataset.timerEmphasis, "urgent");
-  assert.match(nodeText(urgentRegion), /Urgent/);
-});
-
-test("Stage Timer draws the elapsed bar from the projected span only", async () => {
-  const projected = await startBrowser({
-    snapshot: stageTimerSnapshot({
-      serverTime: "2099-08-21T08:30:00Z",
-      stageTimer: {
-        sessionId: "42",
-        title: "Closing Keynote",
-        mode: "STAGE_TIMER_MODE_COUNTDOWN",
-        anchor: "2099-08-21T09:00:00Z",
-        thresholds: [],
-        spanStart: "2099-08-21T08:00:00Z",
-        spanEnd: "2099-08-21T09:00:00Z",
-      },
-    }),
-  });
-  const region = projected.document.main.children[1];
-  const bar = region.children.find((node) => node.dataset?.progressStart);
-  assert.ok(bar);
-  assert.equal(bar["aria-valuenow"], "50");
-
-  // Without the projected span the renderer derives nothing itself, even with
-  // the counted Session in the payload: the projection is the single source.
-  const underived = await startBrowser({
-    snapshot: stageTimerSnapshot({
-      serverTime: "2099-08-21T08:30:00Z",
-      sessions: [{...displaySession("Closing Keynote"), id: "42", lifecycle: "Live"}],
-      stageTimer: {
-        sessionId: "42",
-        title: "Closing Keynote",
-        mode: "STAGE_TIMER_MODE_COUNTDOWN",
-        anchor: "2099-08-21T09:00:00Z",
-        thresholds: [],
-      },
-    }),
-  });
-  const bare = underived.document.main.children[1];
-  assert.equal(bare.children.find((node) => node.dataset?.progressStart), undefined);
-});
-
-test("Stage Timer shows and expires a distinct adjustment notice", async () => {
-  const browser = await startBrowser({
-    snapshot: stageTimerSnapshot({
-      serverTime: "2099-08-21T08:00:00Z",
-      stageTimer: {
-        sessionId: "42",
-        title: "Closing Keynote",
-        mode: "STAGE_TIMER_MODE_COUNTDOWN",
-        anchor: "2099-08-21T08:10:00Z",
-        thresholds: [],
-        adjustmentSeconds: "300",
-        adjustmentNoticeExpiresAt: "2099-08-21T08:00:01Z",
-      },
-    }),
-  });
-  const region = browser.document.main.children[1];
-  const notice = region.children.find((node) => node.dataset.timerAdjustmentNotice);
-  assert.ok(notice);
-  assert.equal(notice.textContent, "Time adjusted: +5:00");
-  assert.doesNotMatch(notice.textContent, /Stage Message/);
-
-  for (let tick = 0; tick < 8 && !notice.hidden; tick++) {
-    await browser.runTimer((delay) => delay === 250);
+  for (const name of used) {
+    assert.ok(allowed.has(name), `client.js uses ${name}, which the binding contract does not name`);
   }
-  assert.equal(notice.hidden, true);
+  for (const name of contractAttributes) {
+    assert.ok(used.has(name), `client.js does not bind ${name}`);
+  }
 });
 
-test("Stage Timer ignores browser wall-clock jumps after synchronization", async () => {
-  const browser = await startBrowser({
-    snapshot: stageTimerSnapshot({
-      serverTime: "2099-08-21T08:00:00Z",
-      stageTimer: {
-        sessionId: "42",
-        title: "Closing Keynote",
-        mode: "STAGE_TIMER_MODE_COUNTDOWN",
-        anchor: "2099-08-21T08:01:00Z",
-        thresholds: [],
-      },
-    }),
+for (const [name, change] of [
+  ["missing", (markup) => markup.replace(/ data-timer-anchor="[^"]*"/, "")],
+  ["renamed", (markup) => markup.replace("data-time-zone=", "data-timezone=")],
+]) {
+  test(`a frame with a ${name} bind attribute is a renderer failure, not an install`, async () => {
+    const changed = change(fixture("crew-overview").main);
+    assert.notEqual(changed, fixture("crew-overview").main);
+    const browser = await startBrowser({
+      entry: "standby",
+      frames: [{fixture: "standby"}, {fixture: "crew-overview", main: changed}],
+    });
+    browser.invalidate();
+    await browser.flush();
+    assertSameNode(browser.document.querySelector("main"), browser.entryMain);
+    assert.equal(browser.acknowledgments.at(-1).renderer_unstable, true);
+    assert.equal(browser.indicator.textContent, "Display update failed. Retrying…");
   });
-  const region = browser.document.main.children[1];
-  assert.match(nodeText(region), /01:00/);
-  browser.now += 60 * 60 * 1000;
+}
 
-  await browser.runTimer((delay) => delay === 250);
-  assert.match(nodeText(region), /01:00/);
+test("three refused acknowledgments mark the Display, and an accepted one clears it", async () => {
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "standby"}],
+    acknowledgmentStatuses: [409, 400, 409, 204],
+  });
+  assert.equal(browser.html.dataset.acknowledgment, undefined);
+  browser.invalidate();
+  await browser.flush();
+  assert.equal(browser.html.dataset.acknowledgment, undefined);
+  browser.invalidate();
+  await browser.flush();
+  assert.equal(browser.html.dataset.acknowledgment, "failing");
+  assert.equal(browser.frameRequests, 3);
+  browser.invalidate();
+  await browser.flush();
+  assert.equal(browser.html.dataset.acknowledgment, "ok");
+});
+
+test("a frame with another markup version is not installed and reloads once", async () => {
+  const storage = new Map();
+  const next = {fixture: "location-signage", markupVersion: "beamers.display.markup.v2"};
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [next],
+    preflight: {asset: "asset-current", markup: "beamers.display.markup.v2"},
+    storage,
+  });
+  assertSameNode(browser.document.querySelector("main"), browser.entryMain);
+  assert.equal(browser.acknowledgments.length, 0);
+  assert.equal(browser.entryRequests, 1);
+  assert.equal(browser.reloads, 1);
+  assert.equal(browser.preflightHeaders[0]["X-Beamers-Display-Preflight"], "1");
+
+  // The reloaded page meets the same mismatch within the window.
+  const reloaded = await startBrowser({
+    entry: "standby",
+    frames: [next],
+    preflight: {asset: "asset-current", markup: "beamers.display.markup.v2"},
+    storage,
+  });
+  assert.equal(reloaded.entryRequests, 1);
+  assert.equal(reloaded.reloads, 0);
+  assert.equal(reloaded.indicator.dataset.connection, "disconnected");
+
+  // Another version pair reloads again.
+  const later = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "location-signage", markupVersion: "beamers.display.markup.v3"}],
+    preflight: {asset: "asset-current", markup: "beamers.display.markup.v3"},
+    storage,
+  });
+  assert.equal(later.reloads, 1);
+});
+
+test("a preflight that names another markup version does not reload", async () => {
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "location-signage", markupVersion: "beamers.display.markup.v2"}],
+    preflight: {asset: "asset-current", markup: markupVersion},
+  });
+  assert.equal(browser.entryRequests, 1);
+  assert.equal(browser.reloads, 0);
+  assert.equal(browser.indicator.dataset.connection, "disconnected");
+});
+
+test("an invalidation with another markup version starts the controlled reload", async () => {
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "standby"}],
+    preflight: {asset: "asset-current", markup: "beamers.display.markup.v2"},
+  });
+  browser.invalidate({markup_version: "beamers.display.markup.v2"});
+  await browser.flush();
+  assert.equal(browser.frameRequests, 1);
+  assert.equal(browser.entryRequests, 1);
+  assert.equal(browser.reloads, 1);
+});
+
+test("a preflight that never answers is aborted after five seconds and retried", async () => {
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "location-signage", assetVersion: "asset-next"}],
+    preflight: {hang: true},
+  });
+  assert.equal(browser.entryRequests, 1);
+  assert.equal(browser.indicator.dataset.connection, "incompatible");
+  await browser.advance(4999);
+  assert.equal(browser.indicator.dataset.connection, "incompatible");
+  await browser.advance(1);
+  assert.equal(browser.preflightAborts, 1);
+  assert.equal(browser.indicator.dataset.connection, "disconnected");
+  await browser.advance(500);
+  assert.equal(browser.frameRequests, 2);
+  assert.equal(browser.entryRequests, 2);
+  assert.equal(browser.reloads, 0);
+});
+
+test("the client requests a frame at the boundary while the stream is open and silent", async () => {
+  const boundary = fixtureStart + 60000;
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "location-signage", nextRefreshAt: iso(boundary)}],
+    refreshFrames: false,
+  });
+  browser.eventSources[0].emit("open");
+  browser.setFrames([{fixture: "overlays", digest: "after"}]);
+  const requestsBefore = browser.frameRequests;
+  // A margin of 250 ms and half of the 250 ms jitter window.
+  await browser.advance(60374);
+  assert.equal(browser.frameRequests - requestsBefore, 0);
+  await browser.advance(1);
+  assert.equal(browser.frameRequests - requestsBefore, 1);
+  assert.equal(browser.document.querySelector("main").getAttribute("data-frame-digest"), "after");
+  assert.equal(browser.acknowledgments.at(-1).acknowledgment_proof, browser.lastProof());
+});
+
+test("the boundary request runs from the synchronized clock without the stream", async () => {
+  const boundary = fixtureStart + 30000;
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "location-signage", nextRefreshAt: iso(boundary)}],
+    refreshFrames: false,
+  });
+  browser.setFrames([{fail: true}]);
+  browser.eventSources[0].emit("error");
+  // Recovery fails until the boundary. The browser wall clock jumps, which
+  // must not move the boundary.
+  browser.now += 3600000;
+  await browser.advance(29000);
+  browser.setFrames([{fixture: "overlays", digest: "after"}]);
+  await browser.advance(1374);
+  assert.notEqual(browser.document.querySelector("main").getAttribute("data-frame-digest"), "after");
+  await browser.advance(1);
+  assert.equal(browser.document.querySelector("main").getAttribute("data-frame-digest"), "after");
+  assert.equal(browser.requestTimes.at(-1), 30375);
+});
+
+test("the stream failing 400 ms before the deadline does not delay the boundary request", async () => {
+  const boundary = fixtureStart + 20000;
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "location-signage", nextRefreshAt: iso(boundary)}],
+    refreshFrames: false,
+  });
+  browser.eventSources[0].emit("open");
+  // Failed requests grow the recovery backoff to several seconds.
+  await browser.advance(10000);
+  browser.setFrames([{fail: true}]);
+  browser.invalidate();
+  await browser.advance(7500);
+  assert.deepEqual(browser.requestTimes, [0, 10000, 10500, 11500, 13500, 17500]);
+  await browser.advance(2100);
+  browser.eventSources[0].emit("error");
+  assert.ok(browser.timerDelays().every((delay) => delay !== 500));
+  browser.setFrames([{fixture: "overlays", digest: "after"}]);
+  await browser.advance(775);
+  assert.equal(browser.requestTimes.at(-1), 20375);
+  assert.equal(browser.document.querySelector("main").getAttribute("data-frame-digest"), "after");
+});
+
+test("a response past its own next refresh is not installed and asks again with a skew guard", async () => {
+  const past = iso(fixtureStart - 1000);
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "standby"}],
+  });
+  browser.setFrames([{fixture: "location-signage", nextRefreshAt: past}]);
+  browser.invalidate();
+  await browser.flush();
+  assertSameNode(browser.document.querySelector("main"), browser.entryMain);
+  assert.equal(browser.acknowledgments.length, 1);
+  assert.equal(browser.frameRequests, 2);
+  await browser.advance(249);
+  assert.equal(browser.frameRequests, 2);
+  await browser.advance(1);
+  assert.equal(browser.frameRequests, 3);
+  await browser.advance(499);
+  assert.equal(browser.frameRequests, 3);
+  await browser.advance(1);
+  assert.equal(browser.frameRequests, 4);
+  assert.equal(browser.acknowledgments.length, 1);
+
+  browser.setFrames([{fixture: "location-signage"}]);
+  await browser.advance(1000);
+  assertOtherNode(browser.document.querySelector("main"), browser.entryMain);
+  assert.equal(browser.acknowledgments.length, 2);
+});
+
+test("the margin and the jitter after a boundary never exceed one second", async () => {
+  const boundary = fixtureStart + 60000;
+  const browser = await startBrowser({
+    entry: "standby",
+    // A slow first sample leaves a clock uncertainty of 1.5 s.
+    frames: [{fixture: "location-signage", nextRefreshAt: iso(boundary), delay: 3000}],
+    random: 0.999,
+    refreshFrames: false,
+  });
+  assert.equal(browser.frameRequests, 3);
+  assert.equal(browser.acknowledgments.at(-1).clock_uncertainty_milliseconds, 1500);
+  browser.setFrames([{fixture: "overlays", digest: "after"}]);
+  const requestsBefore = browser.frameRequests;
+  const untilBoundary = boundary - vm.runInContext("estimatedServerNow()", browser.context);
+  await browser.advance(untilBoundary + 999);
+  assert.equal(browser.frameRequests - requestsBefore, 0);
+  await browser.advance(1);
+  assert.equal(browser.frameRequests - requestsBefore, 1);
+});
+
+test("disconnected operation keeps the frame, its clocks, timers and rotation", async () => {
+  const start = fixtureStart;
+  const markup = fixture("crew-overview").main
+    .replace(/data-timer-anchor="[^"]*"/, `data-timer-anchor="${iso(start + 30000)}"`)
+    .replace(/data-threshold-at="[^"]*" data-threshold-emphasis="attention"/,
+      `data-threshold-at="${iso(start + 10000)}" data-threshold-emphasis="attention"`)
+    .replace(/data-threshold-at="[^"]*" data-threshold-emphasis="urgent"/,
+      `data-threshold-at="${iso(start + 20000)}" data-threshold-emphasis="urgent"`);
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "crew-overview", main: markup, nextRefreshAt: iso(start + 25000)}],
+  });
+  const main = browser.document.querySelector("main");
+  const region = main.querySelector("section[data-widget=stage-timer]");
+  const timer = main.querySelector("time[data-stage-timer-clock]");
+  const clock = main.querySelector("time[data-display-clock]");
+  const pages = main.querySelectorAll("article[data-rotation-page]");
+  assert.equal(timer.textContent, "00:30");
+  assert.equal(region.getAttribute("data-timer-emphasis"), "normal");
+  const acknowledged = browser.acknowledgments.length;
+
+  browser.setFrames([{fail: true}]);
+  browser.eventSources[0].emit("error");
+  await browser.advance(10000);
+  assert.equal(region.getAttribute("data-timer-emphasis"), "attention");
+  assert.equal(main.querySelector("p[data-timer-emphasis-label]").textContent, "Attention");
+  await browser.advance(10000);
+  assert.equal(region.getAttribute("data-timer-emphasis"), "urgent");
+  assert.equal(pages[1].hidden, false);
+  await browser.advance(11000);
+  assert.equal(region.getAttribute("data-timer-overtime"), "true");
+  assert.equal(main.querySelector("p[data-timer-direction]").textContent, "Overtime");
+  assert.equal(timer.textContent, "+00:01");
+  await browser.advance(30000);
+  assert.equal(clock.textContent, "11:31");
+  assertSameNode(browser.document.querySelector("main"), main);
+  assert.equal(browser.indicator.dataset.connection, "disconnected");
+  assert.equal(browser.acknowledgments.length, acknowledged);
+
+  browser.setFrames([{fixture: "location-signage"}]);
+  await browser.advance(15000);
+  assertOtherNode(browser.document.querySelector("main"), main);
+  assert.equal(browser.acknowledgments.length, acknowledged + 1);
+});
+
+test("a backward clock correction never repeats a countdown second", async () => {
+  const anchor = Date.parse("2026-08-21T10:15:00.000Z");
+  const browser = await startBrowser({
+    entry: "standby",
+    now: anchor - 60000,
+    frames: [{fixture: "crew-overview"}],
+  });
+  const timer = browser.document.querySelector("main").querySelector("time[data-stage-timer-clock]");
+  assert.equal(timer.textContent, "01:00");
+  await browser.advance(100);
+  browser.setFrames([{fixture: "crew-overview", serverSkew: -200}]);
+  browser.invalidate();
+  await browser.flush();
+  const shown = [timer.textContent];
+  for (let step = 0; step < 8; step++) {
+    await browser.advance(250);
+    shown.push(timer.textContent);
+  }
+  const seconds = shown.map((text) => Number(text.slice(0, 2)) * 60 + Number(text.slice(3)));
+  for (let index = 1; index < seconds.length; index++) {
+    assert.ok(seconds[index] <= seconds[index - 1], `countdown went back: ${shown.join(" ")}`);
+  }
+  assert.equal(shown[0], "01:00");
+});
+
+test("a backward clock correction never shows an earlier elapsed second", async () => {
+  const anchor = Date.parse("2026-08-21T09:00:00.000Z");
+  const browser = await startBrowser({
+    entry: "standby",
+    now: anchor + 60000,
+    frames: [{fixture: "stage-timer-elapsed"}],
+  });
+  const timer = browser.document.querySelector("main").querySelector("time[data-stage-timer-clock]");
+  assert.equal(timer.textContent, "01:00");
+  await browser.advance(100);
+  browser.setFrames([{fixture: "stage-timer-elapsed", serverSkew: -200}]);
+  browser.invalidate();
+  await browser.flush();
+  assert.equal(timer.textContent, "01:00");
+  await browser.advance(750);
+  assert.equal(timer.textContent, "01:00");
+  await browser.advance(500);
+  assert.equal(timer.textContent, "01:01");
+});
+
+test("a backward correction of more than one second applies at once", async () => {
+  const anchor = Date.parse("2026-08-21T09:00:00.000Z");
+  const browser = await startBrowser({
+    entry: "standby",
+    now: anchor + 60000,
+    frames: [{fixture: "stage-timer-elapsed"}],
+  });
+  const timer = browser.document.querySelector("main").querySelector("time[data-stage-timer-clock]");
+  browser.setFrames([{fixture: "stage-timer-elapsed", serverSkew: -5000}]);
+  browser.invalidate();
+  await browser.flush();
+  assert.equal(timer.textContent, "00:55");
 });
 
 test("initial clock synchronization retries a noisy sample", async () => {
-  const started = Date.now();
   const browser = await startBrowser({
-    snapshots: [
-      displaySnapshot({serverTime: new Date(started).toISOString()}),
-      displaySnapshot({serverTime: new Date(started + 600).toISOString()}),
-    ],
-    snapshotDelays: [600, 0],
-  });
-  assert.equal(browser.snapshotRequests, 2);
-  assert.equal(browser.acknowledgments.at(-1).clockUncertaintyMilliseconds, 0);
-});
-
-test("initial clock synchronization survives a wall-clock step between retries", async () => {
-  const started = Date.now();
-  const browser = await startBrowser({
-    snapshots: [
-      displaySnapshot({serverTime: new Date(started + 300).toISOString()}),
-      displaySnapshot({serverTime: new Date(started + 950).toISOString()}),
-      displaySnapshot({serverTime: new Date(started + 1700).toISOString()}),
-    ],
-    snapshotDelays: [600, 700, 800],
-    snapshotWallJumps: [0, 60 * 60 * 1000, 0],
-  });
-  const acknowledgment = browser.acknowledgments.at(-1);
-  assert.equal(browser.snapshotRequests, 3);
-  assert.equal(acknowledgment.clockUncertaintyMilliseconds, 300);
-  assert.ok(acknowledgment.clockOffsetMilliseconds < -(59 * 60 * 1000));
-});
-
-test("clock synchronization survives a backward wall-clock step during fetch", async () => {
-  const started = Date.now();
-  const browser = await startBrowser({
-    snapshot: stageTimerSnapshot({
-      serverTime: new Date(started + 50).toISOString(),
-      stageTimer: {
-        sessionId: "42",
-        title: "Closing Keynote",
-        mode: "STAGE_TIMER_MODE_COUNTDOWN",
-        anchor: new Date(started + 60_000).toISOString(),
-        thresholds: [],
-      },
-    }),
-    snapshotDelays: [100],
-    snapshotWallJumps: [-(60 * 60 * 1000)],
-  });
-  const acknowledgment = browser.acknowledgments.at(-1);
-  assert.equal(acknowledgment.clockUncertaintyMilliseconds, 50);
-  assert.ok(acknowledgment.clockOffsetMilliseconds > (59 * 60 * 1000));
-  assert.match(nodeText(browser.document.main.children[1]), /01:00/);
-});
-
-test("clock synchronization retains a good sample after a noisy refresh", async () => {
-  const started = Date.now();
-  const timer = {
-    sessionId: "42",
-    title: "Closing Keynote",
-    mode: "STAGE_TIMER_MODE_COUNTDOWN",
-    anchor: new Date(started + 60_000).toISOString(),
-    thresholds: [],
-  };
-  const browser = await startBrowser({
-    snapshots: [
-      stageTimerSnapshot({
-        serverTime: new Date(started).toISOString(),
-        stageTimer: timer,
-      }),
-      stageTimerSnapshot({
-        serverTime: new Date(started).toISOString(),
-        publishedRevision: "2",
-        stageTimer: timer,
-      }),
-    ],
-    snapshotDelays: [0, 600],
-  });
-  const initial = browser.acknowledgments.at(-1);
-  const before = nodeText(browser.document.main.children[1]);
-  browser.now += 60 * 60 * 1000;
-  browser.eventSources[0].emit("invalidate", {
-    data: JSON.stringify({
-      protocol_version: "beamers.display.v1",
-      asset_version: "asset-current",
-      stream_position: 2,
-    }),
-  });
-  await browser.runTimer((delay) => delay === 0);
-  const refreshed = browser.acknowledgments.at(-1);
-  assert.equal(nodeText(browser.document.main.children[1]), before);
-  assert.equal(
-    refreshed.clockOffsetMilliseconds,
-    initial.clockOffsetMilliseconds - (60 * 60 * 1000),
-  );
-  assert.equal(
-    refreshed.clockUncertaintyMilliseconds,
-    initial.clockUncertaintyMilliseconds,
-  );
-});
-
-test("Location Now Next excludes inactive Sessions without removing rotation content", async () => {
-  const browser = await startBrowser({
-    snapshot: displaySnapshot({
-      serverTime: "2099-08-21T09:00:00Z",
-      standby: false,
-      viewKey: "location-signage",
-      composition: displayComposition({
-        key: "location-signage",
-        regions: [
-          {name: "now-next", widget: "now-next", persistent: true},
-          {name: "event-content", widget: "rotation", persistent: false},
-        ],
-      }),
-      sessions: [
-        {...displaySession("Canceled Session"), lifecycle: "Canceled"},
-        {
-          ...displaySession("Ended Session"),
-          lifecycle: "Ended",
-          forecastEnd: "2099-08-21T08:00:00Z",
-        },
-        {
-          ...displaySession("Past Session"),
-          forecastEnd: "2099-08-21T08:59:00Z",
-        },
-        {...displaySession("Current Session"), lifecycle: "Live"},
-        {
-          ...displaySession("Next Session"),
-          forecastStart: "2099-08-21T10:00:00Z",
-          forecastEnd: "2099-08-21T11:00:00Z",
-        },
-      ],
-    }),
-  });
-  const nowNext = browser.document.main.children[0];
-  const rotation = browser.document.main.children[1];
-  assert.doesNotMatch(nodeText(nowNext), /Canceled Session/);
-  assert.doesNotMatch(nodeText(nowNext), /Ended Session/);
-  assert.doesNotMatch(nodeText(nowNext), /Past Session/);
-  assert.match(nodeText(nowNext), /Current Session/);
-  assert.match(nodeText(nowNext), /Next Session/);
-  assert.match(nodeText(rotation), /Canceled Session/);
-  assert.match(nodeText(rotation), /Ended Session/);
-  assert.match(nodeText(rotation), /Past Session/);
-});
-
-test("Display Overrides replace content, overlay Stage Messages, and acknowledge identities", async () => {
-  const browser = await startBrowser({
-    snapshot: stageTimerSnapshot({
-      stageMessage: {
-        id: "41",
-        revision: "2",
-        kind: "StageMessage",
-        text: "Stop now",
-        emphasis: "Urgent",
-        untilCleared: true,
-      },
-      technicalDifficulties: {
-        id: "42",
-        revision: "1",
-        kind: "TechnicalDifficulties",
-        text: "Please wait",
-        emphasis: "Normal",
-        untilCleared: true,
-      },
-    }),
-  });
-  assert.equal(browser.document.main.dataset.overrideKind, "TechnicalDifficulties");
-  assert.match(nodeText(browser.document.main), /Please wait/);
-  assert.equal(browser.document.aside.dataset.emphasis, "Urgent");
-  assert.match(nodeText(browser.document.aside), /Urgent:.*Stop now/);
-  assert.deepEqual(
-    {
-      stageMessageId: browser.acknowledgments.at(-1).stageMessageId,
-      stageMessageRevision: browser.acknowledgments.at(-1).stageMessageRevision,
-      technicalDifficultiesId: browser.acknowledgments.at(-1).technicalDifficultiesId,
-      technicalDifficultiesRevision:
-        browser.acknowledgments.at(-1).technicalDifficultiesRevision,
-    },
-    {
-      stageMessageId: "41",
-      stageMessageRevision: "2",
-      technicalDifficultiesId: "42",
-      technicalDifficultiesRevision: "1",
-    },
-  );
-});
-
-test("Display refreshes and acknowledges an Override at its expiry", async () => {
-  const initial = displaySnapshot({
-    serverTime: "2099-08-21T08:00:00Z",
-    stageMessage: {
-      id: "41",
-      revision: "1",
-      kind: "StageMessage",
-      text: "One second",
-      emphasis: "Normal",
-      expiresAt: "2099-08-21T08:00:01Z",
-    },
-  });
-  const browser = await startBrowser({
-    snapshots: [
-      initial,
-      displaySnapshot({
-        serverTime: "2099-08-21T08:00:01Z",
-        streamPosition: initial.streamPosition,
-      }),
+    entry: "standby",
+    frames: [
+      {fixture: "standby", delay: 600},
+      {fixture: "standby", delay: 600},
+      {fixture: "standby", delay: 100},
     ],
   });
-  assert.ok(browser.document.aside);
-  await browser.runTimer((delay) => delay >= 25 && delay <= 1000);
-  assert.equal(browser.document.aside, undefined);
-  assert.equal(browser.acknowledgments.at(-1).stageMessageId, 0);
-  assert.equal(browser.acknowledgments.at(-1).streamPosition, initial.streamPosition);
+  assert.equal(browser.frameRequests, 3);
+  assert.equal(browser.acknowledgments.at(-1).clock_uncertainty_milliseconds, 50);
+  assert.equal(browser.acknowledgments.at(-1).acknowledgment_proof, "proof-3");
 });
 
-test("Emergency and Urgent priority compose above lower Overrides", async () => {
-  const lower = {
-    stageMessage: {
-      id: "10", revision: "1", kind: "StageMessage",
-      text: "Stage", emphasis: "Normal", untilCleared: true,
-    },
-    technicalDifficulties: {
-      id: "11", revision: "1", kind: "TechnicalDifficulties",
-      text: "Technical", presentation: "Replace", untilCleared: true,
-    },
-  };
-  const overlay = await startBrowser({
-    snapshot: stageTimerSnapshot({
-      ...lower,
-      urgentNotice: {
-        id: "12", revision: "1", kind: "UrgentNotice",
-        text: "Urgent overlay", presentation: "Overlay", untilCleared: true,
-      },
-    }),
+test("clock synchronization keeps a good sample after a noisy refresh", async () => {
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "standby", delay: 100}],
   });
-  assert.equal(overlay.document.main.dataset.overrideKind, "TechnicalDifficulties");
-  assert.match(nodeText(overlay.document.aside), /Stage/);
-  assert.match(nodeText(overlay.document.urgentAside), /Urgent overlay/);
+  assert.equal(browser.acknowledgments.at(-1).clock_uncertainty_milliseconds, 50);
+  const offset = browser.acknowledgments.at(-1).clock_offset_milliseconds;
+  browser.setFrames([{fixture: "standby", delay: 2000, serverSkew: 5000}]);
+  browser.invalidate();
+  await browser.flush();
+  assert.equal(browser.acknowledgments.length, 2);
+  assert.equal(browser.acknowledgments.at(-1).clock_uncertainty_milliseconds, 50);
+  assert.equal(browser.acknowledgments.at(-1).clock_offset_milliseconds, offset);
+});
 
-  const replaced = await startBrowser({
-    snapshot: stageTimerSnapshot({
-      ...lower,
-      urgentNotice: {
-        id: "13", revision: "1", kind: "UrgentNotice",
-        text: "Urgent replace", presentation: "Replace", untilCleared: true,
-      },
-    }),
-  });
-  assert.equal(replaced.document.main.dataset.overrideKind, "UrgentNotice");
-  assert.equal(replaced.document.aside, undefined);
-  assert.equal(replaced.document.urgentAside, undefined);
+test("the Stage Timer ignores browser wall-clock jumps after synchronization", async () => {
+  const browser = await startBrowser({entry: "standby", frames: [{fixture: "stage-timer"}]});
+  const timer = browser.document.querySelector("main").querySelector("time[data-stage-timer-clock]");
+  assert.equal(timer.textContent, "45:00");
+  browser.now += 3600000;
+  await browser.advance(1000);
+  assert.equal(timer.textContent, "44:59");
+});
 
-  const emergency = await startBrowser({
-    snapshot: stageTimerSnapshot({
-      ...lower,
-      urgentNotice: {
-        id: "13", revision: "1", kind: "UrgentNotice",
-        text: "Urgent replace", presentation: "Replace", untilCleared: true,
-      },
-      emergencyAlert: {
-        id: "14", revision: "1", kind: "EmergencyAlert",
-        text: "Evacuate", presentation: "Replace", untilCleared: true,
-      },
-    }),
-  });
-  assert.equal(emergency.document.main.dataset.overrideKind, "EmergencyAlert");
-  assert.match(nodeText(emergency.document.main), /Evacuate/);
-  assert.equal(emergency.document.aside, undefined);
-  assert.equal(emergency.document.urgentAside, undefined);
-  assert.equal(emergency.acknowledgments.at(-1).emergencyAlertId, "14");
+test("the adjustment notice hides at its expiry", async () => {
+  const browser = await startBrowser({entry: "standby", frames: [{fixture: "stage-timer"}]});
+  const notice = browser.document.querySelector("main").querySelector("p[data-timer-adjustment-notice]");
+  assert.equal(notice.hidden, false);
+  await browser.advance(3000);
+  assert.equal(notice.hidden, true);
+});
+
+test("the Timeline now-line follows the synchronized clock", async () => {
+  const browser = await startBrowser({entry: "standby", frames: [{fixture: "timeline"}]});
+  const line = browser.document.querySelector("main").querySelector("li.display-timeline-now");
+  const first = line.style.properties.get("--display-offset");
+  assert.ok(Number(first) > 0);
+  await browser.advance(3600000);
+  assert.ok(Number(line.style.properties.get("--display-offset")) > Number(first));
 });
 
 test("display styles preserve content changes while reducing motion", () => {
@@ -1137,7 +924,7 @@ test("display styles preserve content changes while reducing motion", () => {
   assert.match(stylesheet, /@media \(prefers-reduced-motion: reduce\)/);
   assert.match(stylesheet, /transition-duration: 0\.01ms/);
   assert.match(stylesheet, /@media \(min-aspect-ratio: 8\/5\)/);
-  // The ranking the client applies to Now / Next has to be styled, or the
+  // The ranking that the templ applies to Now / Next has to be styled, or the
   // dataset marker is inert and both Sessions read as equally current.
   assert.match(stylesheet, /\[data-slot="now"\]/);
   assert.match(stylesheet, /\[data-slot="next"\]/);
@@ -1190,35 +977,6 @@ test("display styles cover the type scale, lifecycle badges, and connection stat
   assert.match(stylesheet, /\[data-timer-emphasis="urgent"\][^}]*outline/);
 });
 
-test("Event Theme variants survive Display snapshot rendering", async () => {
-  const composition = displayComposition();
-  composition.theme = {
-    ...composition.theme,
-    branding: "Revision",
-    brandAsset: "signal",
-    signalColor: "#ffdf6e",
-    background: "nebula",
-    font: "demoscene",
-  };
-  const browser = await startBrowser({
-    snapshot: displaySnapshot({composition}),
-  });
-  assert.match(browser.document.main.className, /display-background-nebula/);
-  assert.match(browser.document.main.className, /display-font-demoscene/);
-  assert.match(nodeText(browser.document.main), /◆ Revision/);
-  assert.equal(
-    browser.document.main.style.properties.get("--display-signal"),
-    "#ffdf6e",
-  );
-  // The display variable that carries the Theme's surface color is named
-  // for what it carries, and the Nebula backdrop mixes it in rather than a
-  // hardcoded navy, so a bright Theme Preset still tints the backdrop.
-  assert.equal(
-    browser.document.main.style.properties.get("--display-surface"),
-    "#1d4ed8",
-  );
-});
-
 test("Nebula backdrop mixes the Theme's surface color instead of a fixed navy", () => {
   const stylesheet = fs.readFileSync(
     new URL("./display.css", `file://${__filename}`),
@@ -1231,63 +989,45 @@ test("Nebula backdrop mixes the Theme's surface color instead of a fixed navy", 
   assert.doesNotMatch(stylesheet, /#172755/);
 });
 
+// startBrowser runs client.js in a fake browser. Time, timers, fetch and the
+// event stream are fakes, so each test is deterministic.
+//
+// options.entry names the fixture of the entry document. options.frames
+// lists the answers to frame requests; the last one repeats. An answer is a
+// frame built from a fixture, {fail: true}, {status, maintenance}, and any of
+// them can be {deferred: true}, which waits for browser.release().
 async function startBrowser(options = {}) {
   const timers = new Map();
   let nextTimerID = 0;
   const acknowledgments = [];
   const eventSources = [];
-  const storage = new Map();
-  const initialMain = new FakeNode("main");
-  const body = new FakeNode("body");
-  const indicator = new FakeNode("p");
-  indicator.dataset.connection = "connecting";
-  const document = {
-    documentElement: {
-      dataset: {
-        protocolVersion: "beamers.display.v1",
-        assetVersion: "asset-current",
-      },
-    },
-    main: initialMain,
-    aside: undefined,
-    urgentAside: undefined,
-    body,
-    createElement(tagName) {
-      if (browser.failRendering) {
-        throw new Error("renderer unavailable");
-      }
-      return new FakeNode(tagName, document);
-    },
-    querySelector(selector) {
-      if (selector === "main") {
-        return document.main;
-      }
-      if (selector === "#display-connection") {
-        return indicator;
-      }
-      if (selector === "aside[data-stage-message]") {
-        return document.aside;
-      }
-      if (selector === "aside[data-urgent-notice]") {
-        return document.urgentAside;
-      }
-      return undefined;
-    },
-  };
-  body.append = (...children) => {
-    for (const child of children) {
-      if (child.tagName === "aside") {
-        if (child.dataset.urgentNotice) {
-          document.urgentAside = child;
-        } else {
-          document.aside = child;
-        }
-      }
-      body.children.push(child);
-    }
-  };
-  body.document = document;
-  initialMain.document = document;
+  const storage = options.storage ?? new Map();
+  let frames = options.frames ?? [{fixture: options.entry ?? "standby"}];
+  let frameIndex = 0;
+  let releaseDeferred;
+
+  const document = new FakeDocument();
+  const html = document.documentElement;
+  html.setAttribute("data-protocol-version", "beamers.display.v1");
+  html.setAttribute("data-asset-version", "asset-current");
+  html.setAttribute("data-markup-version", markupVersion);
+  const entry = fixture(options.entry ?? "standby");
+  const startTime = options.now ?? fixtureStart;
+  html.setAttribute("data-server-time", iso(startTime));
+  const body = document.body;
+  for (const node of parseHTML(entry.main, document).childNodes) {
+    body.append(node);
+  }
+  const entryMain = body.querySelector("main");
+  entryMain.setAttribute("data-frame-digest", entry.digest);
+  for (const node of parseHTML(entry.overlays, document).childNodes) {
+    body.append(node);
+  }
+  const indicator = document.createElement("p");
+  indicator.setAttribute("id", "display-connection");
+  indicator.setAttribute("data-connection", "connecting");
+  body.append(indicator);
+
   class EventSource {
     constructor(url) {
       this.url = url;
@@ -1308,42 +1048,105 @@ async function startBrowser(options = {}) {
       this.listeners.get(name)?.(event);
     }
   }
+
   const browser = {
     acknowledgments,
     context: undefined,
     document,
+    entryMain,
     entryRequests: 0,
     eventSources,
-    failRendering: false,
-    initialMain,
+    frameRequests: 0,
+    html,
     indicator,
-    now: Date.now(),
     monotonicNow: 0,
+    now: startTime,
+    onReplace: undefined,
+    preflightAborts: 0,
+    preflightHeaders: [],
+    proofs: [],
     reloads: 0,
-    snapshotRequests: 0,
+    requestTimes: [],
     timerDelays() {
-      return [...timers.values()].map((timer) => timer.delay);
+      return [...timers.values()].map((timer) => timer.due - browser.monotonicNow);
+    },
+    setFrames(next) {
+      frames = next;
+      frameIndex = 0;
+    },
+    lastProof() {
+      return browser.proofs.at(-1);
+    },
+    release() {
+      const release = releaseDeferred;
+      releaseDeferred = undefined;
+      release?.();
+    },
+    invalidate(fields = {}) {
+      browser.eventSources.at(-1).emit("invalidate", {
+        data: JSON.stringify({
+          protocol_version: "beamers.display.v1",
+          asset_version: "asset-current",
+          markup_version: markupVersion,
+          stream_id: "stream-1",
+          stream_position: 2,
+          ...fields,
+        }),
+      });
+    },
+    overlayTexts() {
+      return [
+        ...document.querySelectorAll("aside[data-stage-message]"),
+        ...document.querySelectorAll("aside[data-urgent-notice]"),
+      ].map((aside) => aside.textContent);
     },
     async flush() {
       for (let iteration = 0; iteration < 5; iteration++) {
         await new Promise((resolve) => setImmediate(resolve));
       }
     },
-    async runTimer(select) {
-      const found = [...timers].find(([, timer]) => select(timer.delay));
-      assert.ok(found, "expected a matching recovery timer");
-      const [id, timer] = found;
-      timers.delete(id);
-      this.now += timer.delay;
-      this.monotonicNow += timer.delay;
-      timer.callback();
-      await this.flush();
+    // advance moves both clocks forward and runs each timer that falls due,
+    // in order.
+    async advance(milliseconds) {
+      await browser.flush();
+      const target = browser.monotonicNow + milliseconds;
+      // A client that requests in a loop fails here instead of hanging.
+      let budget = 100000;
+      for (;;) {
+        assert.ok(--budget > 0, "timers run in a loop");
+        let found;
+        for (const entryTimer of timers) {
+          if (entryTimer[1].due <= target &&
+              (!found || entryTimer[1].due < found[1].due)) {
+            found = entryTimer;
+          }
+        }
+        if (!found) {
+          break;
+        }
+        const [id, timer] = found;
+        timers.delete(id);
+        const step = Math.max(0, timer.due - browser.monotonicNow);
+        browser.now += step;
+        browser.monotonicNow += step;
+        timer.callback();
+        await browser.flush();
+      }
+      browser.now += target - browser.monotonicNow;
+      browser.monotonicNow = target;
+      await browser.flush();
     },
   };
+  document.onReplace = () => browser.onReplace?.();
+
   const NativeDate = Date;
   class BrowserDate extends NativeDate {
-    constructor(value) {
-      super(value === undefined ? browser.now : value);
+    constructor(...values) {
+      if (values.length === 0) {
+        super(browser.now);
+      } else {
+        super(...values);
+      }
     }
 
     static now() {
@@ -1354,61 +1157,123 @@ async function startBrowser(options = {}) {
       return NativeDate.parse(value);
     }
   }
-  const snapshots = options.snapshots ?? [options.snapshot ?? displaySnapshot()];
+
+  function headers(values) {
+    return {
+      get(name) {
+        return values[name] ?? null;
+      },
+    };
+  }
+
+  function frameBody(spec, index) {
+    const source = fixture(spec.fixture ?? "standby");
+    const body = {
+      protocol_version: "beamers.display.v1",
+      asset_version: spec.assetVersion ?? "asset-current",
+      markup_version: spec.markupVersion ?? markupVersion,
+      frame: {
+        stream_id: spec.streamId ?? "stream-1",
+        sequence: spec.sequence ?? index,
+        digest: spec.digest ?? source.digest,
+        theme: {installation_revision: 1, event_revision: 1},
+      },
+      stream_id: spec.streamId ?? "stream-1",
+      stream_position: spec.position ?? 1,
+      server_time: iso(browser.now + (spec.serverSkew ?? 0)),
+      main: spec.main ?? source.main,
+      overlays: spec.overlays ?? source.overlays,
+      acknowledgment_proof: `proof-${index}`,
+    };
+    if (spec.nextRefreshAt) {
+      body.next_refresh_at = spec.nextRefreshAt;
+    }
+    return body;
+  }
+
+  function aborted(signal) {
+    return new Promise((resolve, reject) => {
+      signal.addEventListener("abort", () => reject(new Error("aborted")));
+    });
+  }
+
   async function fetch(url, request = {}) {
-    if (url.endsWith("/GetSnapshot")) {
-      browser.snapshotRequests++;
-      const snapshotIndex = browser.snapshotRequests - 1;
-      if (browser.snapshotRequests <= (options.snapshotMaintenance ?? 0)) {
+    if (url === "/display/frame") {
+      browser.frameRequests++;
+      browser.requestTimes.push(browser.monotonicNow);
+      const spec = frames[Math.min(frameIndex, frames.length - 1)];
+      frameIndex++;
+      const index = browser.frameRequests;
+      if (spec.deferred) {
+        await new Promise((resolve) => {
+          releaseDeferred = resolve;
+        });
+      }
+      browser.now += spec.delay ?? 0;
+      browser.monotonicNow += spec.delay ?? 0;
+      if (spec.fail) {
+        throw new Error("frame unavailable");
+      }
+      if (spec.status) {
         return {
           ok: false,
-          status: 503,
-          headers: {
-            get(name) {
-              return name === "X-Beamers-Maintenance" ? "upgrade" : null;
-            },
-          },
+          status: spec.status,
+          headers: headers({"X-Beamers-Maintenance": spec.maintenance}),
         };
       }
-      if (browser.snapshotRequests <= (options.snapshotFailures ?? 0)) {
-        throw new Error("snapshot unavailable");
-      }
-      const snapshot = snapshots[
-        Math.min(snapshotIndex, snapshots.length - 1)
-      ];
-      const delay = options.snapshotDelays?.[snapshotIndex] ?? 0;
-      browser.now += delay;
-      browser.monotonicNow += delay;
-      browser.now += options.snapshotWallJumps?.[snapshotIndex] ?? 0;
-      return jsonResponse({snapshot});
+      const body = frameBody(spec, index);
+      browser.proofs.push(body.acknowledgment_proof);
+      return {
+        ok: true,
+        status: 200,
+        headers: headers({}),
+        async json() {
+          return JSON.parse(JSON.stringify(body));
+        },
+      };
     }
-    if (url.endsWith("/Acknowledge")) {
-      acknowledgments.push(JSON.parse(request.body));
-      return jsonResponse({acknowledgment: {}});
+    if (url === "/display/acknowledgment") {
+      const parsed = JSON.parse(request.body);
+      acknowledgments.push(parsed);
+      const statuses = options.acknowledgmentStatuses ?? [204];
+      const status = statuses[Math.min(acknowledgments.length - 1, statuses.length - 1)];
+      return {ok: status >= 200 && status < 300, status, headers: headers({})};
     }
     if (url === "/display") {
       browser.entryRequests++;
+      browser.preflightHeaders.push(request.headers);
+      const preflight = options.preflight ?? {};
+      if (preflight.hang) {
+        try {
+          await aborted(request.signal);
+        } catch (error) {
+          browser.preflightAborts++;
+          throw error;
+        }
+      }
       return {
         ok: true,
-        headers: {
-          get(name) {
-            return name === "X-Beamers-Display-Asset"
-              ? (options.availableAsset ?? "asset-current")
-              : null;
-          },
-        },
+        status: 200,
+        headers: headers({
+          "X-Beamers-Display-Asset": preflight.asset ?? "asset-next",
+          "X-Beamers-Display-Markup": preflight.markup ?? markupVersion,
+        }),
       };
     }
     throw new Error(`unexpected fetch ${url}`);
   }
+
   const context = {
     AbortController,
+    Array,
     Date: BrowserDate,
     EventSource,
     Intl,
     JSON,
-    Math,
+    Map,
+    Math: Object.assign(Object.create(Math), {random: () => options.random ?? 0.5}),
     Number,
+    Object,
     performance: {
       now() {
         return browser.monotonicNow;
@@ -1430,7 +1295,7 @@ async function startBrowser(options = {}) {
     },
     setTimeout(callback, delay) {
       const id = ++nextTimerID;
-      timers.set(id, {callback, delay});
+      timers.set(id, {callback, due: browser.monotonicNow + Math.max(0, delay ?? 0)});
       return id;
     },
     window: {
@@ -1444,166 +1309,313 @@ async function startBrowser(options = {}) {
   browser.context = vm.createContext(context);
   vm.runInContext(clientSource, browser.context, {filename: "client.js"});
   await browser.flush();
+  if (options.refreshFrames === false) {
+    // Boundary tests count requests from here, so the periodic refresh is
+    // pushed out of the way.
+    vm.runInContext("clearTimeout(refreshTimer); refreshTimer = -1;", browser.context);
+  }
   return browser;
 }
 
-function displaySnapshot(overrides = {}) {
-  return {
-    protocolVersion: "beamers.display.v1",
-    assetVersion: "asset-current",
-    serverTime: new Date().toISOString(),
-    displayName: "Test Display",
-    activeEventId: "1",
-    activationGeneration: "1",
-    publishedRevision: "1",
-    standby: true,
-    streamId: "stream-1",
-    streamPosition: "1",
-    snapshotToken: "snapshot-token",
-    sessions: [],
-    composition: displayComposition(),
-    ...overrides,
-  };
-}
+// A small DOM: elements, text, fragments, compound selectors, and an HTML
+// parser for the markup that templ writes.
 
-function displayComposition(overrides = {}) {
-  return {
-    layout: {
-      key: "standby",
-      rotationSeconds: 15,
-      regions: [
-        {name: "branding", widget: "branding", persistent: true},
-        {name: "message", widget: "standby", persistent: true},
-      ],
-      ...overrides,
-    },
-    theme: {
-      branding: "",
-      foregroundColor: "#ffffff",
-      backgroundColor: "#101828",
-      accentColor: "#1d4ed8",
-      signalColor: "#62ebcb",
-      liveColor: "#ff7b72",
-      dangerColor: "#ff8fa3",
-      background: "solid",
-      scrimColor: "#000000",
-      scrimOpacity: 85,
-      font: "sans",
-      transition: "fade",
-    },
-  };
-}
-
-function stageTimerSnapshot(overrides = {}) {
-  return displaySnapshot({
-    standby: false,
-    viewKey: "stage-timer",
-    composition: displayComposition({
-      key: "stage-timer",
-      regions: [
-        {name: "header", widget: "branding", persistent: true},
-        {name: "timer", widget: "stage-timer", persistent: true},
-      ],
-    }),
-    ...overrides,
-  });
-}
-
-function displaySession(title, overrides = {}) {
-  return {
-    title,
-    lifecycle: "Scheduled",
-    forecastStart: "2099-08-21T08:00:00Z",
-    forecastEnd: "2099-08-21T09:00:00Z",
-    presentedStart: "2099-08-21T08:00:00Z",
-    presentedEnd: "2099-08-21T09:00:00Z",
-    presentedStartLabel: "Forecast Start",
-    presentedEndLabel: "Forecast End",
-    ...overrides,
-  };
-}
-
-function jsonResponse(body) {
-  return {
-    ok: true,
-    async json() {
-      return body;
-    },
-  };
-}
-
-function nodeText(node) {
-  return [node.textContent, ...node.children.map(nodeText)].join(" ");
-}
+const voidElements = new Set([
+  "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr",
+]);
 
 class FakeNode {
-  constructor(tagName, document) {
-    this.children = [];
-    this.dataset = {};
-    this.document = document;
-    this.hidden = false;
-    this.style = {
-      properties: new Map(),
-      setProperty(name, value) {
-        this.properties.set(name, value);
-      },
-    };
-    this.classList = {
-      add: (...names) => {
-        this.className = [this.className, ...names].filter(Boolean).join(" ");
-      },
-    };
-    this.tagName = tagName;
-    this.textContent = "";
+  constructor(nodeType, document) {
+    this.nodeType = nodeType;
+    this.ownerDocument = document;
+    this.parentNode = null;
+    this.childNodes = [];
   }
 
-  append(...children) {
-    this.children.push(...children);
+  get children() {
+    return this.childNodes.filter((node) => node.nodeType === 1);
   }
 
-  // querySelectorAll supports only the class-plus-attribute-presence form
-  // client.js actually issues (".display-timeline-now[data-day-start]"),
-  // matched by walking the fake tree rather than a real selector engine.
+  get textContent() {
+    return this.childNodes.map((node) => node.textContent).join("");
+  }
+
+  set textContent(value) {
+    for (const node of this.childNodes) {
+      node.parentNode = null;
+    }
+    this.childNodes = [];
+    if (String(value) !== "") {
+      this.append(new FakeText(String(value), this.ownerDocument));
+    }
+  }
+
+  append(...nodes) {
+    for (const node of nodes) {
+      node.parentNode?.removeChild(node);
+      node.parentNode = this;
+      this.childNodes.push(node);
+    }
+  }
+
+  removeChild(node) {
+    const index = this.childNodes.indexOf(node);
+    if (index >= 0) {
+      this.childNodes.splice(index, 1);
+      node.parentNode = null;
+    }
+  }
+
   querySelectorAll(selector) {
-    const className = selector.match(/^\.([\w-]+)/)?.[1];
-    const attribute = selector.match(/\[data-([\w-]+)\]/)?.[1];
-    const camelAttribute = attribute?.replace(
-      /-([a-z])/g,
-      (_, letter) => letter.toUpperCase(),
-    );
-    const matches = [];
+    const matches = compileSelector(selector);
+    const found = [];
     const walk = (node) => {
       for (const child of node.children) {
-        const classMatches = !className ||
-          (child.className ?? "").split(" ").includes(className);
-        const attributeMatches = !camelAttribute ||
-          child.dataset?.[camelAttribute] !== undefined;
-        if (classMatches && attributeMatches) {
-          matches.push(child);
+        if (matches(child)) {
+          found.push(child);
         }
         walk(child);
       }
     };
     walk(this);
-    return matches;
+    return found;
+  }
+
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+}
+
+class FakeText extends FakeNode {
+  constructor(text, document) {
+    super(3, document);
+    this.data = text;
+  }
+
+  get textContent() {
+    return this.data;
+  }
+
+  set textContent(value) {
+    this.data = String(value);
+  }
+}
+
+class FakeElement extends FakeNode {
+  constructor(tagName, document) {
+    super(1, document);
+    this.tagName = tagName.toUpperCase();
+    this.attributes = new Map();
+    this.style = {
+      properties: new Map(),
+      setProperty(name, value) {
+        this.properties.set(name, String(value));
+      },
+    };
+    this.dataset = new Proxy({}, {
+      get: (_, name) => (typeof name === "string"
+        ? this.getAttribute(datasetAttribute(name)) ?? undefined
+        : undefined),
+      set: (_, name, value) => {
+        this.setAttribute(datasetAttribute(name), value);
+        return true;
+      },
+    });
+    if (this.tagName === "TEMPLATE") {
+      this.content = new FakeNode(11, document);
+    }
+  }
+
+  getAttribute(name) {
+    return this.attributes.has(name) ? this.attributes.get(name) : null;
+  }
+
+  hasAttribute(name) {
+    return this.attributes.has(name);
   }
 
   setAttribute(name, value) {
-    this[name] = value;
+    this.attributes.set(name, String(value));
   }
 
-  replaceWith(replacement) {
-    if (this.document?.main === this) {
-      this.document.main = replacement;
+  removeAttribute(name) {
+    this.attributes.delete(name);
+  }
+
+  get hidden() {
+    return this.hasAttribute("hidden");
+  }
+
+  set hidden(value) {
+    if (value) {
+      this.setAttribute("hidden", "");
+    } else {
+      this.removeAttribute("hidden");
+    }
+  }
+
+  get dateTime() {
+    return this.getAttribute("datetime") ?? "";
+  }
+
+  set dateTime(value) {
+    this.setAttribute("datetime", value);
+  }
+
+  set innerHTML(markup) {
+    this.content = parseHTML(markup, this.ownerDocument);
+  }
+
+  replaceWith(node) {
+    const parent = this.parentNode;
+    const index = parent.childNodes.indexOf(this);
+    node.parentNode?.removeChild(node);
+    parent.childNodes[index] = node;
+    node.parentNode = parent;
+    this.parentNode = null;
+    this.ownerDocument.onReplace?.();
+  }
+
+  after(...nodes) {
+    const parent = this.parentNode;
+    let index = parent.childNodes.indexOf(this) + 1;
+    for (const node of nodes) {
+      node.parentNode?.removeChild(node);
+      parent.childNodes.splice(index, 0, node);
+      node.parentNode = parent;
+      index++;
     }
   }
 
   remove() {
-    if (this.document?.aside === this) {
-      this.document.aside = undefined;
-    }
-    if (this.document?.urgentAside === this) {
-      this.document.urgentAside = undefined;
-    }
+    this.parentNode?.removeChild(this);
   }
+}
+
+class FakeDocument {
+  constructor() {
+    this.documentElement = new FakeElement("html", this);
+    this.body = new FakeElement("body", this);
+    this.documentElement.append(this.body);
+  }
+
+  createElement(tagName) {
+    return new FakeElement(tagName, this);
+  }
+
+  querySelector(selector) {
+    return this.documentElement.querySelector(selector);
+  }
+
+  querySelectorAll(selector) {
+    return this.documentElement.querySelectorAll(selector);
+  }
+}
+
+function datasetAttribute(name) {
+  return `data-${name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
+}
+
+// compileSelector supports compound selectors: a tag, an ID, classes, and
+// attribute conditions with an optional value.
+function compileSelector(selector) {
+  const pattern = /^([a-z0-9]*)((?:#[\w-]+|\.[\w-]+|\[[\w-]+(?:="?[^\]"]*"?)?\])*)$/;
+  const parsed = selector.match(pattern);
+  if (!parsed) {
+    throw new Error(`unsupported selector ${selector}`);
+  }
+  const [, tag, rest] = parsed;
+  const conditions = [...rest.matchAll(/#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:="?([^\]"]*)"?)?\]/g)];
+  return (element) => {
+    if (tag && element.tagName.toLowerCase() !== tag) {
+      return false;
+    }
+    return conditions.every(([, id, className, attribute, value]) => {
+      if (id) {
+        return element.getAttribute("id") === id;
+      }
+      if (className) {
+        return (element.getAttribute("class") ?? "").split(/\s+/).includes(className);
+      }
+      if (!element.hasAttribute(attribute)) {
+        return false;
+      }
+      return value === undefined || element.getAttribute(attribute) === value;
+    });
+  };
+}
+
+function decodeEntities(text) {
+  return text.replace(/&(#x[0-9a-f]+|#[0-9]+|amp|lt|gt|quot|apos);/gi, (_, entity) => {
+    switch (entity.toLowerCase()) {
+    case "amp": return "&";
+    case "lt": return "<";
+    case "gt": return ">";
+    case "quot": return "\"";
+    case "apos": return "'";
+    default:
+      return String.fromCodePoint(entity[1] === "x" || entity[1] === "X"
+        ? Number.parseInt(entity.slice(2), 16)
+        : Number.parseInt(entity.slice(1), 10));
+    }
+  });
+}
+
+// parseHTML parses the markup that templ writes: elements, double-quoted and
+// bare attributes, text, entities, and void elements. It refuses markup that
+// does not nest.
+function parseHTML(markup, document) {
+  const fragment = new FakeNode(11, document);
+  const stack = [fragment];
+  let index = 0;
+  while (index < markup.length) {
+    if (markup.startsWith("</", index)) {
+      const end = markup.indexOf(">", index);
+      const name = markup.slice(index + 2, end).trim().toUpperCase();
+      const open = stack.pop();
+      if (!open || open.tagName !== name) {
+        throw new Error(`unexpected closing tag ${name}`);
+      }
+      index = end + 1;
+      continue;
+    }
+    if (markup[index] === "<") {
+      const tag = /<([a-zA-Z][a-zA-Z0-9]*)/y;
+      tag.lastIndex = index;
+      const name = tag.exec(markup)[1];
+      const element = new FakeElement(name, document);
+      let cursor = tag.lastIndex;
+      const attribute = /\s+([^\s=/>]+)(?:="([^"]*)")?/y;
+      for (;;) {
+        attribute.lastIndex = cursor;
+        const found = attribute.exec(markup);
+        if (!found) {
+          break;
+        }
+        element.setAttribute(found[1], decodeEntities(found[2] ?? ""));
+        cursor = attribute.lastIndex;
+      }
+      while (markup[cursor] === " ") {
+        cursor++;
+      }
+      const selfClosing = markup.startsWith("/>", cursor);
+      if (!selfClosing && markup[cursor] !== ">") {
+        throw new Error(`malformed tag ${name}`);
+      }
+      index = cursor + (selfClosing ? 2 : 1);
+      stack.at(-1).append(element);
+      if (!selfClosing && !voidElements.has(name.toLowerCase())) {
+        stack.push(element);
+      }
+      continue;
+    }
+    const next = markup.indexOf("<", index);
+    const end = next < 0 ? markup.length : next;
+    stack.at(-1).append(new FakeText(decodeEntities(markup.slice(index, end)), document));
+    index = end;
+  }
+  if (stack.length !== 1) {
+    throw new Error("unclosed element");
+  }
+  return fragment;
 }

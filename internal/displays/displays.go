@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -56,10 +55,6 @@ var (
 	ErrDisplayAuthentication = errors.New("Display authentication required")
 	// ErrInvalidAcknowledgment means applied Display state is malformed.
 	ErrInvalidAcknowledgment = errors.New("invalid Display acknowledgment")
-	// ErrAcknowledgmentRegression means applied Display state moved backward.
-	ErrAcknowledgmentRegression = errors.New("Display acknowledgment regressed")
-	// ErrAcknowledgmentConflict means one stream position names different applied state.
-	ErrAcknowledgmentConflict = errors.New("Display acknowledgment conflicts")
 	// ErrDisplayNotFound means Assignment targeted no enrolled Display.
 	ErrDisplayNotFound = errors.New("Display not found")
 	// ErrDisplayAlreadyEnrolled means re-Enrollment targeted an active Display credential.
@@ -190,54 +185,6 @@ type DisplayOverride struct {
 	UntilCleared bool
 	ExpiresAt    time.Time
 	Presentation string
-}
-
-// AcknowledgmentInput reports the exact state one Display has applied.
-type AcknowledgmentInput struct {
-	ProtocolVersion               string
-	AssetVersion                  string
-	StreamID                      string
-	StreamPosition                uint64
-	ActiveEventID                 int64
-	ActivationGeneration          int64
-	PublishedRevision             int64
-	Standby                       bool
-	ClockOffset                   int64
-	ClockUncertainty              uint64
-	RendererUnstable              bool
-	StageMessageID                int64
-	StageMessageRevision          int64
-	TechnicalDifficultiesID       int64
-	TechnicalDifficultiesRevision int64
-	UrgentNoticeID                int64
-	UrgentNoticeRevision          int64
-	EmergencyAlertID              int64
-	EmergencyAlertRevision        int64
-}
-
-// Acknowledgment is the latest durably recorded state one Display applied.
-type Acknowledgment struct {
-	DisplayID                     int
-	ProtocolVersion               string
-	AssetVersion                  string
-	StreamID                      string
-	StreamPosition                uint64
-	ActiveEventID                 int
-	ActivationGeneration          int
-	PublishedRevision             int
-	AppliedAt                     time.Time
-	Standby                       bool
-	ClockOffset                   int64
-	ClockUncertainty              uint64
-	RendererUnstable              bool
-	StageMessageID                int
-	StageMessageRevision          int
-	TechnicalDifficultiesID       int
-	TechnicalDifficultiesRevision int
-	UrgentNoticeID                int
-	UrgentNoticeRevision          int
-	EmergencyAlertID              int
-	EmergencyAlertRevision        int
 }
 
 // Session is one Display-safe committed Schedule item.
@@ -726,89 +673,6 @@ func timerThresholds(found []displayviews.TimerThreshold) []stagetimer.Threshold
 		})
 	}
 	return result
-}
-
-// Acknowledge independently records state already applied by one Display.
-func (service *Service) Acknowledge(
-	ctx context.Context,
-	credential string,
-	input AcknowledgmentInput,
-) (Acknowledgment, error) {
-	if !validDisplayToken(credential) {
-		return Acknowledgment{}, ErrDisplayAuthentication
-	}
-	ctx = systemactor.NewContext(ctx, systemactor.Display)
-	if input.ProtocolVersion != protocolVersion ||
-		input.AssetVersion != AssetVersion() ||
-		input.StreamID == "" ||
-		len(input.StreamID) > 200 ||
-		input.StreamPosition > math.MaxInt64 ||
-		input.ActiveEventID < 0 || input.ActiveEventID > math.MaxInt ||
-		input.ActivationGeneration < 0 || input.ActivationGeneration > math.MaxInt ||
-		input.PublishedRevision < 0 || input.PublishedRevision > math.MaxInt ||
-		input.StageMessageID < 0 || input.StageMessageID > math.MaxInt ||
-		input.StageMessageRevision < 0 || input.StageMessageRevision > math.MaxInt ||
-		input.TechnicalDifficultiesID < 0 || input.TechnicalDifficultiesID > math.MaxInt ||
-		input.TechnicalDifficultiesRevision < 0 || input.TechnicalDifficultiesRevision > math.MaxInt ||
-		input.UrgentNoticeID < 0 || input.UrgentNoticeID > math.MaxInt ||
-		input.UrgentNoticeRevision < 0 || input.UrgentNoticeRevision > math.MaxInt ||
-		input.EmergencyAlertID < 0 || input.EmergencyAlertID > math.MaxInt ||
-		input.EmergencyAlertRevision < 0 || input.EmergencyAlertRevision > math.MaxInt ||
-		input.ClockOffset < -maxClockHealthMillis ||
-		input.ClockOffset > maxClockHealthMillis ||
-		input.ClockUncertainty > uint64(maxClockHealthMillis) {
-		return Acknowledgment{}, ErrInvalidAcknowledgment
-	}
-	stored, err := service.storage.RecordDisplayAcknowledgment(ctx, digest(credential), store.DisplayAcknowledgment{
-		ProtocolVersion: input.ProtocolVersion, AssetVersion: input.AssetVersion,
-		StreamID:       input.StreamID,
-		StreamPosition: int64(input.StreamPosition), ActiveEventID: int(input.ActiveEventID),
-		ActivationGeneration:          int(input.ActivationGeneration),
-		PublishedRevision:             int(input.PublishedRevision),
-		StageMessageID:                int(input.StageMessageID),
-		StageMessageRevision:          int(input.StageMessageRevision),
-		TechnicalDifficultiesID:       int(input.TechnicalDifficultiesID),
-		TechnicalDifficultiesRevision: int(input.TechnicalDifficultiesRevision),
-		UrgentNoticeID:                int(input.UrgentNoticeID),
-		UrgentNoticeRevision:          int(input.UrgentNoticeRevision),
-		EmergencyAlertID:              int(input.EmergencyAlertID),
-		EmergencyAlertRevision:        int(input.EmergencyAlertRevision),
-		AppliedAt:                     service.now().UTC(), AppliedStandby: input.Standby,
-		ClockOffsetMilliseconds:      input.ClockOffset,
-		ClockUncertaintyMilliseconds: int64(input.ClockUncertainty),
-		RendererUnstable:             input.RendererUnstable,
-	})
-	switch {
-	case errors.Is(err, store.ErrDisplayCredential):
-		return Acknowledgment{}, ErrDisplayAuthentication
-	case errors.Is(err, store.ErrDisplayAcknowledgmentRegression):
-		return Acknowledgment{}, ErrAcknowledgmentRegression
-	case errors.Is(err, store.ErrDisplayAcknowledgmentConflict):
-		return Acknowledgment{}, ErrAcknowledgmentConflict
-	case err != nil:
-		return Acknowledgment{}, err
-	}
-	if stored.StreamPosition < 0 || stored.ClockUncertaintyMilliseconds < 0 {
-		return Acknowledgment{}, errors.New("stored Display acknowledgment values are invalid")
-	}
-	return Acknowledgment{
-		DisplayID: stored.DisplayID, ProtocolVersion: stored.ProtocolVersion,
-		AssetVersion: stored.AssetVersion,
-		StreamID:     stored.StreamID, StreamPosition: uint64(stored.StreamPosition),
-		ActiveEventID:        stored.ActiveEventID,
-		ActivationGeneration: stored.ActivationGeneration,
-		PublishedRevision:    stored.PublishedRevision, AppliedAt: stored.AppliedAt,
-		StageMessageID: stored.StageMessageID, StageMessageRevision: stored.StageMessageRevision,
-		TechnicalDifficultiesID:       stored.TechnicalDifficultiesID,
-		TechnicalDifficultiesRevision: stored.TechnicalDifficultiesRevision,
-		UrgentNoticeID:                stored.UrgentNoticeID,
-		UrgentNoticeRevision:          stored.UrgentNoticeRevision,
-		EmergencyAlertID:              stored.EmergencyAlertID,
-		EmergencyAlertRevision:        stored.EmergencyAlertRevision,
-		Standby:                       stored.AppliedStandby, ClockOffset: stored.ClockOffsetMilliseconds,
-		ClockUncertainty: uint64(stored.ClockUncertaintyMilliseconds),
-		RendererUnstable: stored.RendererUnstable,
-	}, nil
 }
 
 // List returns current Display routing summaries to the Active Event's Crew Members.
