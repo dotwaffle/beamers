@@ -173,7 +173,7 @@ func TestHealthyAdministratorPreparesAndCancelsRestoreWithoutCutover(t *testing.
 		t.Fatalf("load Backup configuration: %v", err)
 	}
 	archivePath := filepath.Join(t.TempDir(), "backup.zip")
-	if _, err = installation.CreateBackup(ctx, backup.CreateInput{
+	if _, _, err = installation.CreateBackup(ctx, backup.CreateInput{
 		DataDir:       dataDir,
 		OutputPath:    archivePath,
 		Mode:          backup.Sanitized,
@@ -239,7 +239,8 @@ func TestHealthyAdministratorPreparesAndCancelsRestoreWithoutCutover(t *testing.
 	if err = json.Unmarshal(previewResponse.Body.Bytes(), &plan); err != nil {
 		t.Fatalf("decode Restore plan: %v", err)
 	}
-	if plan.DataQuarantine == "" || plan.Manifest.Mode != backup.Sanitized {
+	if plan.DataQuarantine == "" || plan.Manifest.Mode != backup.Sanitized ||
+		plan.AuthoritySource != backup.AuthorityFromNone {
 		t.Fatalf("Restore plan = %+v", plan)
 	}
 

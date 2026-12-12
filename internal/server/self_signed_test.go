@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
+	"github.com/dotwaffle/beamers/internal/backup"
 	"github.com/dotwaffle/beamers/internal/localtls"
 	"github.com/dotwaffle/beamers/internal/operations"
 )
@@ -338,5 +340,66 @@ func TestSelfSignedModeWritesNothingInLocalRecoveryMode(t *testing.T) {
 	}
 	if err := operations.Initialize(t.Context(), dataDir); err != nil {
 		t.Fatalf("init after a start in the self-signed mode: %v", err)
+	}
+}
+
+// TestTheReceiptRecordsTheDefaultTLSNames proves that a start with no
+// --tls-name records the names that the server certificate holds, so a
+// Restore onto another host shows the difference.
+func TestTheReceiptRecordsTheDefaultTLSNames(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "installation")
+	if err := operations.Initialize(t.Context(), dataDir); err != nil {
+		t.Fatalf("initialize installation: %v", err)
+	}
+	address := reserveTCPAddress(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	result := make(chan error, 1)
+	go func() {
+		result <- Run(ctx, Config{
+			DataDir: dataDir, ListenAddress: address,
+			BuildVersion: "test", ShutdownTimeout: 5 * time.Second,
+			Logger:         slog.New(slog.DiscardHandler),
+			TracerProvider: tracenoop.NewTracerProvider(),
+			MeterProvider:  noop.NewMeterProvider(),
+			Propagator:     propagation.TraceContext{},
+			TLSSelfSigned:  true,
+		})
+	}()
+	defer func() {
+		cancel()
+		if err := <-result; err != nil {
+			t.Errorf("Run: %v", err)
+		}
+	}()
+	var configuration backup.Configuration
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var err error
+		// A receipt of an earlier start can exist. Wait for this start.
+		configuration, err = backup.LoadConfiguration(dataDir, "")
+		if err == nil && configuration.TLSSelfSigned {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no configuration receipt: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !configuration.TLSSelfSigned || !slices.Contains(configuration.TLSNames, "localhost") {
+		t.Fatalf("receipt TLS names = %v; want the default names", configuration.TLSNames)
+	}
+}
+
+func TestWithEffectiveTLSNamesUsesTheNamesOfTheCertificate(t *testing.T) {
+	manager, err := localtls.Open(t.TempDir(), []string{"Beamers.Test", "0:0:0:0:0:0:0:1"}, time.Now)
+	if err != nil {
+		t.Fatalf("open local authority: %v", err)
+	}
+	config := withEffectiveTLSNames(Config{TLSNames: []string{"given"}}, manager)
+	if !slices.Equal(config.TLSNames, []string{"::1", "beamers.test"}) {
+		t.Fatalf("effective names = %v", config.TLSNames)
+	}
+	if config = withEffectiveTLSNames(Config{TLSNames: []string{"given"}}, nil); !slices.Equal(config.TLSNames, []string{"given"}) {
+		t.Fatalf("names without an authority = %v", config.TLSNames)
 	}
 }

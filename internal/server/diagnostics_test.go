@@ -270,7 +270,7 @@ func TestDiagnosticsReportBackupAgeAfterCompletion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load Backup configuration: %v", err)
 	}
-	if _, err := installation.CreateBackup(t.Context(), backup.CreateInput{
+	if _, _, err := installation.CreateBackup(t.Context(), backup.CreateInput{
 		DataDir:        application.config.DataDir,
 		AttachmentsDir: application.config.AttachmentsDir,
 		OutputPath:     archivePath,

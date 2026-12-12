@@ -3,6 +3,7 @@ package backup
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,20 +15,25 @@ import (
 	"os"
 	pathpkg "path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/dotwaffle/beamers/internal/diskspace"
+	"github.com/dotwaffle/beamers/internal/localtls"
 	"github.com/dotwaffle/beamers/internal/store"
 	"github.com/dotwaffle/beamers/internal/systemactor"
 )
 
 const (
-	formatVersion         = 2
-	manifestName          = "manifest.json"
-	databaseName          = "database/beamers.db"
-	maxArchiveEntries     = 32_770
+	formatVersion        = 3
+	manifestName         = "manifest.json"
+	databaseName         = "database/beamers.db"
+	maxAttachmentEntries = 32_768
+	// maxArchiveEntries is the manifest, the database, the authority, and
+	// the Attachments.
+	maxArchiveEntries     = maxAttachmentEntries + 3
 	maxManifestBytes      = 64 << 20
 	maxDatabaseBytes      = 64 << 30
 	maxAttachmentBytes    = 64 << 20
@@ -59,6 +65,9 @@ type Manifest struct {
 	Configuration              Configuration `json:"configuration"`
 	ConfigurationSHA256        string        `json:"configuration_sha256"`
 	Attachments                []Attachment  `json:"attachments"`
+	// Authority names the authority entry. Only a Full-Fidelity archive can
+	// have one. A Sanitized manifest must not have the key at all.
+	Authority *AuthorityEntry `json:"authority,omitempty"`
 }
 
 // Attachment identifies one immutable Attachment Store object.
@@ -76,6 +85,20 @@ type CreateInput struct {
 	Mode           Mode
 	Now            time.Time
 	Configuration  Configuration
+	// UpgradeRollback marks the rollback Backup of a schema upgrade. Its
+	// snapshot has the schema before the upgrade, so the checks that an
+	// ordinary Restore runs on a snapshot do not apply to it. The upgrade
+	// verifies that Backup with its own rule.
+	UpgradeRollback bool
+}
+
+// CreateReport says what a Backup left out. It is not part of the Manifest,
+// so it does not change what Verify returns.
+type CreateReport struct {
+	// AuthorityOmitted is the reason why a Full-Fidelity Backup holds no
+	// authority entry although the host has authority files that cannot be
+	// used. It is empty in each other case. A caller shows it as a warning.
+	AuthorityOmitted string
 }
 
 // RestoreInput selects one verified Backup and local destination.
@@ -92,10 +115,10 @@ type RestoreInput struct {
 }
 
 // Create writes and verifies one installation Backup.
-func Create(ctx context.Context, input CreateInput) (manifest Manifest, returnErr error) {
+func Create(ctx context.Context, input CreateInput) (manifest Manifest, report CreateReport, returnErr error) {
 	ctx = systemactor.NewContext(ctx, systemactor.Backup)
 	if input.DataDir == "" {
-		return Manifest{}, errors.New("backup data directory is required")
+		return Manifest{}, CreateReport{}, errors.New("backup data directory is required")
 	}
 	if input.AttachmentsDir == "" {
 		input.AttachmentsDir = filepath.Join(input.DataDir, "attachments")
@@ -106,66 +129,57 @@ func Create(ctx context.Context, input CreateInput) (manifest Manifest, returnEr
 	}
 	releaseAccess, err := store.HoldExclusiveAccess(accessRoots...)
 	if err != nil {
-		return Manifest{}, err
+		return Manifest{}, CreateReport{}, err
 	}
 	defer func() {
 		returnErr = errors.Join(returnErr, releaseAccess())
 	}()
 	installation, err := store.Open(ctx, input.DataDir)
 	if err != nil {
-		return Manifest{}, err
+		return Manifest{}, CreateReport{}, err
 	}
 	defer func() {
 		returnErr = errors.Join(returnErr, installation.Close())
 	}()
 	if startupErr := installation.StartupError(); startupErr != nil {
-		return Manifest{}, startupErr
+		return Manifest{}, CreateReport{}, startupErr
 	}
 	return CreateWithStorage(ctx, installation, input)
 }
 
 // CreateWithStorage writes a Backup through an already open installation.
+// It takes the snapshot, builds and checks the archive in a staging
+// directory beside the output, and then publishes it.
 func CreateWithStorage(
 	ctx context.Context,
 	installation *store.SQLite,
 	input CreateInput,
-) (Manifest, error) {
+) (Manifest, CreateReport, error) {
 	if installation == nil || input.OutputPath == "" {
-		return Manifest{}, errors.New("backup storage and output are required")
+		return Manifest{}, CreateReport{}, errors.New("backup storage and output are required")
 	}
 	ctx = systemactor.NewContext(ctx, systemactor.Backup)
-	if input.Mode == "" {
-		input.Mode = Sanitized
+	input, err := normalizeCreateInput(input)
+	if err != nil {
+		return Manifest{}, CreateReport{}, err
 	}
-	if input.Mode != Sanitized && input.Mode != FullFidelity {
-		return Manifest{}, errors.New("backup mode is invalid")
-	}
-	if input.Now.IsZero() {
-		input.Now = time.Now().UTC()
-	}
-	if input.AttachmentsDir == "" {
-		if input.DataDir == "" {
-			return Manifest{}, errors.New("backup Attachment Store root is required")
-		}
-		input.AttachmentsDir = filepath.Join(input.DataDir, "attachments")
-	}
-	if _, err := os.Stat(input.OutputPath); err == nil {
-		return Manifest{}, errors.New("backup output already exists")
+	if _, err = os.Stat(input.OutputPath); err == nil {
+		return Manifest{}, CreateReport{}, errors.New("backup output already exists")
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return Manifest{}, fmt.Errorf("inspect Backup output: %w", err)
+		return Manifest{}, CreateReport{}, fmt.Errorf("inspect Backup output: %w", err)
 	}
-	if err := preflightDiskSpace(preflightDiskSpaceInput{
+	if preflightErr := preflightDiskSpace(preflightDiskSpaceInput{
 		DataDir:        input.DataDir,
 		AttachmentsDir: input.AttachmentsDir,
 		OutputPath:     input.OutputPath,
 		RequireFree:    diskspace.RequireFree,
-	}); err != nil {
-		return Manifest{}, err
+	}); preflightErr != nil {
+		return Manifest{}, CreateReport{}, preflightErr
 	}
 
 	workDir, err := os.MkdirTemp(filepath.Dir(input.OutputPath), ".beamers-backup-*")
 	if err != nil {
-		return Manifest{}, fmt.Errorf("create Backup staging directory: %w", err)
+		return Manifest{}, CreateReport{}, fmt.Errorf("create Backup staging directory: %w", err)
 	}
 	defer func() {
 		_ = os.RemoveAll(workDir)
@@ -173,69 +187,29 @@ func CreateWithStorage(
 	snapshotPath := filepath.Join(workDir, "beamers.db")
 	schemaVersion := installation.SchemaVersion()
 	if snapshotErr := installation.Snapshot(ctx, snapshotPath); snapshotErr != nil {
-		return Manifest{}, snapshotErr
+		return Manifest{}, CreateReport{}, snapshotErr
 	}
-	storedAttachments, err := store.BackupAttachmentsFromSnapshot(ctx, snapshotPath)
-	if err != nil {
-		return Manifest{}, err
-	}
-	if input.Mode == Sanitized {
-		if sanitizeErr := store.SanitizeSnapshot(ctx, snapshotPath); sanitizeErr != nil {
-			return Manifest{}, sanitizeErr
-		}
-	} else if removeErr := store.RemoveHostSetupTokens(ctx, snapshotPath); removeErr != nil {
-		return Manifest{}, removeErr
-	}
-	databaseHash, err := fileSHA256(ctx, snapshotPath)
-	if err != nil {
-		return Manifest{}, err
-	}
-	attachments := make([]Attachment, 0, len(storedAttachments))
-	for _, stored := range storedAttachments {
-		attachment := Attachment{
-			StorageKey: stored.StorageKey,
-			SHA256:     stored.SHA256,
-			SizeBytes:  stored.SizeBytes,
-		}
-		if verifyErr := verifyAttachment(ctx, input.AttachmentsDir, attachment); verifyErr != nil {
-			return Manifest{}, verifyErr
-		}
-		attachments = append(attachments, attachment)
-	}
-	configuration, err := normalizeConfiguration(input.Configuration)
-	if err != nil {
-		return Manifest{}, err
-	}
-	configurationHash, err := configurationSHA256(configuration)
-	if err != nil {
-		return Manifest{}, err
-	}
-	manifest := Manifest{
-		FormatVersion:              formatVersion,
-		Mode:                       input.Mode,
-		SchemaVersion:              schemaVersion,
-		MinimumReaderSchemaVersion: schemaVersion,
-		MinimumWriterSchemaVersion: schemaVersion,
-		CreatedAt:                  input.Now.UTC(),
-		DatabaseSHA256:             databaseHash,
-		Configuration:              configuration,
-		ConfigurationSHA256:        configurationHash,
-		Attachments:                attachments,
+	authority := HostAuthority{State: AuthorityAbsent}
+	if input.Mode == FullFidelity && input.DataDir != "" {
+		authority = InspectAuthority(input.DataDir)
 	}
 	stagedArchive := filepath.Join(workDir, "archive")
-	if writeErr := writeArchive(
-		stagedArchive,
-		snapshotPath,
-		input.AttachmentsDir,
-		manifest,
-	); writeErr != nil {
-		return Manifest{}, writeErr
+	manifest, err := buildArchive(ctx, buildInput{
+		create:        input,
+		snapshotPath:  snapshotPath,
+		schemaVersion: schemaVersion,
+		authority:     authority,
+		archivePath:   stagedArchive,
+	})
+	if err != nil {
+		return Manifest{}, CreateReport{}, err
 	}
-	if _, err = Verify(ctx, stagedArchive); err != nil {
-		return Manifest{}, err
+	// A canceled Backup publishes nothing.
+	if cancelErr := ctx.Err(); cancelErr != nil {
+		return Manifest{}, CreateReport{}, cancelErr
 	}
 	if err := installArchive(stagedArchive, input.OutputPath, syncDirectory); err != nil {
-		return Manifest{}, err
+		return Manifest{}, CreateReport{}, err
 	}
 	// The archive is durable at this point, so the Backup has succeeded
 	// regardless of whether the completion marker below can be written.
@@ -244,7 +218,152 @@ func CreateWithStorage(
 	// published archive as a failed Backup, and a CLI or browser caller
 	// retrying would then find "backup output already exists" instead.
 	_ = recordCompletion(input.DataDir, manifest.CreatedAt)
+	var report CreateReport
+	if authority.State == AuthorityUnusable {
+		report.AuthorityOmitted = authority.Reason
+	}
+	return manifest, report, nil
+}
+
+func normalizeCreateInput(input CreateInput) (CreateInput, error) {
+	if input.Mode == "" {
+		input.Mode = Sanitized
+	}
+	if input.Mode != Sanitized && input.Mode != FullFidelity {
+		return CreateInput{}, errors.New("backup mode is invalid")
+	}
+	if input.Now.IsZero() {
+		input.Now = time.Now().UTC()
+	}
+	if input.AttachmentsDir == "" {
+		if input.DataDir == "" {
+			return CreateInput{}, errors.New("backup Attachment Store root is required")
+		}
+		input.AttachmentsDir = filepath.Join(input.DataDir, "attachments")
+	}
+	return input, nil
+}
+
+// buildInput is what buildArchive needs: a closed database snapshot, the
+// state of the host authority, and the staged archive path to create.
+type buildInput struct {
+	create        CreateInput
+	snapshotPath  string
+	schemaVersion int
+	authority     HostAuthority
+	archivePath   string
+}
+
+// Format keeps the authority bytes out of each format verb.
+func (input buildInput) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(state, "buildInput{archive: %s, authority: %v}", input.archivePath, input.authority)
+}
+
+// buildArchive removes the secrets that the mode excludes from the
+// snapshot, writes the archive, and runs the publication checks: the
+// snapshot passes the checks of an ordinary Restore (P2), and the archive
+// verifies and holds exactly the authority that the build put in (P1, P3).
+// The authority goes in only for a Full-Fidelity Backup with a valid host
+// authority.
+func buildArchive(ctx context.Context, input buildInput) (Manifest, error) {
+	storedAttachments, err := store.BackupAttachmentsFromSnapshot(ctx, input.snapshotPath)
+	if err != nil {
+		return Manifest{}, err
+	}
+	if input.create.Mode == Sanitized {
+		err = store.SanitizeSnapshot(ctx, input.snapshotPath)
+	} else {
+		err = store.RemoveHostSetupTokens(ctx, input.snapshotPath)
+	}
+	if err != nil {
+		return Manifest{}, err
+	}
+	manifest := Manifest{
+		FormatVersion:              formatVersion,
+		Mode:                       input.create.Mode,
+		SchemaVersion:              input.schemaVersion,
+		MinimumReaderSchemaVersion: input.schemaVersion,
+		MinimumWriterSchemaVersion: input.schemaVersion,
+		CreatedAt:                  input.create.Now.UTC(),
+	}
+	if !input.create.UpgradeRollback {
+		if checkErr := checkPublishedSnapshot(ctx, input.snapshotPath, manifest); checkErr != nil {
+			return Manifest{}, checkErr
+		}
+	}
+	manifest.DatabaseSHA256, err = fileSHA256(ctx, input.snapshotPath)
+	if err != nil {
+		return Manifest{}, err
+	}
+	manifest.Attachments = make([]Attachment, 0, len(storedAttachments))
+	for _, stored := range storedAttachments {
+		attachment := Attachment{
+			StorageKey: stored.StorageKey,
+			SHA256:     stored.SHA256,
+			SizeBytes:  stored.SizeBytes,
+		}
+		if verifyErr := verifyAttachment(ctx, input.create.AttachmentsDir, attachment); verifyErr != nil {
+			return Manifest{}, verifyErr
+		}
+		manifest.Attachments = append(manifest.Attachments, attachment)
+	}
+	manifest.Configuration, err = normalizeConfiguration(input.create.Configuration)
+	if err != nil {
+		return Manifest{}, err
+	}
+	manifest.ConfigurationSHA256, err = configurationSHA256(manifest.Configuration)
+	if err != nil {
+		return Manifest{}, err
+	}
+	var bundle []byte
+	if input.create.Mode == FullFidelity && input.authority.State == AuthorityValid {
+		bundle = input.authority.parts.bundle()
+		manifest.Authority = &AuthorityEntry{
+			SHA256:    input.authority.parts.sha256(),
+			SizeBytes: int64(len(bundle)),
+		}
+	}
+	if writeErr := writeArchive(ctx, archiveContent{
+		archivePath:    input.archivePath,
+		snapshotPath:   input.snapshotPath,
+		attachmentsDir: input.create.AttachmentsDir,
+		manifest:       manifest,
+		authority:      bundle,
+	}); writeErr != nil {
+		return Manifest{}, writeErr
+	}
+	verified, err := verifyArchive(ctx, input.archivePath)
+	if err != nil {
+		return Manifest{}, err
+	}
+	if !sameAuthority(verified, manifest.Authority, bundle) {
+		return Manifest{}, errors.New("backup authority entry changed during the Backup")
+	}
 	return manifest, nil
+}
+
+// sameAuthority reports whether the verified archive holds the authority
+// entry that the build wrote.
+func sameAuthority(verified verifiedArchive, entry *AuthorityEntry, bundle []byte) bool {
+	return reflect.DeepEqual(verified.manifest.Authority, entry) &&
+		bytes.Equal(verified.authority.bundle(), bundle)
+}
+
+// checkPublishedSnapshot runs the checks that an ordinary Restore runs on a
+// snapshot, so that Beamers publishes no archive that it cannot restore.
+func checkPublishedSnapshot(ctx context.Context, snapshotPath string, manifest Manifest) error {
+	checks := errors.Join(
+		validateCompatibility(manifest),
+		store.ValidateSnapshot(ctx, snapshotPath),
+		store.ValidateNoHostSetupTokens(ctx, snapshotPath),
+	)
+	if manifest.Mode == Sanitized {
+		checks = errors.Join(checks, store.ValidateSanitizedSnapshot(ctx, snapshotPath))
+	}
+	if checks != nil {
+		return fmt.Errorf("backup snapshot fails the Restore checks: %w", checks)
+	}
+	return nil
 }
 
 // completionMarkerName holds the timestamp of the most recently completed
@@ -348,143 +467,339 @@ func installArchive(staged, output string, syncParent func(string) error) error 
 	return nil
 }
 
+// ErrUnsupportedArchiveVersion reports an archive whose format version this
+// executable does not read. Verify checks the version before each other
+// rule. Use errors.AsType with *UnsupportedArchiveVersionError for the
+// versions.
+var ErrUnsupportedArchiveVersion = errors.New("backup archive format version is not supported")
+
+// UnsupportedArchiveVersionError names the format version of an archive and
+// the version that this executable reads.
+type UnsupportedArchiveVersionError struct {
+	Found     int
+	Supported int
+}
+
+func (unsupported *UnsupportedArchiveVersionError) Error() string {
+	return fmt.Sprintf(
+		"backup archive format version %d is not supported: this executable reads only format version %d",
+		unsupported.Found, unsupported.Supported,
+	)
+}
+
+// Unwrap makes errors.Is match ErrUnsupportedArchiveVersion.
+func (*UnsupportedArchiveVersionError) Unwrap() error { return ErrUnsupportedArchiveVersion }
+
+func unsupportedArchiveVersion(found int) error {
+	return &UnsupportedArchiveVersionError{Found: found, Supported: formatVersion}
+}
+
 // Verify validates one complete Backup without extracting it.
 func Verify(ctx context.Context, archivePath string) (Manifest, error) {
+	verified, err := verifyArchive(ctx, archivePath)
+	return verified.manifest, err
+}
+
+// verifiedArchive is a verified manifest and the parsed authority entry. The
+// authority is zero when the archive has no entry.
+type verifiedArchive struct {
+	manifest  Manifest
+	authority authorityParts
+}
+
+// Format keeps the authority bytes out of each format verb.
+func (verified verifiedArchive) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(state, "verifiedArchive{mode: %s, authority: %v}", verified.manifest.Mode, verified.authority)
+}
+
+// archiveEntries are the entries of an archive, by role.
+type archiveEntries struct {
+	database    *zip.File
+	authority   *zip.File
+	attachments map[string]*zip.File
+}
+
+func verifyArchive(ctx context.Context, archivePath string) (verifiedArchive, error) {
 	if err := ctx.Err(); err != nil {
-		return Manifest{}, err
+		return verifiedArchive{}, err
 	}
 	info, err := os.Stat(archivePath)
 	if err != nil {
-		return Manifest{}, errors.New("open Backup archive")
+		return verifiedArchive{}, errors.New("open Backup archive")
 	}
 	if info.Size() > MaxArchiveBytes {
-		return Manifest{}, errors.New("backup archive exceeds compressed size limit")
+		return verifiedArchive{}, errors.New("backup archive exceeds compressed size limit")
 	}
 	archive, err := zip.OpenReader(archivePath)
 	if err != nil {
-		return Manifest{}, errors.New("open Backup archive")
+		return verifiedArchive{}, errors.New("open Backup archive")
 	}
 	defer func() {
 		_ = archive.Close()
 	}()
 	if resourceErr := validateArchiveResources(archive.File); resourceErr != nil {
-		return Manifest{}, resourceErr
+		return verifiedArchive{}, resourceErr
+	}
+	remainingOutputBytes := int64(maxArchiveOutputBytes)
+	manifest, err := readArchiveManifest(ctx, archive.File, &remainingOutputBytes)
+	if err != nil {
+		return verifiedArchive{}, err
+	}
+	if formatErr := validateFormatEntries(archive.File); formatErr != nil {
+		return verifiedArchive{}, formatErr
+	}
+	entries, err := sortArchiveEntries(archive.File)
+	if err != nil {
+		return verifiedArchive{}, err
+	}
+	if manifestErr := validateManifest(manifest); manifestErr != nil {
+		return verifiedArchive{}, manifestErr
+	}
+	if entries.database == nil {
+		return verifiedArchive{}, errors.New("backup manifest is invalid")
+	}
+	manifest.Configuration, err = normalizeConfiguration(manifest.Configuration)
+	if err != nil {
+		return verifiedArchive{}, errors.New("backup service configuration is invalid")
+	}
+	if databaseErr := verifyDatabaseEntry(ctx, entries.database, manifest, &remainingOutputBytes); databaseErr != nil {
+		return verifiedArchive{}, databaseErr
+	}
+	if attachmentsErr := verifyAttachmentEntries(ctx, entries.attachments, manifest, &remainingOutputBytes); attachmentsErr != nil {
+		return verifiedArchive{}, attachmentsErr
+	}
+	authority, err := verifyAuthorityEntry(ctx, entries.authority, manifest.Authority, &remainingOutputBytes)
+	if err != nil {
+		return verifiedArchive{}, err
+	}
+	return verifiedArchive{manifest: manifest, authority: authority}, nil
+}
+
+// readArchiveManifest decodes the one manifest of the archive. It checks the
+// format version before each other rule, so an archive of another version
+// reports only that. In a Sanitized manifest the authority key must be
+// absent. A JSON key matches a field without regard to case, so the check
+// does too.
+func readArchiveManifest(
+	ctx context.Context,
+	files []*zip.File,
+	remainingOutputBytes *int64,
+) (Manifest, error) {
+	var manifestFile *zip.File
+	for _, file := range files {
+		if file.Name != manifestName {
+			continue
+		}
+		if manifestFile != nil {
+			return Manifest{}, errors.New("backup archive contains a duplicate manifest")
+		}
+		manifestFile = file
+	}
+	if manifestFile == nil {
+		return Manifest{}, errors.New("backup manifest is invalid")
+	}
+	var raw json.RawMessage
+	manifestBytes, err := decodeZIPJSON(ctx, manifestFile, &raw)
+	if err != nil {
+		return Manifest{}, err
+	}
+	if budgetErr := consumeArchiveOutput(remainingOutputBytes, manifestBytes); budgetErr != nil {
+		return Manifest{}, budgetErr
+	}
+	var version struct {
+		FormatVersion int `json:"format_version"`
+	}
+	if err = json.Unmarshal(raw, &version); err != nil {
+		return Manifest{}, errors.New("decode Backup manifest")
+	}
+	if version.FormatVersion != formatVersion {
+		return Manifest{}, unsupportedArchiveVersion(version.FormatVersion)
 	}
 	var manifest Manifest
-	var database *zip.File
-	archiveAttachments := make(map[string]*zip.File)
-	manifestFound := false
-	remainingOutputBytes := int64(maxArchiveOutputBytes)
-	for _, file := range archive.File {
-		switch file.Name {
-		case manifestName:
-			if manifestFound {
-				return Manifest{}, errors.New("backup archive contains a duplicate manifest")
-			}
-			manifestFound = true
-			manifestBytes, decodeErr := decodeZIPJSON(ctx, file, &manifest)
-			if decodeErr != nil {
-				return Manifest{}, decodeErr
-			}
-			if budgetErr := consumeArchiveOutput(
-				&remainingOutputBytes,
-				manifestBytes,
-			); budgetErr != nil {
-				return Manifest{}, budgetErr
-			}
-		case databaseName:
-			if database != nil {
-				return Manifest{}, errors.New("backup archive contains a duplicate database")
-			}
-			database = file
-		default:
-			if !strings.HasPrefix(file.Name, "attachments/") {
-				return Manifest{}, errors.New("backup archive contains an unknown entry")
-			}
-			if _, exists := archiveAttachments[file.Name]; exists {
-				return Manifest{}, errors.New("backup archive contains a duplicate attachment")
-			}
-			archiveAttachments[file.Name] = file
+	if err = json.Unmarshal(raw, &manifest); err != nil {
+		return Manifest{}, errors.New("decode Backup manifest")
+	}
+	var keys map[string]json.RawMessage
+	if err = json.Unmarshal(raw, &keys); err != nil {
+		return Manifest{}, errors.New("decode Backup manifest")
+	}
+	for key, value := range keys {
+		if !strings.EqualFold(key, "authority") {
+			continue
+		}
+		if manifest.Mode != FullFidelity {
+			return Manifest{}, errors.New("sanitized Backup manifest names a local certificate authority")
+		}
+		if bytes.Equal(bytes.TrimSpace(value), []byte("null")) || manifest.Authority == nil {
+			return Manifest{}, errors.New("backup manifest authority is invalid")
 		}
 	}
-	if manifest.FormatVersion != formatVersion ||
-		manifest.Mode != Sanitized && manifest.Mode != FullFidelity ||
+	return manifest, nil
+}
+
+func sortArchiveEntries(files []*zip.File) (archiveEntries, error) {
+	entries := archiveEntries{attachments: make(map[string]*zip.File)}
+	for _, file := range files {
+		switch file.Name {
+		case manifestName:
+			// readArchiveManifest has read it.
+		case databaseName:
+			if entries.database != nil {
+				return archiveEntries{}, errors.New("backup archive contains a duplicate database")
+			}
+			entries.database = file
+		case authorityName:
+			if entries.authority != nil {
+				return archiveEntries{}, errors.New("backup archive contains a duplicate authority entry")
+			}
+			entries.authority = file
+		default:
+			if !strings.HasPrefix(file.Name, "attachments/") {
+				return archiveEntries{}, errors.New("backup archive contains an unknown entry")
+			}
+			if _, exists := entries.attachments[file.Name]; exists {
+				return archiveEntries{}, errors.New("backup archive contains a duplicate attachment")
+			}
+			entries.attachments[file.Name] = file
+		}
+	}
+	return entries, nil
+}
+
+func validateManifest(manifest Manifest) error {
+	if manifest.Mode != Sanitized && manifest.Mode != FullFidelity ||
 		manifest.SchemaVersion <= 0 ||
 		manifest.MinimumReaderSchemaVersion <= 0 ||
 		manifest.MinimumReaderSchemaVersion > manifest.SchemaVersion ||
 		manifest.MinimumWriterSchemaVersion <= 0 ||
 		manifest.MinimumWriterSchemaVersion > manifest.SchemaVersion ||
 		manifest.Configuration.Version != configurationVersion ||
-		len(manifest.ConfigurationSHA256) != sha256.Size*2 ||
-		database == nil ||
-		!manifestFound {
-		return Manifest{}, errors.New("backup manifest is invalid")
+		len(manifest.ConfigurationSHA256) != sha256.Size*2 {
+		return errors.New("backup manifest is invalid")
 	}
+	// readArchiveManifest has refused an authority in a Sanitized manifest.
 	configurationHash, err := configurationSHA256(manifest.Configuration)
 	if err != nil || configurationHash != manifest.ConfigurationSHA256 {
-		return Manifest{}, errors.New("backup service configuration integrity check failed")
+		return errors.New("backup service configuration integrity check failed")
 	}
-	manifest.Configuration, err = normalizeConfiguration(manifest.Configuration)
+	return nil
+}
+
+func verifyDatabaseEntry(
+	ctx context.Context,
+	database *zip.File,
+	manifest Manifest,
+	remainingOutputBytes *int64,
+) error {
+	foundHash, foundSize, err := zipFileIntegrity(ctx, database, maxDatabaseBytes)
 	if err != nil {
-		return Manifest{}, errors.New("backup service configuration is invalid")
-	}
-	foundHash, foundSize, err := zipFileIntegrity(
-		ctx,
-		database,
-		maxDatabaseBytes,
-	)
-	if err != nil {
-		return Manifest{}, err
+		return err
 	}
 	if uint64(foundSize) != database.UncompressedSize64 { //nolint:gosec // io.Copy sizes are nonnegative.
-		return Manifest{}, errors.New("backup database size does not match ZIP metadata")
+		return errors.New("backup database size does not match ZIP metadata")
 	}
-	if budgetErr := consumeArchiveOutput(
-		&remainingOutputBytes,
-		foundSize,
-	); budgetErr != nil {
-		return Manifest{}, budgetErr
+	if err := consumeArchiveOutput(remainingOutputBytes, foundSize); err != nil {
+		return err
 	}
 	if foundHash != manifest.DatabaseSHA256 {
-		return Manifest{}, errors.New("backup database integrity check failed")
+		return errors.New("backup database integrity check failed")
 	}
+	return nil
+}
+
+func verifyAttachmentEntries(
+	ctx context.Context,
+	archiveAttachments map[string]*zip.File,
+	manifest Manifest,
+	remainingOutputBytes *int64,
+) error {
 	seenKeys := make(map[string]struct{}, len(manifest.Attachments))
 	for _, attachment := range manifest.Attachments {
 		name, nameErr := attachmentArchiveName(attachment.StorageKey)
 		if nameErr != nil || attachment.SizeBytes < 0 || len(attachment.SHA256) != sha256.Size*2 {
-			return Manifest{}, errors.New("backup attachment inventory is invalid")
+			return errors.New("backup attachment inventory is invalid")
 		}
 		if _, exists := seenKeys[attachment.StorageKey]; exists {
-			return Manifest{}, errors.New("backup attachment inventory contains a duplicate")
+			return errors.New("backup attachment inventory contains a duplicate")
 		}
 		seenKeys[attachment.StorageKey] = struct{}{}
 		file, exists := archiveAttachments[name]
 		if !exists {
-			return Manifest{}, errors.New("backup archive is missing an attachment")
+			return errors.New("backup archive is missing an attachment")
 		}
-		foundHash, foundSize, hashErr := zipFileIntegrity(
-			ctx,
-			file,
-			maxAttachmentBytes,
-		)
+		foundHash, foundSize, hashErr := zipFileIntegrity(ctx, file, maxAttachmentBytes)
 		if hashErr != nil {
-			return Manifest{}, hashErr
+			return hashErr
 		}
-		if budgetErr := consumeArchiveOutput(
-			&remainingOutputBytes,
-			foundSize,
-		); budgetErr != nil {
-			return Manifest{}, budgetErr
+		if budgetErr := consumeArchiveOutput(remainingOutputBytes, foundSize); budgetErr != nil {
+			return budgetErr
 		}
 		if foundHash != attachment.SHA256 || foundSize != attachment.SizeBytes {
-			return Manifest{}, errors.New("backup attachment integrity check failed")
+			return errors.New("backup attachment integrity check failed")
 		}
 		delete(archiveAttachments, name)
 	}
 	if len(archiveAttachments) != 0 {
-		return Manifest{}, errors.New("backup archive contains an unreferenced attachment")
+		return errors.New("backup archive contains an unreferenced attachment")
 	}
-	return manifest, nil
+	return nil
+}
+
+// verifyAuthorityEntry checks that the archive holds the authority entry if
+// and only if the manifest names it, that the entry matches the manifest,
+// and that it is a usable authority in canonical form.
+func verifyAuthorityEntry(
+	ctx context.Context,
+	file *zip.File,
+	entry *AuthorityEntry,
+	remainingOutputBytes *int64,
+) (authorityParts, error) {
+	switch {
+	case entry == nil && file == nil:
+		return authorityParts{}, nil
+	case entry == nil:
+		return authorityParts{}, errors.New("backup archive contains an unreferenced authority entry")
+	case file == nil:
+		return authorityParts{}, errors.New("backup archive is missing its authority entry")
+	}
+	bundle, err := readZIPEntry(ctx, file, localtls.MaxAuthorityBundleBytes)
+	if err != nil {
+		return authorityParts{}, err
+	}
+	if err := consumeArchiveOutput(remainingOutputBytes, int64(len(bundle))); err != nil {
+		return authorityParts{}, err
+	}
+	sum := sha256.Sum256(bundle)
+	if hex.EncodeToString(sum[:]) != entry.SHA256 || int64(len(bundle)) != entry.SizeBytes {
+		return authorityParts{}, errors.New("backup authority integrity check failed")
+	}
+	return parseAuthorityBundle(bundle)
+}
+
+// readZIPEntry reads one small entry whole. It checks the limit on the bytes
+// that decompression gives, not on the ZIP metadata.
+func readZIPEntry(ctx context.Context, file *zip.File, limit int64) ([]byte, error) {
+	input, err := file.Open()
+	if err != nil {
+		return nil, errors.New("open Backup entry")
+	}
+	defer func() {
+		_ = input.Close()
+	}()
+	content, err := io.ReadAll(io.LimitReader(cancelableReader(ctx, input), limit+1))
+	if err != nil {
+		if contextErr := ctx.Err(); contextErr != nil {
+			return nil, contextErr
+		}
+		return nil, errors.New("read Backup entry")
+	}
+	if int64(len(content)) > limit {
+		return nil, errors.New("backup entry exceeds size limit")
+	}
+	if uint64(len(content)) != file.UncompressedSize64 {
+		return nil, errors.New("backup entry size does not match ZIP metadata")
+	}
+	return content, nil
 }
 
 func consumeArchiveOutput(remaining *int64, size int64) error {
@@ -522,12 +837,32 @@ func validateArchiveResources(files []*zip.File) error {
 	return nil
 }
 
+// validateFormatEntries checks the entry limits of archive format 3 before
+// any entry other than the manifest is read. Verify runs it after the
+// version check, so an archive of another format reports its version.
+func validateFormatEntries(files []*zip.File) error {
+	attachmentEntries := 0
+	for _, file := range files {
+		if file.Name == authorityName && file.UncompressedSize64 > localtls.MaxAuthorityBundleBytes {
+			return errors.New("backup authority entry exceeds size limit")
+		}
+		// The authority entry does not count against the Attachment limit.
+		if strings.HasPrefix(file.Name, "attachments/") {
+			attachmentEntries++
+			if attachmentEntries > maxAttachmentEntries {
+				return errors.New("backup archive exceeds Attachment entry limit")
+			}
+		}
+	}
+	return nil
+}
+
 // Restore prepares and applies one verified Backup without replacing existing state.
-func Restore(ctx context.Context, input RestoreInput) (Manifest, error) {
+func Restore(ctx context.Context, input RestoreInput) (RestoreResult, error) {
 	ctx = systemactor.NewContext(ctx, systemactor.Backup)
 	plan, err := PrepareRestore(ctx, input)
 	if err != nil {
-		return Manifest{}, err
+		return RestoreResult{}, err
 	}
 	return applyHeldRestore(ctx, plan.JournalPath, heldApply{
 		options: ApplyOptions{
@@ -726,12 +1061,26 @@ func copyFileExclusive(
 	return output.Sync()
 }
 
-func writeArchive(
-	archivePath, snapshotPath, attachmentsDir string,
-	manifest Manifest,
-) (returnErr error) {
-	output, err := os.OpenFile( //nolint:gosec // Host-authorized non-overwriting output.
-		archivePath,
+// archiveContent is what writeArchive puts in an archive. authority is the
+// canonical bundle, or nil for no authority entry.
+type archiveContent struct {
+	archivePath    string
+	snapshotPath   string
+	attachmentsDir string
+	manifest       Manifest
+	authority      []byte
+}
+
+// Format keeps the authority bytes out of each format verb.
+func (content archiveContent) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(state, "archiveContent{archive: %s, authority: %d bytes}", content.archivePath, len(content.authority))
+}
+
+// writeArchive writes the archive entries in order. It stops before each
+// database or Attachment entry and during each copy when ctx is canceled.
+func writeArchive(ctx context.Context, content archiveContent) (returnErr error) {
+	output, err := os.OpenFile(
+		content.archivePath,
 		os.O_WRONLY|os.O_CREATE|os.O_EXCL,
 		0o600,
 	)
@@ -748,51 +1097,111 @@ func writeArchive(
 	if err != nil {
 		return errors.New("create Backup manifest entry")
 	}
-	if err = json.NewEncoder(manifestEntry).Encode(manifest); err != nil {
+	if err = json.NewEncoder(manifestEntry).Encode(content.manifest); err != nil {
 		return errors.New("encode Backup manifest")
 	}
-	databaseEntry, err := writer.CreateHeader(&zip.FileHeader{
-		Name: databaseName, Method: zip.Deflate,
-	})
-	if err != nil {
-		return errors.New("create Backup database entry")
+	if databaseErr := writeDatabaseEntry(ctx, writer, content.snapshotPath); databaseErr != nil {
+		return databaseErr
 	}
-	database, err := os.Open(snapshotPath) //nolint:gosec // Private process-owned Backup staging.
-	if err != nil {
-		return errors.New("open Backup database snapshot")
+	if authorityErr := writeAuthorityEntry(writer, content.authority); authorityErr != nil {
+		return authorityErr
 	}
-	if _, err = io.Copy(databaseEntry, database); err != nil {
-		_ = database.Close()
-		return errors.New("write Backup database snapshot")
-	}
-	if err = database.Close(); err != nil {
-		return errors.New("close Backup database snapshot")
-	}
-	for _, attachment := range manifest.Attachments {
-		name, nameErr := attachmentArchiveName(attachment.StorageKey)
-		if nameErr != nil {
-			return nameErr
-		}
-		entry, createErr := writer.CreateHeader(&zip.FileHeader{
-			Name: name, Method: zip.Store,
-		})
-		if createErr != nil {
-			return errors.New("create Backup Attachment entry")
-		}
-		input, openErr := openAttachment(attachmentsDir, attachment.StorageKey)
-		if openErr != nil {
-			return openErr
-		}
-		_, copyErr := io.Copy(entry, input)
-		closeErr := input.Close()
-		if copyErr != nil || closeErr != nil {
-			return errors.New("write Backup Attachment")
+	for _, attachment := range content.manifest.Attachments {
+		if attachmentErr := writeAttachmentEntry(ctx, writer, content.attachmentsDir, attachment); attachmentErr != nil {
+			return attachmentErr
 		}
 	}
 	if err = writer.Close(); err != nil {
 		return errors.New("close Backup archive")
 	}
 	return output.Sync()
+}
+
+func writeDatabaseEntry(ctx context.Context, writer *zip.Writer, snapshotPath string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	entry, err := writer.CreateHeader(&zip.FileHeader{
+		Name: databaseName, Method: zip.Deflate,
+	})
+	if err != nil {
+		return errors.New("create Backup database entry")
+	}
+	database, err := os.Open(snapshotPath) //nolint:gosec // The snapshot is in the private Backup staging directory.
+	if err != nil {
+		return errors.New("open Backup database snapshot")
+	}
+	_, copyErr := io.Copy(entry, cancelableReader(ctx, database))
+	closeErr := database.Close()
+	if copyErr != nil {
+		return copyFailure(ctx, "write Backup database snapshot")
+	}
+	if closeErr != nil {
+		return errors.New("close Backup database snapshot")
+	}
+	return nil
+}
+
+// writeAuthorityEntry writes the authority bundle, if there is one. The
+// entry has mode 0600, so that a tool that keeps the modes of an archive
+// extracts the signing key as a private file.
+func writeAuthorityEntry(writer *zip.Writer, bundle []byte) error {
+	if bundle == nil {
+		return nil
+	}
+	header := &zip.FileHeader{Name: authorityName, Method: zip.Deflate}
+	header.SetMode(0o600)
+	entry, err := writer.CreateHeader(header)
+	if err != nil {
+		return errors.New("create Backup authority entry")
+	}
+	if _, err = entry.Write(bundle); err != nil {
+		return errors.New("write Backup authority entry")
+	}
+	return nil
+}
+
+func writeAttachmentEntry(
+	ctx context.Context,
+	writer *zip.Writer,
+	attachmentsDir string,
+	attachment Attachment,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	name, err := attachmentArchiveName(attachment.StorageKey)
+	if err != nil {
+		return err
+	}
+	entry, err := writer.CreateHeader(&zip.FileHeader{
+		Name: name, Method: zip.Store,
+	})
+	if err != nil {
+		return errors.New("create Backup Attachment entry")
+	}
+	input, err := openAttachment(attachmentsDir, attachment.StorageKey)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(entry, cancelableReader(ctx, input))
+	closeErr := input.Close()
+	if copyErr != nil {
+		return copyFailure(ctx, "write Backup Attachment")
+	}
+	if closeErr != nil {
+		return errors.New("write Backup Attachment")
+	}
+	return nil
+}
+
+// copyFailure returns the cancellation error when ctx is canceled, and the
+// message otherwise.
+func copyFailure(ctx context.Context, message string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return errors.New(message)
 }
 
 func verifyAttachment(ctx context.Context, root string, attachment Attachment) error {

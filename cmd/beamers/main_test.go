@@ -261,7 +261,7 @@ func TestBackupCommandCreatesAndVerifiesSanitizedArchive(t *testing.T) {
 		t.Fatalf("verify Backup exit = %d, stderr = %s", code, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), "verified Sanitized Backup") ||
-		!strings.Contains(stdout.String(), "format 2") {
+		!strings.Contains(stdout.String(), "format 3") {
 		t.Fatalf("verify Backup output = %q", stdout.String())
 	}
 	verified, err := backup.Verify(t.Context(), archivePath)
@@ -271,10 +271,17 @@ func TestBackupCommandCreatesAndVerifiesSanitizedArchive(t *testing.T) {
 	if verified.Configuration.ListenAddress != listenAddress ||
 		verified.Configuration.ShutdownTimeout != 15*time.Second ||
 		!verified.Configuration.InsecureCrew ||
-		!verified.Configuration.ReplicationEnabled ||
-		verified.Configuration.ReplicaURL != replicaURL ||
+		verified.Configuration.Version != 2 ||
 		len(verified.Configuration.TrustedProxies) != 1 {
 		t.Fatalf("effective native configuration = %+v", verified.Configuration)
+	}
+	// The receipt of version 2 does not record replication.
+	receipt, err := os.ReadFile(filepath.Join(dataDir, ".beamers-service-configuration.json"))
+	if err != nil {
+		t.Fatalf("read configuration receipt: %v", err)
+	}
+	if bytes.Contains(receipt, []byte("replica")) {
+		t.Fatalf("configuration receipt records replication: %s", receipt)
 	}
 
 	stdout.Reset()
@@ -308,8 +315,9 @@ func TestBackupCommandCreatesAndVerifiesSanitizedArchive(t *testing.T) {
 	); code != 0 {
 		t.Fatalf("Restore exit = %d, stderr = %s", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "restored Sanitized Backup") {
-		t.Fatalf("Restore output = %q", stdout.String())
+	if !strings.Contains(stdout.String(), "restored Sanitized Backup") ||
+		!strings.Contains(stderr.String(), "local certificate authority: none") {
+		t.Fatalf("Restore output = %q, %q", stdout.String(), stderr.String())
 	}
 	restored, err := operations.OpenInstallation(t.Context(), restoredDataDir)
 	if err != nil {
@@ -622,5 +630,19 @@ func TestServeCommandValidatesTheTLSMode(t *testing.T) {
 				t.Fatalf("data directory after a refused configuration: %v", err)
 			}
 		})
+	}
+}
+
+func TestPrintRestoreAuthorityShowsTheSourceAndTheWarning(t *testing.T) {
+	var output bytes.Buffer
+	printRestoreAuthority(&output, backup.AuthorityFromArchive, "the local certificate authority has expired")
+	want := "local certificate authority: archive\nWARNING: the local certificate authority has expired\n"
+	if output.String() != want {
+		t.Fatalf("output = %q, want %q", output.String(), want)
+	}
+	output.Reset()
+	printRestoreAuthority(&output, backup.AuthorityFromHost, "")
+	if output.String() != "local certificate authority: host\n" {
+		t.Fatalf("output without a warning = %q", output.String())
 	}
 }

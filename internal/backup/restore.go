@@ -13,13 +13,22 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/dotwaffle/beamers/internal/localtls"
 	"github.com/dotwaffle/beamers/internal/store"
 	"github.com/dotwaffle/beamers/internal/systemactor"
 )
 
-const restoreJournalVersion = 1
+const (
+	restoreJournalVersion = 2
+	// earlierRestoreJournalVersion is the journal of the previous build. Its
+	// plan holds a format 2 manifest. Recovery and cancel accept it, and
+	// apply refuses it with ErrUnsupportedArchiveVersion.
+	earlierRestoreJournalVersion = 1
+	// earlierArchiveFormatVersion is the archive format of that build.
+	earlierArchiveFormatVersion = 2
+)
 
 type restorePhase string
 
@@ -46,7 +55,27 @@ type RestorePlan struct {
 	UnknownSchemaElements               []string                  `json:"unknown_schema_elements,omitempty"`
 	ConfigurationDifferences            []ConfigurationDifference `json:"configuration_differences,omitempty"`
 	RequiresConfigurationAcknowledgment bool                      `json:"requires_configuration_acknowledgment"`
-	Manifest                            Manifest                  `json:"manifest"`
+	// AuthoritySource says which local certificate authority the Restore
+	// installs: the authority of the host wins, and the authority of the
+	// archive fills a gap.
+	AuthoritySource AuthoritySource `json:"authority_source"`
+	// HostAuthoritySHA256 is the SHA-256 of the canonical authority bundle
+	// of the host at the preview, or empty when the host has none. Apply
+	// stops when the host authority changed after the preview.
+	HostAuthoritySHA256 string `json:"host_authority_sha256"`
+	// AuthorityWarning is set when the authority that the Restore installs
+	// is not valid at the time of the preview.
+	AuthorityWarning string   `json:"authority_warning,omitempty"`
+	Manifest         Manifest `json:"manifest"`
+}
+
+// RestoreResult is the result of an applied Restore.
+type RestoreResult struct {
+	Manifest        Manifest
+	AuthoritySource AuthoritySource
+	// AuthorityWarning is set when the installed authority is not valid at
+	// the time of the apply. Show it to the operator.
+	AuthorityWarning string
 }
 
 // ApplyOptions carries the repeated safeguard for a forced unsupported Restore.
@@ -124,6 +153,10 @@ func prepareRestore(
 	if journalErr := requireAbsent(journalPath, "Restore journal"); journalErr != nil {
 		return RestorePlan{}, journalErr
 	}
+	hostAuthority := InspectAuthority(input.DataDir)
+	if hostAuthority.State == AuthorityUnusable {
+		return RestorePlan{}, unusableHostAuthority(hostAuthority)
+	}
 	replacesData, inspectErr := pathExists(input.DataDir)
 	if inspectErr != nil {
 		return RestorePlan{}, fmt.Errorf("inspect Restore data directory: %w", inspectErr)
@@ -159,10 +192,12 @@ func prepareRestore(
 	if copyErr := copyFileExclusive(ctx, input.InputPath, stagedArchive); copyErr != nil {
 		return RestorePlan{}, copyErr
 	}
-	manifest, verifyErr := Verify(ctx, stagedArchive)
+	verified, verifyErr := verifyArchive(ctx, stagedArchive)
 	if verifyErr != nil {
 		return RestorePlan{}, verifyErr
 	}
+	manifest := verified.manifest
+	authoritySource, installedAuthority := chooseRestoreAuthority(hostAuthority, verified.authority)
 	target, configurationErr := normalizeConfiguration(input.Configuration)
 	if configurationErr != nil {
 		return RestorePlan{}, configurationErr
@@ -303,6 +338,9 @@ func prepareRestore(
 		UnknownSchemaElements:               unsupported.UnknownSchemaElements,
 		ConfigurationDifferences:            configurationDifferences,
 		RequiresConfigurationAcknowledgment: requiresConfigurationAcknowledgment,
+		AuthoritySource:                     authoritySource,
+		HostAuthoritySHA256:                 hostAuthority.SHA256(),
+		AuthorityWarning:                    authorityValidityWarning(installedAuthority.certificate, time.Now()),
 		Manifest:                            manifest,
 	}
 	if replacesData {
@@ -340,7 +378,7 @@ func prepareRestore(
 }
 
 // ApplyRestore executes one prepared journal and proves the installed state ready.
-func ApplyRestore(ctx context.Context, journalPath string) (Manifest, error) {
+func ApplyRestore(ctx context.Context, journalPath string) (RestoreResult, error) {
 	ctx = systemactor.NewContext(ctx, systemactor.Backup)
 	return applyRestoreWithOptions(ctx, journalPath, ApplyOptions{}, nil)
 }
@@ -350,7 +388,7 @@ func ApplyRestoreWithOptions(
 	ctx context.Context,
 	journalPath string,
 	options ApplyOptions,
-) (Manifest, error) {
+) (RestoreResult, error) {
 	ctx = systemactor.NewContext(ctx, systemactor.Backup)
 	return applyRestoreWithOptions(ctx, journalPath, options, nil)
 }
@@ -371,11 +409,25 @@ func InspectPreparedRestore(
 	if stateErr := validatePreparedRestoreState(journal); stateErr != nil {
 		return RestorePlan{}, true, stateErr
 	}
-	if err = validatePreparedRestore(ctx, journal); err != nil {
+	if journal.Version == earlierRestoreJournalVersion {
+		if stagingErr := validatePreparedRestoreStaging(journal); stagingErr != nil {
+			return RestorePlan{}, true, stagingErr
+		}
+		return RestorePlan{}, true, ErrRestorePreparedByEarlierVersion
+	}
+	if _, err = validatePreparedRestore(ctx, journal); err != nil {
 		return RestorePlan{}, true, fmt.Errorf("prepared Restore is damaged: %w", err)
 	}
 	return journal.Plan, true, nil
 }
+
+// ErrRestorePreparedByEarlierVersion reports a Restore that an earlier
+// version of Beamers prepared. This version cannot apply it, because its
+// archive has an earlier format. Cancel it, then prepare the Restore again
+// from a Backup of the current format.
+var ErrRestorePreparedByEarlierVersion = errors.New(
+	"Restore was prepared by an earlier version of Beamers: cancel it",
+)
 
 // CancelPreparedRestore abandons one intact plan before cutover starts.
 func CancelPreparedRestore(
@@ -402,10 +454,34 @@ func cancelPreparedRestore(
 	if stateErr := validatePreparedRestoreState(journal); stateErr != nil {
 		return stateErr
 	}
-	if err = validatePreparedRestore(ctx, journal); err != nil {
+	// This version cannot verify the archive of an earlier version. The
+	// cancel checks only what it removes.
+	if journal.Version == earlierRestoreJournalVersion {
+		if stagingErr := validatePreparedRestoreStaging(journal); stagingErr != nil {
+			return stagingErr
+		}
+		return cleanupPreparedRestore(journal)
+	}
+	if _, err = validatePreparedRestore(ctx, journal); err != nil {
 		return fmt.Errorf("prepared Restore is damaged: %w", err)
 	}
 	return cleanupPreparedRestore(journal)
+}
+
+// validatePreparedRestoreStaging checks that the staging roots of a journal
+// are real directories, not links, before a cancel removes them.
+func validatePreparedRestoreStaging(journal restoreJournal) error {
+	roots := []string{journal.StagingRoot, journal.StagedData}
+	if journal.ExternalAttachments {
+		roots = append(roots, journal.StagedAttachments)
+	}
+	for _, root := range roots {
+		info, err := os.Lstat(root)
+		if err != nil || !info.IsDir() {
+			return errors.Join(err, errors.New("prepared Restore staging is damaged"))
+		}
+	}
+	return nil
 }
 
 func validatePreparedRestoreState(journal restoreJournal) error {
@@ -543,7 +619,7 @@ func applyRestore(
 	ctx context.Context,
 	journalPath string,
 	afterPhase func(restorePhase) error,
-) (Manifest, error) {
+) (RestoreResult, error) {
 	return applyRestoreWithOptions(ctx, journalPath, ApplyOptions{}, afterPhase)
 }
 
@@ -684,7 +760,7 @@ func applyRestoreWithOptions(
 	journalPath string,
 	options ApplyOptions,
 	afterPhase func(restorePhase) error,
-) (Manifest, error) {
+) (RestoreResult, error) {
 	return applyHeldRestore(ctx, journalPath, heldApply{options: options, afterPhase: afterPhase})
 }
 
@@ -696,42 +772,88 @@ type heldApply struct {
 	expected   *RestorePlan
 	afterPhase func(restorePhase) error
 	hooks      restoreJournalHooks
+	// now, when set, is the clock of the validity warning. Nil is time.Now.
+	now func() time.Time
+}
+
+// clock returns the time for the validity warning of the apply.
+func (input heldApply) clock() time.Time {
+	if input.now != nil {
+		return input.now()
+	}
+	return time.Now()
 }
 
 func applyHeldRestore(
 	ctx context.Context,
 	journalPath string,
 	input heldApply,
-) (_ Manifest, returnErr error) {
-	options, afterPhase := input.options, input.afterPhase
+) (_ RestoreResult, returnErr error) {
 	held, err := holdSeenRestoreJournal(journalPath, input.hooks)
 	if err != nil {
-		return Manifest{}, err
+		return RestoreResult{}, err
 	}
 	defer func() {
 		returnErr = errors.Join(returnErr, held.release())
 	}()
 	journal := held.journal
 	if input.expected != nil && !sameRestorePlan(journal.Plan, *input.expected) {
-		return Manifest{}, ErrRestoreJournalChanged
+		return RestoreResult{}, ErrRestoreJournalChanged
 	}
 	if journal.Phase != restorePrepared {
-		return Manifest{}, errors.New("Restore journal contains an interrupted cutover; recover it first")
+		return RestoreResult{}, errors.New("Restore journal contains an interrupted cutover; recover it first")
 	}
-	if journal.Plan.ForcedUnsupported && !options.AcknowledgeUnsupportedRisks {
-		return Manifest{}, errors.New(
+	if journal.Version == earlierRestoreJournalVersion {
+		return RestoreResult{}, fmt.Errorf(
+			"%w: cancel this prepared Restore and prepare it again from a Backup of the current format",
+			unsupportedArchiveVersion(earlierArchiveFormatVersion),
+		)
+	}
+	if acknowledgmentErr := checkApplyAcknowledgments(journal.Plan, input.options); acknowledgmentErr != nil {
+		return RestoreResult{}, acknowledgmentErr
+	}
+	archiveAuthority, err := validatePreparedRestore(ctx, journal)
+	if err != nil {
+		return RestoreResult{}, err
+	}
+	// Nothing has moved yet, so a failure here needs no rollback. The
+	// journal stays prepared, and a second apply writes the authority again.
+	installed, err := stageRestoreAuthority(journal, archiveAuthority, syncPath)
+	if err != nil {
+		return RestoreResult{}, err
+	}
+	if err := cutOverRestore(ctx, journalPath, journal, input.afterPhase); err != nil {
+		return RestoreResult{}, err
+	}
+	// The apply checks the validity again: the authority can expire between
+	// the preview and the apply.
+	return RestoreResult{
+		Manifest:         journal.Plan.Manifest,
+		AuthoritySource:  journal.Plan.AuthoritySource,
+		AuthorityWarning: authorityValidityWarning(installed.certificate, input.clock()),
+	}, nil
+}
+
+func checkApplyAcknowledgments(plan RestorePlan, options ApplyOptions) error {
+	if plan.ForcedUnsupported && !options.AcknowledgeUnsupportedRisks {
+		return errors.New(
 			"forced unsupported Restore requires repeated acknowledgment that it makes no safety claim",
 		)
 	}
-	if journal.Plan.RequiresConfigurationAcknowledgment &&
-		!options.AcknowledgeConfigurationDifferences {
-		return Manifest{}, errors.New(
-			"Restore configuration differences require repeated acknowledgment",
-		)
+	if plan.RequiresConfigurationAcknowledgment && !options.AcknowledgeConfigurationDifferences {
+		return errors.New("Restore configuration differences require repeated acknowledgment")
 	}
-	if preparedErr := validatePreparedRestore(ctx, journal); preparedErr != nil {
-		return Manifest{}, preparedErr
-	}
+	return nil
+}
+
+// cutOverRestore moves the staged installation into place through the
+// journal phases. Each failure after the first move rolls back.
+func cutOverRestore(
+	ctx context.Context,
+	journalPath string,
+	journal restoreJournal,
+	afterPhase func(restorePhase) error,
+) error {
 	fail := func(cause error) error {
 		return errors.Join(cause, rollbackRestore(journal))
 	}
@@ -745,84 +867,82 @@ func applyHeldRestore(
 		}
 		return nil
 	}
-
-	// Nothing has moved yet, so a failure here needs no rollback. The
-	// journal stays prepared, and a second apply copies again. A Restore
-	// that replaces nothing also runs this, so the staged data never
-	// brings an authority of its own.
-	if keepErr := keepHostAuthority(journal.Plan.DataDir, journal.StagedData); keepErr != nil {
-		return Manifest{}, keepErr
-	}
 	if journal.Plan.ReplacesData {
-		if err = renameAndSync(journal.Plan.DataDir, journal.Plan.DataQuarantine); err != nil {
-			return Manifest{}, fail(fmt.Errorf("quarantine current installation: %w", err))
+		if err := renameAndSync(journal.Plan.DataDir, journal.Plan.DataQuarantine); err != nil {
+			return fail(fmt.Errorf("quarantine current installation: %w", err))
 		}
 	}
-	if advanceErr := advance(restoreDataQuarantined); advanceErr != nil {
-		return Manifest{}, advanceErr
+	if err := advance(restoreDataQuarantined); err != nil {
+		return err
 	}
 	if journal.Plan.ReplacesAttachments {
-		if err = renameAndSync(
+		if err := renameAndSync(
 			journal.Plan.AttachmentsDir,
 			journal.Plan.AttachmentsQuarantine,
 		); err != nil {
-			return Manifest{}, fail(fmt.Errorf("quarantine current Attachment Store: %w", err))
+			return fail(fmt.Errorf("quarantine current Attachment Store: %w", err))
 		}
 	}
-	if advanceErr := advance(restoreAttachmentsQuarantined); advanceErr != nil {
-		return Manifest{}, advanceErr
-	}
-	if journal.ExternalAttachments {
-		if err = renameAndSync(journal.StagedAttachments, journal.Plan.AttachmentsDir); err != nil {
-			return Manifest{}, fail(fmt.Errorf("install restored Attachment Store: %w", err))
-		}
-	}
-	if advanceErr := advance(restoreAttachmentsInstalled); advanceErr != nil {
-		return Manifest{}, advanceErr
-	}
-	if err = renameAndSync(journal.StagedData, journal.Plan.DataDir); err != nil {
-		return Manifest{}, fail(fmt.Errorf("install restored data directory: %w", err))
-	}
-	if advanceErr := advance(restoreDataInstalled); advanceErr != nil {
-		return Manifest{}, advanceErr
-	}
-
-	if journal.Plan.ForcedUnsupported {
-		inspection, inspectErr := store.InspectUnsupportedSnapshot(
-			ctx,
-			filepath.Join(journal.Plan.DataDir, "beamers.db"),
-		)
-		if inspectErr != nil || inspection.SchemaVersion != journal.Plan.Manifest.SchemaVersion {
-			return Manifest{}, fail(errors.Join(
-				inspectErr,
-				errors.New("installed unsupported Restore copy changed during cutover"),
-			))
-		}
-	} else {
-		if readyErr := store.ValidateSnapshot(
-			ctx,
-			filepath.Join(journal.Plan.DataDir, "beamers.db"),
-		); readyErr != nil {
-			return Manifest{}, fail(readyErr)
-		}
-	}
-	if err = advance(restoreCommitted); err != nil {
-		return Manifest{}, fail(err)
-	}
-	if err := cleanupCommittedRestore(journal); err != nil {
-		return Manifest{}, err
-	}
-	return journal.Plan.Manifest, nil
-}
-
-func validatePreparedRestore(ctx context.Context, journal restoreJournal) error {
-	manifest, err := Verify(ctx, filepath.Join(journal.StagingRoot, "archive"))
-	if err != nil {
+	if err := advance(restoreAttachmentsQuarantined); err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(manifest, journal.Plan.Manifest) {
-		return errors.New("staged Restore archive no longer matches its preview")
+	if journal.ExternalAttachments {
+		if err := renameAndSync(journal.StagedAttachments, journal.Plan.AttachmentsDir); err != nil {
+			return fail(fmt.Errorf("install restored Attachment Store: %w", err))
+		}
 	}
+	if err := advance(restoreAttachmentsInstalled); err != nil {
+		return err
+	}
+	if err := renameAndSync(journal.StagedData, journal.Plan.DataDir); err != nil {
+		return fail(fmt.Errorf("install restored data directory: %w", err))
+	}
+	if err := advance(restoreDataInstalled); err != nil {
+		return err
+	}
+	if err := validateInstalledRestore(ctx, journal.Plan); err != nil {
+		return fail(err)
+	}
+	if err := advance(restoreCommitted); err != nil {
+		return fail(err)
+	}
+	return cleanupCommittedRestore(journal)
+}
+
+func validateInstalledRestore(ctx context.Context, plan RestorePlan) error {
+	databasePath := filepath.Join(plan.DataDir, "beamers.db")
+	if !plan.ForcedUnsupported {
+		return store.ValidateSnapshot(ctx, databasePath)
+	}
+	inspection, inspectErr := store.InspectUnsupportedSnapshot(ctx, databasePath)
+	if inspectErr != nil || inspection.SchemaVersion != plan.Manifest.SchemaVersion {
+		return errors.Join(
+			inspectErr,
+			errors.New("installed unsupported Restore copy changed during cutover"),
+		)
+	}
+	return nil
+}
+
+// validatePreparedRestore proves that the staging still matches the
+// preview. It returns the authority of the staged archive, which is zero
+// when the archive has none.
+func validatePreparedRestore(ctx context.Context, journal restoreJournal) (authorityParts, error) {
+	verified, err := verifyArchive(ctx, filepath.Join(journal.StagingRoot, "archive"))
+	if err != nil {
+		return authorityParts{}, err
+	}
+	manifest := verified.manifest
+	if !reflect.DeepEqual(manifest, journal.Plan.Manifest) {
+		return authorityParts{}, errors.New("staged Restore archive no longer matches its preview")
+	}
+	if err := validateStagedRestore(ctx, journal, manifest); err != nil {
+		return authorityParts{}, err
+	}
+	return verified.authority, nil
+}
+
+func validateStagedRestore(ctx context.Context, journal restoreJournal, manifest Manifest) error {
 	databasePath := filepath.Join(journal.StagedData, "beamers.db")
 	databaseHash, err := fileSHA256(ctx, databasePath)
 	if err != nil || databaseHash != manifest.DatabaseSHA256 {
@@ -1232,16 +1352,34 @@ func readRestoreJournal(path string) (restoreJournal, error) {
 	defer func() {
 		_ = file.Close()
 	}()
+	// The reader has no size limit. A journal holds one manifest and its
+	// differences, and Prepare writes it with no limit, as the previous
+	// build did. A read limit can make a published journal unrecoverable.
+	content, err := io.ReadAll(file)
+	if err != nil {
+		return restoreJournal{}, fmt.Errorf("read Restore journal: %w", err)
+	}
+	var version struct {
+		Version int `json:"version"`
+	}
+	if err = json.Unmarshal(content, &version); err != nil {
+		return restoreJournal{}, fmt.Errorf("decode Restore journal: %w", err)
+	}
 	var journal restoreJournal
-	decoder := json.NewDecoder(file)
-	decoder.DisallowUnknownFields()
+	decoder := json.NewDecoder(bytes.NewReader(content))
+	// The journal of the previous build embeds a manifest with fields that
+	// this build no longer has. It is decoded without the strict check, and
+	// only recovery and cancel act on it.
+	if version.Version != earlierRestoreJournalVersion {
+		decoder.DisallowUnknownFields()
+	}
 	if err = decoder.Decode(&journal); err != nil {
 		return restoreJournal{}, fmt.Errorf("decode Restore journal: %w", err)
 	}
 	if trailingErr := decoder.Decode(&struct{}{}); !errors.Is(trailingErr, io.EOF) {
 		return restoreJournal{}, errors.New("Restore journal contains trailing content")
 	}
-	if journal.Version != restoreJournalVersion ||
+	if journal.Version != restoreJournalVersion && journal.Version != earlierRestoreJournalVersion ||
 		journal.Plan.JournalPath != path ||
 		journal.Plan.DataDir == "" ||
 		journal.StagingRoot == "" ||
@@ -1349,90 +1487,143 @@ func pathsOverlap(first, second string) bool {
 	return false
 }
 
-// keepHostAuthority copies the local certificate authority of this host into
-// the staged data directory (ADR 0065). The authority belongs to the host and
-// a Backup does not contain it, so a Restore keeps it: each device that
-// trusts the authority keeps its trust. It copies and does not move, so a
-// rollback finds the current installation complete.
-func keepHostAuthority(dataDir, stagedData string) error {
-	source := filepath.Join(dataDir, localtls.DirectoryName)
-	destination := filepath.Join(stagedData, localtls.DirectoryName)
-	// An earlier apply that stopped here can leave a partial copy.
-	if err := os.RemoveAll(destination); err != nil {
-		return fmt.Errorf("clear staged local certificate authority: %w", err)
-	}
-	info, err := os.Lstat(source)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("inspect local certificate authority: %w", err)
-	}
-	if !info.IsDir() {
-		return errors.New("local certificate authority path is not a directory")
-	}
-	// A directory with neither file holds no authority, as a missing
-	// directory does. The next start makes one.
-	_, certificateErr := os.Lstat(filepath.Join(source, localtls.AuthorityCertificateFile))
-	_, keyErr := os.Lstat(filepath.Join(source, localtls.AuthorityKeyFile))
-	if errors.Is(certificateErr, os.ErrNotExist) && errors.Is(keyErr, os.ErrNotExist) {
-		return nil
-	}
-	if err = os.Mkdir(destination, 0o700); err != nil {
-		return fmt.Errorf("create staged local certificate authority: %w", err)
-	}
-	// The key is private whatever mode its source has.
-	for name, mode := range map[string]os.FileMode{
-		localtls.AuthorityCertificateFile: 0o644,
-		localtls.AuthorityKeyFile:         0o600,
-	} {
-		path := filepath.Join(source, name)
-		found, statErr := os.Lstat(path)
-		// One file without the other shows that the host lost a part of
-		// its authority. A copy would hide that.
-		if errors.Is(statErr, os.ErrNotExist) {
-			return fmt.Errorf(
-				"%w: this host has no %s; put the missing files back, "+
-					"or delete the %s directory to get a new authority",
-				localtls.ErrAuthorityIncomplete, name, localtls.DirectoryName,
-			)
-		}
-		// The service writes only regular files there. Do not follow a link.
-		if statErr != nil || !found.Mode().IsRegular() {
-			return errors.Join(statErr, fmt.Errorf("local certificate authority file %s is not a regular file", name))
-		}
-		if err = copyPrivateFile(path, filepath.Join(destination, name), mode); err != nil {
-			return fmt.Errorf("keep local certificate authority file %s: %w", name, err)
-		}
-	}
-	if err = syncDirectory(destination); err != nil {
-		return fmt.Errorf("sync staged local certificate authority: %w", err)
-	}
-	return syncDirectory(stagedData)
+// ErrHostAuthorityUnusable is the sentinel of UnusableHostAuthorityError.
+var ErrHostAuthorityUnusable = errors.New("local certificate authority of this host is unusable")
+
+// UnusableHostAuthorityError is the error of a Restore on a host whose
+// authority files cannot be used. Its text holds the reason and the repair
+// step. The reason names files and errors, never the content of a file, so
+// an Administrator can see the text.
+type UnusableHostAuthorityError struct {
+	Reason string
 }
 
-// copyPrivateFile copies a small file. The copy has no permission bit that
-// is outside limit or that the source does not have.
-func copyPrivateFile(source, destination string, limit os.FileMode) error {
-	content, err := os.ReadFile(source) //nolint:gosec // A file of the data directory that this process owns.
-	if err != nil {
-		return err
+func (err *UnusableHostAuthorityError) Error() string {
+	return fmt.Sprintf(
+		"%s (%s): repair the %s directory of the data directory or delete it, then prepare the Restore again",
+		ErrHostAuthorityUnusable, err.Reason, localtls.DirectoryName,
+	)
+}
+
+// Unwrap returns ErrHostAuthorityUnusable.
+func (err *UnusableHostAuthorityError) Unwrap() error {
+	return ErrHostAuthorityUnusable
+}
+
+// unusableHostAuthority is the error for a host whose authority files
+// cannot be used. The operator repairs them or deletes the directory first.
+func unusableHostAuthority(authority HostAuthority) error {
+	return &UnusableHostAuthorityError{Reason: authority.Reason}
+}
+
+// chooseRestoreAuthority applies the rule of a Restore: the authority of the
+// host wins when the host has one, and the authority of the archive is used
+// only when the host has none.
+func chooseRestoreAuthority(
+	host HostAuthority,
+	archive authorityParts,
+) (AuthoritySource, authorityParts) {
+	switch {
+	case host.State == AuthorityValid:
+		return AuthorityFromHost, host.parts
+	case archive.certificate != nil:
+		return AuthorityFromArchive, archive
+	default:
+		return AuthorityFromNone, authorityParts{}
 	}
-	info, err := os.Stat(source)
-	if err != nil {
-		return err
+}
+
+// stageRestoreAuthority checks the host authority against the plan and
+// writes the authority that the plan names into the staged data directory.
+// It runs under exclusive access and before the first rename. A host
+// authority that changed after the preview stops the Restore.
+func stageRestoreAuthority(
+	journal restoreJournal,
+	archive authorityParts,
+	syncPath func(string) error,
+) (authorityParts, error) {
+	host := InspectAuthority(journal.Plan.DataDir)
+	if host.State == AuthorityUnusable {
+		return authorityParts{}, unusableHostAuthority(host)
 	}
-	mode := info.Mode().Perm() & limit
+	source, installed := chooseRestoreAuthority(host, archive)
+	if source != journal.Plan.AuthoritySource || host.SHA256() != journal.Plan.HostAuthoritySHA256 {
+		return authorityParts{}, errors.New(
+			"local certificate authority of this host changed after the preview: prepare the Restore again",
+		)
+	}
+	if err := writeStagedAuthority(journal.StagedData, installed, syncPath); err != nil {
+		return authorityParts{}, err
+	}
+	return installed, nil
+}
+
+// writeStagedAuthority replaces the tls directory of the staged data
+// directory with the given authority, or removes it when the authority is
+// zero. The staged data never brings an authority of its own. It syncs the
+// files, the tls directory, and the staged data directory in each case.
+func writeStagedAuthority(stagedData string, authority authorityParts, syncPath func(string) error) error {
+	directory := filepath.Join(stagedData, localtls.DirectoryName)
+	// An earlier apply that stopped here can leave a partial copy.
+	if err := os.RemoveAll(directory); err != nil {
+		return fmt.Errorf("clear staged local certificate authority: %w", err)
+	}
+	if authority.certificate != nil {
+		if err := writeAuthorityFiles(directory, authority, syncPath); err != nil {
+			return err
+		}
+	}
+	if err := syncPath(stagedData); err != nil {
+		return fmt.Errorf("sync staged data directory: %w", err)
+	}
+	return nil
+}
+
+func writeAuthorityFiles(directory string, authority authorityParts, syncPath func(string) error) error {
+	if err := os.Mkdir(directory, 0o700); err != nil {
+		return fmt.Errorf("create staged local certificate authority: %w", err)
+	}
+	// The umask can remove bits from the mode of Mkdir and OpenFile.
+	//nolint:gosec // G302: a directory needs the search bit. Only the service user has access.
+	if err := os.Chmod(directory, 0o700); err != nil {
+		return fmt.Errorf("restrict staged local certificate authority: %w", err)
+	}
+	for _, file := range []struct {
+		name    string
+		content []byte
+		mode    os.FileMode
+	}{
+		{localtls.AuthorityCertificateFile, authority.certificatePEM, 0o644},
+		{localtls.AuthorityKeyFile, authority.keyPEM, 0o600},
+	} {
+		path := filepath.Join(directory, file.name)
+		if err := writeNewFile(path, file.content, file.mode); err != nil {
+			return fmt.Errorf("write staged local certificate authority file %s: %w", file.name, err)
+		}
+		if err := syncPath(path); err != nil {
+			return fmt.Errorf("sync staged local certificate authority file %s: %w", file.name, err)
+		}
+	}
+	if err := syncPath(directory); err != nil {
+		return fmt.Errorf("sync staged local certificate authority: %w", err)
+	}
+	return nil
+}
+
+// writeNewFile creates path, which must not exist, with content and mode.
+func writeNewFile(path string, content []byte, mode os.FileMode) error {
 	//nolint:gosec // The staged path is reserved by this Restore.
-	file, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
-	if _, err = file.Write(content); err == nil {
-		err = file.Chmod(mode)
-	}
-	if err == nil {
-		err = file.Sync()
+	if err = file.Chmod(mode); err == nil {
+		_, err = file.Write(content)
 	}
 	return errors.Join(err, file.Close())
+}
+
+// syncPath syncs one file or directory to storage.
+func syncPath(path string) error {
+	return syncDirectory(path)
 }

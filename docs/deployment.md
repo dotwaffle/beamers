@@ -162,6 +162,8 @@ Replace the authority when its key is exposed, when the `tls` directory is lost,
 1. Stop the service.
 2. Delete the `tls` directory of the data directory.
 3. Delete each copy of the old `authority-key.pem`, also the copy in a data directory that a Restore set aside.
+   A Full-Fidelity Backup of format 3 from before this step can hold the old key.
+   Delete each such Backup, or keep it where no other person can read it.
 4. Start the service with `--tls=self-signed`.
    Beamers creates a new authority and a new server certificate.
 5. Remove the old authority from each Crew device and Display, and install the new one.
@@ -172,15 +174,41 @@ A `tls` directory with neither file gets a new authority, as a missing directory
 Beamers also does not start when the authority has expired, or when the clock of the host is before the start date of the authority.
 In local recovery mode, the self-signed mode is off and the loopback listener uses plain HTTP.
 
-### Restore and the authority
+### Back up and restore the authority
 
-No Backup holds the authority.
-A Restore keeps the authority of the host that it runs on, so each device keeps its trust.
-A Restore stops when the `tls` directory of the host holds only one of the two authority files.
-A Restore onto a different host starts with a new authority.
+A Full-Fidelity Backup of format 3 holds the signing key of the local certificate authority when the host has a usable authority.
+A Backup of format 2 never holds it.
+A person with a copy of a Backup that holds the key can make a certificate that each device that trusts the authority accepts.
+Protect each Full-Fidelity Backup as you protect `authority-key.pem`.
+A Sanitized Backup never holds the authority.
+
+The Backup keeps the certificate and the key as one entry, `authority/bundle.pem`.
+The manifest records the SHA-256 and the size of that entry.
+A Full-Fidelity Backup leaves the authority out when the `tls` directory of the host cannot be used, for example when it holds only one of the two files.
+The Backup then succeeds and reports the reason.
+The browser download writes a log line.
+An upgrade writes a log line, puts the reason in its report as `authority_omitted`, and `upgrade apply` prints a warning.
+The `backup` command makes only Sanitized Backups, so it never omits the authority.
+
+A Restore keeps the authority of the host when the host has one, so each device keeps its trust.
+When the host has no authority, a Restore installs the authority of the Backup, if the Backup holds one.
+A Restore onto a new host keeps the trust of each device only when the Backup holds the authority that the devices trust.
+The `authority_source` of the preview is then `archive`.
+When neither has an authority, self-signed mode makes a new authority at the next start.
 Install that authority on each device.
-As an alternative, copy only `authority.pem` and `authority-key.pem` from the old host into the `tls` directory before the first start.
-Give both files to the service user, and give `authority-key.pem` the mode `0600`.
+
+The Restore preview shows which authority the Restore installs, as `authority_source` with the value `host`, `archive`, or `none`.
+The Backstage installation page shows the same.
+The preview stops when the `tls` directory of the host cannot be used.
+Repair the directory or delete it, then prepare the Restore again.
+The apply stops before it moves a file when the authority of the host changed after the preview.
+Prepare the Restore again.
+
+An authority that has expired or is not yet valid does not stop a Restore.
+The preview and the apply show a warning, because self-signed mode does not start with such an authority.
+Correct the clock of the host, or replace the authority as "Replace the authority" shows.
+
+When the old data directory had an authority, the copy that a Restore sets aside keeps the authority key until the operator deletes it.
 
 ### Get a public certificate with a DNS-01 challenge
 
@@ -342,10 +370,17 @@ The container image is read-only outside the mounted `beamers-data` volume and `
 
 ## Back up and restore configuration
 
-Each successful service start records an allowlisted non-secret receipt of its effective listener, security, replication, storage-path, and shutdown configuration.
+Each successful service start records an allowlisted non-secret receipt of its effective configuration in `.beamers-service-configuration.json` in the data directory.
+The receipt has version 2.
+It records the listeners, the TLS settings, the self-signed mode and its names, the trusted proxies, the insecure-mode flags, the storage paths, and the shutdown timeout.
+It also has fields for the schedule of the scheduled Backup.
+This version leaves those fields empty.
+In self-signed mode, the receipt records the names of the server certificate, also the default names when you give no `--tls-name`.
+The default names include the hostname and the addresses of the host.
+So a Restore onto another host shows a `tls_names` difference, and the apply needs `--acknowledge-configuration-differences`.
+It does not record replication.
 Native, systemd, and Compose Backups include that receipt in the versioned archive manifest and verify its SHA-256 digest.
 The receipt contains configured TLS file paths but never certificate or private-key contents.
-It contains only credential-free Litestream file URLs and never credentials or tokens.
 
 An offline Backup uses the configuration from the last successful service start.
 Restart Beamers after changing host deployment configuration so the receipt reflects the effective settings before creating a Backup.
@@ -354,17 +389,54 @@ Restore preview reports differences between the archived configuration and the t
 The supplied data and Attachment Store destinations are explicit path mappings.
 Other unavailable paths or behavior differences require `--acknowledge-configuration-differences` when applying the prepared Restore.
 Before cutover, an Administrator may explicitly cancel an intact prepared Restore through `restore cancel` or `/admin/restores/cancel`.
-Restore does not rewrite native arguments, systemd units, Compose files, certificates, private keys, or replication destinations.
+Restore does not rewrite native arguments, systemd units, Compose files, the certificate and key files that you give with `--tls-cert` and `--tls-key`, or replication destinations.
+Restore writes the certificate and the key of the local certificate authority into the `tls` directory of the restored data directory, as "Back up and restore the authority" shows.
 
-Restore enforces these fixed version-one archive limits before decompression:
+Beamers writes and reads archive format 3.
+Restore enforces these fixed archive limits before decompression:
 
 - The compressed archive must not exceed 65 GiB.
-- The archive may contain one manifest, one database, and at most 32,768 Attachment entries.
+- The archive may contain one manifest, one database, at most one authority entry, and at most 32,768 Attachment entries.
+  The authority entry does not count against the Attachment limit.
 - The manifest and each Attachment must not exceed 64 MiB.
+- The authority entry must not exceed 64 KiB.
 - The database must not exceed 64 GiB.
 - All expanded entries together must not exceed 128 GiB.
 
-Verification and extraction honor cancellation and deadlines, and a rejected Restore removes its private staging data.
+After decompression, Restore also checks that the certificate and the key of the authority entry each do not exceed 16 KiB.
+The same limit applies to each file of the `tls` directory.
+
+Verification and extraction honor cancellation and deadlines.
+A preview that fails removes its private staging data.
+An apply that fails before it moves a file keeps the prepared journal and its private staging data.
+Apply the Restore again, or cancel it.
+
+### Move from archive format 2 to format 3
+
+This version reads only archive format 3.
+It refuses a format 2 Backup with an error that names both versions.
+An earlier version reads only format 2.
+It cannot read a Backup of this version, and that includes the Backup that this version makes before an upgrade.
+
+Before you replace the last binary that reads format 2, do these steps with that binary:
+
+1. Make a Backup and keep it.
+2. Keep a copy of `.beamers-service-configuration.json` from the data directory, if the file exists.
+
+This version writes receipt version 2, which an earlier version refuses.
+This version still reads a receipt of version 1.
+To run a Restore with the earlier binary later, do these steps first:
+
+1. Move the receipt of version 2 out of the data directory.
+2. Put the copy of the old receipt back.
+   If there was no receipt, leave none.
+3. Run the `restore` command of the earlier binary.
+
+A Restore that an earlier version prepared and did not apply stays in place after the upgrade.
+This version can recover it and cancel it, but it cannot apply it.
+The apply stops with the error about the archive format.
+The Backstage installation page shows that an earlier version prepared the Restore.
+Cancel it with `restore cancel` or on that page, then prepare the Restore again from a Backup of format 3.
 
 ## Recover Administrator access
 
@@ -435,6 +507,8 @@ Reserve them for recovery when the installation cannot authenticate an Administr
 Run these commands from the verified new binary, or through Compose after selecting the verified new image, so the command knows the target migration.
 
 If validation fails and the migration is not reader-compatible with the prior version, restore the verified pre-upgrade Backup with the prior binary or image.
+The prior binary must read the archive format of that Backup.
+See "Move from archive format 2 to format 3".
 Version one has no down migrations.
 
 ## Build release artifacts

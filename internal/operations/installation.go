@@ -378,10 +378,11 @@ func (installation *Installation) Attachments() *attachments.Service {
 }
 
 // CreateBackup writes a verified archive through this live installation.
+// The report says what the Backup left out.
 func (installation *Installation) CreateBackup(
 	ctx context.Context,
 	input backup.CreateInput,
-) (backup.Manifest, error) {
+) (backup.Manifest, backup.CreateReport, error) {
 	return backup.CreateWithStorage(
 		systemactor.NewContext(ctx, systemactor.Backup), installation.storage, input,
 	)

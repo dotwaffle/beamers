@@ -1,8 +1,10 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/dotwaffle/beamers/internal/auth"
@@ -92,6 +94,9 @@ func (application *application) upgradeApply(
 			PreviewDigest:              input.PreviewDigest,
 		},
 	)
+	// A failed upgrade can keep its rollback Backup, so the warning comes
+	// before the error.
+	logAuthorityOmitted(request.Context(), application.config.Logger, result)
 	if err != nil {
 		application.config.Logger.ErrorContext(
 			request.Context(),
@@ -165,4 +170,18 @@ func (application *application) authenticatedUpgrade(
 		return nil, auth.Account{}, false
 	}
 	return upgrade, actor, true
+}
+
+// logAuthorityOmitted warns when the rollback Backup of an upgrade holds no
+// local certificate authority.
+func logAuthorityOmitted(ctx context.Context, logger *slog.Logger, result operations.UpgradeResult) {
+	if result.AuthorityOmitted == "" {
+		return
+	}
+	logger.WarnContext(
+		ctx,
+		"upgrade rollback Backup holds no local certificate authority",
+		slog.String("component", "upgrade"),
+		slog.String("reason", result.AuthorityOmitted),
+	)
 }

@@ -1,7 +1,6 @@
 # Warn on plaintext and offer a self-signed mode
 
-Status: accepted, partly implemented.
-The Backup entry for the authority is not implemented: see "Implementation status".
+Status: accepted, implemented.
 Amends ADR-0030.
 
 Beamers continues to accept Account sign-in, registration, recovery, Voting, and uploads over plain HTTP on the public interfaces.
@@ -75,7 +74,10 @@ The maintainer drew these lines during the implementation on 2026-12-12:
 
 A request from a loopback address, with no proxy headers and no trusted proxy, shows no page warning.
 
-No Backup holds the authority yet.
-Until the scheduled Backup of ADR 0063 adds that entry, a Restore keeps the authority of the host that it runs on.
-A Restore onto a new host gets a new authority, and the operator must install it on each device.
-The old data directory that a Restore sets aside keeps a copy of the authority key until the operator deletes it.
+The Backup entry for the authority is implemented in archive format 3.
+A Full-Fidelity Backup of a host with a usable authority holds the certificate and the private key of the authority as the entry `authority/bundle.pem`, and the manifest records its SHA-256 and size.
+A Sanitized Backup never holds the entry, and Verify refuses a Sanitized archive that holds it or names it.
+A Full-Fidelity Backup on a host whose authority files cannot be used succeeds without the entry and reports the reason.
+A Restore keeps the authority of the host when the host has one, and installs the authority of the archive only when the host has none.
+The Restore preview reports which authority the Restore installs.
+When the old data directory had an authority, the copy that a Restore sets aside keeps the authority key until the operator deletes it.

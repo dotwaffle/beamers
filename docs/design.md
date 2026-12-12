@@ -514,6 +514,7 @@ Demo mode enables this insecure behavior automatically and announces it.
 Each Account page that a browser gets over plain HTTP shows a warning, and a non-loopback listener that serves Account routes over plain HTTP logs one at startup.
 The self-signed mode serves HTTPS with a certificate from a local certificate authority that Beamers keeps in the data directory.
 Beamers issues the server certificate in memory at each start and renews it there.
+A Full-Fidelity Backup holds the signing key of that authority when the host has a usable authority.
 Same-origin protections, request-size limits, deadlines, rate limits, secure cookies, and strict Content Security Policy apply independently of transport choice.
 
 Public Schedule and published Results are unauthenticated.
@@ -567,6 +568,13 @@ Beamers does not encrypt backups, so deployments apply external encryption and a
 Full-Fidelity Backup requires recent Administrator re-authentication and explicit acknowledgment of its external protection requirements.
 Restore validates integrity and compatibility, stages both database and Attachments, and uses a durable journal to coordinate non-overwriting cross-filesystem cutover.
 A Sanitized Restore requires Administrator re-bootstrap and Display re-Enrollment.
+The archive format has version 3.
+Beamers refuses an archive of each other version with an error that names both versions, when the archive is in the size and entry count limits that apply to each format.
+A Full-Fidelity archive holds the certificate and the private key of the local certificate authority as one entry with a SHA-256 check in the manifest, when the host had a usable authority.
+A Sanitized archive never holds that entry, and Verify refuses a Sanitized archive that has it or that names it in its manifest.
+A Full-Fidelity Backup on a host whose authority files cannot be used succeeds without the entry and reports the reason apart from the manifest.
+Restore keeps the authority of the host when the host has one, and installs the authority of the archive only when the host has none.
+The Restore preview records which authority the Restore installs, and the apply stops when the authority of the host changed after the preview.
 Final Files Export is a separate reproducible public/archive projection and is never authoritative recovery material.
 
 Optional embedded Litestream replication is disabled by default and isolated behind an adapter.

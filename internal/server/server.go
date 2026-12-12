@@ -208,6 +208,9 @@ func Run(ctx context.Context, config Config) error {
 			)
 		}
 	}
+	// The receipt and the live Backup configuration record the names that
+	// the server certificate holds, also the default names.
+	config = withEffectiveTLSNames(config, localAuthority)
 	appConfig := applicationConfig{
 		LocalAuthority:  localAuthority,
 		Config:          config,
@@ -883,6 +886,15 @@ func warnPlaintextAccountRoutes(
 // localCertificateCheckInterval is how often the service checks whether the
 // self-signed server certificate is due for renewal.
 const localCertificateCheckInterval = time.Hour
+
+// withEffectiveTLSNames returns config with the normalized names of the
+// server certificate of authority. With no authority, config is unchanged.
+func withEffectiveTLSNames(config Config, authority *localtls.Manager) Config {
+	if authority != nil {
+		config.TLSNames = authority.Status().Names
+	}
+	return config
+}
 
 // openLocalAuthority loads or creates the local certificate authority and
 // the server certificate of the self-signed mode (ADR 0065).

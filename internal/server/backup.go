@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -36,19 +37,20 @@ func backupConfiguration(config Config) backup.Configuration {
 	for index, prefix := range config.TrustedProxies {
 		trustedProxies[index] = prefix.String()
 	}
-	return backup.RedactConfiguration(backup.Configuration{
+	return backup.Configuration{
 		DataDir:         config.DataDir,
 		AttachmentsDir:  config.AttachmentsDir,
 		ListenAddress:   config.ListenAddress,
 		PublicListen:    config.PublicListen,
 		TLSCertificate:  config.TLSCertificate,
 		TLSPrivateKey:   config.TLSPrivateKey,
+		TLSSelfSigned:   config.TLSSelfSigned,
+		TLSNames:        slices.Clone(config.TLSNames),
 		TrustedProxies:  trustedProxies,
-		ReplicaURL:      config.ReplicaURL,
 		ShutdownTimeout: config.ShutdownTimeout,
 		InsecureCrew:    config.InsecureCrew,
 		InsecureDisplay: config.InsecureDisplay,
-	})
+	}
 }
 
 func registerBackupRoutes(
@@ -307,7 +309,7 @@ func (handlers archiveHandlers) downloadBackup(
 		}
 	}()
 	archivePath := filepath.Join(workDir, "beamers-backup.zip")
-	manifest, err := handlers.installation.CreateBackup(
+	manifest, report, err := handlers.installation.CreateBackup(
 		request.Context(),
 		backup.CreateInput{
 			DataDir:        handlers.dataDir,
@@ -320,6 +322,14 @@ func (handlers archiveHandlers) downloadBackup(
 	if err != nil {
 		handlers.writeFailure(response, request, err)
 		return
+	}
+	if report.AuthorityOmitted != "" {
+		handlers.logger.WarnContext(
+			request.Context(),
+			"Full-Fidelity Backup holds no local certificate authority",
+			slog.String("component", "backup"),
+			slog.String("reason", report.AuthorityOmitted),
+		)
 	}
 	archive, err := os.Open(archivePath) //nolint:gosec // Private process-owned staging path.
 	if err != nil {
@@ -360,6 +370,26 @@ func (handlers archiveHandlers) writeRestoreFailure(
 	request *http.Request,
 	err error,
 ) {
+	if message, ok := restoreFailureMessage(err); ok {
+		handlers.logger.WarnContext(request.Context(), "Restore refused", slog.String("reason", message))
+		http.Error(response, message, http.StatusUnprocessableEntity)
+		return
+	}
 	handlers.logger.ErrorContext(request.Context(), "Restore failed", "error", err)
 	http.Error(response, "Restore unavailable", http.StatusInternalServerError)
+}
+
+// restoreFailureMessage returns the text that an Administrator can see for
+// a Restore error, and true. Only two errors have one: an archive format
+// that this version does not read, and an unusable host authority. Their
+// text names versions, files and the repair step. Each other error stays
+// private, and the second result is false.
+func restoreFailureMessage(err error) (string, bool) {
+	if versionErr, ok := errors.AsType[*backup.UnsupportedArchiveVersionError](err); ok {
+		return versionErr.Error(), true
+	}
+	if authorityErr, ok := errors.AsType[*backup.UnusableHostAuthorityError](err); ok {
+		return authorityErr.Error(), true
+	}
+	return "", false
 }

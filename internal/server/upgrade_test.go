@@ -1,9 +1,14 @@
 package server
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/dotwaffle/beamers/internal/operations"
 )
 
 func TestUpgradeMaintenanceRejectsUnregisteredRoutes(t *testing.T) {
@@ -27,5 +32,19 @@ func TestUpgradeMaintenanceRejectsUnregisteredRoutes(t *testing.T) {
 				response.Header(),
 			)
 		}
+	}
+}
+
+func TestLogAuthorityOmittedWarnsOnlyWithAReason(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	logAuthorityOmitted(t.Context(), logger, operations.UpgradeResult{})
+	if logs.Len() != 0 {
+		t.Fatalf("log without a reason = %s", logs.String())
+	}
+	logAuthorityOmitted(t.Context(), logger, operations.UpgradeResult{AuthorityOmitted: "the tls directory has no authority.pem"})
+	if !strings.Contains(logs.String(), "holds no local certificate authority") ||
+		!strings.Contains(logs.String(), "the tls directory has no authority.pem") {
+		t.Fatalf("log with a reason = %s", logs.String())
 	}
 }
