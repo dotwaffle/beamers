@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -293,6 +294,32 @@ func TestCommandEvidenceProbeRollsBackAllRows(t *testing.T) {
 	}
 	if audits := client.AuditEntry.Query().CountX(internalContext); audits != 0 {
 		t.Fatalf("probe Audit Entries = %d, want 0", audits)
+	}
+}
+
+func TestCommandEvidenceProbeIgnoresCallerChosenCommandIDs(t *testing.T) {
+	client := openEntTestClient(t)
+	installationStore := &SQLite{client: client}
+	internalContext := hostMaintenanceContext(t.Context())
+	now := time.Date(2026, time.July, 24, 12, 0, 0, 0, time.UTC)
+	// A caller can commit a Command Receipt under any command ID, including
+	// the fixed ID that the probe used before.
+	client.CommandReceipt.Create().
+		SetCommandID("emergency-alert-storage-probe").
+		SetPayloadHash(strings.Repeat("1", 64)).
+		SetAction("UpdateProfile").
+		SetTargetType("Account").
+		SetTargetID("1").
+		SetOutcomeJSON("{}").
+		SetCreatedAt(now).
+		SaveX(internalContext)
+	for range 2 {
+		if err := installationStore.ProbeCommandEvidence(internalContext, now); err != nil {
+			t.Fatalf("probe command evidence beside a caller Command Receipt: %v", err)
+		}
+	}
+	if receipts := client.CommandReceipt.Query().CountX(internalContext); receipts != 1 {
+		t.Fatalf("Command Receipts after probes = %d, want 1", receipts)
 	}
 }
 

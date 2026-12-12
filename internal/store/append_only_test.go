@@ -10,8 +10,8 @@ import (
 	"github.com/dotwaffle/beamers/ent/schema"
 )
 
-// TestAppendOnlyMixin proves every append-only entity — the published-version
-// entity types, Results Publications, and Results Corrections — refuses bulk
+// TestAppendOnlyMixin proves every append-only entity (the published-version
+// entity types, Results Publications, and Results Corrections) refuses bulk
 // Update and Delete unconditionally, even under the store's explicit allow
 // decision. It walks the generated client by naming convention rather than a
 // fixed list, so a future append-only type that forgets the mixin fails this
@@ -82,8 +82,8 @@ func assertAppendOnlyDenial(t *testing.T, subject string, err error) {
 }
 
 // TestAppendOnlyMixinRefusesSingleRowMutations proves the guard also denies
-// UpdateOne and DeleteOne — the single-row builders bulk Update and Delete
-// do not exercise — against a concrete, already-created row, using
+// UpdateOne and DeleteOne (the single-row builders bulk Update and Delete
+// do not exercise) against a concrete, already-created row, using
 // LocationPublishedVersion as the representative append-only entity.
 func TestAppendOnlyMixinRefusesSingleRowMutations(t *testing.T) {
 	t.Parallel()

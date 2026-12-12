@@ -82,7 +82,7 @@ _Avoid_: Role, Event Grant
 **Capability Table**: The single declarative listing of the Capability and Event scope that every state-changing command requires, applied by one evaluator on the command path.
 _Avoid_: Event Grant, per-method checks
 
-**System Actor**: A named viewer-less caller class — a Display, public visitor, Backup, migration, replication, or command replay — declared once where it enters the system and accepted only by entrypoints that name it.
+**System Actor**: A named viewer-less caller class (a Display, public visitor, Backup, migration, replication, or command replay) declared once where it enters the system and accepted only by entrypoints that name it.
 _Avoid_: Crew Member, anonymous bypass
 
 **Frontend**: The browser Interface containing public Event pages and signed-in attendee capabilities.

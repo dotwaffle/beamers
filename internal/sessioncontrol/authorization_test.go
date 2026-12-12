@@ -124,8 +124,8 @@ func TestSessionCommandsRefuseOperatorOutsideSessionLaneScope(t *testing.T) {
 
 // TestSessionCommandsRefuseActorWithoutOperateSession pins the capability
 // half of the Session rows now that the imperative in-Apply Operator guards
-// are deleted: a Crew Member with no live-control authority at all — here an
-// Observer — must be refused by the Capability Table's evaluator on every
+// are deleted: a Crew Member with no live-control authority at all (here an
+// Observer) must be refused by the Capability Table's evaluator on every
 // mutating Session command, with the operator_required code the old guards
 // produced and a Rejected Audit Entry recording it.
 func TestSessionCommandsRefuseActorWithoutOperateSession(t *testing.T) {
@@ -207,8 +207,8 @@ func TestSessionCommandsRefuseActorWithoutOperateSession(t *testing.T) {
 // decision on issue #239 is that Reinstate Session gains the same
 // Lanes-of-target scope as its siblings, replacing the CanProduceEvent-only
 // guard it had before the Capability Table judged it. Reinstate has no
-// current placement to judge — it replaces a Canceled Session's last
-// placement outright with the caller's proposed Lanes — so the fixture
+// current placement to judge (it replaces a Canceled Session's last
+// placement outright with the caller's proposed Lanes), so the fixture
 // Session (originally published to Lane A) is reinstated into Lane B, a
 // different Lane, to tell "judged against the old placement" and "judged
 // against the proposed placement" apart:
@@ -217,7 +217,7 @@ func TestSessionCommandsRefuseActorWithoutOperateSession(t *testing.T) {
 //     but not Lane B (the proposed placement) is refused. Judging the old
 //     placement would incorrectly pass this Operator.
 //   - An Operator who holds Lane B but not Lane A can Reinstate, including
-//     obtaining the required Preview Fingerprint themselves — proving both
+//     obtaining the required Preview Fingerprint themselves, proving both
 //     the scope check and PreviewReinstate's own guard were rekeyed to the
 //     proposed placement and to Operator authority, not left on Producer.
 func TestReinstateSessionGainsLaneScope(t *testing.T) {
@@ -317,11 +317,11 @@ func TestReinstateSessionGainsLaneScope(t *testing.T) {
 // TestPullForwardAndAdjustTargetEnforceRippledLaneScope is the D14
 // regression test. The store methods this Capability Table row's LoadFacts
 // calls judge the full set of Lanes a timing ripple moves, not just the
-// anchor Session's own Lane — reproducing what the imperative guard checked
+// anchor Session's own Lane, reproducing what the imperative guard checked
 // before it was deleted. An Operator who holds only the anchor's Lane, and
 // not the Lane of a sibling Session the ripple moves, must still be refused,
-// with the same "session_scope_required" evidence — a Rejected Audit Entry
-// and a Command Receipt that answers a retry without deciding it again —
+// with the same "session_scope_required" evidence (a Rejected Audit Entry
+// and a Command Receipt that answers a retry without deciding it again)
 // every other scope refusal in this package leaves: if the table were
 // judged against the anchor's Lane alone, this Operator would incorrectly
 // pass.
@@ -455,7 +455,7 @@ func TestPullForwardAndAdjustTargetEnforceRippledLaneScope(t *testing.T) {
 // stage can now be discovered there instead of in Apply. Before
 // ErrSessionLifecycleTransition was added to sessionAuthorizationRejections,
 // a refusal discovered this way returned the same sentinel error but left no
-// Command Receipt or Rejected Audit Entry — evidence this exact refusal
+// Command Receipt or Rejected Audit Entry, evidence this exact refusal
 // always left when only Apply could reach it. Both commands, called on the
 // Scheduled primary Session, must still refuse with
 // "session_lifecycle_transition" and leave that evidence.
@@ -566,7 +566,7 @@ func openSessionControlTest(t *testing.T) (*store.SQLite, auth.Account, int) {
 //   - "cancelable": Lane A alone, driven to Canceled for the D5 Reinstate test.
 //   - "pfAnchor"/"pfSibling": Lane A alone, then Lanes A and B, adjacent in
 //     Lane A's sequence so ending pfAnchor early ripples a Forecast change
-//     onto pfSibling — proving Pull Forward's scope demands pfSibling's Lane
+//     onto pfSibling, proving Pull Forward's scope demands pfSibling's Lane
 //     B too, not just pfAnchor's own Lane A.
 //   - "atAnchor"/"atSibling": the same shape, for Adjust Target's ripple.
 func publishSessionControlRundown(

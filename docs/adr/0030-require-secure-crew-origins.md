@@ -1,5 +1,7 @@
 # Require Secure Crew Origins
 
+Status: amended by ADR-0065
+
 Version one supports two HTTPS deployments: the Go service may terminate TLS with an operator-supplied certificate and private key, or it may serve HTTP behind an explicitly configured trusted TLS reverse proxy.
 Supporting both fits small self-contained venues and installations with existing infrastructure.
 

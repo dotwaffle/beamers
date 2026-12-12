@@ -161,7 +161,7 @@ func requireCapabilities(
 // branch mirrors the store predicate it replaces exactly, including the
 // Producer shortcut and the empty-fact refusal.
 //
-// It is exported for the Display Override read paths — preview and list — that
+// It is exported for the Display Override read paths (preview and list) that
 // have no Command Receipt to judge them through Evaluate, but must apply the
 // identical rule the table applies to the durable commands over the same
 // targets, so the read paths cannot drift from what the table admits.

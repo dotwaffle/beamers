@@ -99,15 +99,15 @@ type RenderedPublicResults struct {
 const defaultResultsTextSource = `{{ .Event.Name }} Results
 {{ range .Items }}{{ with .Competition }}
 {{ .Title }}
-{{ range .Placed }}{{ .Placement }}. {{ .Name }}{{ with .Score }} — {{ . }}{{ end }}
+{{ range .Placed }}{{ .Placement }}. {{ .Name }}{{ with .Score }}: {{ . }}{{ end }}
 {{ end }}{{ range .Unplaced }}Unplaced: {{ .Name }}
-{{ end }}{{ range .Disqualified }}Disqualified: {{ .Name }}{{ with .Message }} — {{ . }}{{ end }}
-{{ end }}{{ range .Awards }}Award: {{ .Name }} — {{ join .Recipients ", " }}
+{{ end }}{{ range .Disqualified }}Disqualified: {{ .Name }}{{ with .Message }} ({{ . }}){{ end }}
+{{ end }}{{ range .Awards }}Award: {{ .Name }} ({{ join .Recipients ", " }})
 {{ end }}{{ end }}{{ with .NoPublicResults }}
 {{ .Title }}
 {{ .Explanation }}
 {{ end }}{{ with .Award }}
-Award: {{ .Name }} — {{ join .Recipients ", " }}
+Award: {{ .Name }} ({{ join .Recipients ", " }})
 {{ end }}{{ end }}`
 
 const publicResultsHTMLSource = `<!doctype html>
@@ -120,11 +120,11 @@ const publicResultsHTMLSource = `<!doctype html>
 <body data-reduced-effects="false"><a class="skip-link" href="#main-content">Skip to content</a>
 <main id="main-content" tabindex="-1"><a href="/events/{{ .Event.Slug }}/schedule">Schedule</a><h1>{{ .Event.Name }} Results</h1>
 <p>Published <time datetime="{{ datetime .PublishedAt }}">{{ publishedAt .PublishedAt .Event.EventLocale }}</time></p>
-{{ with .Correction }}<aside><strong>Corrected</strong>{{ with .Note }} — {{ . }}{{ end }}</aside>{{ end }}
+{{ with .Correction }}<aside><strong>Corrected</strong>{{ with .Note }}: {{ . }}{{ end }}</aside>{{ end }}
 {{ range .Items }}{{ with .Competition }}<section><h2>{{ .Title }}</h2>
 {{ with .Placed }}<h3>Placements</h3><ol>{{ range . }}<li value="{{ .Placement }}">{{ .Name }}{{ with .Score }} <span>{{ . }}</span>{{ end }}</li>{{ end }}</ol>{{ end }}
 {{ with .Unplaced }}<h3>Unplaced</h3><ul>{{ range . }}<li>{{ .Name }}</li>{{ end }}</ul>{{ end }}
-{{ with .Disqualified }}<h3>Disqualified</h3><ul>{{ range . }}<li>{{ .Name }}{{ with .Message }} — {{ . }}{{ end }}</li>{{ end }}</ul>{{ end }}
+{{ with .Disqualified }}<h3>Disqualified</h3><ul>{{ range . }}<li>{{ .Name }}{{ with .Message }} ({{ . }}){{ end }}</li>{{ end }}</ul>{{ end }}
 {{ with .Awards }}<h3>Awards</h3><dl>{{ range . }}<dt>{{ .Name }}</dt><dd>{{ join .Recipients ", " }}</dd>{{ end }}</dl>{{ end }}
 </section>{{ end }}{{ with .NoPublicResults }}<section><h2>{{ .Title }}</h2><p>{{ .Explanation }}</p></section>{{ end }}
 {{ with .Award }}<section><h2>{{ .Name }}</h2><p>{{ join .Recipients ", " }}</p></section>{{ end }}{{ end }}
@@ -166,7 +166,7 @@ func RenderPublicResults(
 	if publication.Correction != nil {
 		notice := "Corrected"
 		if publication.Correction.Note != "" {
-			notice += " — " + publication.Correction.Note
+			notice += ": " + publication.Correction.Note
 		}
 		text = notice + "\n" + text
 	}

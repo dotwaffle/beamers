@@ -11,9 +11,9 @@ import (
 )
 
 // TestRequireActorJudgesByDeclaredClass exercises requireActor directly
-// against real registry keys, so the four ways a caller can be judged —
-// an accepted viewer, a refused viewer, an accepted System Actor, and a
-// refused System Actor — are each covered without standing up storage.
+// against real registry keys, so the four ways a caller can be judged
+// (an accepted viewer, a refused viewer, an accepted System Actor, and a
+// refused System Actor) are each covered without standing up storage.
 func TestRequireActorJudgesByDeclaredClass(t *testing.T) {
 	t.Parallel()
 

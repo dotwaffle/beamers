@@ -1726,6 +1726,7 @@ func (handlers frontendHandlers) frontendError(
 	operation string,
 	err error,
 ) {
+	//nolint:gosec // G706: operation is a constant at each call site, and the JSON handler escapes the error text.
 	handlers.logger.ErrorContext(request.Context(), operation, "error", err)
 	http.Error(response, "Frontend unavailable", http.StatusInternalServerError)
 }

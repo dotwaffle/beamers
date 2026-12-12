@@ -529,7 +529,7 @@ func TestBrowserStagesAndReviewsCompetitionResults(t *testing.T) {
 	} {
 		if response.status != http.StatusOK ||
 			!strings.Contains(response.body, label) ||
-			!strings.Contains(response.body, "PREVIEW — NOT PROGRAM OUTPUT") {
+			!strings.Contains(response.body, "PREVIEW: NOT PROGRAM OUTPUT") {
 			t.Fatalf("%s browser Results = %d %q", label, response.status, response.body)
 		}
 	}
@@ -913,7 +913,7 @@ func TestBrowserPublishesAndCorrectsStandaloneResults(t *testing.T) {
 	if !regexp.MustCompile(
 		`type="checkbox"\s+name="event_award_recipient_entry_ids_0"\s+value="` +
 			strconv.FormatInt(standaloneWinnerID, 10) + `"[^>]*>\s*` +
-			`Standalone Winner — Demo Competition \(#` + strconv.FormatInt(standaloneWinnerID, 10) + `\)`,
+			`Standalone Winner, Demo Competition \(#` + strconv.FormatInt(standaloneWinnerID, 10) + `\)`,
 	).MatchString(page.body) {
 		t.Fatalf("Event Award recipients lack a scoped picker: %d %q", page.status, page.body)
 	}

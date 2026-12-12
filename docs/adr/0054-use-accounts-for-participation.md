@@ -1,5 +1,7 @@
 # Use Accounts for optional participation
 
+Status: amended by ADR-0066
+
 Public Event, Schedule, and Results browsing does not require an Account.
 Optional installation-wide Accounts add Favorite Sessions, Competition Entry submission, voting when eligible, Public Profile selection, and authorized Backstage access.
 One Account may hold different Event Grants across Events and may also be an Administrator.

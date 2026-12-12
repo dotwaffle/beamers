@@ -42,10 +42,10 @@ The grantable Capability set is exactly `EmergencyAlert`, `ViewResults`, and `Ma
 
 Four predicates express every authorization question the code can currently ask:
 
-- `CanProduceEvent(eventID)` — the Event Grant names the Producer role.
-- `CanOperateLane(eventID, laneID)` — Producer, or Operator whose granted Lane IDs contain the Lane.
-- `CanOperateDisplayGroup(eventID, key)` — Producer, or Operator whose granted Display Group keys contain the key.
-- `HasCapability(eventID, capability)` — Producer always; Observer only for `ViewResults`; Operator only when the Event Grant lists the Capability explicitly.
+- `CanProduceEvent(eventID)`: the Event Grant names the Producer role.
+- `CanOperateLane(eventID, laneID)`: Producer, or Operator whose granted Lane IDs contain the Lane.
+- `CanOperateDisplayGroup(eventID, key)`: Producer, or Operator whose granted Display Group keys contain the key.
+- `HasCapability(eventID, capability)`: Producer always; Observer only for `ViewResults`; Operator only when the Event Grant lists the Capability explicitly.
 
 The identity enters the request context in exactly one place, `internal/auth/auth.go:319` (`Account.Context`).
 No other non-test code calls `viewer.NewContext`.
@@ -56,7 +56,8 @@ No other non-test code calls `viewer.NewContext`.
 It denies any query or mutation whose context carries neither a viewer identity naming an Account nor an explicit store decision.
 It is a fail-closed check that authorization was decided somewhere, not a check of what was decided.
 
-The explicit decision is minted by `systemContext` at `internal/store/sqlite.go:64`, which wraps `privacy.DecisionContext(ctx, privacy.Allow)`. 203 non-test call sites use it.
+The explicit decision is minted by `systemContext` at `internal/store/sqlite.go:64`, which wraps `privacy.DecisionContext(ctx, privacy.Allow)`.
+203 non-test call sites use it.
 Two further sites mint the raw allow decision without going through `systemContext`, both inside schema invariant hooks: `ent/schema/session_invariants.go:44` and `ent/schema/lane_invariants.go:48`.
 
 ### The store-side checks
@@ -75,7 +76,7 @@ They are invoked from 19 call sites inside 16 exported entrypoints, across 5 sou
 Every other one of the 238 exported store entrypoints enforces no Capability and no scope: it trusts its caller for those.
 
 "No Capability and no scope" is the precise claim, and it is narrower than "no checks".
-Several store entrypoints outside these 16 do enforce **ownership or eligibility** — that the acting Account owns the thing being changed, or that policy admits it — for example `accountOwnsUploadTarget` in `internal/store/attachments.go`, `ErrCompetitionSubmitterRequired` and `ErrCompetitionSubmissionIneligible` in `internal/store/competition.go`, `ErrPresentationSubmitterRequired` in `internal/store/presentation_submissions.go`, and `ErrVotingIneligible` in `internal/store/ballots.go`.
+Several store entrypoints outside these 16 do enforce **ownership or eligibility** (that the acting Account owns the thing being changed, or that policy admits it), for example `accountOwnsUploadTarget` in `internal/store/attachments.go`, `ErrCompetitionSubmitterRequired` and `ErrCompetitionSubmissionIneligible` in `internal/store/competition.go`, `ErrPresentationSubmitterRequired` in `internal/store/presentation_submissions.go`, and `ErrVotingIneligible` in `internal/store/ballots.go`.
 Those are not Capability checks and do not consult an Event Grant, which is why they stay in the store as domain invariants rather than becoming table rows.
 
 The 16 entrypoints that enforce a Capability or a scope are:
@@ -193,10 +194,10 @@ That is a deliberate proposed change, recorded as discrepancy D3.
 
 Four dimensions cover every enforced rule, as ADR 0061 anticipated:
 
-- `none` — installation authority; no Event facts needed.
-- `Event-wide` — the Event Grant must name the Event; no Lane or Display Group facts needed.
-- `Lanes-of-target` — every Lane the target Session occupies must be granted, and a target with no Lanes refuses.
-- `DisplayGroups-of-target` — the Display Group keys the Override target resolves to must be granted.
+- `none`: installation authority; no Event facts needed.
+- `Event-wide`: the Event Grant must name the Event; no Lane or Display Group facts needed.
+- `Lanes-of-target`: every Lane the target Session occupies must be granted, and a target with no Lanes refuses.
+- `DisplayGroups-of-target`: the Display Group keys the Override target resolves to must be granted.
 
 The empty-Lane refusal in `requireSessionLaneScope` is a real rule, not an accident: a Session with no Lane placement cannot be judged, so it is refused rather than allowed.
 The table must preserve it, and the type-enforced pairing ADR 0061 describes makes it expressible as "scoped row with an empty fact set refuses".
@@ -205,10 +206,10 @@ The table must preserve it, and the type-enforced pairing ADR 0061 describes mak
 
 All 238 exported entrypoints are grouped by source file below.
 The per-file entrypoint counts sum to 238 and the per-file `systemContext` counts sum to 203, so every site is accounted for and every site lives in `internal/store`.
-Two of the rows carry `systemContext` sites but export no entrypoint at all — `commands.go` (2) and `prizegiving_reveal_pause.go` (1) — and one of the 2 sites attributed to `sqlite.go` is the declaration of `systemContext` itself rather than a use of it.
+Two of the rows carry `systemContext` sites but export no entrypoint at all (`commands.go` (2) and `prizegiving_reveal_pause.go` (1)), and one of the 2 sites attributed to `sqlite.go` is the declaration of `systemContext` itself rather than a use of it.
 
 Actor classes are determined by tracing callers, not by inspecting the entrypoint.
-The classes are the ones ADR 0061 names — viewer, Display, public visitor, Backup, migration, replication, command replay, host maintenance — with one addition the read forced: **account holder**, an authenticated visitor acting on their own submissions or profile on a public surface rather than as crew.
+The classes are the ones ADR 0061 names (viewer, Display, public visitor, Backup, migration, replication, command replay, host maintenance) with one addition the read forced: **account holder**, an authenticated visitor acting on their own submissions or profile on a public surface rather than as crew.
 The account holder is not a Crew Member and reaches entrypoints no Event Grant covers, so collapsing it into "viewer" would misdeclare `AccountOwnsUploadTarget`, `LoadAccountCompetitionSubmissions`, `LoadAccountPresentationSubmissions`, and the favorite-Session entrypoints.
 
 ### Inventory
@@ -266,7 +267,8 @@ The account holder is not a Crew Member and reaches entrypoints no Event Grant c
 
 ### What the inventory shows
 
-**Replication reaches no store entrypoint at all.** `internal/replication` calls only installation-level open and close helpers and the underlying replication tool; it never calls a method on `*SQLite` or `*CommandTx`.
+**Replication reaches no store entrypoint at all.**
+`internal/replication` calls only installation-level open and close helpers and the underlying replication tool; it never calls a method on `*SQLite` or `*CommandTx`.
 It is still a System Actor worth naming, because it holds the database, but no entrypoint declaration will name it.
 
 **`command_tx.go` is the widest surface.**
@@ -278,7 +280,7 @@ These are where a Stage 2 entrypoint declaration earns its keep: today a Display
 
 **Four files are reached by exactly one non-viewer class** and are the cleanest early declarations: `display_snapshot.go` and `display_acknowledgment.go` (Display), `public_schedule.go` (public visitor), `migrations.go` (Backup).
 
-**Three files run entirely under caller-supplied identity with zero bypass** — `competition_exceptions.go`, `competition_order.go`, and `display_configuration.go` — and are the only entrypoint files where the tripwire is unconditionally in force.
+**Three files run entirely under caller-supplied identity with zero bypass** (`competition_exceptions.go`, `competition_order.go`, and `display_configuration.go`) and are the only entrypoint files where the tripwire is unconditionally in force.
 
 **Six exported entrypoints have no caller outside `internal/store`**: `CommandTx.TakeCompetitionEntrySlide`, `CommandTx.SupersedeCompetitionResultsDraft`, `SQLite.LoadProgramChannel`, `CommandTx.LoadProgramChannel`, `SQLite.LoadDisplayStatus`, and `CommandTx.RecordOutcome`.
 They still need declarations, because an exported entrypoint with no declared actor class is exactly the hole ADR 0061 closes; the honest declaration is that they accept no external actor.
@@ -300,7 +302,7 @@ Those 75 call sites carry **103 distinct action names**, because ten of them are
 Those two entries therefore stand for nine recorded action names, not two.
 
 The table declares one row per authorization rule, so it carries 99 rows covering all 103 names: the two Program Channel rows are families whose members share a rule.
-Whether the Stage 2 completeness check keys on exact recorded action strings or on families is a decision the table cannot make for itself, and it is recorded as an open question — keying on exact strings would require nine rows here and would make the enum concatenation a hazard, since adding a `ControlAction` value would silently add an unrowed action.
+Whether the Stage 2 completeness check keys on exact recorded action strings or on families is a decision the table cannot make for itself, and it is recorded as an open question: keying on exact strings would require nine rows here and would make the enum concatenation a hazard, since adding a `ControlAction` value would silently add an unrowed action.
 
 The shared helpers and the actions they carry are:
 
@@ -501,7 +503,7 @@ The row count and the name count differ in both directions, and both differences
 
 - Two Program Channel rows are families covering nine recorded names, because the action name is built by concatenating an enum value onto a prefix and every member shares one rule.
   That is 7 more names than rows.
-- Three actions carry two rows each — `UploadAttachment`, `ActivateEmergencyAlert`, and `ClearDisplayOverride` — because two callers reach each under different rules.
+- Three actions carry two rows each (`UploadAttachment`, `ActivateEmergencyAlert`, and `ClearDisplayOverride`) because two callers reach each under different rules.
   That is 3 more rows than names.
 
 Whether the three double rows collapse is discrepancy D8; whether the two families are legitimate is an open question for Stage 2.
@@ -587,9 +589,9 @@ None of these is normalized silently.
 Entries marked **behavior change** cannot be justified by parity tests alone, because the current behavior is the thing being changed; each needs an explicit decision before Stage 2 encodes it.
 
 Every entry below is resolved.
-The behavior changes were each decided explicitly and landed as proposed — D3 scopes Program Channel commands to the consuming Displays' Display Groups, D4 Lane-scopes the live Entry actions, D5 restores Reinstate's Lane scope and admits Operators, D6 resolves indirect Override targets to real Display Groups — and the ADR 0061 "As landed" addendum records the outcomes, including the two places the mechanism deviated from this document's proposal (no allow decision is minted anywhere, and UploadAttachment takes one row serving both callers through TargetCapabilities).
+The behavior changes were each decided explicitly and landed as proposed (D3 scopes Program Channel commands to the consuming Displays' Display Groups, D4 Lane-scopes the live Entry actions, D5 restores Reinstate's Lane scope and admits Operators, D6 resolves indirect Override targets to real Display Groups), and the ADR 0061 "As landed" addendum records the outcomes, including the two places the mechanism deviated from this document's proposal (no allow decision is minted anywhere, and UploadAttachment takes one row serving both callers through TargetCapabilities).
 
-### D1 — One rule, twenty-two sentinels
+### D1: One rule, twenty-two sentinels
 
 Producer authority is declared as `ErrProducerRequired` in nine packages, Administrator authority as `ErrAdministratorRequired` in six, Operator authority as `ErrOperatorRequired` in three, and Event access as `ErrEventAccessDenied` in three.
 Each declaration is a separate `errors.New`, so `errors.Is` never relates them, and `presentation`'s message reads "producer role required" where the other eight read "producer authority required".
@@ -599,7 +601,7 @@ The table names one Capability per rule and the evaluator returns one sentinel p
 The durable codes stay exactly as they are, because they are the Command Receipt contract.
 The per-package sentinels are deleted in Stage 3 with their areas, not consolidated early, so each deletion stays bisectable.
 
-### D2 — One rule, two durable codes
+### D2: One rule, two durable codes
 
 Producer authority refuses as `producer_required` in eight packages and as `event_access_denied` in three (`rundown`, `events`, `eventinterchange`).
 Operator authority refuses as `operator_required` in two packages and `program_operator_required` in one.
@@ -609,9 +611,9 @@ A client cannot tell from the code alone which rule refused it.
 Keep both codes at Stage 2; parity forbids changing them.
 Record that unifying them is a client-visible change requiring its own decision, and that the table is the place where the duplication becomes visible enough to act on.
 
-### D3 — Program Channel control ignores scope entirely — **behavior change**
+### D3 (Program Channel control ignores scope entirely) **behavior change**
 
-`programcontrol` authorizes all six of its actions — including `ReconcileProgressiveResultsPublication`, whose check sits in the caller at `:479` — with `auth.Account.CanOperateEvent`, which reports Producer or Operator and consults no `EventScope` at all.
+`programcontrol` authorizes all six of its actions (including `ReconcileProgressiveResultsPublication`, whose check sits in the caller at `:479`) with `auth.Account.CanOperateEvent`, which reports Producer or Operator and consults no `EventScope` at all.
 An Operator granted a single Display Group can take Program Output on every Program Channel in the Event.
 This contradicts user story 3 directly, and user story 4 has no implementation at all.
 
@@ -620,7 +622,7 @@ The table declares `OperateProgramChannel` as `DisplayGroups-of-target`.
 Stage 2 must add the fact loading to the plan, resolving the Program Channel to its consuming Displays' Display Groups.
 This narrows existing authority, so it is a deliberate behavior change and needs a decision recorded before it lands.
 
-### D4 — Live Competition Entry actions are Event-wide where the analogous Session actions are Lane-scoped — **behavior change**
+### D4 (Live Competition Entry actions are Event-wide where the analogous Session actions are Lane-scoped) **behavior change**
 
 `Defer Entry`, `ResolveCompetitionEntry`, `SetCompetitionEntryReleaseHold`, and `RecordCompetitionTechnicalFailure` are live operations on a Session's Entries, but they authorize Event-wide through `CanOperateEvent` or `CanProduceEvent`.
 The analogous live Session actions in the same Lane are Lane-scoped.
@@ -630,11 +632,12 @@ User story 2 lists Defer Entry among the commands that must respect Lane boundar
 Declare `OperateCompetitionEntry` as `Lanes-of-target`, with the plan supplying the Lanes of the Entry's Competition Session.
 Behavior change; narrows authority.
 
-### D5 — Reinstate Session has no scope check at all — **behavior change**
+### D5 (Reinstate Session has no scope check at all) **behavior change**
 
 `internal/store/session_reinstatement.go:187` maps `errors.Is(err, privacy.Deny)` to `ErrSessionScopeRequired`.
 That mapping was meaningful when Ent carried per-entity privacy policies.
-Since those policies were removed, the tripwire denies only when authorization was never decided, so the branch can no longer express "this Session is outside your Lanes" — it fires only when there is no viewer at all.
+Since those policies were removed, the tripwire denies only when authorization was never decided, so the branch can no longer express "this Session is outside your Lanes".
+It fires only when there is no viewer at all.
 Its three siblings (`session_target.go:190`, `pull_forward.go:139`, `session_cancellation.go:37`) carry the same dead mapping **and** a real `requireSessionLaneScope` call.
 Reinstate carries only the dead one.
 Separately, `sessioncontrol.Reinstate` guards with `CanProduceEvent`, so scoped Operators cannot reinstate at all even within their own Lanes, while every other live Session command admits them.
@@ -644,14 +647,14 @@ Declare `ReinstateSession` as `OperateSession` / `Lanes-of-target` like its sibl
 Delete the four vestigial `privacy.Deny` mappings, which are dead code that reads as enforcement.
 Whether Operators gain Reinstate is a product decision: the table's consistent answer is yes, and user story 2 lists Reinstate Session among the Operator commands, so the recommendation is to admit them.
 
-### D6 — Indirect Override targets are judged by a synthetic key instead of by the Displays they reach — **behavior change**
+### D6 (Indirect Override targets are judged by a synthetic key instead of by the Displays they reach) **behavior change**
 
 `displayOverrideTargetKey` (`internal/store/display_overrides.go:772`) maps Location, Program Channel, and Display targets to synthetic keys of the form `programchannel:12`, and `canOperateOverrideTarget` then asks `CanOperateDisplayGroup` with that string.
-The target is never resolved to the Display Groups of the Displays that actually consume it, which is what user story 4 requires.
+The target is never resolved to the Display Groups of the Displays that consume it, which is what user story 4 requires.
 
 It would be wrong to say those targets are unreachable for non-Producers.
 `validDisplayGroupKey` (`internal/store/display_overrides.go:1268`) explicitly permits `:` in a key, and `GrantEventAccess` stores whatever Display Group keys it is given after shape validation only, so an Administrator can grant the literal string `programchannel:12` and thereby authorize that one target.
-The defect is subtler than unreachability: authority over an indirect target is expressed as a grant of an opaque string that happens to encode a database identifier, rather than as a grant over the Displays the Override will actually disturb.
+The defect is subtler than unreachability: authority over an indirect target is expressed as a grant of an opaque string that happens to encode a database identifier, rather than as a grant over the Displays the Override will disturb.
 An Operator granted the Display Group that a Program Channel feeds still cannot target that Channel, and an Operator granted `programchannel:12` keeps that authority even after the Channel is repointed at Displays they do not operate.
 
 **Resolution.**
@@ -659,7 +662,7 @@ The plan resolves indirect targets to the consuming Displays' Display Group keys
 This both widens authority (a Display Group grant starts covering the Channels feeding it) and narrows it (a synthetic-key grant stops meaning anything), so it needs an explicit decision and a migration note for any installation that granted synthetic keys.
 The Lane target type is already handled correctly and separately by `CanOperateLane`.
 
-### D7 — Two rules for one class of Override
+### D7: Two rules for one class of Override
 
 `ActivateStageMessage` and `ActivateTechnicalDifficulties` judge scope with `canOperateDisplayGroup`, which takes a literal Display Group key and has no Lane branch.
 `ActivatePriorityOverride` and `ClearDisplayOverride` judge scope with `canOperateOverrideTarget`, which does have one.
@@ -669,17 +672,17 @@ The same class of action is therefore governed by two different rules depending 
 One rule for all four rows: `canOperateOverrideTarget` semantics, generalized by the evaluator.
 Because Stage Message and Technical Difficulties targets are always literal Display Group keys today, this is parity-preserving for them.
 
-### D8 — The degraded Emergency Alert path is a hand copy of the store rule
+### D8: The degraded Emergency Alert path is a hand copy of the store rule
 
 `internal/overrides/degraded.go:631` (`canOperateDegradedEmergency`) and `:652` (`degradedTargetKey`) reimplement `canOperateOverrideTarget` and `displayOverrideTargetKey` in a second place, so the two can drift.
 The degraded refusal is also decided in memory with no durable evidence, and only the accepted commands are persisted on recovery.
 
 **Resolution.**
 One evaluator, called by both paths.
-The degraded path evaluates once at capture time and persists the outcome — including a refusal — as a Command Receipt on recovery, which is consistent with the replay semantics ADR 0061 sets out.
-This also settles the three double rows counted in the draft Capability Table: `ActivateEmergencyAlert` and `ClearDisplayOverride` collapse to one row each once both paths share the evaluator, and `UploadAttachment` stays split because its two callers are genuinely different actors, crew and account holder.
+The degraded path evaluates once at capture time and persists the outcome (including a refusal) as a Command Receipt on recovery, which is consistent with the replay semantics ADR 0061 sets out.
+This also settles the three double rows counted in the draft Capability Table: `ActivateEmergencyAlert` and `ClearDisplayOverride` collapse to one row each once both paths share the evaluator, and `UploadAttachment` stays split because its two callers are different actors, crew and account holder.
 
-### D9 — Twenty-four state-changing actions leave no evidence when refused
+### D9: Twenty-four state-changing actions leave no evidence when refused
 
 Refusals that produce no Command Receipt and no Audit Entry, either because they fire before `command.Execute` or because they abort `Apply` with a hard error:
 
@@ -695,7 +698,7 @@ Every one becomes an ordinary table row evaluated inside `command.Execute`, whic
 This is the program's central purpose and needs no separate decision.
 It is a behavior change only in that evidence now exists; the accept and refuse outcomes are unchanged.
 
-### D10 — `ErrManageRequired` has no durable code
+### D10: `ErrManageRequired` has no durable code
 
 Neither Results Capability sentinel appears in any of the 16 rejection tables.
 `ManageResults` gates state-changing actions, so refusing it must become classifiable.
@@ -705,7 +708,7 @@ Mint one new code for the `ManageResults` refusal.
 `ErrViewRequired` stays codeless by design, because it gates reads and ADR 0061 keeps read refusals evidence-free.
 A new code is not a parity violation, because today there is no code to preserve.
 
-### D11 — Five packages classify authorization outside the rejection table
+### D11: Five packages classify authorization outside the rejection table
 
 `rundown`, `themes`, `eventthemes`, `eventinterchange`, and `schedulebaseline` write their authorization codes as string literals in both directions, outside the both-directions guarantee `command.RejectionTable` exists to provide.
 `internal/rundown/history.go:66` is the sharpest case: it returns `ErrEventAccessDenied` as a plain error from inside `Apply`, aborting the command, while its four sibling paths in the same package commit `event_access_denied` as a rejection.
@@ -714,7 +717,7 @@ The same refusal on `DiscardDraftChanges` and on `Publish` therefore produces di
 **Resolution.**
 Fixed as a side effect of D9: the evaluator classifies uniformly, so the hand-written literals are deleted with their areas in Stage 3.
 
-### D12 — `eventthemes` hand-rolls the Producer test
+### D12: `eventthemes` hand-rolls the Producer test
 
 `internal/eventthemes/eventthemes.go:329` compares the Event role to `viewer.Producer` directly instead of calling `CanProduceEvent`.
 It agrees with the predicate today and is a divergence waiting to happen.
@@ -722,7 +725,7 @@ It agrees with the predicate today and is a divergence waiting to happen.
 **Resolution.**
 Deleted with the area in Stage 3; no separate change.
 
-### D13 — Two areas check the same rule twice with different evidence
+### D13: Two areas check the same rule twice with different evidence
 
 `MarkCompetitionResultsReady` checks `CanProduceEvent` before `Execute` and again inside `Apply`; `SaveCompetitionAwards` checks `ManageResults` before `Execute` and `CanProduceEvent` inside.
 Whichever fires first determines whether the refusal is recorded, so the same rule produces different evidence depending on the input.
@@ -733,7 +736,7 @@ One evaluation per action inside `Execute`.
 Either the row's Capability becomes the stricter one for all callers, or the promotion rule stays an in-`Apply` domain invariant rather than an authorization rule.
 The recommendation is the latter: promotion is a property of the change, not of the actor, so it belongs with the invariants ADR 0061 explicitly leaves in the store.
 
-### D14 — Six exported store entrypoints have no external caller, and replication reaches none
+### D14: Six exported store entrypoints have no external caller, and replication reaches none
 
 `CommandTx.TakeCompetitionEntrySlide`, `CommandTx.SupersedeCompetitionResultsDraft`, `SQLite.LoadProgramChannel`, `CommandTx.LoadProgramChannel`, `SQLite.LoadDisplayStatus`, and `CommandTx.RecordOutcome` are exported but called only from inside `internal/store`.
 Separately, `internal/replication` calls no store entrypoint at all, so one of the System Actors ADR 0061 names will have no entrypoint declaring it.
@@ -742,7 +745,7 @@ Separately, `internal/replication` calls no store entrypoint at all, so one of t
 Declare the six as accepting no external actor class, which is an honest declaration rather than an omission, and unexport them if Stage 2 finds no reason to keep them exported.
 Keep replication in the System Actor enum: it holds the database file and is a real caller boundary even though it is not a store caller.
 
-### D15 — One command path depends on its caller having wrapped the viewer context
+### D15: One command path depends on its caller having wrapped the viewer context
 
 `internal/attachments/attachments.go:422` calls `command.Execute` with a plain `ctx` rather than the viewer-wrapped context every other call site uses.
 It is correct today because both callers wrap before calling `storeVersion`, but nothing enforces that, and the tripwire would only catch it if no store decision were minted either.
@@ -751,7 +754,7 @@ It is correct today because both callers wrap before calling `storeVersion`, but
 Not an authorization defect today.
 Record it because the Stage 2 evaluator reads the viewer from the context, which turns this implicit contract into a load-bearing one.
 
-### D16 — The store is not the boundary ADR 0059 declared
+### D16: The store is not the boundary ADR 0059 declared
 
 16 of 238 exported store entrypoints enforce a Capability or scope.
 The remaining 222 trust their callers, and 203 of them actively discard the viewer with `systemContext`.
@@ -770,7 +773,7 @@ No change of intent is needed; the discrepancy is recorded so that the entrypoin
 3. `ViewEventCrew` appears in the enum but has no state-changing action, so it has no row.
    It exists for the read entrypoints ADR 0061 says reuse the evaluator.
    Stage 2 should confirm read declarations are in scope for the same enum.
-4. The account holder actor class is not in ADR 0061's System Actor enum, and correctly so — it is an authenticated person, not a system caller.
+4. The account holder actor class is not in ADR 0061's System Actor enum, and correctly so, because it is an authenticated person, not a system caller.
    But it is also not a Crew Member, so the entrypoint declarations need a name for it.
 5. Does the completeness check key on exact recorded action names or on rule families?
    Two Program Channel rows cover nine names built by concatenating an enum value onto a prefix.

@@ -108,7 +108,7 @@ func TestRefusedCompetitionCommandsLeaveEvidence(t *testing.T) {
 // An Operator whose Lane grant does not cover the Session is refused with the
 // durable code the Event-wide guard produced, the refusal answers its own
 // retry, and it leaves a Rejected Audit Entry. An Operator whose Lane grant
-// does cover the Session is admitted — including on Set Release Hold, whose
+// does cover the Session is admitted, including on Set Release Hold, whose
 // old imperative guard demanded a Producer even though its Capability always
 // named the Operator class.
 func TestLiveEntryCommandsAreLaneScoped(t *testing.T) {

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -66,6 +67,10 @@ func (installation *SQLite) BeginCommand(ctx context.Context) (*CommandTx, error
 
 // ProbeCommandEvidence verifies that both durable command evidence tables are
 // writable without retaining probe rows.
+//
+// The probe Command Receipt uses a random command ID for each call. Command
+// IDs are unique across the installation and callers choose them, so a fixed
+// probe ID lets any caller take it first and make each later probe fail.
 func (installation *SQLite) ProbeCommandEvidence(
 	ctx context.Context,
 	now time.Time,
@@ -88,10 +93,11 @@ func (installation *SQLite) ProbeCommandEvidence(
 INSERT INTO command_receipts (
 	command_id, payload_hash, action, target_type, target_id,
 	outcome_json, created_at
-) VALUES ('emergency-alert-storage-probe', ?, ?, ?, ?, '{}', ?)`
+) VALUES (?, ?, ?, ?, ?, '{}', ?)`
 	if _, err = transaction.ExecContext(
 		ctx,
 		receiptInsert,
+		"storage-probe-"+rand.Text(),
 		strings.Repeat("0", 64),
 		"ProbeEmergencyAlertStorage",
 		"Installation",

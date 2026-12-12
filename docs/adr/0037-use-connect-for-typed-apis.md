@@ -1,5 +1,7 @@
 # Use Connect for typed APIs
 
+Status: superseded by ADR-0062
+
 Version one exposes programmatic commands and queries through ConnectRPC using versioned Protocol Buffer contracts.
 Browser callers use the Connect protocol's JSON encoding by default.
 Server-rendered HTML handlers call the same application services directly rather than issuing loopback RPCs.

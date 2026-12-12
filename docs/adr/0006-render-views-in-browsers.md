@@ -1,5 +1,7 @@
 # Render Views in browsers
 
+Status: amended by ADR-0064
+
 Displays use a fullscreen browser to load a View, receive live Event state, and render locally.
 This supports commodity TVs through attached browser-capable devices and single-board computers while keeping bandwidth low and allowing each Display to show distinct content.
 A centrally rendered video output may be added later as an integration for broadcast workflows, rather than becoming the primary Display protocol.

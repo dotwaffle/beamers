@@ -5,14 +5,14 @@
 This document records the shared product and system design for Beamers version one.
 It is the overview from which implementation planning may proceed.
 
-The [domain glossary](../CONTEXT.md) defines the project's accepted language.
+The [domain glossary](../GLOSSARY.md) defines the project's accepted language.
 The [architecture decision records](#decision-index) preserve the detailed decisions and their rationale.
 If this overview is ambiguous, use the glossary for terminology and the relevant ADR for behavior.
 
 ## Product overview
 
 Beamers is a venue-local application for operating a live Event and communicating its actual state.
-It owns the authoritative Rundown after optional one-way import, rather than merely displaying a timetable owned elsewhere.
+It owns the authoritative Rundown after optional one-way import, rather than displaying a timetable owned elsewhere.
 
 Crew Members use it to publish a Schedule, progress Sessions, adjust live timing, control stage and Competition output, issue temporary Overrides, collect account-bound file submissions, and release reviewed results.
 Attendees browse the public Frontend without an Account.
@@ -20,7 +20,7 @@ Signing in adds Favorite Sessions, Competition Entry submission, voting when eli
 Speakers receive a Stage Timer and discreet Stage Messages.
 
 The central promise is that every surface reflects what the crew says is happening now.
-A Session does not become Live or Ended merely because its Planned Time has passed.
+A Session does not become Live or Ended only because its Planned Time has passed.
 An authorized Crew Member normally makes that transition explicitly, and the committed state then reaches all relevant surfaces.
 
 The service remains useful on an isolated venue network without internet access.
@@ -573,6 +573,7 @@ Readiness becomes false immediately.
 An idle service skips traffic drain; otherwise a 30-second profile may continue accepting commands for up to 10 seconds while steering converges, then rejects mutations and drains streams and requests.
 The final 10 seconds are reserved for bounded Litestream and telemetry flushes and storage closure.
 The default 10-second Docker profile begins final shutdown immediately.
+The shipped Compose profile sets a 35-second stop grace period and uses the 30-second profile.
 
 ## Observability and dependency resilience
 
@@ -632,8 +633,7 @@ Connected Displays target committed-Snapshot decoding within 250 milliseconds at
 Online Stage Timer skew targets at most 250 milliseconds.
 GitHub-hosted representative and rated capacity runs provide certification evidence; the larger stress profile remains diagnostic.
 
-The reproducible workload and hosted-run procedure are documented in
-[Capacity verification](capacity.md).
+The reproducible workload and hosted-run procedure are documented in [Capacity verification](capacity.md).
 
 ### Accessibility and localization
 
@@ -708,7 +708,7 @@ An optional integration is a gate only if that integration ships.
 
 ### Displays, public surfaces, and Overrides
 
-- [ADR 0006: Render Views in browsers](adr/0006-render-views-in-browsers.md)
+- [ADR 0006: Render Views in browsers (amended by ADR 0064)](adr/0006-render-views-in-browsers.md)
 - [ADR 0007: Unify temporary content as Overrides](adr/0007-unify-temporary-content-as-overrides.md)
 - [ADR 0008: Enroll inputless Displays](adr/0008-enroll-inputless-displays.md)
 - [ADR 0018: Compose Views from Regions](adr/0018-compose-views-from-regions.md)
@@ -716,11 +716,14 @@ An optional integration is a gate only if that integration ships.
 - [ADR 0020: Separate public and crew data](adr/0020-separate-public-and-crew-data.md)
 - [ADR 0032: Target WCAG 2.2 AA](adr/0032-target-wcag-2-2-aa.md)
 - [ADR 0033: Limit version-one localization](adr/0033-limit-version-one-localization.md)
-- [ADR 0048: Make Displays self-healing across upgrades](adr/0048-make-displays-self-healing-across-upgrades.md)
+- [ADR 0050: Present public operational time consistently](adr/0050-present-public-operational-time-consistently.md)
+- [ADR 0048: Make Displays self-healing across upgrades (amended by ADR 0064)](adr/0048-make-displays-self-healing-across-upgrades.md)
 - [ADR 0053: Make the browser Frontend primary](adr/0053-make-the-browser-frontend-primary.md)
 - [ADR 0056: Version controlled Themes](adr/0056-version-controlled-themes.md)
 - [ADR 0057: Ship a neutral base Theme with bundled Presets](adr/0057-ship-a-neutral-base-theme-with-bundled-presets.md)
 - [ADR 0058: Extend the built-in View catalog](adr/0058-extend-the-built-in-view-catalog.md)
+- [ADR 0060: Exclude Theme Effects from Display surfaces](adr/0060-exclude-theme-effects-from-display-surfaces.md)
+- [ADR 0064: Render Display frames on the server](adr/0064-render-display-frames-on-the-server.md)
 
 ### Competitions, Attachments, and Results
 
@@ -734,37 +737,44 @@ An optional integration is a gate only if that integration ships.
 ### Authority, identity, and consistency
 
 - [ADR 0010: Run live authority at the venue](adr/0010-run-live-authority-at-the-venue.md)
-- [ADR 0011: Store live state in SQLite](adr/0011-store-live-state-in-sqlite.md)
-- [ADR 0012: Use one active service](adr/0012-use-one-active-service.md)
-- [ADR 0013: Identify Crew Members individually](adr/0013-identify-crew-members-individually.md)
+- [ADR 0011: Store live state in SQLite (amended by ADR 0063 and ADR 0066)](adr/0011-store-live-state-in-sqlite.md)
+- [ADR 0012: Use one active service (amended by ADR 0063)](adr/0012-use-one-active-service.md)
+- [ADR 0013: Identify Crew Members individually (amended by ADR 0066)](adr/0013-identify-crew-members-individually.md)
 - [ADR 0014: Stage structural edits](adr/0014-stage-structural-edits.md)
 - [ADR 0028: Reject stale live commands](adr/0028-reject-stale-live-commands.md)
 - [ADR 0029: Retain audit history](adr/0029-retain-audit-history.md)
-- [ADR 0030: Require secure Crew origins](adr/0030-require-secure-crew-origins.md)
+- [ADR 0030: Require secure Crew origins (amended by ADR 0065)](adr/0030-require-secure-crew-origins.md)
 - [ADR 0042: Permit a degraded Emergency Alert](adr/0042-permit-a-degraded-emergency-alert.md)
-- [ADR 0054: Use Accounts for optional participation](adr/0054-use-accounts-for-participation.md)
+- [ADR 0054: Use Accounts for optional participation (amended by ADR 0066)](adr/0054-use-accounts-for-participation.md)
+- [ADR 0059: Enforce authorization at the store boundary](adr/0059-enforce-authorization-at-the-store-boundary.md)
+- [ADR 0061: Declare authorization in one capability table on the command path](adr/0061-declare-authorization-in-one-capability-table.md)
+- [ADR 0065: Warn on plaintext and offer a self-signed mode](adr/0065-warn-on-plaintext-and-offer-a-self-signed-mode.md)
+- [ADR 0066: Grant and recover Administrator authority](adr/0066-grant-and-recover-administrator-authority.md)
 
 ### Application architecture
 
 - [ADR 0034: Use Ent with pure-Go SQLite](adr/0034-use-ent-with-pure-go-sqlite.md)
-- [ADR 0035: Export vendor-neutral telemetry](adr/0035-export-vendor-neutral-telemetry.md)
+- [ADR 0035: Export vendor-neutral telemetry (amended by ADR 0062)](adr/0035-export-vendor-neutral-telemetry.md)
 - [ADR 0036: Apply resilience at outbound boundaries](adr/0036-apply-resilience-at-outbound-boundaries.md)
-- [ADR 0037: Use Connect for typed Interfaces](adr/0037-use-connect-for-typed-apis.md)
-- [ADR 0038: Stream revisioned state with SSE](adr/0038-stream-revisioned-state-with-sse.md)
-- [ADR 0039: Render server-owned HTML with templ](adr/0039-render-server-owned-html-with-templ.md)
+- [ADR 0037: Use Connect for typed Interfaces (superseded by ADR 0062)](adr/0037-use-connect-for-typed-apis.md)
+- [ADR 0038: Stream revisioned state with SSE (amended by ADR 0062)](adr/0038-stream-revisioned-state-with-sse.md)
+- [ADR 0039: Render server-owned HTML with templ (amended by ADR 0064)](adr/0039-render-server-owned-html-with-templ.md)
 - [ADR 0040: Center writes on a command module](adr/0040-center-writes-on-a-command-module.md)
-- [ADR 0041: Replicate SQLite optionally with Litestream](adr/0041-replicate-sqlite-optionally-with-litestream.md)
+- [ADR 0041: Replicate SQLite optionally with Litestream (superseded by ADR 0063)](adr/0041-replicate-sqlite-optionally-with-litestream.md)
+- [ADR 0062: Serve programmatic interfaces as plain JSON](adr/0062-serve-programmatic-interfaces-as-plain-json.md)
+- [ADR 0063: Back up on a schedule](adr/0063-back-up-on-a-schedule.md)
 
 ### Operations and release
 
-- [ADR 0031: Set the version-one capacity envelope](adr/0031-set-v1-capacity-envelope.md)
+- [ADR 0031: Set the version-one capacity envelope (superseded by ADR 0052)](adr/0031-set-v1-capacity-envelope.md)
 - [ADR 0052: Calibrate capacity around Event profiles](adr/0052-calibrate-capacity-around-event-profiles.md)
 - [ADR 0043: Fail closed on startup storage errors](adr/0043-fail-closed-on-startup-storage-errors.md)
-- [ADR 0044: Separate liveness, readiness, and diagnostics](adr/0044-separate-liveness-readiness-and-diagnostics.md)
-- [ADR 0045: Adapt shutdown to the platform budget](adr/0045-adapt-shutdown-to-the-platform-budget.md)
+- [ADR 0044: Separate liveness, readiness, and diagnostics (amended by ADR 0063)](adr/0044-separate-liveness-readiness-and-diagnostics.md)
+- [ADR 0045: Adapt shutdown to the platform budget (amended by ADR 0063)](adr/0045-adapt-shutdown-to-the-platform-budget.md)
 - [ADR 0046: Support AMD64 native and Compose deployments](adr/0046-support-amd64-native-and-compose-deployments.md)
-- [ADR 0047: Keep upgrades explicit and offline-capable](adr/0047-keep-upgrades-explicit-and-offline-capable.md)
+- [ADR 0047: Keep upgrades explicit and offline-capable (superseded by ADR 0051)](adr/0047-keep-upgrades-explicit-and-offline-capable.md)
 - [ADR 0049: Gate releases on system behavior](adr/0049-gate-releases-on-system-behavior.md)
+- [ADR 0051: Coordinate maintenance inside Beamers (amended by ADR 0063)](adr/0051-coordinate-maintenance-inside-beamers.md)
 
 ## Supporting research
 

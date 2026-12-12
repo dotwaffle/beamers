@@ -5,21 +5,17 @@ lockfile = true
 
 [tool_alias]
 govulncheck = "go:golang.org/x/vuln/cmd/govulncheck"
-templ = "go:github.com/a-h/templ/cmd/templ"
 
 [tools]
-actionlint = "1"
-atlas = "1"
-buf = "1"
-go = "1.27"
-golangci-lint = "2"
-govulncheck = "1"
-node = "24"
-"go:connectrpc.com/connect/cmd/protoc-gen-connect-go" = "1.21.0"
-"go:google.golang.org/protobuf/cmd/protoc-gen-go" = "1.36.12"
-rumdl = "0.2"
+actionlint = "latest"
+atlas = "latest"
+buf = "latest"
+go = "latest"
+golangci-lint = "latest"
+govulncheck = "latest"
+node = "latest"
+rumdl = "latest"
 shellcheck = "latest"
-templ = "0.3.1020"
 
 [tasks.format]
 description = "Format Go and Markdown sources"

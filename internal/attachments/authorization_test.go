@@ -112,7 +112,7 @@ func TestRefusedAttachmentCommandsLeaveEvidence(t *testing.T) {
 // holds through role expansion. The Account caller carries no demand and is
 // admitted by the table unconditionally, because its rule is upload-target
 // ownership, which the store enforces. Both are proven here by reaching the
-// ownership refusal — not the capability refusal — for a target that does not
+// ownership refusal (not the capability refusal) for a target that does not
 // exist.
 func TestUploadRowAdmitsBothCallers(t *testing.T) {
 	storage, producer, eventID := openAttachmentAuthorizationTest(t)

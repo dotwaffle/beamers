@@ -1,5 +1,7 @@
 # Make Displays self-healing across upgrades
 
+Status: amended by ADR-0064
+
 Displays never require a manual browser refresh for an ordinary server restart, upgrade, transport interruption, or recoverable rendering failure.
 They keep their last rendered frame, show the disconnection indicator, reconnect with bounded backoff and jitter, obtain an authoritative snapshot, and resume live updates.
 Asset URLs are content-addressed so cached files from different builds cannot be mixed.

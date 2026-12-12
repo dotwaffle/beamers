@@ -2,7 +2,7 @@
 
 Each Start creates a Session Run with its own Actual Time and outcome rather than overwriting a Session's prior execution.
 This lets a Crew Member cancel a Live Session, reinstate the same Session at a new Forecast Time, and retain its identity, metadata, and earlier partial Run.
-Planned Time remains the original plan while the Run history records what actually happened.
+Planned Time remains the original plan while the Run history records what happened.
 The public Schedule shows one Rescheduled listing at the new Forecast Time, identifies its previous time, and does not retain a duplicate Canceled listing.
 Complete cancellation and Session Run history remains available to crew.
 Reinstatement retains the Session's public deep link as part of that identity.

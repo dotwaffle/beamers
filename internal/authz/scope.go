@@ -63,7 +63,7 @@ type Facts struct {
 //
 // It exists for the degraded Emergency Alert path, which decides authority in
 // process memory while durable evidence is unavailable and persists the
-// decision — acceptance or refusal — on recovery. A walking test holds its call
+// decision (acceptance or refusal) on recovery. A walking test holds its call
 // sites to a declared list, so this cannot become a general way around the
 // table.
 func Replayed() Facts {

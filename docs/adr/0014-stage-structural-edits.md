@@ -34,7 +34,7 @@ Unchanged identities receive no duplicate version, and each identity identifies 
 Earlier Published versions remain directly queryable rather than requiring Draft Change replay.
 Published relationships reference stable identities rather than particular version rows.
 A historical projection at Published Revision R resolves each related identity to its latest Published version at or before R; the current projection uses each identity's current version.
-This avoids duplicating an otherwise unchanged version merely because a related identity changed.
+This avoids duplicating an otherwise unchanged version only because a related identity changed.
 Run Snapshots still copy the exact operational values used for that Session Run.
 
 Creating structural information in Draft allocates its permanent identity when the Draft Edit commits.
@@ -82,4 +82,4 @@ This does not weaken the prohibition on generic Undo for live commands or releas
 
 Live controls provide no generic Undo.
 Reversible effects use explicit, audited domain actions such as Reinstate Session, Clear Override, Reveal Replay, or Results Correction.
-Those actions preserve the original history, and the application never represents an externally visible effect as erased merely because a later action corrected it.
+Those actions preserve the original history, and the application never represents an externally visible effect as erased only because a later action corrected it.

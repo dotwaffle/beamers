@@ -113,7 +113,7 @@ templ ThemeAdministration(page ThemePage) {
 					Preset
 					<select id={ ThemeFieldID("preset") } name="preset">
 					for _, preset := range themevalue.Presets() {
-						<option value={ preset.Name } selected?={ page.Form.Get("preset") == preset.Name }>{ preset.Name } — { preset.Description }</option>
+						<option value={ preset.Name } selected?={ page.Form.Get("preset") == preset.Name }>{ preset.Name }: { preset.Description }</option>
 					}
 					</select>
 				</label>
@@ -269,10 +269,10 @@ templ ThemeAdministration(page ThemePage) {
 										{ themeRevisionLabel(revision.ID) }
 									</a>
 									if revision.Active {
-										<strong> — active</strong>
+										<strong> (active)</strong>
 									}
 									if !revision.CreatedAt.IsZero() {
-										<span> — { revision.CreatedAt.UTC().Format(time.RFC3339) }</span>
+										<span>, { revision.CreatedAt.UTC().Format(time.RFC3339) }</span>
 									}
 								</li>
 							}

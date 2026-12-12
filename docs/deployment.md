@@ -134,7 +134,9 @@ Mount the destination at that path.
 
 This covers **the database only**.
 It does not replicate the Attachment Store; a Litestream replica alone cannot restore uploaded files.
-Protect Attachments with a separate mechanism sized to the venue's tolerance for loss, for example a periodic Backup (`beamers backup`, which archives both the database and Attachments together) or a scheduled `rsync` of `/var/lib/beamers/attachments` to off-host storage.
+Protect Attachments with a separate mechanism sized to the venue's tolerance for loss, for example a periodic Backup or a scheduled `rsync` of `/var/lib/beamers/attachments` to off-host storage.
+`beamers backup` archives the database and Attachments together, but it needs the exclusive installation lock that `serve` holds, so stop the service before you run it.
+A Backup while the service runs needs an Administrator session in Backstage until the scheduled Backup of ADR 0063 exists.
 A restore from the database replica without a corresponding Attachment copy leaves every uploaded file permanently missing.
 
 ## Run with systemd
@@ -151,7 +153,7 @@ systemctl enable --now beamers.service
 The unit always attempts to start; it does not gate on the database file existing.
 A missing or damaged database makes `serve` enter its documented local recovery mode instead of the unit silently staying inactive, so the problem is visible at `/readyz` and in diagnostics rather than presenting as a service that never came up.
 It sends `SIGTERM` to the Beamers process and gives it the 30-second budget configured with `--shutdown-timeout`, with `TimeoutStopSec=35s` as the platform kill deadline that budget must fit inside.
-`MemoryMax=4G` leaves half of the [reference hardware](capacity.md)'s 8 GB for the OS, Litestream, and other host processes while still covering the rated capacity envelope; a unit that exceeds it is killed rather than pushing the host into swap or OOM-killing something else.
+`MemoryMax=4G` leaves half of the [reference hardware](adr/0031-set-v1-capacity-envelope.md)'s 8 GB for the OS, Litestream, and other host processes while still covering the rated capacity envelope; a unit that exceeds it is killed rather than pushing the host into swap or OOM-killing something else.
 
 Because the unit carries no readiness awareness of its own, add an external watchdog that polls `/readyz` on a companion timer unit and pages an Administrator on sustained failure, rather than restarting blindly:
 
@@ -169,7 +171,7 @@ echo 0 >"$STATE"
 logger -t beamers-watchdog "readiness failed 3 consecutive checks; check for recovery mode before restarting"
 ```
 
-The `systemctl is-active` guard keeps the watchdog from fighting an Administrator's intentional `systemctl stop beamers.service`, for example during the offline restore below.
+The `systemctl is-active` guard keeps the watchdog from fighting an Administrator's intentional `systemctl stop beamers.service`, for example during an offline restore.
 The consecutive-failure counter keeps one slow probe from restarting a healthy process.
 Recovery mode fails `/readyz` by design.
 Restarting does not repair a missing or damaged database.
@@ -210,15 +212,15 @@ Do not run `docker compose down --volumes` unless intentionally destroying the i
 The image declares the same volume so an ad hoc container does not write authoritative state into its disposable layer.
 
 Compose uses an exec-form entrypoint, leaves Beamers as PID 1, sends `SIGTERM`, and enforces `stop_grace_period: 35s` as the platform kill deadline around the process's own 30-second `--shutdown-timeout`.
-`mem_limit: 4G` matches the systemd profile's bound: half of the [reference hardware](capacity.md)'s 8 GB, leaving headroom for the host while covering the rated capacity envelope.
+`mem_limit: 4G` matches the systemd profile's bound: half of the [reference hardware](adr/0031-set-v1-capacity-envelope.md)'s 8 GB, leaving headroom for the host while covering the rated capacity envelope.
 
 Compose's `healthcheck` only affects `docker compose up --wait` and `docker ps` status; Compose does not restart a container that is running but reports unhealthy.
 An installation that stops passing `/readyz` while the process keeps running needs an external watchdog (a host-level `docker inspect --format '{{.State.Health.Status}}'` poll, or a systemd unit wrapping Compose) to notice and act; do not assume `restart: unless-stopped` alone covers this case, since it only restarts a container that has exited.
-Apply the same care as the systemd watchdog below: require several consecutive unhealthy checks before restarting, and recognize that recovery mode reports unhealthy by design and needs an Administrator to restore, not a repeated `docker compose restart`.
+Apply the same care as the systemd watchdog above: require several consecutive unhealthy checks before restarting, and recognize that recovery mode reports unhealthy by design and needs an Administrator to restore, not a repeated `docker compose restart`.
 
 ### Recover a Docker deployment locally
 
-A storage failure inside the container does not present as a normal HTTP error; the port stays open but `/readyz` fails and `beamers serve` reports recovery mode in its logs.
+A storage failure inside the container does not present as a normal HTTP error; `beamers serve` reports recovery mode in its logs and listens only on `127.0.0.1` inside the container, so the published port stops answering and the health check fails.
 Use `docker compose exec beamers sh` to inspect logs or run read-only diagnostics while the container keeps running.
 `serve` holds an exclusive lock on the installation for as long as the container runs, including while it is in recovery mode, so `restore preview` and `restore apply` cannot run inside that same running container: both need the same lock and fail with an in-use error.
 
@@ -282,15 +284,12 @@ Beamers never discovers, downloads, installs, or restarts for an upgrade.
 The operator owns each step:
 
 1. Verify the new artifact and preserve the prior binary or image.
-2. Install the new binary at a distinct versioned path, or load the new image
-   and select its tag in `.env`.
+2. Install the new binary at a distinct versioned path, or load the new image and select its tag in `.env`.
 3. Stop Beamers and confirm the old process exited.
-4. Point `/usr/local/bin/beamers` at the new versioned binary when using direct
-   or systemd deployment.
+4. Point `/usr/local/bin/beamers` at the new versioned binary when using direct or systemd deployment.
 5. Start the new artifact.
    A known safe migration creates and verifies its Backup, stages and validates the new state, and completes automatically.
-6. If the new artifact requires approval, use its authenticated Administrator
-   Maintenance Mode at `/admin/upgrade`.
+6. If the new artifact requires approval, use its authenticated Administrator Maintenance Mode at `/admin/upgrade`.
 7. Require `/readyz` to succeed before returning the installation to service.
 
 The `beamers upgrade preview` and `beamers upgrade apply` subcommands use host operating-system authority.

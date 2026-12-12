@@ -116,15 +116,15 @@ func liveSessionSnapshotLaneIDs(
 // Lanes of every Session the timing ripple moves once the preview succeeds.
 //
 // The imperative guard Stage 3 deletes applied these as two sequential
-// checks — the snapshot Lanes unconditionally, the ripple's Lanes only once
-// the preview computed successfully — and refused on whichever failed first.
+// checks (the snapshot Lanes unconditionally, the ripple's Lanes only once
+// the preview computed successfully) and refused on whichever failed first.
 // A Session must hold every Lane in the union to pass either sequential
 // check, so judging the union against one row reproduces both. Only the
 // preview's own domain rejections are swallowed and left to surface from
 // Apply's own preview call exactly as they did before, rather than being
-// misreported as an out-of-scope refusal; every other failure — the Session
+// misreported as an out-of-scope refusal; every other failure (the Session
 // or Event structural checks previewSessionTarget runs before it, and any
-// opaque store failure — propagates unchanged, so a technical fault cannot
+// opaque store failure) propagates unchanged, so a technical fault cannot
 // be mistaken for "no additional Lanes" and under-scope the check.
 func (transaction *CommandTx) AdjustSessionTargetLaneScope(
 	ctx context.Context,
@@ -193,7 +193,7 @@ func (transaction *CommandTx) PullForwardLaneScope(
 // against: the proposed placement's Lanes, unioned with the Lanes of every
 // Session the timing ripple moves once that placement is previewed.
 //
-// A Reinstated Session has no current placement to judge — it is Canceled,
+// A Reinstated Session has no current placement to judge: it is Canceled,
 // so it holds no live Run Snapshot and its last Published placement is about
 // to be replaced outright by the caller's proposed Lanes. Scope must
 // therefore be judged against the Lanes the command actually grants the

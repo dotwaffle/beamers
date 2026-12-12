@@ -115,8 +115,8 @@ func TestProgramChannelCommandsAreDisplayGroupScoped(t *testing.T) {
 		)
 	}
 
-	// Three refusals were committed in this test — the unrouted claim, the
-	// out-of-scope claim, and the unkeyed-Display claim — and the retried
+	// Three refusals were committed in this test (the unrouted claim, the
+	// out-of-scope claim, and the unkeyed-Display claim) and the retried
 	// refusal added no fourth entry because its retry was answered from its
 	// Command Receipt.
 	entries := rejectedProgramAudits(t, storage, administrator, "ChangeProgramControlClaim")

@@ -16,8 +16,8 @@
 // The rule the table obeys is that no row is stricter than the guard it
 // mirrors: every actor admitted today is admitted by its row. Rows are as
 // strict as today wherever the enum can say so, and where today's guard is
-// stricter than any Capability the enum can name — a Producer-only guard on an
-// action whose Capability an Operator can hold — the row carries a Note naming
+// stricter than any Capability the enum can name (a Producer-only guard on an
+// action whose Capability an Operator can hold), the row carries a Note naming
 // the discrepancy from the Stage 1 draft, and the imperative guard supplying
 // the extra strictness remains until that discrepancy is decided. A row is
 // never silently loosened: the Note is the record.

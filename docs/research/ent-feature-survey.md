@@ -13,7 +13,7 @@ External webhooks, recording control, and DMX control need a durable post-commit
 
 ### Schema, constraints, and indexes
 
-- Use small mixins for genuinely universal concerns: timestamps, immutable IDs, Event ownership, and the default-deny policy.
+- Use small mixins for universal concerns: timestamps, immutable IDs, Event ownership, and the default-deny policy.
   A mixin can contribute fields, edges, indexes, hooks, policies, and annotations; mixin hooks and policies run before schema-specific ones.
   Keep domain-specific fields out of mixins to avoid hidden coupling.
   [Mixin](https://entgo.io/docs/schema-mixin/)
@@ -67,7 +67,7 @@ External webhooks, recording control, and DMX control need a durable post-commit
   A call before commit can escape even if the transaction rolls back; a call after commit has a crash gap; retries can duplicate it.
 - Instead, write an outbox row in the same transaction as the authoritative state and Audit Entry.
   After commit, a dispatcher claims rows, performs the external action, records attempts/results, and retries with stable idempotency keys.
-  A post-commit transaction hook may wake the dispatcher, but the durable row—not the wake-up—is the delivery guarantee.
+  A post-commit transaction hook may wake the dispatcher, but the durable row (not the wake-up) is the delivery guarantee.
   Ent transaction hooks can wrap commit and rollback, including code after the underlying commit, which defines the timing but does not remove that crash gap.
   [Transaction hooks](https://entgo.io/docs/transactions/#hooks)
 
@@ -85,13 +85,12 @@ External webhooks, recording control, and DMX control need a durable post-commit
 
 - **Interceptors:** trial them for query timing, tracing, or a defensive result limit.
   Interceptors wrap final query execution; traversers act at each graph traversal step.
-  Do not use either as the authorization boundary—privacy owns that—and avoid hidden business filters.
+  Do not use either as the authorization boundary (privacy owns that) and avoid hidden business filters.
   [Interceptors](https://entgo.io/docs/interceptors/)
 - **Broader EntQL:** prototype an allow-listed internal crew filter builder if static generated predicates become painful.
   Bound fields, operators, complexity, and result size; preserve privacy predicates independently.
   [Feature flags: EntQL](https://entgo.io/docs/feature-flags/#entql-filtering)
-- **Selective upsert:** benchmark one idempotency/dedup path and retain it only
-  if it makes the concurrency contract clearer than create-and-handle-conflict.
+- **Selective upsert:** benchmark one idempotency/dedup path and retain it only if it makes the concurrency contract clearer than create-and-handle-conflict.
   [Feature flags: upsert](https://entgo.io/docs/feature-flags/#upsert)
 
 ## Post-version-one only
@@ -100,22 +99,15 @@ External webhooks, recording control, and DMX control need a durable post-commit
   `entgql` can generate schema and Relay-oriented pagination/filtering, collect fields to avoid N+1 queries, and provide transactional mutations, but it adds another code-generation surface and can couple the public API to persistence shape.
   If adopted, annotate exposure explicitly, pin compatible Ent/contrib/gqlgen versions, review generated schema diffs, cap query complexity, and retain Ent privacy beneath every resolver.
   [GraphQL integration](https://entgo.io/docs/graphql/)
-- **General client-supplied EntQL:** defer an open-ended query language until
-  authorization composition, cost limits, stable API semantics, and abuse tests
-  are designed.
+- **General client-supplied EntQL:** defer an open-ended query language until authorization composition, cost limits, stable API semantics, and abuse tests are designed.
 - **General raw SQL/modifier access:** defer beyond the isolated migration and bootstrap boundary.
   Custom SQL modifiers and raw execution increase the number of paths that can evade generated invariants and policy.
   [Feature flags](https://entgo.io/docs/feature-flags/)
-- **Synchronous hook-driven integrations:** do not add them later either; extend
-  the outbox with destination-specific delivery policy instead.
+- **Synchronous hook-driven integrations:** do not add them later either; extend the outbox with destination-specific delivery policy instead.
 
 ## First implementation slice
 
-1. Freeze Ent code-generation flags: privacy, EntQL for policy filters,
-   schema snapshot, versioned migrations, and only justified upsert support.
-2. Add the universal mixins and two representative operational schemas with
-   database constraints/indexes and terminal-deny policies.
-3. Add one transaction helper, one expected-revision update, and the
-   Audit Entry plus outbox write in the same transaction.
-4. Prove the privacy matrix, stale-write conflict, rollback atomicity, committed
-   migration replay, and outbox retry/idempotency before expanding the model.
+1. Freeze Ent code-generation flags: privacy, EntQL for policy filters, schema snapshot, versioned migrations, and only justified upsert support.
+2. Add the universal mixins and two representative operational schemas with database constraints/indexes and terminal-deny policies.
+3. Add one transaction helper, one expected-revision update, and the Audit Entry plus outbox write in the same transaction.
+4. Prove the privacy matrix, stale-write conflict, rollback atomicity, committed migration replay, and outbox retry/idempotency before expanding the model.

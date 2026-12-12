@@ -115,7 +115,9 @@ Document a narrow exception when a required rule cannot reasonably apply.
 
 ## Tooling gates
 
-- Pin the Go toolchain and development tools in `mise.toml` and update pins deliberately.
+- `mise.toml` names the Go toolchain and the development tools and requests `latest` for each.
+  `mise.lock` holds the exact versions, so change a version there, deliberately, with `mise upgrade` and `mise lock --bump`.
+- Declare a code generator whose version must equal a module in `go.mod` as a `tool` dependency there, and call it with `go tool`.
 - Before completing a Go change, run `golangci-lint fmt`, `go vet ./...`, `golangci-lint run`, `go test -race ./...`, and `go build ./...` as applicable.
 - Run `govulncheck ./...` for dependency updates and in CI.
 - Keep `//nolint` directives specific, locally justified, and exceptional.

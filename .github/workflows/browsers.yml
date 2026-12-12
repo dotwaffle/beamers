@@ -27,29 +27,27 @@ jobs:
         id: versions
         shell: bash
         run: |
+          # Read the tags from the registry, which also serves the image pulls.
+          # The Docker Hub web API refuses requests from hosted runners.
           latest_majors() {
-            image="$1"
-            url="https://hub.docker.com/v2/repositories/selenium/standalone-${image}/tags?page_size=100"
-            majors='[]'
-            while [ -n "$url" ]; do
-              response="$(
-                curl --fail --silent --show-error --location "$url"
-              )"
-              majors="$(
-                jq --compact-output --argjson known "$majors" \
-                  '$known + [.results[].name |
+            repository="selenium/standalone-$1"
+            token="$(
+              curl --fail --silent --show-error --location \
+                "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${repository}:pull" |
+                jq --raw-output '.token'
+            )"
+            majors="$(
+              curl --fail --silent --show-error --location \
+                --header "Authorization: Bearer ${token}" \
+                "https://registry-1.docker.io/v2/${repository}/tags/list" |
+                jq --compact-output \
+                  '[.tags[] |
                     select(test("^[0-9]+[.]0$")) |
                     split(".")[0] | tonumber] |
-                    unique | sort' \
-                  <<<"$response"
-              )"
-              if [ "$(jq 'length' <<<"$majors")" -ge 2 ]; then
-                break
-              fi
-              url="$(jq --raw-output '.next // empty' <<<"$response")"
-            done
+                    unique | sort'
+            )"
             if [ "$(jq 'length' <<<"$majors")" -lt 2 ]; then
-              echo "fewer than two major tags found for $image" >&2
+              echo "fewer than two major tags found for $1" >&2
               return 1
             fi
             jq --compact-output '.[-2:]' <<<"$majors"
@@ -109,7 +107,7 @@ jobs:
             go-${{ runner.os }}-
 
       - name: Install toolchain
-        uses: jdx/mise-action@v4
+        uses: jdx/mise-action@v5
         with:
           cache: true
 
