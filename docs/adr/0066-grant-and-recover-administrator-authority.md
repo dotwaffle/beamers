@@ -1,6 +1,8 @@
 # Grant and recover Administrator authority
 
-Status: accepted, not yet implemented.
+Status: accepted, partly implemented.
+The host commands, the Host Setup Token and the last usable Administrator check are implemented.
+The Backstage controls and their fresh authentication are not implemented.
 Amends ADR-0011, ADR-0013 and ADR-0054.
 
 A host command grants Administrator authority to an Account and recovers an installation in which no Administrator can sign in.
@@ -19,6 +21,8 @@ While the service runs, it listens on a Unix-domain socket inside the data direc
 The socket accepts only a peer whose kernel-verified user is the service user or root.
 A host command connects to that socket, and the service executes the command, so the installation lock is never bypassed.
 When the service is stopped, the host command takes the installation lock and executes the command itself.
+No service runs then, so the owner of the data directory stands for the service user: the host command accepts that owner and root.
+It refuses while a Restore or an upgrade is prepared and not finished.
 Each connection and each command has a deadline.
 
 ## Guarantee
@@ -57,4 +61,12 @@ Administrator authority still gives no implicit Event Grant, as ADR 0013 decides
 
 While storage is degraded or the installation is in Maintenance Mode, Beamers accepts no change of authority, as ADR 0042 and ADR 0043 decide.
 The operator must Restore first.
+Beamers checks for degraded storage when a command that changes authority starts.
+It holds no lock for that check, so an Emergency Alert and a session check never wait for such a command.
+If storage degrades after the check, the command fails, or it commits immediately before the degradation.
+The offline host command checks for an unfinished Restore or upgrade when it starts.
+An operator who prepares a Restore at the same moment can lose the change of authority to that Restore.
+A retry of a host command is matched by the Account handle, as ADR 0028 decides, and not by the Account identifier.
+A redemption that names no known token, or that has an invalid password or Command ID, writes no Audit Entry.
+The service leaves its socket file in the data directory when it stops, and the next service replaces it.
 After a Sanitized Restore, an Administrator Account has no credential and does not count as usable until a host recovery gives it one.

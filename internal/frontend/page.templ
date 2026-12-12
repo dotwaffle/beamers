@@ -893,6 +893,47 @@ templ SignIn(
 	</html>
 }
 
+// HostSetup is the page where a person redeems a Host Setup Token. The token
+// is typed into the form, so it never appears in a URL.
+templ HostSetup(
+	csrfToken string,
+	commandID string,
+	errors FormErrors,
+	reducedEffects bool,
+) {
+	<!doctype html>
+	<html lang="en">
+		@Head("Use a setup token · Beamers")
+		<body data-reduced-effects={ strconv.FormatBool(reducedEffects) }>
+			@Navigation("", csrfToken, reducedEffects, false)
+			<main id="main-content" tabindex="-1">
+				<h1>Use a setup token</h1>
+				<p>
+					The host command <code>beamers admin recover</code> prints a setup token.
+					The token works once, for 15 minutes.
+					The new password replaces each credential of the Account and signs out each session.
+				</p>
+				@ErrorSummary(errors)
+				<form class="stack" method="post" action="/host-setup">
+					<input type="hidden" name="csrf_token" value={ csrfToken }/>
+					<input type="hidden" name="command_id" value={ commandID }/>
+					<label for="host-setup-token">
+						Setup token
+					</label>
+					<input id="host-setup-token" name="token" autocomplete="off" required { errors.Attributes("host-setup-token")... }/>
+					@FieldError(errors, "host-setup-token")
+					<label for="host-setup-password">
+						New Password
+					</label>
+					<input id="host-setup-password" type="password" name="password" autocomplete="new-password" minlength="12" maxlength="1024" required { errors.Attributes("host-setup-password")... }/>
+					@FieldError(errors, "host-setup-password")
+					<button type="submit">Set password</button>
+				</form>
+			</main>
+		</body>
+	</html>
+}
+
 templ Recover(
 	csrfToken string,
 	handle string,
