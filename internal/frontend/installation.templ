@@ -23,12 +23,16 @@ type InstallationCapacity struct {
 }
 
 // PreparedRestore is the non-secret browser projection of a validated Restore plan.
+// A plan that an earlier version prepared shows only that fact and the cancel form.
 type PreparedRestore struct {
 	Present                  bool
+	PreparedByEarlierVersion bool
 	Mode                     string
 	CreatedAt                string
 	ReplacesData             bool
 	ReplacesAttachments      bool
+	AuthoritySource          string
+	AuthorityWarning         string
 	ConfigurationDifferences []string
 }
 
@@ -115,7 +119,7 @@ templ Installation(page InstallationPage) {
 							<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
 							<input type="hidden" name="action" value="backup-full-fidelity"/>
 							<h3>Full-Fidelity Backup</h3>
-							<p>Contains authentication secrets and is not encrypted by Beamers.</p>
+							<p>Contains authentication secrets and the signing key of the local certificate authority. A person with this key can make a certificate that each device that trusts the authority accepts. Beamers does not encrypt this Backup.</p>
 							<label>
 								Password
 								<input
@@ -138,7 +142,7 @@ templ Installation(page InstallationPage) {
 									checked?={ page.Form.Get("action") == "backup-full-fidelity" && page.Form.Get("acknowledge_protection") == "true" }
 									{ page.Errors.Attributes("installation-backup-full-fidelity-acknowledge-protection")... }
 								/>
-								I will protect this unencrypted Backup outside Beamers
+								I will protect this unencrypted Backup and the signing key of the local certificate authority in it outside Beamers
 							</label>
 							@FieldError(page.Errors, "installation-backup-full-fidelity-acknowledge-protection")
 							<button type="submit">Download Full-Fidelity Backup</button>
@@ -171,20 +175,28 @@ templ Installation(page InstallationPage) {
 						</form>
 						if page.Prepared.Present {
 							<h3>Prepared Restore</h3>
-							<p>Validation: <strong>Passed</strong></p>
-							<ul>
-								<li>Backup mode: { page.Prepared.Mode }</li>
-								<li>Created: { page.Prepared.CreatedAt }</li>
-								<li>Replaces data: { strconv.FormatBool(page.Prepared.ReplacesData) }</li>
-								<li>Replaces Attachments: { strconv.FormatBool(page.Prepared.ReplacesAttachments) }</li>
-							</ul>
-							if len(page.Prepared.ConfigurationDifferences) > 0 {
-								<p>Configuration differences:</p>
+							if page.Prepared.PreparedByEarlierVersion {
+								<p class="warning" role="status">An earlier version of Beamers prepared this Restore. This version cannot apply it. Cancel it, then prepare the Restore again.</p>
+							} else {
+								<p>Validation: <strong>Passed</strong></p>
 								<ul>
-									for _, field := range page.Prepared.ConfigurationDifferences {
-										<li>{ field }</li>
-									}
+									<li>Backup mode: { page.Prepared.Mode }</li>
+									<li>Created: { page.Prepared.CreatedAt }</li>
+									<li>Replaces data: { strconv.FormatBool(page.Prepared.ReplacesData) }</li>
+									<li>Replaces Attachments: { strconv.FormatBool(page.Prepared.ReplacesAttachments) }</li>
+									<li>Local certificate authority: { page.Prepared.AuthoritySource }</li>
 								</ul>
+								if page.Prepared.AuthorityWarning != "" {
+									<p class="warning" role="status">{ page.Prepared.AuthorityWarning }</p>
+								}
+								if len(page.Prepared.ConfigurationDifferences) > 0 {
+									<p>Configuration differences:</p>
+									<ul>
+										for _, field := range page.Prepared.ConfigurationDifferences {
+											<li>{ field }</li>
+										}
+									</ul>
+								}
 							}
 							<form class="stack" method="post" action="/backstage/installation">
 								<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>

@@ -1,12 +1,22 @@
 package localtls
 
 import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/base64"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -345,5 +355,175 @@ func TestNamesAreAnIPAddressOrADNSName(t *testing.T) {
 	}
 	if _, err := normalizeNames(names); err != nil {
 		t.Fatalf("default names are not valid: %v", err)
+	}
+}
+
+func TestParseAuthorityAcceptsOnlyOneCertificateAuthorityAndItsKey(t *testing.T) {
+	clock := newTestClock()
+	dir := filepath.Join(t.TempDir(), DirectoryName)
+	openAuthority(t, dir, clock)
+	otherDir := filepath.Join(t.TempDir(), DirectoryName)
+	other := openAuthority(t, otherDir, clock)
+	read := func(dir, name string) []byte {
+		content, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		return content
+	}
+	certificatePEM, keyPEM := read(dir, AuthorityCertificateFile), read(dir, AuthorityKeyFile)
+	served, _ := other.GetCertificate(nil)
+	serverPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: served.Leaf.Raw})
+	serverKey, ok := served.PrivateKey.(*ecdsa.PrivateKey)
+	if !ok {
+		t.Fatal("server key is not an EC key")
+	}
+	serverKeyPEM, err := encodeKey(serverKey)
+	if err != nil {
+		t.Fatalf("encode server key: %v", err)
+	}
+	withHeader := pem.EncodeToMemory(&pem.Block{
+		Type: "CERTIFICATE", Headers: map[string]string{"Proc-Type": "4,ENCRYPTED"},
+		Bytes: certificateDER(t, certificatePEM),
+	})
+
+	certificate, key, err := ParseAuthority(certificatePEM, keyPEM)
+	if err != nil || !certificate.IsCA || !key.PublicKey.Equal(certificate.PublicKey) {
+		t.Fatalf("parse the authority = %v", err)
+	}
+	encodedCertificate, encodedKey, err := EncodeAuthority(certificate, key)
+	if err != nil || !bytes.Equal(encodedCertificate, certificatePEM) || !bytes.Equal(encodedKey, keyPEM) {
+		t.Fatalf("the canonical encoding differs from the files that Open writes: %v", err)
+	}
+
+	// pem.Decode skips this damaged block and returns the block after it.
+	damagedFirst := append([]byte("-----BEGIN CERTIFICATE-----\n!!\n"), certificatePEM...)
+	if block, _ := pem.Decode(damagedFirst); block == nil || block.Type != "CERTIFICATE" {
+		t.Fatal("the test needs pem.Decode to skip the damaged block")
+	}
+	keyBlock, _ := pem.Decode(keyPEM)
+	trailingKey := pem.EncodeToMemory(&pem.Block{
+		Type: "EC PRIVATE KEY", Bytes: append(bytes.Clone(keyBlock.Bytes), 0x05, 0x00),
+	})
+	if _, parseErr := x509.ParseECPrivateKey(append(bytes.Clone(keyBlock.Bytes), 0x05, 0x00)); parseErr != nil {
+		t.Fatalf("the test needs x509 to accept a key with trailing data: %v", parseErr)
+	}
+
+	tests := []struct {
+		name        string
+		certificate []byte
+		key         []byte
+		want        string
+	}{
+		{"two certificates", append(bytes.Clone(certificatePEM), certificatePEM...), keyPEM, "more than one PEM opening marker"},
+		{"text after the certificate", append(bytes.Clone(certificatePEM), "note"...), keyPEM, "more than one PEM block"},
+		{"text before the key", certificatePEM, append([]byte("note\n"), keyPEM...), "does not start with a PEM block"},
+		{"damaged block before the certificate", damagedFirst, keyPEM, "more than one PEM opening marker"},
+		{"data after the key structure", certificatePEM, trailingKey, "holds other data than one key"},
+		{"no block", []byte("certificate"), keyPEM, "does not start with a PEM block"},
+		{"key in the certificate file", keyPEM, keyPEM, "is not of type CERTIFICATE"},
+		{"certificate in the key file", certificatePEM, certificatePEM, "is not of type EC PRIVATE KEY"},
+		{"headers", withHeader, keyPEM, "has headers"},
+		{"damaged certificate", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("x")}), keyPEM, "parse local authority certificate"},
+		{"damaged key", certificatePEM, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: []byte{0x05, 0x00}}), "not a valid EC private key"},
+		{"key block that is not DER", certificatePEM, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: []byte("x")}), "holds other data than one key"},
+		{"key of another authority", certificatePEM, read(otherDir, AuthorityKeyFile), "do not match"},
+		{"server certificate", serverPEM, serverKeyPEM, "not a certificate authority"},
+		{"file above the limit", append(bytes.Clone(certificatePEM), bytes.Repeat([]byte("\n"), MaxAuthorityFileBytes)...), keyPEM, "larger than"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, _, err := ParseAuthority(test.certificate, test.key)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("ParseAuthority error = %v; want %q", err, test.want)
+			}
+			if strings.Contains(err.Error(), string(keyPEM[40:80])) {
+				t.Fatalf("the error holds key material (%d bytes)", len(err.Error()))
+			}
+		})
+	}
+}
+
+func TestOpenRefusesAnAuthorityFileAboveTheLimit(t *testing.T) {
+	clock := newTestClock()
+	dir := filepath.Join(t.TempDir(), DirectoryName)
+	openAuthority(t, dir, clock)
+	path := filepath.Join(dir, AuthorityCertificateFile)
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read authority: %v", err)
+	}
+	padded := slices.Concat(content, bytes.Repeat([]byte("\n"), MaxAuthorityFileBytes))
+	if err = os.WriteFile(path, padded, 0o644); err != nil {
+		t.Fatalf("write authority: %v", err)
+	}
+	// The read stops at the limit, before the parser sees the data.
+	if _, err = Open(dir, testNames, clock.Now); err == nil ||
+		!strings.Contains(err.Error(), AuthorityCertificateFile+" is larger than") {
+		t.Fatalf("open with a large authority file error = %v", err)
+	}
+}
+
+func TestReadAuthorityFileRefusesALink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target.pem")
+	if err := os.WriteFile(target, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+	link := filepath.Join(dir, AuthorityKeyFile)
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatalf("link: %v", err)
+	}
+	if _, err := ReadAuthorityFile(link); err == nil || !strings.Contains(err.Error(), "is not a regular file") {
+		t.Fatalf("read a link error = %v", err)
+	}
+}
+
+func certificateDER(t *testing.T, encoded []byte) []byte {
+	t.Helper()
+	block, _ := pem.Decode(encoded)
+	if block == nil {
+		t.Fatal("no PEM block")
+	}
+	return block.Bytes
+}
+
+// TestEncodeAuthorityRefusesAPartAboveTheLimit proves that an authority
+// whose canonical encoding cannot be read again is refused. A source file
+// with long lines can be inside the limit while its canonical encoding,
+// with a line break after each 64 characters, is not.
+func TestEncodeAuthorityRefusesAPartAboveTheLimit(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("create key: %v", err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "large"},
+		NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+		ExtraExtensions: []pkix.Extension{{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 99999, 1}, Value: make([]byte, 11_850)}},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create certificate: %v", err)
+	}
+	certificate, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse certificate: %v", err)
+	}
+	// The source form is one long line, inside the file limit.
+	source := "-----BEGIN CERTIFICATE-----\n" + base64.StdEncoding.EncodeToString(der) + "\n-----END CERTIFICATE-----\n"
+	keyPEM, err := encodeKey(key)
+	if err != nil {
+		t.Fatalf("encode key: %v", err)
+	}
+	if len(source) > MaxAuthorityFileBytes {
+		t.Fatalf("source form is %d bytes; the test needs it inside the limit", len(source))
+	}
+	if _, _, err = ParseAuthority([]byte(source), keyPEM); err != nil {
+		t.Fatalf("parse the source form: %v", err)
+	}
+	if _, _, err = EncodeAuthority(certificate, key); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Fatalf("EncodeAuthority of a large certificate error = %v", err)
 	}
 }

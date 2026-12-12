@@ -267,9 +267,6 @@ func TestHealthyInstallationExposesBoundedLocalDiagnostics(t *testing.T) {
 			DatabaseBytes    uint64 `json:"database_bytes"`
 			AttachmentsBytes uint64 `json:"attachments_bytes"`
 		} `json:"storage_size"`
-		Replication struct {
-			Status string `json:"status"`
-		} `json:"replication"`
 		Streams map[string]struct {
 			Status      string `json:"status"`
 			Subscribers int    `json:"subscribers"`
@@ -295,7 +292,6 @@ func TestHealthyInstallationExposesBoundedLocalDiagnostics(t *testing.T) {
 		found.DiskSpace.FreeBytes == 0 ||
 		found.DiskSpace.WarningBytes == 0 ||
 		found.StorageSize.DatabaseBytes == 0 ||
-		found.Replication.Status != "disabled" ||
 		found.Streams["display"].Status != "ready" ||
 		found.Streams["program"].Status != "ready" ||
 		found.Displays.Total != 0 ||

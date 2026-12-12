@@ -28,7 +28,7 @@ func TestOpenInstallationRollsBackInterruptedRestoreBeforeReadiness(t *testing.T
 		t.Fatalf("load source configuration: %v", configurationErr)
 	}
 	archivePath := filepath.Join(t.TempDir(), "backup.zip")
-	if _, err := backup.Create(ctx, backup.CreateInput{
+	if _, _, err := backup.Create(ctx, backup.CreateInput{
 		DataDir: sourceDataDir, OutputPath: archivePath,
 		Configuration: sourceConfiguration,
 	}); err != nil {

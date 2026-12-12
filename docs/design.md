@@ -434,7 +434,7 @@ Public browsers   Crew consoles   Displays   Offline CLI
 | Ent store | Contain generated entities, transactions, migrations, and direct database access; Ent types do not cross this seam. |
 | Rendering | Produce complete and partial HTML with templ and render live Display behavior with small, purpose-built JavaScript modules. |
 | Live distribution | Send bounded, revisioned SSE notifications and heartbeats; complete state always comes from an authorized snapshot. |
-| Operations | Provide backup, restore, migration, recovery, optional replication, health, diagnostics, and telemetry adapters. |
+| Operations | Provide backup, restore, migration, recovery, health, diagnostics, and telemetry adapters. |
 
 There is no generic repository Interface solely for mocking.
 The concrete Ent store is tested against temporary real SQLite databases.
@@ -514,6 +514,7 @@ Demo mode enables this insecure behavior automatically and announces it.
 Each Account page that a browser gets over plain HTTP shows a warning, and a non-loopback listener that serves Account routes over plain HTTP logs one at startup.
 The self-signed mode serves HTTPS with a certificate from a local certificate authority that Beamers keeps in the data directory.
 Beamers issues the server certificate in memory at each start and renews it there.
+A Full-Fidelity Backup holds the signing key of that authority when the host has a usable authority.
 Same-origin protections, request-size limits, deadlines, rate limits, secure cookies, and strict Content Security Policy apply independently of transport choice.
 
 Public Schedule and published Results are unauthenticated.
@@ -558,7 +559,7 @@ The `beamers` executable uses host operating-system authority to validate and ex
 Beamers never silently creates over, replaces, restores, or promotes data.
 Healthy administrative maintenance and host recovery are adapters over the same Backup and Restore operations.
 
-### Backup and replication
+### Backup
 
 Versioned conventional archives contain a database snapshot, every referenced immutable Attachment Version, compatibility metadata, and integrity hashes.
 The Attachment Store defaults inside the data directory but may use a separately configured local root.
@@ -567,23 +568,37 @@ Beamers does not encrypt backups, so deployments apply external encryption and a
 Full-Fidelity Backup requires recent Administrator re-authentication and explicit acknowledgment of its external protection requirements.
 Restore validates integrity and compatibility, stages both database and Attachments, and uses a durable journal to coordinate non-overwriting cross-filesystem cutover.
 A Sanitized Restore requires Administrator re-bootstrap and Display re-Enrollment.
+The archive format has version 3.
+Beamers refuses an archive of each other version with an error that names both versions, when the archive is in the size and entry count limits that apply to each format.
+A Full-Fidelity archive holds the certificate and the private key of the local certificate authority as one entry with a SHA-256 check in the manifest, when the host had a usable authority.
+A Sanitized archive never holds that entry, and Verify refuses a Sanitized archive that has it or that names it in its manifest.
+A Full-Fidelity Backup on a host whose authority files cannot be used succeeds without the entry and reports the reason apart from the manifest.
+Restore keeps the authority of the host when the host has one, and installs the authority of the archive only when the host has none.
+The Restore preview records which authority the Restore installs, and the apply stops when the authority of the host changed after the preview.
 Final Files Export is a separate reproducible public/archive projection and is never authoritative recovery material.
 
-Optional embedded Litestream replication is disabled by default and isolated behind an adapter.
-It provides asynchronous full-fidelity disaster-recovery copies, not command durability, sanitized backup, automatic failover, or a second authority.
-Its copies include authentication secrets and therefore require appropriate external storage protection.
+With `--backup-dir`, the server writes a scheduled Backup on an interval while it serves, as ADR 0063 decides.
+A run takes its snapshot on a read-only connection of its own and writes the archive outside the gate of the installation.
+Each run touches the data directory only in gated sections, and a Restore, an upgrade, or a shutdown revokes the admission of the run before it changes the installation.
+The run verifies the archive before it publishes it with a hard link and a directory sync.
+Pruning removes only confirmed Backups of the owner of this installation, and never the newest confirmed Backup with the host authority.
+A scheduled run does not start while a browser stages a Backup download or a Restore upload, and such a request stops the active run.
+
+A scheduled Backup is not continuous replication, command durability, automatic failover, or a second authority.
+Beamers does not replicate the database.
 
 ### Health and shutdown
 
 The unauthenticated liveness probe reports only that the process responds and remains healthy during recoverable storage faults.
 Readiness requires a usable authoritative database and supported schema.
 The absence of an Active Event is an operational state, not a readiness failure.
-Detailed storage, replication, backup, telemetry, and stream diagnostics require administrative authentication or local access.
+Detailed storage, backup, telemetry, and stream diagnostics require administrative authentication or local access.
 
 Shutdown uses the hosting platform's declared grace budget.
 Readiness becomes false immediately.
 An idle service skips traffic drain; otherwise a 30-second profile may continue accepting commands for up to 10 seconds while steering converges, then rejects mutations and drains streams and requests.
-The final 10 seconds are reserved for bounded Litestream and telemetry flushes and storage closure.
+The final 10 seconds are reserved for a bounded telemetry flush, the stop of the scheduled Backup, and storage closure.
+A scheduled run that is blocked on the Backup directory does not hold the shutdown: storage closes when the budget ends, and the run writes nothing in the data directory after that.
 The default 10-second Docker profile begins final shutdown immediately.
 The shipped Compose profile sets a 35-second stop grace period and uses the 30-second profile.
 

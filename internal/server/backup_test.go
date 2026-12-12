@@ -9,11 +9,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	_ "github.com/dotwaffle/beamers/ent/runtime"
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/backup"
+	"github.com/dotwaffle/beamers/internal/localtls"
 	"github.com/dotwaffle/beamers/internal/operations"
 )
 
@@ -45,6 +48,16 @@ func TestAdministratorDownloadsFullFidelityBackupAfterReauthentication(t *testin
 		t.Fatalf("bootstrap Administrator: %v", err)
 	}
 
+	// The host has only one authority file. The Backup succeeds without the
+	// authority, and the download logs why.
+	authorityDir := filepath.Join(dataDir, localtls.DirectoryName)
+	if err = os.Mkdir(authorityDir, 0o700); err != nil {
+		t.Fatalf("create authority directory: %v", err)
+	}
+	if err = os.WriteFile(filepath.Join(authorityDir, localtls.AuthorityCertificateFile), []byte("x"), 0o644); err != nil {
+		t.Fatalf("write authority certificate: %v", err)
+	}
+	var logs bytes.Buffer
 	mux := newRouteMux()
 	registerBackupRoutes(
 		mux,
@@ -56,8 +69,9 @@ func TestAdministratorDownloadsFullFidelityBackupAfterReauthentication(t *testin
 			ListenAddress: "0.0.0.0:8443",
 		},
 		nil,
-		slog.New(slog.NewTextHandler(os.Stderr, nil)),
+		slog.New(slog.NewTextHandler(&logs, nil)),
 		&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
+		nil,
 	)
 	requestBody, err := json.Marshal(map[string]any{
 		"mode":                            backup.FullFidelity,
@@ -91,8 +105,16 @@ func TestAdministratorDownloadsFullFidelityBackupAfterReauthentication(t *testin
 	if err != nil {
 		t.Fatalf("verify downloaded Backup: %v", err)
 	}
+	if manifest.Authority != nil ||
+		!strings.Contains(logs.String(), "Full-Fidelity Backup holds no local certificate authority") ||
+		!strings.Contains(logs.String(), "has no authority-key.pem") {
+		t.Fatalf("download of an unusable authority = %+v, logs %s", manifest.Authority, logs.String())
+	}
+	if err = os.RemoveAll(authorityDir); err != nil {
+		t.Fatalf("remove authority directory: %v", err)
+	}
 	if manifest.Mode != backup.FullFidelity ||
-		manifest.Configuration.Version != 1 ||
+		manifest.Configuration.Version != 2 ||
 		manifest.Configuration.ListenAddress != "0.0.0.0:8443" ||
 		manifest.ConfigurationSHA256 == "" {
 		t.Fatalf("downloaded Backup manifest = %+v", manifest)
@@ -146,12 +168,14 @@ func TestAdministratorDownloadsFullFidelityBackupAfterReauthentication(t *testin
 	}
 }
 
-func TestBackupConfigurationRedactsUnavailableReplicationDestination(t *testing.T) {
+func TestBackupConfigurationRecordsSelfSignedMode(t *testing.T) {
 	configuration := backupConfiguration(Config{
-		DataDir:    filepath.Join(t.TempDir(), "data"),
-		ReplicaURL: "https://operator:secret@example.test/replica",
+		DataDir:       filepath.Join(t.TempDir(), "data"),
+		TLSSelfSigned: true,
+		TLSNames:      []string{"beamers.venue.test", "192.0.2.10"},
 	})
-	if !configuration.ReplicationEnabled || configuration.ReplicaURL != "" {
-		t.Fatalf("replication configuration = %+v", configuration)
+	if !configuration.TLSSelfSigned ||
+		!slices.Equal(configuration.TLSNames, []string{"beamers.venue.test", "192.0.2.10"}) {
+		t.Fatalf("self-signed configuration = %+v", configuration)
 	}
 }

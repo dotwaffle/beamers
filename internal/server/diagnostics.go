@@ -12,11 +12,12 @@ import (
 
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/backup"
+	"github.com/dotwaffle/beamers/internal/diskspace"
 	"github.com/dotwaffle/beamers/internal/displays"
 	"github.com/dotwaffle/beamers/internal/displaystream"
 	"github.com/dotwaffle/beamers/internal/localtls"
 	"github.com/dotwaffle/beamers/internal/operations"
-	"github.com/dotwaffle/beamers/internal/replication"
+	"github.com/dotwaffle/beamers/internal/scheduledbackup"
 	"github.com/dotwaffle/beamers/internal/systemactor"
 	"github.com/dotwaffle/beamers/internal/telemetry"
 )
@@ -36,20 +37,20 @@ const (
 )
 
 type diagnosticHandlers struct {
-	localAuthority     *localtls.Manager
-	authentication     *auth.Service
-	installation       *operations.Installation
-	displayService     *displays.Service
-	displayStream      *displaystream.Hub
-	programStream      *displaystream.Hub
-	scheduleStream     *displaystream.Hub
-	votingStream       *displaystream.Hub
-	scheduleMetrics    *scheduleStreamMetrics
-	telemetryRuntime   *telemetry.Runtime
-	replicationAdapter *replication.Adapter
-	logger             *slog.Logger
-	dataDir            string
-	attachmentsDir     string
+	localAuthority   *localtls.Manager
+	authentication   *auth.Service
+	installation     *operations.Installation
+	displayService   *displays.Service
+	displayStream    *displaystream.Hub
+	programStream    *displaystream.Hub
+	scheduleStream   *displaystream.Hub
+	votingStream     *displaystream.Hub
+	scheduleMetrics  *scheduleStreamMetrics
+	telemetryRuntime *telemetry.Runtime
+	logger           *slog.Logger
+	dataDir          string
+	attachmentsDir   string
+	scheduledBackup  *scheduledbackup.Scheduler
 }
 
 func registerDiagnosticsRoutes(
@@ -63,29 +64,29 @@ func registerDiagnosticsRoutes(
 	votingStream *displaystream.Hub,
 	scheduleMetrics *scheduleStreamMetrics,
 	telemetryRuntime *telemetry.Runtime,
-	replicationAdapter *replication.Adapter,
 	logger *slog.Logger,
 	listenerAddress net.Addr,
 	dataDir string,
 	attachmentsDir string,
 	meterProvider metric.MeterProvider,
 	localAuthority *localtls.Manager,
+	scheduledBackup *scheduledbackup.Scheduler,
 ) diagnosticHandlers {
 	handlers := diagnosticHandlers{
-		localAuthority:     localAuthority,
-		authentication:     authentication,
-		installation:       installation,
-		displayService:     displayService,
-		displayStream:      displayStream,
-		programStream:      programStream,
-		scheduleStream:     scheduleStream,
-		votingStream:       votingStream,
-		scheduleMetrics:    scheduleMetrics,
-		telemetryRuntime:   telemetryRuntime,
-		replicationAdapter: replicationAdapter,
-		logger:             logger,
-		dataDir:            dataDir,
-		attachmentsDir:     attachmentsDir,
+		localAuthority:   localAuthority,
+		authentication:   authentication,
+		installation:     installation,
+		displayService:   displayService,
+		displayStream:    displayStream,
+		programStream:    programStream,
+		scheduleStream:   scheduleStream,
+		votingStream:     votingStream,
+		scheduleMetrics:  scheduleMetrics,
+		telemetryRuntime: telemetryRuntime,
+		logger:           logger,
+		dataDir:          dataDir,
+		attachmentsDir:   attachmentsDir,
+		scheduledBackup:  scheduledBackup,
 	}
 	registerStorageGauges(registerStorageGaugesInput{
 		MeterProvider:  meterProvider,
@@ -211,21 +212,22 @@ func (handlers diagnosticHandlers) collect(
 		handlers.votingStream.SubscriberCount(),
 		handlers.scheduleMetrics.snapshot(),
 		handlers.telemetryRuntime != nil && handlers.telemetryRuntime.Enabled(),
-		handlers.replicationAdapter,
 	)
 	if readinessErr != nil {
 		diagnostics.Readiness.Status = "not_ready"
 	}
 	handlers.applyStorageDiagnostics(ctx, &diagnostics)
 	handlers.applyBackupAgeDiagnostics(ctx, &diagnostics)
+	diagnostics.Backup.Scheduled = scheduledBackupDiagnostics(handlers.scheduledBackup)
 	diagnostics.TLS = selfSignedDiagnostics(handlers.localAuthority)
 	return diagnostics
 }
 
 // diskSpaceWarningBytes is the free-space floor below which diagnostics
 // reports a warning and logs it, giving an Administrator advance notice
-// before the filesystem holding DataDir runs out mid-show.
-const diskSpaceWarningBytes uint64 = 1 << 30 // 1 GiB
+// before the filesystem holding DataDir runs out mid-show. The scheduled
+// Backup keeps the same reserve free.
+const diskSpaceWarningBytes = diskspace.ReserveBytes
 
 func (handlers diagnosticHandlers) applyStorageDiagnostics(
 	ctx context.Context,
@@ -308,11 +310,19 @@ type authenticationDiagnostics struct {
 }
 
 // backupDiagnostics reports Backup availability plus how long ago the most
-// recent Backup completed. AgeSeconds is nil when no Backup has completed
-// since the completion marker was introduced.
+// recent Backup that a person requested completed. AgeSeconds is nil when
+// no such Backup has completed since the completion marker was introduced.
+// Scheduled reports the scheduled Backup of ADR 0063.
 type backupDiagnostics struct {
-	Status     string   `json:"status"`
-	AgeSeconds *float64 `json:"age_seconds,omitempty"`
+	Status     string                  `json:"status"`
+	AgeSeconds *float64                `json:"age_seconds,omitempty"`
+	Scheduled  *scheduledbackup.Status `json:"scheduled"`
+}
+
+// scheduledBackupDiagnostics reports the scheduler, or that it is off.
+func scheduledBackupDiagnostics(scheduler *scheduledbackup.Scheduler) *scheduledbackup.Status {
+	status := scheduler.Status()
+	return &status
 }
 
 // diskSpaceDiagnostics reports free capacity on the filesystem holding
@@ -338,7 +348,6 @@ type normalDiagnosticsResponse struct {
 	DiskSpace      diskSpaceDiagnostics      `json:"disk_space"`
 	StorageSize    storageSizeDiagnostics    `json:"storage_size"`
 	Authentication authenticationDiagnostics `json:"authentication"`
-	Replication    replication.Status        `json:"replication"`
 	Streams        struct {
 		Display  streamDiagnostics         `json:"display"`
 		Program  streamDiagnostics         `json:"program"`
@@ -418,16 +427,14 @@ func normalDiagnostics(
 	votingSubscribers int,
 	scheduleMetrics scheduleStreamMetricSnapshot,
 	telemetryEnabled bool,
-	replicationAdapter *replication.Adapter,
 ) normalDiagnosticsResponse {
 	found := normalDiagnosticsResponse{
-		Mode:        "normal",
-		Readiness:   componentDiagnostics{Status: "ready"},
-		Storage:     componentDiagnostics{Status: "ready"},
-		Backup:      backupDiagnostics{Status: "available"},
-		Replication: replication.Status{Status: "disabled"},
-		Telemetry:   componentDiagnostics{Status: "disabled"},
-		Capacity:    capacityDiagnostics{Status: "within_tested_envelope", Counts: capacity},
+		Mode:      "normal",
+		Readiness: componentDiagnostics{Status: "ready"},
+		Storage:   componentDiagnostics{Status: "ready"},
+		Backup:    backupDiagnostics{Status: "available"},
+		Telemetry: componentDiagnostics{Status: "disabled"},
+		Capacity:  capacityDiagnostics{Status: "within_tested_envelope", Counts: capacity},
 		Authentication: authenticationDiagnostics{
 			Status:          "bounded",
 			Active:          sessionCounts.Active,
@@ -463,9 +470,6 @@ func normalDiagnostics(
 	}
 	if telemetryEnabled {
 		found.Telemetry.Status = "enabled"
-	}
-	if replicationAdapter != nil {
-		found.Replication = replicationAdapter.Status()
 	}
 	if capacityErr != nil {
 		found.Capacity.Status = "unavailable"

@@ -203,7 +203,6 @@ func TestBackupCommandCreatesAndVerifiesSanitizedArchive(t *testing.T) {
 	if err = listener.Close(); err != nil {
 		t.Fatalf("release native listener: %v", err)
 	}
-	replicaURL := "file://" + filepath.Join(t.TempDir(), "replica")
 	serveContext, cancelServe := context.WithCancel(t.Context())
 	defer cancelServe()
 	serveDone := make(chan int, 1)
@@ -217,7 +216,6 @@ func TestBackupCommandCreatesAndVerifiesSanitizedArchive(t *testing.T) {
 				"--listen", listenAddress,
 				"--trusted-proxy", "127.0.0.1",
 				"--insecure-crew",
-				"--replica-url", replicaURL,
 				"--shutdown-timeout", "15s",
 			},
 			&bytes.Buffer{},
@@ -261,7 +259,7 @@ func TestBackupCommandCreatesAndVerifiesSanitizedArchive(t *testing.T) {
 		t.Fatalf("verify Backup exit = %d, stderr = %s", code, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), "verified Sanitized Backup") ||
-		!strings.Contains(stdout.String(), "format 2") {
+		!strings.Contains(stdout.String(), "format 3") {
 		t.Fatalf("verify Backup output = %q", stdout.String())
 	}
 	verified, err := backup.Verify(t.Context(), archivePath)
@@ -271,10 +269,17 @@ func TestBackupCommandCreatesAndVerifiesSanitizedArchive(t *testing.T) {
 	if verified.Configuration.ListenAddress != listenAddress ||
 		verified.Configuration.ShutdownTimeout != 15*time.Second ||
 		!verified.Configuration.InsecureCrew ||
-		!verified.Configuration.ReplicationEnabled ||
-		verified.Configuration.ReplicaURL != replicaURL ||
+		verified.Configuration.Version != 2 ||
 		len(verified.Configuration.TrustedProxies) != 1 {
 		t.Fatalf("effective native configuration = %+v", verified.Configuration)
+	}
+	// The receipt of version 2 does not record replication.
+	receipt, err := os.ReadFile(filepath.Join(dataDir, ".beamers-service-configuration.json"))
+	if err != nil {
+		t.Fatalf("read configuration receipt: %v", err)
+	}
+	if bytes.Contains(receipt, []byte("replica")) {
+		t.Fatalf("configuration receipt records replication: %s", receipt)
 	}
 
 	stdout.Reset()
@@ -308,8 +313,9 @@ func TestBackupCommandCreatesAndVerifiesSanitizedArchive(t *testing.T) {
 	); code != 0 {
 		t.Fatalf("Restore exit = %d, stderr = %s", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "restored Sanitized Backup") {
-		t.Fatalf("Restore output = %q", stdout.String())
+	if !strings.Contains(stdout.String(), "restored Sanitized Backup") ||
+		!strings.Contains(stderr.String(), "local certificate authority: none") {
+		t.Fatalf("Restore output = %q, %q", stdout.String(), stderr.String())
 	}
 	restored, err := operations.OpenInstallation(t.Context(), restoredDataDir)
 	if err != nil {
@@ -622,5 +628,99 @@ func TestServeCommandValidatesTheTLSMode(t *testing.T) {
 				t.Fatalf("data directory after a refused configuration: %v", err)
 			}
 		})
+	}
+}
+
+func TestPrintRestoreAuthorityShowsTheSourceAndTheWarning(t *testing.T) {
+	var output bytes.Buffer
+	printRestoreAuthority(&output, backup.AuthorityFromArchive, "the local certificate authority has expired")
+	want := "local certificate authority: archive\nWARNING: the local certificate authority has expired\n"
+	if output.String() != want {
+		t.Fatalf("output = %q, want %q", output.String(), want)
+	}
+	output.Reset()
+	printRestoreAuthority(&output, backup.AuthorityFromHost, "")
+	if output.String() != "local certificate authority: host\n" {
+		t.Fatalf("output without a warning = %q", output.String())
+	}
+}
+
+func TestServeCommandValidatesTheScheduledBackup(t *testing.T) {
+	tests := map[string]struct {
+		flags []string
+		mode  os.FileMode
+		want  string
+	}{
+		"an interval without a directory": {
+			flags: []string{"--backup-interval", "1h"},
+			want:  "--backup-interval needs --backup-dir",
+		},
+		"retention without a directory": {
+			flags: []string{"--backup-keep-last", "3", "--backup-sanitized"},
+			want:  "--backup-keep-last, --backup-sanitized needs --backup-dir",
+		},
+		"an interval below one minute": {
+			flags: []string{"--backup-interval", "30s"},
+			mode:  0o700,
+			want:  "at least 1m0s",
+		},
+		"keep-last zero": {
+			flags: []string{"--backup-keep-last", "0"},
+			mode:  0o700,
+			want:  "keep-last",
+		},
+		"a directory open to other users": {
+			mode: 0o755,
+			want: "gives access to group or other users",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			dataDir := filepath.Join(root, "installation")
+			arguments := []string{"serve", "--data-dir", dataDir, "--listen", "127.0.0.1:0"}
+			if test.mode != 0 {
+				backupDir := filepath.Join(root, "backups")
+				if err := os.Mkdir(backupDir, test.mode); err != nil {
+					t.Fatalf("create Backup directory: %v", err)
+				}
+				if err := os.Chmod(backupDir, test.mode); err != nil {
+					t.Fatalf("chmod Backup directory: %v", err)
+				}
+				arguments = append(arguments, "--backup-dir", backupDir)
+			}
+			arguments = append(arguments, test.flags...)
+			var stdout, stderr bytes.Buffer
+			// A configuration that is not refused starts a server. The
+			// deadline stops it, and the test then fails.
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if code := run(ctx, arguments, &stdout, &stderr); code != 1 {
+				t.Fatalf("serve exit = %d, want 1; stderr = %s", code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), test.want) {
+				t.Fatalf("serve stderr = %s, want %q", stderr.String(), test.want)
+			}
+			if _, err := os.Stat(dataDir); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("data directory after a refused configuration: %v", err)
+			}
+		})
+	}
+}
+
+func TestServeRefusesTheRemovedReplicaURLFlag(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run(
+		t.Context(),
+		[]string{
+			"serve",
+			"--data-dir", filepath.Join(t.TempDir(), "data"),
+			"--replica-url", "file:///mnt/offsite/beamers.db",
+		},
+		&stdout,
+		&stderr,
+	)
+	if code == 0 || !strings.Contains(stderr.String(), "replica-url") {
+		t.Fatalf("exit = %d, stderr = %q, want the flag refused as unknown", code, stderr.String())
 	}
 }

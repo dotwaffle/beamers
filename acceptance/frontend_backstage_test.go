@@ -514,7 +514,6 @@ func TestBackstageOperatesBackupsAndDiagnostics(t *testing.T) {
 		"Storage",
 		"Display stream",
 		"Program stream",
-		"Replication",
 		"Telemetry",
 		"Sanitized Backup",
 		"Full-Fidelity Backup",

@@ -38,8 +38,6 @@ const (
 	actorBackup
 	// actorMigration is the migration runner.
 	actorMigration
-	// actorReplication is the replication adapter.
-	actorReplication
 	// actorCommandReplay is the command lifecycle reading and writing
 	// Command Receipts and their Audit Entries.
 	actorCommandReplay
@@ -64,7 +62,6 @@ var systemActorClass = map[systemactor.Actor]entrypointActor{
 	systemactor.PublicVisitor:   actorPublicVisitor,
 	systemactor.Backup:          actorBackup,
 	systemactor.Migration:       actorMigration,
-	systemactor.Replication:     actorReplication,
 	systemactor.CommandReplay:   actorCommandReplay,
 	systemactor.HostMaintenance: actorHostMaintenance,
 }

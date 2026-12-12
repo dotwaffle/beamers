@@ -1,7 +1,9 @@
 package backup
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -19,30 +21,11 @@ type preparedRestoreFixture struct {
 	oldAttachment string
 }
 
-func newPreparedRestoreFixture(ctx context.Context, t *testing.T) preparedRestoreFixture {
+func newPreparedRestoreFixture(t *testing.T) preparedRestoreFixture {
 	t.Helper()
-	sourceDataDir := filepath.Join(t.TempDir(), "source")
-	if err := store.Initialize(ctx, sourceDataDir); err != nil {
-		t.Fatalf("initialize source installation: %v", err)
-	}
-	sourceAttachmentsDir := filepath.Join(t.TempDir(), "source-attachments")
-	if err := os.Mkdir(sourceAttachmentsDir, 0o700); err != nil {
-		t.Fatalf("create source Attachment Store: %v", err)
-	}
-	archivePath := filepath.Join(t.TempDir(), "backup.zip")
-	if _, err := Create(ctx, CreateInput{
-		DataDir:        sourceDataDir,
-		AttachmentsDir: sourceAttachmentsDir,
-		OutputPath:     archivePath,
-		Mode:           Sanitized,
-		Configuration:  testConfiguration(t, sourceDataDir, sourceAttachmentsDir),
-	}); err != nil {
-		t.Fatalf("create Backup: %v", err)
-	}
+	archivePath := sanitizedBackup(t)
 	targetDataDir := filepath.Join(t.TempDir(), "target")
-	if err := store.Initialize(ctx, targetDataDir); err != nil {
-		t.Fatalf("initialize target installation: %v", err)
-	}
+	newInstallation(t, targetDataDir)
 	targetAttachmentsDir := filepath.Join(t.TempDir(), "target-attachments")
 	if err := os.Mkdir(targetAttachmentsDir, 0o700); err != nil {
 		t.Fatalf("create target Attachment Store: %v", err)
@@ -148,8 +131,9 @@ func requirePreparedPlan(ctx context.Context, t *testing.T, want RestorePlan) {
 }
 
 func TestRecoveryKeepsARestoreCommittedDuringItsWait(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 
 	// While recovery waits for access, another process applies the plan,
@@ -188,8 +172,9 @@ func TestRecoveryKeepsARestoreCommittedDuringItsWait(t *testing.T) {
 }
 
 func TestRecoveryLeavesAPlanPreparedDuringItsWait(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	var second RestorePlan
 	if err := recoverRestore(plan.JournalPath, restoreJournalHooks{beforeAccess: func() {
@@ -204,8 +189,9 @@ func TestRecoveryLeavesAPlanPreparedDuringItsWait(t *testing.T) {
 }
 
 func TestRecoveryAcceptsAJournalRemovedDuringItsWait(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	if err := recoverRestore(plan.JournalPath, restoreJournalHooks{beforeAccess: func() {
 		if err := CancelPreparedRestore(ctx, plan.JournalPath); err != nil {
@@ -217,8 +203,9 @@ func TestRecoveryAcceptsAJournalRemovedDuringItsWait(t *testing.T) {
 }
 
 func TestCancelRefusesAPlanReplacedDuringItsWait(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	var second RestorePlan
 	err := cancelPreparedRestore(ctx, plan.JournalPath, restoreJournalHooks{beforeAccess: func() {
@@ -231,8 +218,9 @@ func TestCancelRefusesAPlanReplacedDuringItsWait(t *testing.T) {
 }
 
 func TestApplyRefusesAPlanReplacedDuringItsWait(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	var second RestorePlan
 	_, err := applyHeldRestore(ctx, plan.JournalPath, heldApply{
@@ -250,8 +238,9 @@ func TestApplyRefusesAPlanReplacedDuringItsWait(t *testing.T) {
 }
 
 func TestApplyRefusesACutoverStartedDuringItsWait(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	stopped := errors.New("stopped mid cutover")
 	_, err := applyHeldRestore(ctx, plan.JournalPath, heldApply{hooks: restoreJournalHooks{beforeAccess: func() {
@@ -274,6 +263,7 @@ func TestApplyRefusesACutoverStartedDuringItsWait(t *testing.T) {
 }
 
 func TestCommandsRefuseAPlanReplacedWithOtherRootsDuringTheirWait(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	for name, run := range map[string]func(string, restoreJournalHooks) error{
 		"apply": func(journalPath string, hooks restoreJournalHooks) error {
@@ -285,7 +275,8 @@ func TestCommandsRefuseAPlanReplacedWithOtherRootsDuringTheirWait(t *testing.T) 
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			fixture := newPreparedRestoreFixture(ctx, t)
+			t.Parallel()
+			fixture := newPreparedRestoreFixture(t)
 			plan := fixture.prepare(ctx, t)
 			var second RestorePlan
 			err := run(plan.JournalPath, restoreJournalHooks{beforeAccess: once(func() {
@@ -303,8 +294,9 @@ func TestCommandsRefuseAPlanReplacedWithOtherRootsDuringTheirWait(t *testing.T) 
 }
 
 func TestRecoveryLocksTheRootsOfAPlanPreparedDuringItsWait(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	var second RestorePlan
 	var releaseOther func() error
@@ -331,6 +323,7 @@ func TestRecoveryLocksTheRootsOfAPlanPreparedDuringItsWait(t *testing.T) {
 }
 
 func TestCommandsReportAJournalRemovedDuringTheirWait(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	for name, run := range map[string]func(string, restoreJournalHooks) error{
 		"apply": func(journalPath string, hooks restoreJournalHooks) error {
@@ -342,7 +335,8 @@ func TestCommandsReportAJournalRemovedDuringTheirWait(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			fixture := newPreparedRestoreFixture(ctx, t)
+			t.Parallel()
+			fixture := newPreparedRestoreFixture(t)
 			plan := fixture.prepare(ctx, t)
 			err := run(plan.JournalPath, restoreJournalHooks{beforeAccess: func() {
 				if cancelErr := CancelPreparedRestore(ctx, plan.JournalPath); cancelErr != nil {
@@ -363,14 +357,16 @@ func TestCommandsReportAJournalRemovedDuringTheirWait(t *testing.T) {
 }
 
 func TestRecoveryAcceptsAnInstallationWithoutAJournal(t *testing.T) {
+	t.Parallel()
 	if err := RecoverRestore(filepath.Join(t.TempDir(), "data")); err != nil {
 		t.Fatalf("recover without a journal: %v", err)
 	}
 }
 
 func TestRecoveryReportsALockItCannotTake(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	// The lock marker of a root lies beside the root. Without the parent
 	// directory the lock fails with a not-exist error, while the journal is
@@ -389,8 +385,9 @@ func TestRecoveryReportsALockItCannotTake(t *testing.T) {
 }
 
 func TestTheJournalThatCountsIsReadUnderExclusiveAccess(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	// The hook runs with the lock held. It proves the lock, then changes the
 	// journal. The command must see that change, so its read comes later.
@@ -418,8 +415,9 @@ func TestTheJournalThatCountsIsReadUnderExclusiveAccess(t *testing.T) {
 }
 
 func TestApplyRefusesAPlanOtherThanTheOneItsCallerPrepared(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	// The one-shot Restore prepared a plan, and another process replaced it
 	// before the apply read the journal for the first time.
@@ -442,8 +440,9 @@ func TestApplyRefusesAPlanOtherThanTheOneItsCallerPrepared(t *testing.T) {
 }
 
 func TestCancelRefusesAnEqualPlanPreparedAgainDuringItsWait(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	// A Restore onto absent destinations reserves nothing with a random name
 	// in the plan, so two preparations give equal plans. Only the staging
 	// differs, and the command must still see that the journal is another one.
@@ -476,8 +475,9 @@ func TestCancelRefusesAnEqualPlanPreparedAgainDuringItsWait(t *testing.T) {
 }
 
 func TestApplyAcceptsItsOwnPlanAsTheJournalStoresIt(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	// The prepared plan can hold an empty list where the journal reads nil.
 	expected := plan
@@ -488,8 +488,9 @@ func TestApplyAcceptsItsOwnPlanAsTheJournalStoresIt(t *testing.T) {
 }
 
 func TestPrepareKeepsWhatAPublishedJournalNames(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	failed := errors.New("directory sync failed")
 	var published restoreJournal
 	_, err := prepareRestore(ctx, fixture.input, func(path string, journal restoreJournal) (bool, error) {
@@ -517,8 +518,9 @@ func TestPrepareKeepsWhatAPublishedJournalNames(t *testing.T) {
 }
 
 func TestPrepareCleansUpWhenTheJournalIsNotPublished(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	failed := errors.New("no journal")
 	var unpublished restoreJournal
 	_, err := prepareRestore(ctx, fixture.input, func(_ string, journal restoreJournal) (bool, error) {
@@ -541,6 +543,7 @@ func TestPrepareCleansUpWhenTheJournalIsNotPublished(t *testing.T) {
 }
 
 func TestCreateRestoreJournalPublishesWholeAndNeverReplaces(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	path := filepath.Join(directory, "data.beamers-restore.json")
 	first := restoreJournal{Version: restoreJournalVersion, StagingRoot: "first"}
@@ -572,6 +575,7 @@ func TestCreateRestoreJournalPublishesWholeAndNeverReplaces(t *testing.T) {
 }
 
 func TestAPublishedJournalReportsALaterFailure(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	path := filepath.Join(directory, "data.beamers-restore.json")
 	failed := errors.New("directory sync failed")
@@ -587,5 +591,289 @@ func TestAPublishedJournalReportsALaterFailure(t *testing.T) {
 	entries, readErr := os.ReadDir(directory)
 	if readErr != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(path) {
 		t.Fatalf("directory after a failed sync = %v, %v; want only the journal", entries, readErr)
+	}
+}
+
+// rewriteAsEarlierJournal turns a prepared journal into the journal that the
+// previous build writes: journal version 1, a format 2 manifest with a
+// configuration of version 1 that records replication, and a plan without
+// the authority fields.
+func rewriteAsEarlierJournal(t *testing.T, journalPath string) {
+	t.Helper()
+	content, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatalf("read journal: %v", err)
+	}
+	var journal map[string]json.RawMessage
+	if err = json.Unmarshal(content, &journal); err != nil {
+		t.Fatalf("decode journal: %v", err)
+	}
+	var plan map[string]json.RawMessage
+	if err = json.Unmarshal(journal["plan"], &plan); err != nil {
+		t.Fatalf("decode plan: %v", err)
+	}
+	var manifest map[string]json.RawMessage
+	if err = json.Unmarshal(plan["manifest"], &manifest); err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+	var configuration map[string]json.RawMessage
+	if err = json.Unmarshal(manifest["configuration"], &configuration); err != nil {
+		t.Fatalf("decode configuration: %v", err)
+	}
+	for _, key := range []string{"tls_self_signed", "backup_interval", "backup_sanitized", "backup_keep_last", "backup_keep_days"} {
+		delete(configuration, key)
+	}
+	configuration["version"] = json.RawMessage("1")
+	configuration["replication_enabled"] = json.RawMessage("true")
+	configuration["replica_url"] = json.RawMessage(`"file:///var/lib/beamers-replica"`)
+	manifest["format_version"] = json.RawMessage("2")
+	manifest["configuration"] = mustJSON(t, configuration)
+	plan["manifest"] = mustJSON(t, manifest)
+	delete(plan, "authority_source")
+	delete(plan, "host_authority_sha256")
+	journal["plan"] = mustJSON(t, plan)
+	journal["version"] = json.RawMessage("1")
+	if err = os.WriteFile(journalPath, append(mustJSON(t, journal), '\n'), 0o600); err != nil {
+		t.Fatalf("write earlier journal: %v", err)
+	}
+}
+
+func mustJSON(t *testing.T, value any) json.RawMessage {
+	t.Helper()
+	content, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("encode JSON: %v", err)
+	}
+	return content
+}
+
+func TestAJournalOfThePreviousBuildCanBeRecoveredAndCanceledButNotApplied(t *testing.T) {
+	t.Parallel()
+	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
+	fixture := newPreparedRestoreFixture(t)
+	plan := fixture.prepare(ctx, t)
+	rewriteAsEarlierJournal(t, plan.JournalPath)
+
+	if _, present, err := InspectPreparedRestore(ctx, plan.JournalPath); !present ||
+		!errors.Is(err, ErrRestorePreparedByEarlierVersion) {
+		t.Fatalf("inspect earlier journal = %t, %v", present, err)
+	}
+	if err := RecoverRestore(plan.DataDir); err != nil {
+		t.Fatalf("recover with an earlier prepared journal: %v", err)
+	}
+	_, err := ApplyRestore(ctx, plan.JournalPath)
+	unsupported, ok := errors.AsType[*UnsupportedArchiveVersionError](err)
+	if !errors.Is(err, ErrUnsupportedArchiveVersion) || !ok || unsupported.Found != 2 {
+		t.Fatalf("apply earlier journal error = %v; want the unsupported format 2", err)
+	}
+	if _, statErr := os.Stat(fixture.oldAttachment); statErr != nil {
+		t.Fatalf("the refused apply moved the installation: %v", statErr)
+	}
+	if err = CancelPreparedRestore(ctx, plan.JournalPath); err != nil {
+		t.Fatalf("cancel earlier journal: %v", err)
+	}
+	if _, statErr := os.Stat(plan.JournalPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("canceled earlier journal remains: %v", statErr)
+	}
+	staging, globErr := filepath.Glob(filepath.Join(filepath.Dir(plan.DataDir), ".target.beamers-*"))
+	if globErr != nil || len(staging) != 0 {
+		t.Fatalf("canceled earlier Restore leaves %v, %v", staging, globErr)
+	}
+	// A new preview works after the cancel.
+	fixture.prepare(ctx, t)
+}
+
+func TestCancelOfAnEarlierJournalRefusesALinkedStagingRoot(t *testing.T) {
+	t.Parallel()
+	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
+	fixture := newPreparedRestoreFixture(t)
+	plan := fixture.prepare(ctx, t)
+	rewriteAsEarlierJournal(t, plan.JournalPath)
+	journal, err := readRestoreJournal(plan.JournalPath)
+	if err != nil {
+		t.Fatalf("read earlier journal: %v", err)
+	}
+	// The staging root becomes a link to a copy of itself, so each path
+	// that the journal names still exists through the link.
+	moved := filepath.Join(t.TempDir(), "moved")
+	if err = os.Rename(journal.StagingRoot, moved); err != nil {
+		t.Fatalf("move staging root: %v", err)
+	}
+	if err = os.Symlink(moved, journal.StagingRoot); err != nil {
+		t.Fatalf("link staging root: %v", err)
+	}
+	if err = CancelPreparedRestore(ctx, plan.JournalPath); err == nil ||
+		!strings.Contains(err.Error(), "prepared Restore staging is damaged") {
+		t.Fatalf("cancel with a linked staging root error = %v", err)
+	}
+	if _, err = os.Stat(filepath.Join(moved, "data")); err != nil {
+		t.Fatalf("the refused cancel removed the link target: %v", err)
+	}
+}
+
+func TestACurrentJournalWithAnUnknownFieldIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
+	fixture := newPreparedRestoreFixture(t)
+	plan := fixture.prepare(ctx, t)
+	content, err := os.ReadFile(plan.JournalPath)
+	if err != nil {
+		t.Fatalf("read journal: %v", err)
+	}
+	content = bytes.Replace(content, []byte(`"version":2,`), []byte(`"version":2,"unknown":true,`), 1)
+	if err = os.WriteFile(plan.JournalPath, content, 0o600); err != nil {
+		t.Fatalf("write journal: %v", err)
+	}
+	if _, err = readRestoreJournal(plan.JournalPath); err == nil ||
+		!strings.Contains(err.Error(), "unknown field") {
+		t.Fatalf("read journal with an unknown field error = %v", err)
+	}
+}
+
+// TestTheJournalReaderHasNoSizeLimit keeps the reader able to read every
+// journal that a writer can produce. The writers have no size limit, and the
+// previous build read without one, so a limit in the reader could make a
+// published journal unusable for inspect, apply, cancel, and recovery.
+func TestTheJournalReaderHasNoSizeLimit(t *testing.T) {
+	t.Parallel()
+	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
+	fixture := newPreparedRestoreFixture(t)
+	plan := fixture.prepare(ctx, t)
+	journal, err := readRestoreJournal(plan.JournalPath)
+	if err != nil {
+		t.Fatalf("read journal: %v", err)
+	}
+	// One long value takes the journal past the largest manifest. A real
+	// archive can do the same through its recorded configuration.
+	journal.Plan.ForceReason = strings.Repeat("a", maxManifestBytes+2<<20)
+	if err = updateRestoreJournal(plan.JournalPath, journal); err != nil {
+		t.Fatalf("write a large journal: %v", err)
+	}
+	large, err := readRestoreJournal(plan.JournalPath)
+	if err != nil {
+		t.Fatalf("read a large journal: %v", err)
+	}
+	if len(large.Plan.ForceReason) != len(journal.Plan.ForceReason) {
+		t.Fatalf("large journal lost content: %d of %d bytes",
+			len(large.Plan.ForceReason), len(journal.Plan.ForceReason))
+	}
+}
+
+// TestRecoveryActsOnAnEarlierJournalInEachPhase proves that recovery rolls
+// back an interrupted cutover and finishes a committed one when the journal
+// comes from the previous build.
+func TestRecoveryActsOnAnEarlierJournalInEachPhase(t *testing.T) {
+	t.Parallel()
+	interrupted := errors.New("simulated interruption")
+	tests := []struct {
+		name      string
+		committed bool
+	}{
+		{"interrupted", false},
+		{"committed", true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
+			fixture := newPreparedRestoreFixture(t)
+			plan := fixture.prepare(ctx, t)
+			// The interruption comes after the new data is in place and
+			// before the journal is committed.
+			if _, err := applyRestore(ctx, plan.JournalPath, func(phase restorePhase) error {
+				if phase == restoreDataInstalled {
+					return interrupted
+				}
+				return nil
+			}); !errors.Is(err, interrupted) {
+				t.Fatalf("interrupted apply error = %v", err)
+			}
+			if test.committed {
+				journal, err := readRestoreJournal(plan.JournalPath)
+				if err != nil {
+					t.Fatalf("read journal: %v", err)
+				}
+				journal.Phase = restoreCommitted
+				if err = updateRestoreJournal(plan.JournalPath, journal); err != nil {
+					t.Fatalf("commit journal: %v", err)
+				}
+			}
+			rewriteAsEarlierJournal(t, plan.JournalPath)
+			journal, err := readRestoreJournal(plan.JournalPath)
+			if err != nil || journal.Version != earlierRestoreJournalVersion {
+				t.Fatalf("earlier journal = version %d, %v", journal.Version, err)
+			}
+
+			if err = RecoverRestore(plan.DataDir); err != nil {
+				t.Fatalf("recover an earlier %s journal: %v", test.name, err)
+			}
+			if _, statErr := os.Stat(plan.JournalPath); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("recovered journal remains: %v", statErr)
+			}
+			if _, statErr := os.Stat(journal.StagingRoot); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("staging root remains: %v", statErr)
+			}
+			// A rollback puts the old Attachment back. A commit keeps the
+			// restored Attachment Store, which does not hold it.
+			_, statErr := os.Stat(fixture.oldAttachment)
+			if test.committed != errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("old Attachment after recovery: %v", statErr)
+			}
+			installation, err := store.Open(ctx, plan.DataDir)
+			if err != nil {
+				t.Fatalf("open recovered installation: %v", err)
+			}
+			if err = errors.Join(installation.Ready(ctx), installation.Close()); err != nil {
+				t.Fatalf("recovered installation readiness: %v", err)
+			}
+		})
+	}
+}
+
+// TestCancelOfAnEarlierJournalDoesNotReadItsArchive proves that the cancel
+// of an earlier journal works when its staged archive is missing or has the
+// earlier format. This version cannot verify that archive.
+func TestCancelOfAnEarlierJournalDoesNotReadItsArchive(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		damage func(t *testing.T, archive string)
+	}{
+		{"missing archive", func(t *testing.T, archive string) {
+			t.Helper()
+			if err := os.Remove(archive); err != nil {
+				t.Fatalf("remove staged archive: %v", err)
+			}
+		}},
+		{"format 2 archive", func(t *testing.T, archive string) {
+			t.Helper()
+			entries := editManifest(t, readZIPEntries(t, archive), func(keys map[string]json.RawMessage) {
+				keys["format_version"] = rawJSON(t, 2)
+			})
+			if err := os.Remove(archive); err != nil {
+				t.Fatalf("remove staged archive: %v", err)
+			}
+			writeZIPEntries(t, archive, entries)
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
+			fixture := newPreparedRestoreFixture(t)
+			plan := fixture.prepare(ctx, t)
+			rewriteAsEarlierJournal(t, plan.JournalPath)
+			journal, err := readRestoreJournal(plan.JournalPath)
+			if err != nil {
+				t.Fatalf("read earlier journal: %v", err)
+			}
+			test.damage(t, filepath.Join(journal.StagingRoot, "archive"))
+			if err = CancelPreparedRestore(ctx, plan.JournalPath); err != nil {
+				t.Fatalf("cancel an earlier journal with a %s: %v", test.name, err)
+			}
+			if _, statErr := os.Stat(journal.StagingRoot); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("staging root remains: %v", statErr)
+			}
+		})
 	}
 }

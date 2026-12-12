@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log/slog"
 	"mime"
 	"net/http"
 	"path/filepath"
@@ -82,6 +83,9 @@ func (handlers installationHandlers) submit(
 		return
 	}
 	if mediaType == "multipart/form-data" {
+		// Multipart parsing stages the upload, so register before it. The
+		// release runs after the form staging is removed.
+		defer handlers.archives.staging.Register()()
 		if !handlers.browser.validMultipartForm(response, request) {
 			return
 		}
@@ -195,6 +199,14 @@ func (handlers installationHandlers) prepareRestore(
 		}
 	}()
 	if _, err = handlers.archives.prepareRestore(request.Context(), archive); err != nil {
+		if message, ok := restoreFailureMessage(err); ok {
+			handlers.browser.logger.WarnContext(request.Context(), "Restore refused", slog.String("reason", message))
+			handlers.render(
+				response, request, actor, prologue, http.StatusUnprocessableEntity,
+				installationFieldError("installation-restore-backup", "Backup ZIP", message),
+			)
+			return
+		}
 		handlers.archives.writeRestoreFailure(response, request, err)
 		return
 	}
@@ -254,7 +266,7 @@ func (handlers installationHandlers) render(
 		handlers.browser.frontendError(response, request, "resolve Restore journal", err)
 		return
 	}
-	plan, present, err := backup.InspectPreparedRestore(request.Context(), journalPath)
+	prepared, err := preparedRestoreView(backup.InspectPreparedRestore(request.Context(), journalPath))
 	if err != nil {
 		handlers.browser.frontendError(response, request, "inspect prepared Restore", err)
 		return
@@ -291,7 +303,6 @@ func (handlers installationHandlers) render(
 			Label: "Displays", Status: diagnostics.Displays.Status,
 			Detail: strconv.Itoa(diagnostics.Displays.Total) + " registered",
 		},
-		{Label: "Replication", Status: diagnostics.Replication.Status},
 		{Label: "Telemetry", Status: diagnostics.Telemetry.Status},
 	}
 	warnings := make([]string, 0, len(diagnostics.Capacity.Warnings))
@@ -302,19 +313,6 @@ func (handlers installationHandlers) render(
 			warning.Observed,
 			warning.TestedMax,
 		))
-	}
-	prepared := frontend.PreparedRestore{Present: present}
-	if present {
-		prepared.Mode = string(plan.Manifest.Mode)
-		prepared.CreatedAt = plan.Manifest.CreatedAt.Format(time.RFC3339)
-		prepared.ReplacesData = plan.ReplacesData
-		prepared.ReplacesAttachments = plan.ReplacesAttachments
-		for _, difference := range plan.ConfigurationDifferences {
-			prepared.ConfigurationDifferences = append(
-				prepared.ConfigurationDifferences,
-				difference.Field,
-			)
-		}
 	}
 	response.Header().Set("Cache-Control", "no-store")
 	handlers.browser.render(
@@ -343,6 +341,47 @@ func (handlers installationHandlers) render(
 			Errors:   formErrors,
 		}),
 	)
+}
+
+// preparedRestoreView is the browser view of the result of
+// InspectPreparedRestore. A plan of an earlier version is shown as such,
+// with the cancel form, and is not an error of the page.
+func preparedRestoreView(
+	plan backup.RestorePlan,
+	present bool,
+	err error,
+) (frontend.PreparedRestore, error) {
+	earlier := errors.Is(err, backup.ErrRestorePreparedByEarlierVersion)
+	if err != nil && !earlier {
+		return frontend.PreparedRestore{}, err
+	}
+	prepared := frontend.PreparedRestore{Present: present, PreparedByEarlierVersion: earlier}
+	if !present || earlier {
+		return prepared, nil
+	}
+	prepared.Mode = string(plan.Manifest.Mode)
+	prepared.AuthoritySource = authoritySourceLabel(plan.AuthoritySource)
+	prepared.AuthorityWarning = plan.AuthorityWarning
+	prepared.CreatedAt = plan.Manifest.CreatedAt.Format(time.RFC3339)
+	prepared.ReplacesData = plan.ReplacesData
+	prepared.ReplacesAttachments = plan.ReplacesAttachments
+	for _, difference := range plan.ConfigurationDifferences {
+		prepared.ConfigurationDifferences = append(prepared.ConfigurationDifferences, difference.Field)
+	}
+	return prepared, nil
+}
+
+// authoritySourceLabel says which local certificate authority a prepared
+// Restore installs.
+func authoritySourceLabel(source backup.AuthoritySource) string {
+	switch source {
+	case backup.AuthorityFromHost:
+		return "keeps the authority of this host"
+	case backup.AuthorityFromArchive:
+		return "installs the authority of the Backup"
+	default:
+		return "none: self-signed mode makes a new authority at the next start"
+	}
 }
 
 func installationFieldError(fieldID, label, message string) frontend.FormErrors {

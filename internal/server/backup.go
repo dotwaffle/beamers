@@ -11,12 +11,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/backup"
 	"github.com/dotwaffle/beamers/internal/operations"
+	"github.com/dotwaffle/beamers/internal/scheduledbackup"
 )
 
 const restoreOperationTimeout = 30 * time.Minute
@@ -29,6 +31,8 @@ type archiveHandlers struct {
 	configuration      backup.Configuration
 	logger             *slog.Logger
 	allowPlaintextCrew bool
+	// staging registers browser staging, which stops a scheduled Backup.
+	staging *scheduledbackup.Exclusion
 }
 
 func backupConfiguration(config Config) backup.Configuration {
@@ -36,19 +40,30 @@ func backupConfiguration(config Config) backup.Configuration {
 	for index, prefix := range config.TrustedProxies {
 		trustedProxies[index] = prefix.String()
 	}
-	return backup.RedactConfiguration(backup.Configuration{
+	configuration := backup.Configuration{
 		DataDir:         config.DataDir,
 		AttachmentsDir:  config.AttachmentsDir,
 		ListenAddress:   config.ListenAddress,
 		PublicListen:    config.PublicListen,
 		TLSCertificate:  config.TLSCertificate,
 		TLSPrivateKey:   config.TLSPrivateKey,
+		TLSSelfSigned:   config.TLSSelfSigned,
+		TLSNames:        slices.Clone(config.TLSNames),
 		TrustedProxies:  trustedProxies,
-		ReplicaURL:      config.ReplicaURL,
 		ShutdownTimeout: config.ShutdownTimeout,
 		InsecureCrew:    config.InsecureCrew,
 		InsecureDisplay: config.InsecureDisplay,
-	})
+	}
+	// The Backup fields stay zero when the scheduled Backup is off, so a
+	// default of a flag never shows as a difference.
+	if config.Backup.Dir != "" {
+		configuration.BackupDir = config.Backup.Dir
+		configuration.BackupInterval = config.Backup.Interval
+		configuration.BackupSanitized = config.Backup.Sanitized
+		configuration.BackupKeepLast = config.Backup.KeepLast
+		configuration.BackupKeepDays = config.Backup.KeepDays
+	}
+	return configuration
 }
 
 func registerBackupRoutes(
@@ -60,6 +75,7 @@ func registerBackupRoutes(
 	cancelRestore func(context.Context, string) error,
 	logger *slog.Logger,
 	listenerAddress net.Addr,
+	staging *scheduledbackup.Exclusion,
 ) archiveHandlers {
 	handlers := archiveHandlers{
 		installation:       installation,
@@ -69,6 +85,7 @@ func registerBackupRoutes(
 		cancelRestore:      cancelRestore,
 		logger:             logger,
 		allowPlaintextCrew: listenerIsLoopback(listenerAddress),
+		staging:            staging,
 	}
 	mux.HandleFunc("/admin/backups", crewRoute(), handlers.create)
 	mux.HandleFunc(
@@ -126,6 +143,9 @@ func (handlers archiveHandlers) prepareRestore(
 	ctx context.Context,
 	source io.Reader,
 ) (backup.RestorePlan, error) {
+	// Register before the first staging write. The release runs after the
+	// staging is removed.
+	defer handlers.staging.Register()()
 	workDir, err := os.MkdirTemp(
 		filepath.Dir(handlers.dataDir),
 		".beamers-admin-restore-*",
@@ -296,6 +316,9 @@ func (handlers archiveHandlers) downloadBackup(
 	request *http.Request,
 	mode backup.Mode,
 ) {
+	// Register before the work directory exists. The release runs after
+	// the staging is removed.
+	defer handlers.staging.Register()()
 	workDir, err := os.MkdirTemp("", ".beamers-admin-backup-*")
 	if err != nil {
 		handlers.writeFailure(response, request, err)
@@ -307,7 +330,7 @@ func (handlers archiveHandlers) downloadBackup(
 		}
 	}()
 	archivePath := filepath.Join(workDir, "beamers-backup.zip")
-	manifest, err := handlers.installation.CreateBackup(
+	manifest, report, err := handlers.installation.CreateBackup(
 		request.Context(),
 		backup.CreateInput{
 			DataDir:        handlers.dataDir,
@@ -320,6 +343,14 @@ func (handlers archiveHandlers) downloadBackup(
 	if err != nil {
 		handlers.writeFailure(response, request, err)
 		return
+	}
+	if report.AuthorityOmitted != "" {
+		handlers.logger.WarnContext(
+			request.Context(),
+			"Full-Fidelity Backup holds no local certificate authority",
+			slog.String("component", "backup"),
+			slog.String("reason", report.AuthorityOmitted),
+		)
 	}
 	archive, err := os.Open(archivePath) //nolint:gosec // Private process-owned staging path.
 	if err != nil {
@@ -360,6 +391,26 @@ func (handlers archiveHandlers) writeRestoreFailure(
 	request *http.Request,
 	err error,
 ) {
+	if message, ok := restoreFailureMessage(err); ok {
+		handlers.logger.WarnContext(request.Context(), "Restore refused", slog.String("reason", message))
+		http.Error(response, message, http.StatusUnprocessableEntity)
+		return
+	}
 	handlers.logger.ErrorContext(request.Context(), "Restore failed", "error", err)
 	http.Error(response, "Restore unavailable", http.StatusInternalServerError)
+}
+
+// restoreFailureMessage returns the text that an Administrator can see for
+// a Restore error, and true. Only two errors have one: an archive format
+// that this version does not read, and an unusable host authority. Their
+// text names versions, files and the repair step. Each other error stays
+// private, and the second result is false.
+func restoreFailureMessage(err error) (string, bool) {
+	if versionErr, ok := errors.AsType[*backup.UnsupportedArchiveVersionError](err); ok {
+		return versionErr.Error(), true
+	}
+	if authorityErr, ok := errors.AsType[*backup.UnusableHostAuthorityError](err); ok {
+		return authorityErr.Error(), true
+	}
+	return "", false
 }

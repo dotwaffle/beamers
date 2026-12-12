@@ -17,6 +17,11 @@ See `docs/agents/triage-labels.md`.
 This repo uses a single-context domain documentation layout.
 See `docs/agents/domain.md`.
 
+### Workflow
+
+Run `mise run check` before each commit, prove each guard test by mutation, and get one independent review per pull request.
+See `docs/agents/workflow.md`.
+
 ### Pre-v1 schema changes
 
 Until the first v1 release, regenerate `internal/store/migrations/0001_baseline.sql` for every schema change; do not add `0002`.

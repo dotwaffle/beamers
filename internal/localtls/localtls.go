@@ -7,6 +7,7 @@
 package localtls
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -14,10 +15,12 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/netip"
@@ -53,6 +56,14 @@ const (
 const (
 	AuthorityCertificateFile = "authority.pem"
 	AuthorityKeyFile         = "authority-key.pem"
+)
+
+// The size limits of an authority. They apply to each file of the authority,
+// to each PEM block in it, and to the canonical encoding of each part. A
+// bundle is the canonical certificate followed by the canonical key.
+const (
+	MaxAuthorityFileBytes   = 16 << 10
+	MaxAuthorityBundleBytes = 64 << 10
 )
 
 // ErrAuthorityIncomplete means the directory holds only one of the two
@@ -304,8 +315,8 @@ func (manager *Manager) issueAndRecord() error {
 func (manager *Manager) loadOrCreateAuthority() error {
 	certificatePath := filepath.Join(manager.dir, AuthorityCertificateFile)
 	keyPath := filepath.Join(manager.dir, AuthorityKeyFile)
-	certificatePEM, certificateErr := readRegularFile(certificatePath)
-	keyPEM, keyErr := readRegularFile(keyPath)
+	certificatePEM, certificateErr := ReadAuthorityFile(certificatePath)
+	keyPEM, keyErr := ReadAuthorityFile(keyPath)
 	missingCertificate := errors.Is(certificateErr, os.ErrNotExist)
 	missingKey := errors.Is(keyErr, os.ErrNotExist)
 	switch {
@@ -320,16 +331,9 @@ func (manager *Manager) loadOrCreateAuthority() error {
 	if err := os.Chmod(keyPath, 0o600); err != nil {
 		return fmt.Errorf("restrict local authority key: %w", err)
 	}
-	certificate, err := parseCertificate(certificatePEM)
+	certificate, key, err := ParseAuthority(certificatePEM, keyPEM)
 	if err != nil {
-		return fmt.Errorf("parse local authority certificate: %w", err)
-	}
-	key, err := parseKey(keyPEM)
-	if err != nil {
-		return fmt.Errorf("parse local authority key: %w", err)
-	}
-	if !certificate.IsCA || !key.PublicKey.Equal(certificate.PublicKey) {
-		return errors.New("local authority certificate and key do not match")
+		return err
 	}
 	if !manager.now().Before(certificate.NotAfter) {
 		return ErrAuthorityExpired
@@ -457,24 +461,108 @@ func newSerial() (*big.Int, error) {
 	return serial.Add(serial, big.NewInt(1)), nil
 }
 
-func parseCertificate(encoded []byte) (*x509.Certificate, error) {
-	block, _ := pem.Decode(encoded)
-	if block == nil || block.Type != "CERTIFICATE" {
-		return nil, errors.New("no certificate in the file")
+// ParseAuthority parses the two files of an authority. It does not read a
+// file, write a file, or check the time. It accepts exactly one CERTIFICATE
+// block in certificatePEM and exactly one EC PRIVATE KEY block in keyPEM,
+// with only white space around each block. The certificate must be a
+// certificate authority, and the key must be the key of the certificate.
+// An error never contains bytes of the key.
+func ParseAuthority(certificatePEM, keyPEM []byte) (*x509.Certificate, *ecdsa.PrivateKey, error) {
+	certificateDER, err := onlyBlock(certificatePEM, certificateBlockType)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parse local authority certificate: %w", err)
 	}
-	return x509.ParseCertificate(block.Bytes)
+	keyDER, err := onlyBlock(keyPEM, keyBlockType)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parse local authority key: %w", err)
+	}
+	certificate, err := x509.ParseCertificate(certificateDER)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parse local authority certificate: %w", err)
+	}
+	// x509.ParseECPrivateKey ignores bytes after the key structure, so the
+	// structure must use all of the block.
+	var keyStructure asn1.RawValue
+	trailing, err := asn1.Unmarshal(keyDER, &keyStructure)
+	if err != nil || len(trailing) != 0 {
+		return nil, nil, errors.New("parse local authority key: the key block holds other data than one key")
+	}
+	key, err := x509.ParseECPrivateKey(keyDER)
+	if err != nil {
+		// The error of the parser can describe the key, so it is not kept.
+		return nil, nil, errors.New("parse local authority key: the key is not a valid EC private key")
+	}
+	if !certificate.IsCA {
+		return nil, nil, errors.New("local authority certificate is not a certificate authority")
+	}
+	if !key.PublicKey.Equal(certificate.PublicKey) {
+		return nil, nil, errors.New("local authority certificate and key do not match")
+	}
+	return certificate, key, nil
 }
 
-func parseKey(encoded []byte) (*ecdsa.PrivateKey, error) {
-	block, _ := pem.Decode(encoded)
-	if block == nil || block.Type != "EC PRIVATE KEY" {
-		return nil, errors.New("no private key in the file")
+// EncodeAuthority returns the canonical PEM encoding of an authority: the
+// encoding that this package writes. The same certificate and key always
+// give the same bytes. It refuses a part whose encoding is larger than
+// MaxAuthorityFileBytes, so that an encoded authority can always be read
+// again.
+func EncodeAuthority(
+	certificate *x509.Certificate,
+	key *ecdsa.PrivateKey,
+) (certificatePEM, keyPEM []byte, err error) {
+	if certificate == nil || key == nil {
+		return nil, nil, errors.New("encode local authority: certificate and key are required")
 	}
-	return x509.ParseECPrivateKey(block.Bytes)
+	keyPEM, err = encodeKey(key)
+	if err != nil {
+		return nil, nil, err
+	}
+	certificatePEM = encodeCertificate(certificate.Raw)
+	if len(certificatePEM) > MaxAuthorityFileBytes || len(keyPEM) > MaxAuthorityFileBytes {
+		return nil, nil, fmt.Errorf("encode local authority: a part is larger than %d bytes", MaxAuthorityFileBytes)
+	}
+	return certificatePEM, keyPEM, nil
+}
+
+const (
+	certificateBlockType = "CERTIFICATE"
+	keyBlockType         = "EC PRIVATE KEY"
+)
+
+// onlyBlock returns the content of the one PEM block in encoded. It refuses
+// data larger than the limit, a second block, other text, and headers.
+func onlyBlock(encoded []byte, blockType string) ([]byte, error) {
+	if len(encoded) > MaxAuthorityFileBytes {
+		return nil, fmt.Errorf("the PEM data is larger than %d bytes", MaxAuthorityFileBytes)
+	}
+	if !bytes.HasPrefix(bytes.TrimSpace(encoded), []byte("-----BEGIN ")) {
+		return nil, errors.New("the PEM data does not start with a PEM block")
+	}
+	// pem.Decode skips a damaged block and returns the next one. One
+	// opening marker means that it cannot skip one.
+	if bytes.Count(encoded, []byte("-----BEGIN")) != 1 {
+		return nil, errors.New("the PEM data holds more than one PEM opening marker")
+	}
+	block, rest := pem.Decode(encoded)
+	if block == nil {
+		return nil, errors.New("the PEM data holds no PEM block")
+	}
+	if block.Type != blockType {
+		return nil, fmt.Errorf("the PEM block is not of type %s", blockType)
+	}
+	if len(block.Headers) != 0 {
+		return nil, errors.New("the PEM block has headers")
+	}
+	if len(bytes.TrimSpace(rest)) != 0 {
+		return nil, errors.New("the PEM data holds more than one PEM block")
+	}
+	// The decoded block is smaller than its encoding, so the limit on the
+	// encoded data also limits the block.
+	return block.Bytes, nil
 }
 
 func encodeCertificate(der []byte) []byte {
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	return pem.EncodeToMemory(&pem.Block{Type: certificateBlockType, Bytes: der})
 }
 
 func encodeKey(key *ecdsa.PrivateKey) ([]byte, error) {
@@ -482,7 +570,7 @@ func encodeKey(key *ecdsa.PrivateKey) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encode private key: %w", err)
 	}
-	return pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), nil
+	return pem.EncodeToMemory(&pem.Block{Type: keyBlockType, Bytes: der}), nil
 }
 
 // writeFile replaces path with content. The file has its final mode before
@@ -516,9 +604,11 @@ func writeFile(path string, content []byte, mode os.FileMode) error {
 	return nil
 }
 
-// readRegularFile reads a file of the authority directory. The service
-// writes only regular files there, so it refuses a link or a directory.
-func readRegularFile(path string) ([]byte, error) {
+// ReadAuthorityFile reads one file of the authority directory. The service
+// writes only regular files there, so it refuses a link, a file that is not
+// regular, and a file larger than MaxAuthorityFileBytes. A missing file
+// gives an error that matches os.ErrNotExist.
+func ReadAuthorityFile(path string) ([]byte, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
@@ -526,7 +616,27 @@ func readRegularFile(path string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
 	}
-	return os.ReadFile(path) //nolint:gosec // Fixed name under the data directory.
+	file, err := os.Open(path) //nolint:gosec // Fixed name under the data directory.
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	opened, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	// The open follows a link that replaced the file after the check.
+	if !os.SameFile(info, opened) {
+		return nil, fmt.Errorf("%s changed while it was read", filepath.Base(path))
+	}
+	content, err := io.ReadAll(io.LimitReader(file, MaxAuthorityFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(content) > MaxAuthorityFileBytes {
+		return nil, fmt.Errorf("%s is larger than %d bytes", filepath.Base(path), MaxAuthorityFileBytes)
+	}
+	return content, nil
 }
 
 func incompleteAuthority() error {

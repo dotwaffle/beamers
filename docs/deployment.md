@@ -162,6 +162,8 @@ Replace the authority when its key is exposed, when the `tls` directory is lost,
 1. Stop the service.
 2. Delete the `tls` directory of the data directory.
 3. Delete each copy of the old `authority-key.pem`, also the copy in a data directory that a Restore set aside.
+   A Full-Fidelity Backup of format 3 from before this step can hold the old key.
+   Delete each such Backup, or keep it where no other person can read it.
 4. Start the service with `--tls=self-signed`.
    Beamers creates a new authority and a new server certificate.
 5. Remove the old authority from each Crew device and Display, and install the new one.
@@ -172,15 +174,41 @@ A `tls` directory with neither file gets a new authority, as a missing directory
 Beamers also does not start when the authority has expired, or when the clock of the host is before the start date of the authority.
 In local recovery mode, the self-signed mode is off and the loopback listener uses plain HTTP.
 
-### Restore and the authority
+### Back up and restore the authority
 
-No Backup holds the authority.
-A Restore keeps the authority of the host that it runs on, so each device keeps its trust.
-A Restore stops when the `tls` directory of the host holds only one of the two authority files.
-A Restore onto a different host starts with a new authority.
+A Full-Fidelity Backup of format 3 holds the signing key of the local certificate authority when the host has a usable authority.
+A Backup of format 2 never holds it.
+A person with a copy of a Backup that holds the key can make a certificate that each device that trusts the authority accepts.
+Protect each Full-Fidelity Backup as you protect `authority-key.pem`.
+A Sanitized Backup never holds the authority.
+
+The Backup keeps the certificate and the key as one entry, `authority/bundle.pem`.
+The manifest records the SHA-256 and the size of that entry.
+A Full-Fidelity Backup leaves the authority out when the `tls` directory of the host cannot be used, for example when it holds only one of the two files.
+The Backup then succeeds and reports the reason.
+The browser download writes a log line.
+An upgrade writes a log line, puts the reason in its report as `authority_omitted`, and `upgrade apply` prints a warning.
+The `backup` command makes only Sanitized Backups, so it never omits the authority.
+
+A Restore keeps the authority of the host when the host has one, so each device keeps its trust.
+When the host has no authority, a Restore installs the authority of the Backup, if the Backup holds one.
+A Restore onto a new host keeps the trust of each device only when the Backup holds the authority that the devices trust.
+The `authority_source` of the preview is then `archive`.
+When neither has an authority, self-signed mode makes a new authority at the next start.
 Install that authority on each device.
-As an alternative, copy only `authority.pem` and `authority-key.pem` from the old host into the `tls` directory before the first start.
-Give both files to the service user, and give `authority-key.pem` the mode `0600`.
+
+The Restore preview shows which authority the Restore installs, as `authority_source` with the value `host`, `archive`, or `none`.
+The Backstage installation page shows the same.
+The preview stops when the `tls` directory of the host cannot be used.
+Repair the directory or delete it, then prepare the Restore again.
+The apply stops before it moves a file when the authority of the host changed after the preview.
+Prepare the Restore again.
+
+An authority that has expired or is not yet valid does not stop a Restore.
+The preview and the apply show a warning, because self-signed mode does not start with such an authority.
+Correct the clock of the host, or replace the authority as "Replace the authority" shows.
+
+When the old data directory had an authority, the copy that a Restore sets aside keeps the authority key until the operator deletes it.
 
 ### Get a public certificate with a DNS-01 challenge
 
@@ -218,24 +246,212 @@ Without it, previously linked identities may sign in and authenticated Accounts 
 SceneID requires HTTPS except on a loopback listener.
 The client secret is not stored in browser configuration or Backups.
 
-## Configure continuous replication
+## Remove the replication flag
 
-Add `--replica-url=LITESTREAM-URL` to continuously replicate the authoritative SQLite database to a second local or mounted-remote path:
+Beamers no longer replicates the database with Litestream, and the server refuses `--replica-url` as an unknown flag.
+A host that passed `--replica-url` must remove the flag, or the server does not start.
+The server starts without `--backup-dir`, but then it writes no scheduled Backup.
+Set `--backup-dir` when you remove `--replica-url`, as "Back up on a schedule" describes.
+
+A scheduled Backup holds the database and the Attachments.
+`beamers backup` archives them together too, but it needs the exclusive installation lock that `serve` holds, so stop the service before you run it.
+A Backup while the service runs needs an Administrator session in Backstage, or the scheduled Backup.
+Protect Attachments that are older than your first scheduled Backup with a Backup of the whole installation.
+
+## Back up on a schedule
+
+Add `--backup-dir` to make the server write a Backup on an interval while it serves:
 
 ```sh
---replica-url=file:///mnt/offsite/beamers.db
+--backup-dir=/mnt/offsite/beamers-backups
 ```
 
-Version one accepts only an absolute, credential-free `file:` URL.
-The URL must not contain a host, user info, query, or fragment.
-Mount the destination at that path.
+Each scheduled Backup holds the database and the Attachments in archive format 3.
+A scheduled Backup is Full-Fidelity by default, so it holds the credentials and the key of the local certificate authority.
+Protect the Backup directory like the data directory.
+The configuration of `--backup-dir` by the host is the authorization for an unattended Full-Fidelity Backup.
 
-This covers **the database only**.
-It does not replicate the Attachment Store; a Litestream replica alone cannot restore uploaded files.
-Protect Attachments with a separate mechanism sized to the venue's tolerance for loss, for example a periodic Backup or a scheduled `rsync` of `/var/lib/beamers/attachments` to off-host storage.
-`beamers backup` archives the database and Attachments together, but it needs the exclusive installation lock that `serve` holds, so stop the service before you run it.
-A Backup while the service runs needs an Administrator session in Backstage until the scheduled Backup of ADR 0063 exists.
-A restore from the database replica without a corresponding Attachment copy leaves every uploaded file permanently missing.
+These flags apply:
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--backup-dir` | none | Turns the scheduled Backup on and names its directory. |
+| `--backup-interval` | `15m` | Sets the time between two attempts. The minimum is `1m`. |
+| `--backup-sanitized` | off | Writes Sanitized Backups. |
+| `--backup-keep-last` | `8` | Keeps this number of the newest scheduled Backups. The minimum is 1. |
+| `--backup-keep-days` | `7` | Also keeps the newest scheduled Backup of each of this number of UTC days. |
+
+The server refuses to start when you set one of the other flags without `--backup-dir`.
+
+### Prepare the Backup directory
+
+Make the directory before the service starts:
+
+```sh
+sudo install -d -o beamers -g beamers -m 0700 /mnt/offsite/beamers-backups
+```
+
+The server refuses to start in each of these cases:
+
+- The directory does not exist, or it is not a directory.
+- The service user does not own the directory.
+- The group or other users have access to the directory.
+- The directory is inside, equal to, or a parent of the data directory or the Attachment Store.
+- The directory is the same directory as the data directory, the Attachment Store, `<data-dir>/tls`, or `<data-dir>/.beamers-backup-staging`, through a different path.
+- The Attachment Store is inside, equal to, or a parent of `<data-dir>/tls` or `<data-dir>/.beamers-backup-staging`.
+
+The server compares paths after it resolves the links.
+It also compares the device and the inode of each directory.
+Keep the data directory, the Attachment Store, and the Backup directory as three different directories.
+Do not make one of them visible through another with a bind mount or another alias.
+Beamers cannot see each alias, and a layout with an alias is not supported.
+
+### Files of the scheduled Backup
+
+The server writes these files in the data directory:
+
+- `.beamers-backup-owner` holds the owner of this installation: 32 lowercase hexadecimal characters and a newline.
+- `.beamers-scheduled-backup.json` records the confirmed Backups, the protected Backup, and the unconfirmed names.
+- `.beamers-backup-staging/` holds the database snapshot of a run until the run ends.
+
+The server writes these files in the Backup directory:
+
+- `beamers-<owner>-<YYYYMMDDTHHMMSSZ>.beamers-backup` is a published Backup.
+  The stamp is the UTC creation time in the manifest, in whole seconds.
+- `.beamers-<owner>-<stamp>.partial` is a Backup that a run writes.
+  A failed run removes it, and the next run removes a partial file that a stopped process left.
+
+The server never changes a file in the Backup directory with another name or another owner.
+Give each installation a Backup directory of its own.
+Two installations that share one Backup directory are not supported.
+A Backup does not hold the owner file, and a Restore replaces the data directory with the owner file in it.
+So after a Restore, the installation makes a new owner, and it does not prune the Backups of the earlier owner.
+Delete those by hand when you do not need them.
+
+If you clone a data directory with a filesystem copy, delete `.beamers-backup-owner` in the clone before the clone starts.
+If the owner file is not a regular file, or holds other content, the scheduled Backup stops and diagnostics show the error.
+Check the file first.
+When you delete it, the installation makes a new owner, and it never prunes the Backups of the old owner.
+An error while the server reads the file, such as an I/O error, fails only that run, and the next run tries again.
+
+### What a run does
+
+A run takes a snapshot of the database on a read-only connection of its own, with a time limit of 2 minutes.
+For a Sanitized Backup, the run removes the credentials from the snapshot.
+The run writes the partial file and verifies it through the open file.
+It then links the partial file to the final name, and checks that the final name is the file that it verified.
+If another file took the place of the partial file, the run fails with the reason class `archive_changed`, and the final name stays as an unconfirmed name.
+The run then syncs the directory, removes the partial name, records the new Backup with its size and modification time, and prunes.
+
+Pruning keeps the newest `--backup-keep-last` Backups, and the newest Backup of each of the last `--backup-keep-days` UTC days.
+Pruning never removes the Backup that the run published.
+It never removes the protected Backup: the newest confirmed Backup that holds the authority of the host.
+So a Sanitized run, or a run on a host with no usable authority, keeps one Backup with the authority.
+A run that cannot delete a Backup reports it in diagnostics, and the run does not fail.
+
+Before the run deletes a Backup, it checks the file under the name through the directory handle.
+The file must be a regular file, not a link, with the size and the modification time that the record holds.
+A file that changed is not deleted in that run.
+Diagnostics show its name in `changed`, and the name becomes an unconfirmed name.
+The next run checks the name again: if it holds a valid archive with the right stamp, the run confirms it, and pruning can delete it later.
+Before it prunes, the run also checks the Backup that it published.
+If that Backup changed, the run fails with the reason class `archive_changed`, the Backup becomes an unconfirmed name, and the run prunes nothing.
+A file that another program replaces after this check and before the delete is not detected.
+A replacement with the same size and the same modification time is not detected either.
+
+Only one run is active at a time.
+When the next run is due and a run is still active, the server counts a skipped run and logs it.
+The next run starts at the first time that is due after the active run ends.
+The server does not run a missed Backup later.
+
+A scheduled run does not start during a Restore, an upgrade, Maintenance Mode, or a shutdown.
+It does not start while a browser downloads a Backup or uploads a Restore.
+When such a browser request starts, it stops the active run.
+If the clock moved back and the new stamp is not later than the newest Backup, the run fails with "clock is behind the last Backup".
+
+### Unconfirmed names
+
+At the start of each run, the server checks each published name of this owner that the record does not confirm.
+It verifies the archive, compares the manifest time with the stamp in the name, and syncs the file and the directory.
+The server also checks each confirmed name against the size and the modification time in the record.
+A confirmed name whose file changed leaves the confirmed set and becomes an unconfirmed name.
+A name that fails a check stays as an unconfirmed name.
+The server reports it in diagnostics and checks it again in the next run.
+The server does not delete a name while it is unconfirmed, and pruning does not count it.
+A name that passes a later check becomes confirmed, and pruning can then delete it.
+A record that an earlier version wrote has no size and no modification time.
+The first run of this version verifies each of its names again before the name can be pruned.
+Look at each unconfirmed name.
+Delete it by hand when it is damaged.
+
+### Disk space
+
+Space is a bounded best effort, not a hard bound.
+Before a run, the server requires this free space:
+
+- The data filesystem: the reserve of 1 GiB, plus 4 times the size of the database and its write-ahead log.
+- The Backup filesystem: the size of the database, plus the size of the Attachments, plus 64 MiB.
+- When the two are one filesystem: the sum, with the reserve one time.
+
+Before each step and each 64 MiB of writes, the run requires the reserve plus 64 MiB on the data filesystem, and the bytes still to write on the Backup filesystem.
+A run that stops removes its partial file and its staging.
+The temporary and write-ahead-log use of SQLite during the snapshot is an estimate, so the run can use some of the reserve for a short time.
+The server does not count space that other programs use.
+
+### Limits
+
+A call to the Backup directory that the kernel does not return from cannot be stopped, for example on a network mount that went away.
+A shutdown, a Restore, and an upgrade wait for such a run only inside their time budget, and then continue.
+A shutdown does not wait past its budget, and a blocked run can stay until the process exits.
+A run whose admission the server revoked starts no further change of the data directory.
+A change that the run started before, such as a snapshot or a sync, can still complete.
+Diagnostics show `earlier_run_blocked` as true until the run returns, and no other run starts before then.
+
+The server checks the configured path of the Backup directory at the start of a run, before it reports success, and before it prunes.
+If the path is a link that points to another directory now, the run fails with the reason class `directory_changed`.
+Restart the service after you change the Backup directory.
+
+The Backup directory must be private to the service user.
+Beamers detects a Backup directory or an archive that changed between runs.
+It does not defend against a program with the rights of the service user or of root that changes files in the Backup directory at a chosen moment during a run.
+These cases are known:
+
+- Another program replaces an archive under a confirmed name with another valid archive that has the same stamp.
+  A later run treats the name as unknown, verifies it, and can then confirm it and prune it.
+- Another program replaces a file with a named pipe after the run checked the name and before the run opened it.
+  The open can block the run.
+- After a revocation, the run still removes its own temporary file of the state record or the owner file.
+
+A scheduled Backup is not continuous replication.
+The interval is the time between attempts, not a recovery point.
+Beamers does not copy a Backup to a remote system.
+Put the Backup directory on storage that survives the loss of the server.
+
+### Read the diagnostics
+
+The `backup.scheduled` object of `/diagnostics` shows the scheduled Backup:
+
+| Field | Meaning |
+| --- | --- |
+| `enabled`, `interval_seconds`, `mode`, `keep_last`, `keep_days` | The settings. |
+| `stopped` | The error that stopped the scheduled Backup, for example a damaged owner file. |
+| `running_since` | The start time of the active run. |
+| `earlier_run_blocked` | A canceled run has not returned from the Backup directory. |
+| `last_attempt` | The time, the result, the reason class, and the reason of the last run. |
+| `last_confirmed` | The name, the snapshot time, the age in seconds, and the publication time of the newest confirmed Backup. |
+| `skipped`, `not_run` | The count of runs that an active run skipped, and of runs that could not start. |
+| `overdue` | True when the newest confirmed Backup is older than 2 intervals, when none exists 2 intervals after the start, or when a clock error exists. |
+| `authority_omitted` | The reason that the last Backup has no authority, when the authority of the host is not usable. |
+| `protected_archive` | The name of the protected Backup. |
+| `unconfirmed` | The unconfirmed names. |
+| `clock_error` | A Backup stamp more than one interval in the future. |
+| `prune_failures` | The Backups that the last run could not delete. |
+| `changed` | Confirmed names whose file is not the Backup that a run verified. The server keeps them. |
+
+The result is `succeeded`, `failed`, or `not_run`.
+The reason class is one of `browser_staging`, `unavailable`, `canceled`, `destination`, `directory_changed`, `archive_changed`, `space`, `clock`, `owner`, `state`, `staging`, `snapshot`, and `check`.
+The `backup.status` and `backup.age_seconds` fields still show the Backup that a person requested.
+The server also logs each published, failed, and skipped run with `component=backup`.
 
 ## Run with systemd
 
@@ -251,7 +467,7 @@ systemctl enable --now beamers.service
 The unit always attempts to start; it does not gate on the database file existing.
 A missing or damaged database makes `serve` enter its documented local recovery mode instead of the unit silently staying inactive, so the problem is visible at `/readyz` and in diagnostics rather than presenting as a service that never came up.
 It sends `SIGTERM` to the Beamers process and gives it the 30-second budget configured with `--shutdown-timeout`, with `TimeoutStopSec=35s` as the platform kill deadline that budget must fit inside.
-`MemoryMax=4G` leaves half of the [reference hardware](adr/0031-set-v1-capacity-envelope.md)'s 8 GB for the OS, Litestream, and other host processes while still covering the rated capacity envelope; a unit that exceeds it is killed rather than pushing the host into swap or OOM-killing something else.
+`MemoryMax=4G` leaves half of the [reference hardware](adr/0031-set-v1-capacity-envelope.md)'s 8 GB for the OS and other host processes while still covering the rated capacity envelope; a unit that exceeds it is killed rather than pushing the host into swap or OOM-killing something else.
 
 Because the unit carries no readiness awareness of its own, add an external watchdog that polls `/readyz` on a companion timer unit and pages an Administrator on sustained failure, rather than restarting blindly:
 
@@ -342,10 +558,16 @@ The container image is read-only outside the mounted `beamers-data` volume and `
 
 ## Back up and restore configuration
 
-Each successful service start records an allowlisted non-secret receipt of its effective listener, security, replication, storage-path, and shutdown configuration.
+Each successful service start records an allowlisted non-secret receipt of its effective configuration in `.beamers-service-configuration.json` in the data directory.
+The receipt has version 2.
+It records the listeners, the TLS settings, the self-signed mode and its names, the trusted proxies, the insecure-mode flags, the storage paths, and the shutdown timeout.
+It also records the settings of the scheduled Backup when `--backup-dir` is set.
+Without `--backup-dir`, those fields are empty.
+In self-signed mode, the receipt records the names of the server certificate, also the default names when you give no `--tls-name`.
+The default names include the hostname and the addresses of the host.
+So a Restore onto another host shows a `tls_names` difference, and the apply needs `--acknowledge-configuration-differences`.
 Native, systemd, and Compose Backups include that receipt in the versioned archive manifest and verify its SHA-256 digest.
 The receipt contains configured TLS file paths but never certificate or private-key contents.
-It contains only credential-free Litestream file URLs and never credentials or tokens.
 
 An offline Backup uses the configuration from the last successful service start.
 Restart Beamers after changing host deployment configuration so the receipt reflects the effective settings before creating a Backup.
@@ -354,17 +576,54 @@ Restore preview reports differences between the archived configuration and the t
 The supplied data and Attachment Store destinations are explicit path mappings.
 Other unavailable paths or behavior differences require `--acknowledge-configuration-differences` when applying the prepared Restore.
 Before cutover, an Administrator may explicitly cancel an intact prepared Restore through `restore cancel` or `/admin/restores/cancel`.
-Restore does not rewrite native arguments, systemd units, Compose files, certificates, private keys, or replication destinations.
+Restore does not rewrite native arguments, systemd units, Compose files, the certificate and key files that you give with `--tls-cert` and `--tls-key`.
+Restore writes the certificate and the key of the local certificate authority into the `tls` directory of the restored data directory, as "Back up and restore the authority" shows.
 
-Restore enforces these fixed version-one archive limits before decompression:
+Beamers writes and reads archive format 3.
+Restore enforces these fixed archive limits before decompression:
 
 - The compressed archive must not exceed 65 GiB.
-- The archive may contain one manifest, one database, and at most 32,768 Attachment entries.
+- The archive may contain one manifest, one database, at most one authority entry, and at most 32,768 Attachment entries.
+  The authority entry does not count against the Attachment limit.
 - The manifest and each Attachment must not exceed 64 MiB.
+- The authority entry must not exceed 64 KiB.
 - The database must not exceed 64 GiB.
 - All expanded entries together must not exceed 128 GiB.
 
-Verification and extraction honor cancellation and deadlines, and a rejected Restore removes its private staging data.
+After decompression, Restore also checks that the certificate and the key of the authority entry each do not exceed 16 KiB.
+The same limit applies to each file of the `tls` directory.
+
+Verification and extraction honor cancellation and deadlines.
+A preview that fails removes its private staging data.
+An apply that fails before it moves a file keeps the prepared journal and its private staging data.
+Apply the Restore again, or cancel it.
+
+### Move from archive format 2 to format 3
+
+This version reads only archive format 3.
+It refuses a format 2 Backup with an error that names both versions.
+An earlier version reads only format 2.
+It cannot read a Backup of this version, and that includes the Backup that this version makes before an upgrade.
+
+Before you replace the last binary that reads format 2, do these steps with that binary:
+
+1. Make a Backup and keep it.
+2. Keep a copy of `.beamers-service-configuration.json` from the data directory, if the file exists.
+
+This version writes receipt version 2, which an earlier version refuses.
+This version still reads a receipt of version 1.
+To run a Restore with the earlier binary later, do these steps first:
+
+1. Move the receipt of version 2 out of the data directory.
+2. Put the copy of the old receipt back.
+   If there was no receipt, leave none.
+3. Run the `restore` command of the earlier binary.
+
+A Restore that an earlier version prepared and did not apply stays in place after the upgrade.
+This version can recover it and cancel it, but it cannot apply it.
+The apply stops with the error about the archive format.
+The Backstage installation page shows that an earlier version prepared the Restore.
+Cancel it with `restore cancel` or on that page, then prepare the Restore again from a Backup of format 3.
 
 ## Recover Administrator access
 
@@ -435,6 +694,8 @@ Reserve them for recovery when the installation cannot authenticate an Administr
 Run these commands from the verified new binary, or through Compose after selecting the verified new image, so the command knows the target migration.
 
 If validation fails and the migration is not reader-compatible with the prior version, restore the verified pre-upgrade Backup with the prior binary or image.
+The prior binary must read the archive format of that Backup.
+See "Move from archive format 2 to format 3".
 Version one has no down migrations.
 
 ## Build release artifacts

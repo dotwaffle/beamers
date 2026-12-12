@@ -31,8 +31,8 @@ func TestNewContextNamesEveryActor(t *testing.T) {
 		}
 		seen[actor.String()] = actor
 	}
-	if len(seen) != 7 {
-		t.Errorf("named actors = %d, want the 7 the closed set declares", len(seen))
+	if len(seen) != 6 {
+		t.Errorf("named actors = %d, want the 6 the closed set declares", len(seen))
 	}
 }
 

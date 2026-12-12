@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,25 +16,36 @@ import (
 )
 
 const (
-	configurationVersion = 1
-	configurationReceipt = ".beamers-service-configuration.json"
+	configurationVersion = 2
+	// earlierConfigurationVersion is the receipt version of the previous
+	// build. Only a local receipt can have it: an archive with it is a
+	// format 2 archive, which Verify refuses.
+	earlierConfigurationVersion = 1
+	configurationReceipt        = ".beamers-service-configuration.json"
 )
 
 // Configuration is the non-secret effective service configuration recorded by Backup.
+// The Backup fields describe the scheduled Backup. They are zero when the
+// scheduled Backup is off.
 type Configuration struct {
-	Version            int           `json:"version"`
-	DataDir            string        `json:"data_dir"`
-	AttachmentsDir     string        `json:"attachments_dir"`
-	ListenAddress      string        `json:"listen_address"`
-	PublicListen       string        `json:"public_listen,omitempty"`
-	TLSCertificate     string        `json:"tls_certificate,omitempty"`
-	TLSPrivateKey      string        `json:"tls_private_key,omitempty"`
-	TrustedProxies     []string      `json:"trusted_proxies,omitempty"`
-	ReplicationEnabled bool          `json:"replication_enabled"`
-	ReplicaURL         string        `json:"replica_url,omitempty"`
-	ShutdownTimeout    time.Duration `json:"shutdown_timeout"`
-	InsecureCrew       bool          `json:"insecure_crew"`
-	InsecureDisplay    bool          `json:"insecure_display"`
+	Version         int           `json:"version"`
+	DataDir         string        `json:"data_dir"`
+	AttachmentsDir  string        `json:"attachments_dir"`
+	ListenAddress   string        `json:"listen_address"`
+	PublicListen    string        `json:"public_listen,omitempty"`
+	TLSCertificate  string        `json:"tls_certificate,omitempty"`
+	TLSPrivateKey   string        `json:"tls_private_key,omitempty"`
+	TLSSelfSigned   bool          `json:"tls_self_signed"`
+	TLSNames        []string      `json:"tls_names,omitempty"`
+	TrustedProxies  []string      `json:"trusted_proxies,omitempty"`
+	ShutdownTimeout time.Duration `json:"shutdown_timeout"`
+	InsecureCrew    bool          `json:"insecure_crew"`
+	InsecureDisplay bool          `json:"insecure_display"`
+	BackupDir       string        `json:"backup_dir,omitempty"`
+	BackupInterval  time.Duration `json:"backup_interval"`
+	BackupSanitized bool          `json:"backup_sanitized"`
+	BackupKeepLast  int           `json:"backup_keep_last"`
+	BackupKeepDays  int           `json:"backup_keep_days"`
 }
 
 // ConfigurationDifference describes how target host behavior differs from a Backup.
@@ -93,15 +103,6 @@ func RecordConfiguration(configuration Configuration) error {
 	return nil
 }
 
-// RedactConfiguration removes unsafe replication destinations while retaining enablement.
-func RedactConfiguration(configuration Configuration) Configuration {
-	configuration.ReplicationEnabled = configuration.ReplicaURL != ""
-	if !safeReplicaURL(configuration.ReplicaURL) {
-		configuration.ReplicaURL = ""
-	}
-	return configuration
-}
-
 // LoadConfiguration reads the last effective receipt or returns service defaults.
 func LoadConfiguration(dataDir, attachmentsDir string) (Configuration, error) {
 	recorded, err := readConfiguration(dataDir)
@@ -128,6 +129,11 @@ func readConfiguration(dataDir string) (Configuration, error) {
 	var configuration Configuration
 	if err = json.Unmarshal(content, &configuration); err != nil {
 		return Configuration{}, errors.New("decode service configuration receipt")
+	}
+	// A receipt of the previous build has the replication fields, which
+	// the decode drops, and none of the new fields, which stay zero.
+	if configuration.Version == earlierConfigurationVersion {
+		configuration.Version = configurationVersion
 	}
 	return normalizeConfiguration(configuration)
 }
@@ -193,27 +199,44 @@ func normalizeConfiguration(configuration Configuration) (Configuration, error) 
 	}
 	slices.Sort(configuration.TrustedProxies)
 	configuration.TrustedProxies = slices.Compact(configuration.TrustedProxies)
-	if configuration.ReplicaURL != "" {
-		if !safeReplicaURL(configuration.ReplicaURL) {
-			return Configuration{}, errors.New(
-				"service configuration replica URL must be a file URL without credentials, query, or fragment",
-			)
-		}
-		configuration.ReplicationEnabled = true
-	}
-	return configuration, nil
+	configuration.TLSNames = normalizeTLSNames(configuration.TLSNames)
+	return normalizeBackupConfiguration(configuration)
 }
 
-func safeReplicaURL(value string) bool {
-	if value == "" {
-		return true
+// normalizeTLSNames sorts the names and removes duplicates. An IP address
+// gets the form that the self-signed mode writes in a certificate, so two
+// forms of one IPv6 address are one name. An empty list is nil, so that a
+// list read back from JSON is equal to the list written.
+func normalizeTLSNames(names []string) []string {
+	if len(names) == 0 {
+		return nil
 	}
-	replica, err := url.Parse(value)
-	return err == nil &&
-		replica.Scheme == "file" &&
-		replica.User == nil &&
-		replica.RawQuery == "" &&
-		replica.Fragment == ""
+	normalized := make([]string, 0, len(names))
+	for _, name := range names {
+		name = strings.ToLower(strings.TrimSpace(name))
+		if address, err := netip.ParseAddr(name); err == nil && address.Zone() == "" && !address.Is4In6() {
+			name = address.String()
+		}
+		normalized = append(normalized, name)
+	}
+	slices.Sort(normalized)
+	return slices.Compact(normalized)
+}
+
+func normalizeBackupConfiguration(configuration Configuration) (Configuration, error) {
+	if configuration.BackupInterval < 0 ||
+		configuration.BackupKeepLast < 0 ||
+		configuration.BackupKeepDays < 0 {
+		return Configuration{}, errors.New("service configuration Backup schedule is invalid")
+	}
+	if configuration.BackupDir != "" {
+		var err error
+		configuration.BackupDir, err = filepath.Abs(configuration.BackupDir)
+		if err != nil {
+			return Configuration{}, fmt.Errorf("resolve service configuration Backup directory: %w", err)
+		}
+	}
+	return configuration, nil
 }
 
 func configurationSHA256(configuration Configuration) (string, error) {
@@ -271,18 +294,22 @@ func compareConfigurations(
 		target.TLSCertificate,
 	)
 	addAcknowledged("tls_private_key", backupConfiguration.TLSPrivateKey, target.TLSPrivateKey)
-	addAcknowledged("replica_url", backupConfiguration.ReplicaURL, target.ReplicaURL)
+	addAcknowledged(
+		"tls_self_signed",
+		strconv.FormatBool(backupConfiguration.TLSSelfSigned),
+		strconv.FormatBool(target.TLSSelfSigned),
+	)
+	addAcknowledged(
+		"tls_names",
+		strings.Join(backupConfiguration.TLSNames, ","),
+		strings.Join(target.TLSNames, ","),
+	)
 	addAcknowledged("listen_address", backupConfiguration.ListenAddress, target.ListenAddress)
 	addAcknowledged("public_listen", backupConfiguration.PublicListen, target.PublicListen)
 	addAcknowledged(
 		"trusted_proxies",
 		strings.Join(backupConfiguration.TrustedProxies, ","),
 		strings.Join(target.TrustedProxies, ","),
-	)
-	addAcknowledged(
-		"replication_enabled",
-		strconv.FormatBool(backupConfiguration.ReplicationEnabled),
-		strconv.FormatBool(target.ReplicationEnabled),
 	)
 	addAcknowledged(
 		"shutdown_timeout",
@@ -298,6 +325,27 @@ func compareConfigurations(
 		"insecure_display",
 		strconv.FormatBool(backupConfiguration.InsecureDisplay),
 		strconv.FormatBool(target.InsecureDisplay),
+	)
+	addAcknowledged("backup_dir", backupConfiguration.BackupDir, target.BackupDir)
+	addAcknowledged(
+		"backup_interval",
+		backupConfiguration.BackupInterval.String(),
+		target.BackupInterval.String(),
+	)
+	addAcknowledged(
+		"backup_sanitized",
+		strconv.FormatBool(backupConfiguration.BackupSanitized),
+		strconv.FormatBool(target.BackupSanitized),
+	)
+	addAcknowledged(
+		"backup_keep_last",
+		strconv.Itoa(backupConfiguration.BackupKeepLast),
+		strconv.Itoa(target.BackupKeepLast),
+	)
+	addAcknowledged(
+		"backup_keep_days",
+		strconv.Itoa(backupConfiguration.BackupKeepDays),
+		strconv.Itoa(target.BackupKeepDays),
 	)
 	return differences, requiresAcknowledgment
 }

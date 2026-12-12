@@ -1,7 +1,7 @@
 // Package systemactor names the viewer-less callers that reach the store.
 //
 // Work that runs without a signed-in Account still acts on somebody's behalf:
-// an enrolled Display, a public visitor, a Backup, a migration, replication,
+// an enrolled Display, a public visitor, a Backup, a migration,
 // a command replay, or host maintenance. Each caller establishes its System
 // Actor once where it enters the system, and the authorization tripwire in
 // ent/schema accepts a viewer identity or a named System Actor and nothing
@@ -29,8 +29,6 @@ const (
 	Backup
 	// Migration is the migration runner applying committed schema changes.
 	Migration
-	// Replication is the replication adapter holding the database file.
-	Replication
 	// CommandReplay is the command lifecycle reading and writing Command
 	// Receipts and their Audit Entries.
 	CommandReplay
@@ -50,8 +48,6 @@ func (actor Actor) String() string {
 		return "backup"
 	case Migration:
 		return "migration"
-	case Replication:
-		return "replication"
 	case CommandReplay:
 		return "command replay"
 	case HostMaintenance:
@@ -75,7 +71,6 @@ func All() []Actor {
 		PublicVisitor,
 		Backup,
 		Migration,
-		Replication,
 		CommandReplay,
 		HostMaintenance,
 	}

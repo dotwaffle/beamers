@@ -58,6 +58,10 @@ type UpgradeResult struct {
 	ToVersion   int             `json:"to_version"`
 	BackupPath  string          `json:"backup_path"`
 	Manifest    backup.Manifest `json:"manifest"`
+	// AuthorityOmitted is the reason why the Full-Fidelity rollback Backup
+	// holds no local certificate authority although the host has authority
+	// files. It is empty in each other case.
+	AuthorityOmitted string `json:"authority_omitted,omitempty"`
 }
 
 // Upgrade owns exclusive access to one migration source.
@@ -208,18 +212,20 @@ func (upgrade *Upgrade) Apply(
 	if err != nil {
 		return UpgradeResult{}, errors.Join(err, os.RemoveAll(backupRoot))
 	}
-	manifest, err := backup.CreateWithStorage(ctx, upgrade.source, backup.CreateInput{
+	manifest, report, err := backup.CreateWithStorage(ctx, upgrade.source, backup.CreateInput{
 		DataDir: upgrade.config.DataDir, AttachmentsDir: upgrade.config.AttachmentsDir,
 		OutputPath: backupPath, Mode: backupMode, Configuration: configuration,
+		UpgradeRollback: true,
 	})
 	if err != nil {
 		return UpgradeResult{}, errors.Join(err, os.RemoveAll(backupRoot))
 	}
 	result = UpgradeResult{
-		FromVersion: upgrade.plan.Migration.FromVersion,
-		ToVersion:   upgrade.plan.Migration.ToVersion,
-		BackupPath:  backupPath,
-		Manifest:    manifest,
+		FromVersion:      upgrade.plan.Migration.FromVersion,
+		ToVersion:        upgrade.plan.Migration.ToVersion,
+		BackupPath:       backupPath,
+		Manifest:         manifest,
+		AuthorityOmitted: report.AuthorityOmitted,
 	}
 	if verified, verifyErr := backup.Verify(ctx, backupPath); verifyErr != nil ||
 		!reflect.DeepEqual(verified, manifest) {

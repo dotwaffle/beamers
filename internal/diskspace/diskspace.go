@@ -11,6 +11,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// ReserveBytes is the free space that the live database keeps for itself.
+// Diagnostics warn below it, and the scheduled Backup does not use it.
+const ReserveBytes uint64 = 1 << 30 // 1 GiB
+
 // Usage is the free and total capacity of the filesystem containing one path.
 type Usage struct {
 	FreeBytes  uint64
@@ -26,11 +30,38 @@ func Stat(path string) (Usage, error) {
 	if err := unix.Statfs(path, &stat); err != nil {
 		return Usage{}, fmt.Errorf("stat filesystem for %s: %w", path, err)
 	}
+	return usageOf(stat), nil
+}
+
+// StatFile reports the free and total capacity of the filesystem that holds
+// the open file, such as a directory handle. It does not resolve a path.
+func StatFile(file *os.File) (Usage, error) {
+	if file == nil {
+		return Usage{}, errors.New("diskspace file is required")
+	}
+	connection, err := file.SyscallConn()
+	if err != nil {
+		return Usage{}, fmt.Errorf("stat filesystem of %s: %w", file.Name(), err)
+	}
+	var stat unix.Statfs_t
+	var statErr error
+	if err = connection.Control(func(descriptor uintptr) {
+		statErr = unix.Fstatfs(int(descriptor), &stat)
+	}); err != nil {
+		return Usage{}, fmt.Errorf("stat filesystem of %s: %w", file.Name(), err)
+	}
+	if statErr != nil {
+		return Usage{}, fmt.Errorf("stat filesystem of %s: %w", file.Name(), statErr)
+	}
+	return usageOf(stat), nil
+}
+
+func usageOf(stat unix.Statfs_t) Usage {
 	blockSize := uint64(stat.Bsize) //nolint:gosec // Bsize is a positive block size reported by the kernel.
 	return Usage{
 		FreeBytes:  stat.Bavail * blockSize,
 		TotalBytes: stat.Blocks * blockSize,
-	}, nil
+	}
 }
 
 // DirSize sums the apparent size of every regular file under root. A

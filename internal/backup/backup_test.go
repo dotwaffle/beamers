@@ -30,11 +30,10 @@ import (
 )
 
 func TestSanitizedBackupIncludesConfiguredAttachmentsAndRemovesCredentials(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	dataDir := filepath.Join(t.TempDir(), "installation")
-	if err := store.Initialize(ctx, dataDir); err != nil {
-		t.Fatalf("initialize installation: %v", err)
-	}
+	newInstallation(t, dataDir)
 	attachmentRoot := filepath.Join(t.TempDir(), "attachment-store")
 	content := []byte("immutable attachment")
 	digest := fmt.Sprintf("%x", sha256.Sum256(content))
@@ -49,7 +48,7 @@ func TestSanitizedBackupIncludesConfiguredAttachmentsAndRemovesCredentials(t *te
 	seedBackupState(t, ctx, dataDir, storageKey, digest, int64(len(content)))
 
 	archivePath := filepath.Join(t.TempDir(), "backup.zip")
-	manifest, err := Create(ctx, CreateInput{
+	manifest, _, err := Create(ctx, CreateInput{
 		DataDir:        dataDir,
 		AttachmentsDir: attachmentRoot,
 		OutputPath:     archivePath,
@@ -147,7 +146,7 @@ func TestSanitizedBackupIncludesConfiguredAttachmentsAndRemovesCredentials(t *te
 
 	restoredDataDir := filepath.Join(t.TempDir(), "restored")
 	restoredAttachmentsDir := filepath.Join(t.TempDir(), "restored-attachments")
-	restoredManifest, err := Restore(ctx, RestoreInput{
+	restored, err := Restore(ctx, RestoreInput{
 		InputPath:      archivePath,
 		DataDir:        restoredDataDir,
 		AttachmentsDir: restoredAttachmentsDir,
@@ -156,8 +155,8 @@ func TestSanitizedBackupIncludesConfiguredAttachmentsAndRemovesCredentials(t *te
 	if err != nil {
 		t.Fatalf("Restore Backup: %v", err)
 	}
-	if restoredManifest.Mode != Sanitized {
-		t.Fatalf("restored mode = %q, want %q", restoredManifest.Mode, Sanitized)
+	if restored.Manifest.Mode != Sanitized {
+		t.Fatalf("restored mode = %q, want %q", restored.Manifest.Mode, Sanitized)
 	}
 	restoredContent, err := os.ReadFile(filepath.Join(restoredAttachmentsDir, storageKey))
 	if err != nil {
@@ -175,10 +174,9 @@ func TestSanitizedBackupIncludesConfiguredAttachmentsAndRemovesCredentials(t *te
 }
 
 func TestPreflightDiskSpaceRefusesWhenInsufficient(t *testing.T) {
+	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), "installation")
-	if err := store.Initialize(systemactor.NewContext(t.Context(), systemactor.HostMaintenance), dataDir); err != nil {
-		t.Fatalf("initialize installation: %v", err)
-	}
+	newInstallation(t, dataDir)
 	outputPath := filepath.Join(t.TempDir(), "backup.zip")
 
 	err := preflightDiskSpace(preflightDiskSpaceInput{
@@ -194,10 +192,9 @@ func TestPreflightDiskSpaceRefusesWhenInsufficient(t *testing.T) {
 }
 
 func TestPreflightDiskSpaceAllowsSufficientCapacity(t *testing.T) {
+	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), "installation")
-	if err := store.Initialize(systemactor.NewContext(t.Context(), systemactor.HostMaintenance), dataDir); err != nil {
-		t.Fatalf("initialize installation: %v", err)
-	}
+	newInstallation(t, dataDir)
 	outputPath := filepath.Join(t.TempDir(), "backup.zip")
 
 	var observedPath string
@@ -223,11 +220,10 @@ func TestPreflightDiskSpaceAllowsSufficientCapacity(t *testing.T) {
 }
 
 func TestCreateRecordsCompletionMarkerForDiagnosticsAge(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	dataDir := filepath.Join(t.TempDir(), "installation")
-	if err := store.Initialize(ctx, dataDir); err != nil {
-		t.Fatalf("initialize installation: %v", err)
-	}
+	newInstallation(t, dataDir)
 	if _, _, err := LastCompletedAt(dataDir); err != nil {
 		t.Fatalf("LastCompletedAt before any Backup: %v", err)
 	}
@@ -237,7 +233,7 @@ func TestCreateRecordsCompletionMarkerForDiagnosticsAge(t *testing.T) {
 
 	completedAt := time.Date(2026, 8, 4, 9, 0, 0, 0, time.UTC)
 	archivePath := filepath.Join(t.TempDir(), "backup.zip")
-	if _, err := Create(ctx, CreateInput{
+	if _, _, err := Create(ctx, CreateInput{
 		DataDir:       dataDir,
 		OutputPath:    archivePath,
 		Mode:          Sanitized,
@@ -260,6 +256,7 @@ func TestCreateRecordsCompletionMarkerForDiagnosticsAge(t *testing.T) {
 }
 
 func TestInstallArchiveSyncsPublishedFilenameBeforeSuccess(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	staged := filepath.Join(directory, "staged")
 	output := filepath.Join(directory, "backup.zip")
@@ -282,11 +279,10 @@ func TestInstallArchiveSyncsPublishedFilenameBeforeSuccess(t *testing.T) {
 }
 
 func TestBackupConfigurationIsVerifiedAndRestoreRequiresAcknowledgment(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	dataDir := filepath.Join(t.TempDir(), "installation")
-	if err := store.Initialize(ctx, dataDir); err != nil {
-		t.Fatalf("initialize installation: %v", err)
-	}
+	newInstallation(t, dataDir)
 	keyPath := filepath.Join(t.TempDir(), "tls.key")
 	const privateMaterial = "private key material must not enter the Backup"
 	if err := os.WriteFile(keyPath, []byte(privateMaterial), 0o600); err != nil {
@@ -300,7 +296,6 @@ func TestBackupConfigurationIsVerifiedAndRestoreRequiresAcknowledgment(t *testin
 		TLSCertificate:  "/etc/beamers/tls.crt",
 		TLSPrivateKey:   keyPath,
 		TrustedProxies:  []string{"192.0.2.0/24"},
-		ReplicaURL:      "file:///var/lib/beamers-replica",
 		ShutdownTimeout: 10 * time.Second,
 		InsecureCrew:    false,
 		InsecureDisplay: false,
@@ -310,14 +305,14 @@ func TestBackupConfigurationIsVerifiedAndRestoreRequiresAcknowledgment(t *testin
 	}
 
 	archivePath := filepath.Join(t.TempDir(), "backup.zip")
-	manifest, err := Create(ctx, CreateInput{
+	manifest, _, err := Create(ctx, CreateInput{
 		DataDir: dataDir, OutputPath: archivePath, Mode: Sanitized,
 		Configuration: configuration,
 	})
 	if err != nil {
 		t.Fatalf("create Backup: %v", err)
 	}
-	if manifest.Configuration.Version != 1 ||
+	if manifest.Configuration.Version != 2 ||
 		manifest.ConfigurationSHA256 == "" ||
 		manifest.Configuration.ListenAddress != configuration.ListenAddress {
 		t.Fatalf("configuration evidence = %+v", manifest)
@@ -349,6 +344,10 @@ func TestBackupConfigurationIsVerifiedAndRestoreRequiresAcknowledgment(t *testin
 	target.ListenAddress = "127.0.0.1:8080"
 	target.TLSCertificate = "/srv/beamers/tls.crt"
 	target.TLSPrivateKey = "/srv/beamers/tls.key"
+	target.TLSSelfSigned = true
+	target.TLSNames = []string{"beamers.venue.test"}
+	target.BackupDir = "/srv/beamers/backups"
+	target.BackupKeepLast = 8
 	plan, err := PrepareRestore(ctx, RestoreInput{
 		InputPath:     archivePath,
 		DataDir:       targetDataDir,
@@ -360,7 +359,11 @@ func TestBackupConfigurationIsVerifiedAndRestoreRequiresAcknowledgment(t *testin
 	if !plan.RequiresConfigurationAcknowledgment ||
 		!hasConfigurationDifference(plan, "data_dir", "mapped") ||
 		!hasConfigurationDifference(plan, "tls_private_key", "acknowledgment_required") ||
-		!hasConfigurationDifference(plan, "listen_address", "acknowledgment_required") {
+		!hasConfigurationDifference(plan, "listen_address", "acknowledgment_required") ||
+		!hasConfigurationDifference(plan, "tls_self_signed", "acknowledgment_required") ||
+		!hasConfigurationDifference(plan, "tls_names", "acknowledgment_required") ||
+		!hasConfigurationDifference(plan, "backup_dir", "acknowledgment_required") ||
+		!hasConfigurationDifference(plan, "backup_keep_last", "acknowledgment_required") {
 		t.Fatalf("configuration differences = %+v", plan.ConfigurationDifferences)
 	}
 	if _, err = ApplyRestore(ctx, plan.JournalPath); err == nil {
@@ -396,10 +399,12 @@ func testConfiguration(t *testing.T, dataDir, attachmentsDir string) Configurati
 }
 
 func TestSanitizedBackupRetainsSecureCreateAccountReceipt(t *testing.T) {
+	t.Parallel()
 	testBackupRetainsSecureCreateAccountReceipt(t, Sanitized)
 }
 
 func TestFullFidelityBackupRetainsSecureCreateAccountReceipt(t *testing.T) {
+	t.Parallel()
 	testBackupRetainsSecureCreateAccountReceipt(t, FullFidelity)
 }
 
@@ -407,9 +412,7 @@ func testBackupRetainsSecureCreateAccountReceipt(t *testing.T, mode Mode) {
 	t.Helper()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	dataDir := filepath.Join(t.TempDir(), "installation")
-	if err := store.Initialize(ctx, dataDir); err != nil {
-		t.Fatalf("initialize installation: %v", err)
-	}
+	newInstallation(t, dataDir)
 	storage, err := store.Open(ctx, dataDir)
 	if err != nil {
 		t.Fatalf("open installation: %v", err)
@@ -456,7 +459,7 @@ func testBackupRetainsSecureCreateAccountReceipt(t *testing.T, mode Mode) {
 	}
 
 	archivePath := filepath.Join(t.TempDir(), "backup.zip")
-	if _, err = Create(ctx, CreateInput{
+	if _, _, err = Create(ctx, CreateInput{
 		DataDir: dataDir, OutputPath: archivePath, Mode: mode,
 		Configuration: testConfiguration(t, dataDir, ""),
 	}); err != nil {
@@ -581,11 +584,10 @@ func testBackupRetainsSecureCreateAccountReceipt(t *testing.T, mode Mode) {
 }
 
 func TestVerifyRejectsTamperedAttachment(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	dataDir := filepath.Join(t.TempDir(), "installation")
-	if err := store.Initialize(ctx, dataDir); err != nil {
-		t.Fatalf("initialize installation: %v", err)
-	}
+	newInstallation(t, dataDir)
 	content := []byte("original")
 	digest := fmt.Sprintf("%x", sha256.Sum256(content))
 	storageKey := filepath.Join("sha256", digest[:2], digest)
@@ -598,7 +600,7 @@ func TestVerifyRejectsTamperedAttachment(t *testing.T) {
 	}
 	seedBackupState(t, ctx, dataDir, storageKey, digest, int64(len(content)))
 	archivePath := filepath.Join(t.TempDir(), "backup.zip")
-	if _, err := Create(ctx, CreateInput{
+	if _, _, err := Create(ctx, CreateInput{
 		DataDir: dataDir, OutputPath: archivePath, Mode: Sanitized,
 		Configuration: testConfiguration(t, dataDir, ""),
 	}); err != nil {
@@ -613,6 +615,7 @@ func TestVerifyRejectsTamperedAttachment(t *testing.T) {
 }
 
 func TestVerifyStopsWhenCanceled(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
@@ -625,6 +628,7 @@ func TestVerifyStopsWhenCanceled(t *testing.T) {
 }
 
 func TestVerifyRejectsOversizedCompressedArchive(t *testing.T) {
+	t.Parallel()
 	archivePath := filepath.Join(t.TempDir(), "oversized.zip")
 	if err := os.WriteFile(archivePath, nil, 0o600); err != nil {
 		t.Fatalf("create sparse Backup: %v", err)
@@ -641,14 +645,19 @@ func TestVerifyRejectsOversizedCompressedArchive(t *testing.T) {
 }
 
 func TestVerifyRejectsExcessiveEntries(t *testing.T) {
+	t.Parallel()
 	archivePath := filepath.Join(t.TempDir(), "excessive-entries.zip")
 	output, err := os.OpenFile(archivePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		t.Fatalf("create Backup: %v", err)
 	}
 	writer := zip.NewWriter(output)
-	for index := range 32_771 {
-		if _, err = writer.Create(fmt.Sprintf("entry-%d", index)); err != nil {
+	// Stored entries are cheap. A compressed entry allocates a compressor
+	// each, which is slow under the race detector.
+	for index := range 32_772 {
+		if _, err = writer.CreateHeader(&zip.FileHeader{
+			Name: fmt.Sprintf("entry-%d", index), Method: zip.Store,
+		}); err != nil {
 			t.Fatalf("create Backup entry %d: %v", index, err)
 		}
 	}
@@ -664,6 +673,7 @@ func TestVerifyRejectsExcessiveEntries(t *testing.T) {
 }
 
 func TestVerifyRejectsHighRatioManifest(t *testing.T) {
+	t.Parallel()
 	archivePath := filepath.Join(t.TempDir(), "high-ratio.zip")
 	output, err := os.OpenFile(archivePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -689,6 +699,7 @@ func TestVerifyRejectsHighRatioManifest(t *testing.T) {
 }
 
 func TestPrepareRestoreCleansTruncatedAndCanceledStaging(t *testing.T) {
+	t.Parallel()
 	truncated := filepath.Join(t.TempDir(), "truncated.zip")
 	if err := os.WriteFile(truncated, []byte("PK\x03\x04"), 0o600); err != nil {
 		t.Fatalf("write truncated Backup: %v", err)
@@ -701,6 +712,7 @@ func TestPrepareRestoreCleansTruncatedAndCanceledStaging(t *testing.T) {
 }
 
 func TestArchiveResourceLimits(t *testing.T) {
+	t.Parallel()
 	file := func(name string, compressed, expanded uint64) *zip.File {
 		return &zip.File{FileHeader: zip.FileHeader{
 			Name:               name,
@@ -737,6 +749,7 @@ func TestArchiveResourceLimits(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			if err := validateArchiveResources(test.files); err == nil {
 				t.Fatal("resources unexpectedly accepted")
 			}
@@ -745,11 +758,10 @@ func TestArchiveResourceLimits(t *testing.T) {
 }
 
 func TestRestoreAcceptsAttachmentAtSizeBoundary(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	dataDir := filepath.Join(t.TempDir(), "installation")
-	if err := store.Initialize(ctx, dataDir); err != nil {
-		t.Fatalf("initialize installation: %v", err)
-	}
+	newInstallation(t, dataDir)
 	source := filepath.Join(t.TempDir(), "attachment")
 	if err := os.WriteFile(source, nil, 0o600); err != nil {
 		t.Fatalf("create Attachment: %v", err)
@@ -771,7 +783,7 @@ func TestRestoreAcceptsAttachmentAtSizeBoundary(t *testing.T) {
 	}
 	seedBackupState(t, ctx, dataDir, storageKey, digest, 64<<20)
 	archivePath := filepath.Join(t.TempDir(), "backup.zip")
-	if _, err = Create(ctx, CreateInput{
+	if _, _, err = Create(ctx, CreateInput{
 		DataDir: dataDir, OutputPath: archivePath, Mode: Sanitized,
 		Configuration: testConfiguration(t, dataDir, ""),
 	}); err != nil {
@@ -791,6 +803,7 @@ func TestRestoreAcceptsAttachmentAtSizeBoundary(t *testing.T) {
 }
 
 func TestReaderIntegrityStopsWhenCanceled(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	input := readerFunc(func(buffer []byte) (int, error) {
 		cancel()
@@ -803,6 +816,7 @@ func TestReaderIntegrityStopsWhenCanceled(t *testing.T) {
 }
 
 func TestExtractFileStopsWhenCanceled(t *testing.T) {
+	t.Parallel()
 	archivePath := filepath.Join(t.TempDir(), "entry.zip")
 	output, err := os.OpenFile(archivePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -849,12 +863,11 @@ func TestExtractFileStopsWhenCanceled(t *testing.T) {
 }
 
 func TestVerifyRejectsTamperedManifest(t *testing.T) {
+	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), "installation")
-	if err := store.Initialize(systemactor.NewContext(t.Context(), systemactor.HostMaintenance), dataDir); err != nil {
-		t.Fatalf("initialize installation: %v", err)
-	}
+	newInstallation(t, dataDir)
 	archivePath := filepath.Join(t.TempDir(), "backup.zip")
-	if _, err := Create(t.Context(), CreateInput{
+	if _, _, err := Create(t.Context(), CreateInput{
 		DataDir: dataDir, OutputPath: archivePath, Mode: Sanitized,
 		Configuration: testConfiguration(t, dataDir, ""),
 	}); err != nil {
@@ -915,12 +928,11 @@ func assertRejectedRestoreCleansStaging(
 }
 
 func TestVerifyRejectsTrailingManifestContent(t *testing.T) {
+	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), "installation")
-	if err := store.Initialize(systemactor.NewContext(t.Context(), systemactor.HostMaintenance), dataDir); err != nil {
-		t.Fatalf("initialize installation: %v", err)
-	}
+	newInstallation(t, dataDir)
 	archivePath := filepath.Join(t.TempDir(), "backup.zip")
-	if _, err := Create(t.Context(), CreateInput{
+	if _, _, err := Create(t.Context(), CreateInput{
 		DataDir: dataDir, OutputPath: archivePath, Mode: Sanitized,
 		Configuration: testConfiguration(t, dataDir, ""),
 	}); err != nil {
@@ -963,11 +975,10 @@ func TestVerifyRejectsTrailingManifestContent(t *testing.T) {
 }
 
 func TestRestoreRejectsFullFidelityBackupRelabeledSanitized(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	dataDir := filepath.Join(t.TempDir(), "installation")
-	if err := store.Initialize(ctx, dataDir); err != nil {
-		t.Fatalf("initialize installation: %v", err)
-	}
+	newInstallation(t, dataDir)
 	storage, err := store.Open(ctx, dataDir)
 	if err != nil {
 		t.Fatalf("open installation: %v", err)
@@ -990,7 +1001,7 @@ func TestRestoreRejectsFullFidelityBackupRelabeledSanitized(t *testing.T) {
 		t.Fatalf("close installation: %v", err)
 	}
 	archivePath := filepath.Join(t.TempDir(), "full-fidelity.zip")
-	if _, err = Create(ctx, CreateInput{
+	if _, _, err = Create(ctx, CreateInput{
 		DataDir: dataDir, OutputPath: archivePath, Mode: FullFidelity,
 		Configuration: testConfiguration(t, dataDir, ""),
 	}); err != nil {
@@ -1030,13 +1041,12 @@ func TestRestoreRejectsFullFidelityBackupRelabeledSanitized(t *testing.T) {
 }
 
 func TestRestoreReplacesExistingInstallationThroughDurableJournal(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	sourceDataDir := filepath.Join(t.TempDir(), "source")
-	if err := store.Initialize(ctx, sourceDataDir); err != nil {
-		t.Fatalf("initialize source installation: %v", err)
-	}
+	newInstallation(t, sourceDataDir)
 	archivePath := filepath.Join(t.TempDir(), "backup.zip")
-	if _, err := Create(ctx, CreateInput{
+	if _, _, err := Create(ctx, CreateInput{
 		DataDir: sourceDataDir, OutputPath: archivePath, Mode: Sanitized,
 		Configuration: testConfiguration(t, sourceDataDir, ""),
 	}); err != nil {
@@ -1044,9 +1054,7 @@ func TestRestoreReplacesExistingInstallationThroughDurableJournal(t *testing.T) 
 	}
 
 	targetDataDir := filepath.Join(t.TempDir(), "target")
-	if err := store.Initialize(ctx, targetDataDir); err != nil {
-		t.Fatalf("initialize target installation: %v", err)
-	}
+	newInstallation(t, targetDataDir)
 	oldMarker := filepath.Join(targetDataDir, "old-generation")
 	if err := os.WriteFile(oldMarker, []byte("old"), 0o600); err != nil {
 		t.Fatalf("write old-generation marker: %v", err)
@@ -1054,14 +1062,18 @@ func TestRestoreReplacesExistingInstallationThroughDurableJournal(t *testing.T) 
 	// The local certificate authority belongs to the host. A Restore keeps
 	// its two files and carries no other file of the directory.
 	authorityDir := filepath.Join(targetDataDir, localtls.DirectoryName)
-	if err := os.Mkdir(authorityDir, 0o700); err != nil {
-		t.Fatalf("create authority directory: %v", err)
-	}
+	writeTestAuthority(t, targetDataDir, time.Now())
 	authorityFiles := map[string]os.FileMode{"authority-key.pem": 0o600, "authority.pem": 0o644}
+	hostContent := make(map[string][]byte, len(authorityFiles))
 	for name := range authorityFiles {
+		content, err := os.ReadFile(filepath.Join(authorityDir, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		hostContent[name] = content
 		// The key of the host is too open here. The copy must not be.
-		if err := os.WriteFile(filepath.Join(authorityDir, name), []byte("host "+name), 0o644); err != nil {
-			t.Fatalf("write %s: %v", name, err)
+		if err = os.Chmod(filepath.Join(authorityDir, name), 0o644); err != nil {
+			t.Fatalf("widen %s: %v", name, err)
 		}
 	}
 	for _, name := range []string{"notes.txt", ".authority.pem-123"} {
@@ -1081,6 +1093,9 @@ func TestRestoreReplacesExistingInstallationThroughDurableJournal(t *testing.T) 
 	}
 	if plan.JournalPath == "" || plan.DataQuarantine == "" {
 		t.Fatalf("Restore plan lacks exact durable paths: %+v", plan)
+	}
+	if plan.AuthoritySource != AuthorityFromHost || plan.HostAuthoritySHA256 == "" {
+		t.Fatalf("Restore plan authority = %q, %q; want the host", plan.AuthoritySource, plan.HostAuthoritySHA256)
 	}
 	if _, err = os.Stat(oldMarker); err != nil {
 		t.Fatalf("Restore preview changed current installation: %v", err)
@@ -1121,8 +1136,10 @@ func TestRestoreReplacesExistingInstallationThroughDurableJournal(t *testing.T) 
 		path := filepath.Join(authorityDir, name)
 		content, readErr := os.ReadFile(path)
 		info, statErr := os.Stat(path)
-		if readErr != nil || statErr != nil || string(content) != "host "+name || info.Mode() != mode {
-			t.Fatalf("restored %s = %q, %v, %v, %v", name, content, info, readErr, statErr)
+		if readErr != nil || statErr != nil || !bytes.Equal(content, hostContent[name]) || info.Mode() != mode {
+			// The content is a private key: show only its size and equality.
+			t.Fatalf("restored %s = %d bytes, equal %t, %v, %v, %v",
+				name, len(content), bytes.Equal(content, hostContent[name]), info, readErr, statErr)
 		}
 	}
 	if entries, readErr := os.ReadDir(authorityDir); readErr != nil || len(entries) != len(authorityFiles) {
@@ -1137,117 +1154,20 @@ func TestRestoreReplacesExistingInstallationThroughDurableJournal(t *testing.T) 
 	}
 }
 
-// TestKeepHostAuthorityReplacesAPartialCopy proves that a second apply after
-// an interrupted copy starts from the authority of the host again.
-func TestKeepHostAuthorityReplacesAPartialCopy(t *testing.T) {
-	dataDir, staged := t.TempDir(), t.TempDir()
-	stale := filepath.Join(staged, localtls.DirectoryName, "stale.pem")
-	if err := os.MkdirAll(filepath.Dir(stale), 0o700); err != nil {
-		t.Fatalf("create stale copy: %v", err)
-	}
-	if err := os.WriteFile(stale, []byte("stale"), 0o600); err != nil {
-		t.Fatalf("write stale copy: %v", err)
-	}
-	// A host without an authority removes the stale copy and adds nothing.
-	if err := keepHostAuthority(dataDir, staged); err != nil {
-		t.Fatalf("keep authority of a host that has none: %v", err)
-	}
-	if _, err := os.Stat(filepath.Dir(stale)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("stale staged authority remains: %v", err)
-	}
-
-	if err := os.MkdirAll(filepath.Dir(stale), 0o700); err != nil {
-		t.Fatalf("create stale copy: %v", err)
-	}
-	if err := os.WriteFile(stale, []byte("stale"), 0o600); err != nil {
-		t.Fatalf("write stale copy: %v", err)
-	}
-	source := filepath.Join(dataDir, localtls.DirectoryName)
-	if err := os.Mkdir(source, 0o700); err != nil {
-		t.Fatalf("create authority directory: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(source, "authority.pem"), []byte("host"), 0o644); err != nil {
-		t.Fatalf("write authority: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(source, "authority-key.pem"), []byte("key"), 0o600); err != nil {
-		t.Fatalf("write authority key: %v", err)
-	}
-	if err := keepHostAuthority(dataDir, staged); err != nil {
-		t.Fatalf("keep authority: %v", err)
-	}
-	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("stale file remains in the staged authority: %v", err)
-	}
-	if content, err := os.ReadFile(filepath.Join(staged, localtls.DirectoryName, "authority.pem")); err != nil ||
-		string(content) != "host" {
-		t.Fatalf("staged authority = %q, %v", content, err)
-	}
-	// The host keeps its own copy for a rollback.
-	if _, err := os.Stat(filepath.Join(source, "authority.pem")); err != nil {
-		t.Fatalf("the copy removed the authority of the host: %v", err)
-	}
-
-	// A Restore that replaces no installation finds no authority of the
-	// host. It removes one that the staged data brings.
-	if err := keepHostAuthority(filepath.Join(t.TempDir(), "absent"), staged); err != nil {
-		t.Fatalf("keep authority of a host without a data directory: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(staged, localtls.DirectoryName)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("staged authority remains for a new host: %v", err)
-	}
-
-	// A host that lost one authority file gets no Restore: the copy would
-	// hide the loss.
-	lost, lostStaged := t.TempDir(), t.TempDir()
-	lostAuthority := filepath.Join(lost, localtls.DirectoryName)
-	if err := os.Mkdir(lostAuthority, 0o700); err != nil {
-		t.Fatalf("create authority directory: %v", err)
-	}
-	// A directory with neither authority file holds no authority.
-	if err := keepHostAuthority(lost, lostStaged); err != nil {
-		t.Fatalf("Restore on a host with an empty authority directory: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(lostStaged, localtls.DirectoryName)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("an empty authority directory was staged: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(lostAuthority, "authority.pem"), []byte("host"), 0o600); err != nil {
-		t.Fatalf("write authority: %v", err)
-	}
-	if err := keepHostAuthority(lost, lostStaged); !errors.Is(err, localtls.ErrAuthorityIncomplete) {
-		t.Fatalf("Restore on a host that lost its authority key error = %v", err)
-	}
-
-	// A link in the place of an authority file stops the Restore.
-	if err := os.Remove(filepath.Join(source, "authority-key.pem")); err != nil {
-		t.Fatalf("remove authority key: %v", err)
-	}
-	if err := os.Symlink(
-		filepath.Join(source, "authority.pem"), filepath.Join(source, "authority-key.pem"),
-	); err != nil {
-		t.Fatalf("write link: %v", err)
-	}
-	if err := keepHostAuthority(dataDir, staged); err == nil {
-		t.Fatal("the copy followed a link in the place of the authority key")
-	}
-}
-
 func TestRestoreRejectsStagingChangedAfterPreview(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	sourceDataDir := filepath.Join(t.TempDir(), "source")
-	if err := store.Initialize(ctx, sourceDataDir); err != nil {
-		t.Fatalf("initialize source installation: %v", err)
-	}
+	newInstallation(t, sourceDataDir)
 	archivePath := filepath.Join(t.TempDir(), "backup.zip")
-	if _, err := Create(ctx, CreateInput{
+	if _, _, err := Create(ctx, CreateInput{
 		DataDir: sourceDataDir, OutputPath: archivePath, Mode: Sanitized,
 		Configuration: testConfiguration(t, sourceDataDir, ""),
 	}); err != nil {
 		t.Fatalf("create Backup: %v", err)
 	}
 	targetDataDir := filepath.Join(t.TempDir(), "target")
-	if err := store.Initialize(ctx, targetDataDir); err != nil {
-		t.Fatalf("initialize target installation: %v", err)
-	}
+	newInstallation(t, targetDataDir)
 	oldMarker := filepath.Join(targetDataDir, "old-generation")
 	if err := os.WriteFile(oldMarker, []byte("old"), 0o600); err != nil {
 		t.Fatalf("write old-generation marker: %v", err)
@@ -1280,17 +1200,16 @@ func TestRestoreRejectsStagingChangedAfterPreview(t *testing.T) {
 }
 
 func TestCancelPreparedRestoreRemovesReservedStateAndAllowsAnotherPreview(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	sourceDataDir := filepath.Join(t.TempDir(), "source")
-	if err := store.Initialize(ctx, sourceDataDir); err != nil {
-		t.Fatalf("initialize source installation: %v", err)
-	}
+	newInstallation(t, sourceDataDir)
 	sourceAttachmentsDir := filepath.Join(t.TempDir(), "source-attachments")
 	if err := os.Mkdir(sourceAttachmentsDir, 0o700); err != nil {
 		t.Fatalf("create source Attachment Store: %v", err)
 	}
 	archivePath := filepath.Join(t.TempDir(), "backup.zip")
-	if _, err := Create(ctx, CreateInput{
+	if _, _, err := Create(ctx, CreateInput{
 		DataDir:        sourceDataDir,
 		AttachmentsDir: sourceAttachmentsDir,
 		OutputPath:     archivePath,
@@ -1300,9 +1219,7 @@ func TestCancelPreparedRestoreRemovesReservedStateAndAllowsAnotherPreview(t *tes
 		t.Fatalf("create Backup: %v", err)
 	}
 	targetDataDir := filepath.Join(t.TempDir(), "target")
-	if err := store.Initialize(ctx, targetDataDir); err != nil {
-		t.Fatalf("initialize target installation: %v", err)
-	}
+	newInstallation(t, targetDataDir)
 	targetAttachmentsDir := filepath.Join(t.TempDir(), "target-attachments")
 	if err := os.Mkdir(targetAttachmentsDir, 0o700); err != nil {
 		t.Fatalf("create target Attachment Store: %v", err)
@@ -1370,13 +1287,12 @@ func TestCancelPreparedRestoreRemovesReservedStateAndAllowsAnotherPreview(t *tes
 }
 
 func TestCancelPreparedRestoreRefusesDamageAndStartedCutover(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	sourceDataDir := filepath.Join(t.TempDir(), "source")
-	if err := store.Initialize(ctx, sourceDataDir); err != nil {
-		t.Fatalf("initialize source installation: %v", err)
-	}
+	newInstallation(t, sourceDataDir)
 	archivePath := filepath.Join(t.TempDir(), "backup.zip")
-	if _, err := Create(ctx, CreateInput{
+	if _, _, err := Create(ctx, CreateInput{
 		DataDir: sourceDataDir, OutputPath: archivePath, Mode: Sanitized,
 		Configuration: testConfiguration(t, sourceDataDir, ""),
 	}); err != nil {
@@ -1384,9 +1300,7 @@ func TestCancelPreparedRestoreRefusesDamageAndStartedCutover(t *testing.T) {
 	}
 	prepare := func(targetDataDir string) (RestorePlan, restoreJournal) {
 		t.Helper()
-		if err := store.Initialize(ctx, targetDataDir); err != nil {
-			t.Fatalf("initialize target installation: %v", err)
-		}
+		newInstallation(t, targetDataDir)
 		plan, err := PrepareRestore(ctx, RestoreInput{
 			InputPath: archivePath, DataDir: targetDataDir, Replace: true,
 			Configuration: testConfiguration(t, targetDataDir, ""),
@@ -1463,11 +1377,10 @@ func TestCancelPreparedRestoreRefusesDamageAndStartedCutover(t *testing.T) {
 }
 
 func TestRestoreRecoversInterruptedCrossFilesystemCutover(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	sourceDataDir := filepath.Join(t.TempDir(), "source")
-	if err := store.Initialize(ctx, sourceDataDir); err != nil {
-		t.Fatalf("initialize source installation: %v", err)
-	}
+	newInstallation(t, sourceDataDir)
 	sourceAttachmentsDir := filepath.Join(t.TempDir(), "source-attachments")
 	content := []byte("new attachment")
 	digest := fmt.Sprintf("%x", sha256.Sum256(content))
@@ -1481,7 +1394,7 @@ func TestRestoreRecoversInterruptedCrossFilesystemCutover(t *testing.T) {
 	}
 	seedBackupState(t, ctx, sourceDataDir, storageKey, digest, int64(len(content)))
 	archivePath := filepath.Join(t.TempDir(), "backup.zip")
-	if _, err := Create(ctx, CreateInput{
+	if _, _, err := Create(ctx, CreateInput{
 		DataDir:        sourceDataDir,
 		AttachmentsDir: sourceAttachmentsDir,
 		OutputPath:     archivePath,
@@ -1492,9 +1405,7 @@ func TestRestoreRecoversInterruptedCrossFilesystemCutover(t *testing.T) {
 	}
 
 	targetDataDir := filepath.Join(t.TempDir(), "target")
-	if err := store.Initialize(ctx, targetDataDir); err != nil {
-		t.Fatalf("initialize target installation: %v", err)
-	}
+	newInstallation(t, targetDataDir)
 	targetAttachmentsDir := filepath.Join(t.TempDir(), "target-attachments")
 	if err := os.Mkdir(targetAttachmentsDir, 0o700); err != nil {
 		t.Fatalf("create target Attachment Store: %v", err)
@@ -1562,13 +1473,12 @@ func TestRestoreRecoversInterruptedCrossFilesystemCutover(t *testing.T) {
 func TestForcedUnsupportedRestoreReportsUnknownSchemaAndMakesNoSafetyClaim(
 	t *testing.T,
 ) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	sourceDataDir := filepath.Join(t.TempDir(), "source")
-	if err := store.Initialize(ctx, sourceDataDir); err != nil {
-		t.Fatalf("initialize source installation: %v", err)
-	}
+	newInstallation(t, sourceDataDir)
 	supportedArchive := filepath.Join(t.TempDir(), "supported.zip")
-	if _, err := Create(ctx, CreateInput{
+	if _, _, err := Create(ctx, CreateInput{
 		DataDir: sourceDataDir, OutputPath: supportedArchive,
 		Configuration: testConfiguration(t, sourceDataDir, ""),
 	}); err != nil {
@@ -1643,11 +1553,10 @@ var hostSetupTokenDigest = fmt.Sprintf("%064x", 0x5e70)
 // bring back a Host Setup Token. A Full-Fidelity Backup keeps each credential
 // and holds no Host Setup Token, not even in the free pages of the file.
 func TestFullFidelityBackupOmitsHostSetupTokens(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	dataDir := filepath.Join(t.TempDir(), "installation")
-	if err := store.Initialize(ctx, dataDir); err != nil {
-		t.Fatalf("initialize installation: %v", err)
-	}
+	newInstallation(t, dataDir)
 	content := []byte("immutable attachment")
 	digest := fmt.Sprintf("%x", sha256.Sum256(content))
 	storageKey := filepath.Join("sha256", digest[:2], digest)
@@ -1660,7 +1569,7 @@ func TestFullFidelityBackupOmitsHostSetupTokens(t *testing.T) {
 	}
 	seedBackupState(t, ctx, dataDir, storageKey, digest, int64(len(content)))
 	archivePath := filepath.Join(t.TempDir(), "backup.zip")
-	if _, err := Create(ctx, CreateInput{
+	if _, _, err := Create(ctx, CreateInput{
 		DataDir: dataDir, OutputPath: archivePath, Mode: FullFidelity,
 		Configuration: testConfiguration(t, dataDir, ""),
 	}); err != nil {
@@ -1992,13 +1901,12 @@ func rewriteBackupDatabase(
 // the current schema with a Host Setup Token is refused, and that the refusal
 // does not open the forced Restore of an unsupported schema.
 func TestRestoreRefusesAHostSetupTokenEvenWhenForced(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	sourceDataDir := filepath.Join(t.TempDir(), "source")
-	if err := store.Initialize(ctx, sourceDataDir); err != nil {
-		t.Fatalf("initialize source installation: %v", err)
-	}
+	newInstallation(t, sourceDataDir)
 	clean := filepath.Join(t.TempDir(), "clean.zip")
-	if _, err := Create(ctx, CreateInput{
+	if _, _, err := Create(ctx, CreateInput{
 		DataDir: sourceDataDir, OutputPath: clean,
 		Configuration: testConfiguration(t, sourceDataDir, ""),
 	}); err != nil {

@@ -87,7 +87,6 @@ func TestTelemetryShutdownTimeoutIsReportedAfterLiveWorkStops(t *testing.T) {
 }
 
 func TestShutdownFinalizersRunSynchronizationBeforeStorage(t *testing.T) {
-	replicationErr := errors.New("replication failed")
 	telemetryErr := errors.New("telemetry failed")
 	storageErr := errors.New("storage failed")
 	var mu sync.Mutex
@@ -106,10 +105,6 @@ func TestShutdownFinalizersRunSynchronizationBeforeStorage(t *testing.T) {
 				record("http")
 				return nil
 			},
-			replication: func(context.Context) error {
-				record("replication")
-				return replicationErr
-			},
 			telemetry: func(context.Context) error {
 				record("telemetry")
 				return telemetryErr
@@ -124,16 +119,14 @@ func TestShutdownFinalizersRunSynchronizationBeforeStorage(t *testing.T) {
 		},
 	)
 	if timedOut ||
-		!errors.Is(err, replicationErr) ||
 		!errors.Is(err, storageErr) ||
 		!errors.Is(err, telemetryErr) {
 		t.Fatalf("timedOut=%t error=%v", timedOut, err)
 	}
-	if len(order) != 4 || order[len(order)-1] != "storage" {
+	if len(order) != 3 || order[len(order)-1] != "storage" {
 		t.Fatalf("finalizer order = %v, want storage last", order)
 	}
 	if statuses["http"] != "complete" ||
-		statuses["replication"] != "error" ||
 		statuses["telemetry"] != "error" ||
 		statuses["storage"] != "error" {
 		t.Fatalf("finalizer statuses = %v", statuses)
@@ -156,7 +149,7 @@ func TestShutdownFinalizersSkipStorageAfterSynchronizationDeadline(t *testing.T)
 			http: func(context.Context) error {
 				return nil
 			},
-			replication: func(context.Context) error {
+			telemetry: func(context.Context) error {
 				<-stalled
 				return nil
 			},
@@ -174,7 +167,7 @@ func TestShutdownFinalizersSkipStorageAfterSynchronizationDeadline(t *testing.T)
 	}
 	if !timedOut ||
 		found["http"] != "complete" ||
-		found["replication"] != "timeout" ||
+		found["telemetry"] != "timeout" ||
 		found["storage"] != "skipped" ||
 		storageStarted ||
 		time.Since(started) > 200*time.Millisecond {
@@ -192,7 +185,7 @@ func TestShutdownFinalizersUseReserveAfterSynchronizationCancellation(t *testing
 			http: func(context.Context) error {
 				return nil
 			},
-			replication: func(syncContext context.Context) error {
+			telemetry: func(syncContext context.Context) error {
 				<-syncContext.Done()
 				return context.Cause(syncContext)
 			},

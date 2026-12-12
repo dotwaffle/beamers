@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -25,7 +26,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/hostsocket"
 	"github.com/dotwaffle/beamers/internal/localtls"
 	"github.com/dotwaffle/beamers/internal/operations"
-	"github.com/dotwaffle/beamers/internal/replication"
+	"github.com/dotwaffle/beamers/internal/scheduledbackup"
 	"github.com/dotwaffle/beamers/internal/telemetry"
 )
 
@@ -45,8 +46,6 @@ type Config struct {
 	MeterProvider   metric.MeterProvider
 	Propagator      propagation.TextMapPropagator
 	Telemetry       *telemetry.Runtime
-	ReplicaURL      string
-	ReplicationSync func(context.Context) error
 	TLSCertificate  string
 	TLSPrivateKey   string
 	// TLSSelfSigned serves HTTPS with a certificate from a local authority
@@ -61,6 +60,9 @@ type Config struct {
 	Demo            bool
 	EnablePprof     bool
 	SceneID         *federation.Config
+	// Backup holds the settings of the scheduled Backup. A zero Dir turns
+	// it off.
+	Backup scheduledbackup.Settings
 }
 
 // Run serves health endpoints until the context is canceled.
@@ -103,12 +105,9 @@ func Run(ctx context.Context, config Config) error {
 	if attachmentsDir == "" {
 		attachmentsDir = filepath.Join(config.DataDir, "attachments")
 	}
-	// The operator deletes the authority directory to replace the authority.
-	// Nothing else can live there.
-	if config.TLSSelfSigned && insideDirectory(
-		filepath.Join(config.DataDir, localtls.DirectoryName), attachmentsDir,
-	) {
-		return errors.New("the Attachment Store cannot be inside the tls directory of the self-signed mode")
+	scheduledTarget, err := validateLayout(config, attachmentsDir)
+	if err != nil {
+		return err
 	}
 	displayStream, err := displaystream.NewProcess(displaySubscriberQueueCapacity)
 	if err != nil {
@@ -176,20 +175,6 @@ func Run(ctx context.Context, config Config) error {
 			return errors.Join(err, listener.Close(), installation.Close(), upgrade.Close())
 		}
 	}
-	var replica *replication.Adapter
-	replicationSync := config.ReplicationSync
-	replicationContext, cancelReplication := context.WithCancel(ctx)
-	defer cancelReplication()
-	if config.ReplicaURL != "" {
-		replica = replication.New(replication.Config{
-			DatabasePath:  filepath.Join(config.DataDir, "beamers.db"),
-			Destination:   config.ReplicaURL,
-			Logger:        config.Logger,
-			MeterProvider: config.MeterProvider,
-		})
-		replicationSync = replica.Finalize
-	}
-
 	// The authority lives in the data directory. In local recovery mode the
 	// directory can be empty or damaged, and a new file there would stop a
 	// later init. The recovery listener is loopback only, so it uses HTTP.
@@ -208,17 +193,19 @@ func Run(ctx context.Context, config Config) error {
 			)
 		}
 	}
+	// The receipt and the live Backup configuration record the names that
+	// the server certificate holds, also the default names.
+	config = withEffectiveTLSNames(config, localAuthority)
 	appConfig := applicationConfig{
+		ScheduledBackup: scheduledTarget,
 		LocalAuthority:  localAuthority,
 		Config:          config,
-		ReplicationDone: replicationContext.Done(),
 		Installation:    installation,
 		ListenerAddress: listener.Addr(),
 		DisplayStream:   displayStream,
 		ProgramStream:   programStream,
 		ScheduleStream:  scheduleStream,
 		VotingStream:    votingStream,
-		Replication:     replica,
 		SceneID:         sceneID,
 	}
 	var application *application
@@ -235,11 +222,13 @@ func Run(ctx context.Context, config Config) error {
 		recordedConfig.AttachmentsDir = attachmentsDir
 		recordedConfig.ListenAddress = listenAddress
 		if err = backup.RecordConfiguration(backupConfiguration(recordedConfig)); err != nil {
+			closeContext, cancelClose := context.WithTimeout(context.WithoutCancel(ctx), config.ShutdownTimeout)
+			defer cancelClose()
 			return errors.Join(
 				err,
 				listener.Close(),
 				closeListener(publicListener),
-				application.Close(),
+				application.shutdown(closeContext),
 			)
 		}
 	}
@@ -353,7 +342,7 @@ func Run(ctx context.Context, config Config) error {
 		}()
 	}
 	if startupErr == nil && upgrade == nil {
-		application.startReplication(application.replicationContext()) //nolint:contextcheck // Replication follows the explicit server lifetime.
+		application.startScheduledBackup() //nolint:contextcheck // The scheduled Backup follows the application, and shutdown stops it.
 	}
 	if upgrade != nil && !upgrade.Plan().RequiresApproval {
 		result, upgradeErr := application.applyPreparedUpgrade(
@@ -372,19 +361,12 @@ func Run(ctx context.Context, config Config) error {
 
 	select {
 	case err := <-serveResult:
-		// Refuse new work before the last replication sync, so nothing
-		// commits after it.
 		application.beginShutdown()
-		cancelReplication()
 		closeContext, cancel := context.WithTimeout(
 			context.WithoutCancel(ctx),
 			config.ShutdownTimeout,
 		)
 		defer cancel()
-		var replicationErr error
-		if replicationSync != nil {
-			replicationErr = replicationSync(closeContext)
-		}
 		closeErr := errors.Join(httpServer.Close(), closeHTTPServer(publicServer))
 		return errors.Join(
 			normalizeServeError(err),
@@ -394,8 +376,7 @@ func Run(ctx context.Context, config Config) error {
 				results: serveResult,
 				count:   serving - 1,
 			}),
-			replicationErr,
-			application.Close(),
+			application.shutdown(closeContext),
 		)
 	case <-ctx.Done():
 		shutdownStarted := time.Now()
@@ -464,9 +445,9 @@ func Run(ctx context.Context, config Config) error {
 				forceHTTP: func() error {
 					return errors.Join(httpServer.Close(), closeHTTPServer(publicServer))
 				},
-				replication: replicationSync,
-				telemetry:   telemetryFinalizer(config.Telemetry),
-				storage:     func(context.Context) error { return application.Close() },
+				backup:    scheduledBackupFinalizer(application),
+				telemetry: telemetryFinalizer(config.Telemetry),
+				storage:   application.shutdown,
 			},
 			func(result finalizerResult) {
 				logShutdown(
@@ -605,11 +586,14 @@ type shutdownFinalizer struct {
 }
 
 type shutdownFinalizers struct {
-	http        func(context.Context) error
-	forceHTTP   func() error
-	replication func(context.Context) error
-	telemetry   func(context.Context) error
-	storage     func(context.Context) error
+	http      func(context.Context) error
+	forceHTTP func() error
+	// backup joins the scheduled Backup. It returns when its context ends,
+	// also when the run is still blocked, so it is not part of the wait for
+	// the synchronization finalizers.
+	backup    func(context.Context) error
+	telemetry func(context.Context) error
+	storage   func(context.Context) error
 }
 
 func finalizeShutdown(
@@ -629,14 +613,6 @@ func finalizeShutdown(
 	}
 
 	synchronization := make([]shutdownFinalizer, 0, 2)
-	if finalizers.replication == nil {
-		observe(finalizerResult{name: "replication", statusOverride: "skipped"})
-	} else {
-		synchronization = append(synchronization, shutdownFinalizer{
-			name: "replication",
-			run:  finalizers.replication,
-		})
-	}
 	if finalizers.telemetry == nil {
 		observe(finalizerResult{name: "telemetry", statusOverride: "skipped"})
 	} else {
@@ -653,6 +629,14 @@ func finalizeShutdown(
 			defer synchronizationWait.Done()
 			return run(ctx)
 		}
+	}
+	if finalizers.backup == nil {
+		observe(finalizerResult{name: "backup", statusOverride: "skipped"})
+	} else {
+		synchronization = append(synchronization, shutdownFinalizer{
+			name: "backup",
+			run:  finalizers.backup,
+		})
 	}
 	syncContext, cancelSync := shutdownPhaseContext(ctx, 3, 4)
 	syncTimedOut, syncErr := runFinalizers(syncContext, synchronization, observe)
@@ -731,6 +715,15 @@ func runFinalizers(
 		}
 	}
 	return false, foundErr
+}
+
+// scheduledBackupFinalizer cancels the scheduled Backup and joins it inside
+// the synchronization phase. It is nil when the scheduled Backup is off.
+func scheduledBackupFinalizer(application *application) func(context.Context) error {
+	if application.scheduledBackup == nil {
+		return nil
+	}
+	return application.stopScheduledBackup
 }
 
 func telemetryFinalizer(runtime *telemetry.Runtime) func(context.Context) error {
@@ -884,6 +877,15 @@ func warnPlaintextAccountRoutes(
 // self-signed server certificate is due for renewal.
 const localCertificateCheckInterval = time.Hour
 
+// withEffectiveTLSNames returns config with the normalized names of the
+// server certificate of authority. With no authority, config is unchanged.
+func withEffectiveTLSNames(config Config, authority *localtls.Manager) Config {
+	if authority != nil {
+		config.TLSNames = authority.Status().Names
+	}
+	return config
+}
+
 // openLocalAuthority loads or creates the local certificate authority and
 // the server certificate of the self-signed mode (ADR 0065).
 func openLocalAuthority(config Config) (*localtls.Manager, error) {
@@ -934,8 +936,38 @@ func renewLocalCertificate(
 	}
 }
 
-// insideDirectory reports whether path is directory or a path below it.
-func insideDirectory(directory, path string) bool {
-	relative, err := filepath.Rel(directory, path)
-	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
+// validateLayout checks the directories of the installation at startup.
+// Paths are compared after scheduledbackup.ResolvePath. The operator
+// deletes the authority directory to replace the authority, so nothing else
+// can live there. It returns the target of the scheduled Backup, or nil
+// when the scheduled Backup is off.
+func validateLayout(config Config, attachmentsDir string) (*scheduledbackup.Target, error) {
+	if config.Backup.Dir != "" {
+		// Validate also checks the tls name of the data directory.
+		target, err := scheduledbackup.Validate(scheduledbackup.ValidateInput{
+			Settings:       config.Backup,
+			DataDir:        config.DataDir,
+			AttachmentsDir: attachmentsDir,
+			UID:            os.Geteuid(),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("scheduled Backup: %w", err)
+		}
+		return &target, nil
+	}
+	if !config.TLSSelfSigned {
+		return nil, nil
+	}
+	dataDir, err := scheduledbackup.ResolvePath(config.DataDir)
+	if err != nil {
+		return nil, fmt.Errorf("data directory: %w", err)
+	}
+	resolvedAttachments, err := scheduledbackup.ResolvePath(attachmentsDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve the Attachment Store: %w", err)
+	}
+	if err = scheduledbackup.CheckAttachmentStore(dataDir, resolvedAttachments, localtls.DirectoryName); err != nil {
+		return nil, fmt.Errorf("self-signed mode: %w", err)
+	}
+	return nil, nil
 }
