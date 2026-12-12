@@ -710,3 +710,43 @@ func openRundownTest(t *testing.T) (*store.SQLite, auth.Account, int) {
 	administrator.EventRoles = map[int]viewer.Role{event.ID: viewer.Producer}
 	return storage, administrator, event.ID
 }
+
+// TestDraftHistoryRefusesAChangeWithoutAPriorValue pins that Discard and
+// Revert of a creation return the irreversible sentinel and change nothing.
+func TestDraftHistoryRefusesAChangeWithoutAPriorValue(t *testing.T) {
+	storage, actor, eventID := openRundownTest(t)
+	commands, err := rundown.NewCommands(storage, time.Now, nil, nil)
+	if err != nil {
+		t.Fatalf("create Rundown Commands: %v", err)
+	}
+	queries, err := rundown.NewQueries(storage, nil)
+	if err != nil {
+		t.Fatalf("create Rundown Queries: %v", err)
+	}
+	created, err := commands.EditDraft(t.Context(), actor, rundown.EditDraftInput{
+		EventID: eventID, CommandID: "irreversible-create", ExpectedDraftRevision: 0,
+		Locations: []rundown.LocationDraftInput{{Ref: "created", Name: "Created Location"}},
+	})
+	if err != nil {
+		t.Fatalf("create Location: %v", err)
+	}
+	input := rundown.DraftHistoryInput{
+		EventID: eventID, ExpectedDraftRevision: created.DraftRevision,
+		ChangeIDs: []int{created.Changes[0].ID},
+	}
+	input.CommandID = "irreversible-discard"
+	if _, discardErr := commands.DiscardDraftChanges(t.Context(), actor, input); !errors.Is(discardErr, rundown.ErrDraftChangeIrreversible) {
+		t.Fatalf("Discard of a creation = %v, want %v", discardErr, rundown.ErrDraftChangeIrreversible)
+	}
+	input.CommandID = "irreversible-revert"
+	if _, revertErr := commands.RevertDraftChange(t.Context(), actor, input); !errors.Is(revertErr, rundown.ErrDraftChangeIrreversible) {
+		t.Fatalf("Revert of a creation = %v, want %v", revertErr, rundown.ErrDraftChangeIrreversible)
+	}
+	current, err := queries.PublishPreview(t.Context(), actor, rundown.PublishPreviewInput{EventID: eventID})
+	if err != nil {
+		t.Fatalf("preview after the refusals: %v", err)
+	}
+	if current.DraftRevision != created.DraftRevision || len(current.ChangeIDs) != 1 || current.ChangeIDs[0] != created.Changes[0].ID {
+		t.Fatalf("Draft after the refusals = revision %d, changes %v", current.DraftRevision, current.ChangeIDs)
+	}
+}

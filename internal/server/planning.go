@@ -1119,6 +1119,9 @@ func (handlers planningHandlers) submit(
 	case "delete-draft-session":
 		err = handlers.deleteDraftSession(request, actor, eventID)
 		mutated = err == nil
+	case "discard-draft-changes":
+		err = handlers.discardDraftChanges(request, actor, eventID)
+		mutated = err == nil
 	default:
 		err = formValidationError("action", "must identify a planning action")
 	}
@@ -1150,10 +1153,84 @@ func (handlers planningHandlers) submit(
 	)
 }
 
-// errDraftSessionDeletionConfirmation means a Draft Session deletion was
-// not confirmed. The handler refuses it, because the command has no
-// confirmation member.
-var errDraftSessionDeletionConfirmation = errors.New("draft session deletion requires confirmation")
+var (
+	// errDraftSessionDeletionConfirmation means a Draft Session deletion
+	// was not confirmed. The handler refuses it, because the command has
+	// no confirmation member.
+	errDraftSessionDeletionConfirmation = errors.New("draft session deletion requires confirmation")
+	// errDiscardSelection means a Draft discard selected no change.
+	errDiscardSelection = errors.New("draft discard requires a change selection")
+	// errDiscardConfirmation means a Draft discard was not confirmed.
+	errDiscardConfirmation = errors.New("draft discard requires confirmation")
+)
+
+// planningControlField is the form field of one handler refusal of a
+// planning control.
+type planningControlField struct {
+	err            error
+	field          func(values url.Values) string
+	label, message string
+}
+
+var planningControlFields = []planningControlField{
+	{errDraftSessionDeletionConfirmation, func(values url.Values) string {
+		sessionID, _ := strconv.Atoi(values.Get("session_id"))
+		return frontend.PlanningFieldID("session", sessionID, "delete_confirmed")
+	}, "Deletion confirmation", "Confirm the deletion."},
+	{errDiscardSelection, func(url.Values) string { return "discard-changes" },
+		"Changes to discard", "Choose at least one change to discard."},
+	{errDiscardConfirmation, func(url.Values) string { return "discard-confirmed" },
+		"Discard confirmation", "Confirm the discard."},
+}
+
+// controlChangeIDs parses the selected Draft change IDs of a control form.
+// It refuses a malformed or repeated ID.
+func controlChangeIDs(form url.Values) ([]int, error) {
+	ids := make([]int, 0, len(form["change_id"]))
+	for _, value := range form["change_id"] {
+		if !decimalIDValue.MatchString(value) {
+			return nil, errControlForm
+		}
+		id, err := strconv.Atoi(value)
+		if err != nil || slices.Contains(ids, id) {
+			return nil, errControlForm
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+// discardDraftChanges restores the prior value of each selected Effective
+// change from the posted fields only.
+func (handlers planningHandlers) discardDraftChanges(
+	request *http.Request,
+	actor auth.Account,
+	eventID int,
+) error {
+	form, err := controlForm(request, "change_id")
+	if err != nil {
+		return err
+	}
+	revision, err := controlRevision(form, "expected_draft_revision")
+	if err != nil {
+		return err
+	}
+	changeIDs, err := controlChangeIDs(form)
+	if err != nil {
+		return err
+	}
+	if len(changeIDs) == 0 {
+		return errDiscardSelection
+	}
+	if form.Get("confirmed") != "true" {
+		return errDiscardConfirmation
+	}
+	_, err = handlers.commands.DiscardDraftChanges(request.Context(), actor, rundown.DraftHistoryInput{
+		EventID: eventID, ExpectedDraftRevision: revision,
+		CommandID: form.Get("command_id"), ChangeIDs: changeIDs,
+	})
+	return err
+}
 
 // deleteDraftSession permanently deletes one never-Published Draft Session
 // from the posted fields only.
@@ -1256,12 +1333,12 @@ func planningFormErrors(err error, values url.Values) (int, frontend.FormErrors)
 	if err == nil {
 		return status, nil
 	}
-	if errors.Is(err, errDraftSessionDeletionConfirmation) {
-		sessionID, _ := strconv.Atoi(values.Get("session_id"))
-		return status, frontend.FormErrors{{
-			FieldID: frontend.PlanningFieldID("session", sessionID, "delete_confirmed"),
-			Label:   "Deletion confirmation", Message: "Confirm the deletion.",
-		}}
+	for _, control := range planningControlFields {
+		if errors.Is(err, control.err) {
+			return status, frontend.FormErrors{{
+				FieldID: control.field(values), Label: control.label, Message: control.message,
+			}}
+		}
 	}
 	var validation *rundown.ValidationError
 	if !errors.As(err, &validation) {
@@ -1412,8 +1489,12 @@ func planningError(err error) (int, string) {
 		return http.StatusConflict, "Event Slug is already in use."
 	case errors.Is(err, errControlForm):
 		return http.StatusBadRequest, "Check the planning details and try again."
-	case errors.Is(err, errDraftSessionDeletionConfirmation):
-		return http.StatusUnprocessableEntity, "Confirm the deletion."
+	case errors.Is(err, errDraftSessionDeletionConfirmation),
+		errors.Is(err, errDiscardSelection),
+		errors.Is(err, errDiscardConfirmation):
+		return http.StatusUnprocessableEntity, "Check the planning details and try again."
+	case errors.Is(err, rundown.ErrDraftChangeIrreversible):
+		return http.StatusConflict, "A change without a prior value cannot be restored; delete a new item instead."
 	case errors.Is(err, rundown.ErrDraftSessionDeletion):
 		return http.StatusConflict, "Only a never-Published, unreferenced Draft Session can be deleted."
 	case errors.Is(err, rundown.ErrSessionNotFound):

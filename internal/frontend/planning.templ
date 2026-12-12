@@ -823,6 +823,7 @@ templ Planning(page PlanningPage) {
 									@FieldError(page.Errors, "publish-changes")
 									<button type="submit">Preview publish</button>
 								</form>
+								@discardDraftChangesForm(page)
 							}
 						}
 						if page.PublishPreview != nil {
@@ -1411,5 +1412,54 @@ templ deleteDraftSessionForm(page PlanningPage, sessionID int) {
 		</label>
 		@FieldError(page.Errors, PlanningFieldID("session", sessionID, "delete_confirmed"))
 		<button type="submit">Delete Session</button>
+	</form>
+}
+
+// reversible reports whether a Draft change records a prior value that
+// Discard and Revert can restore.
+func reversible(change rundown.DraftChange) bool {
+	return change.PreviousValueJSON != "" && change.PreviousValueJSON != "null"
+}
+
+// discardDraftChangesForm restores the prior value of selected Effective
+// changes. No change is selected by default.
+templ discardDraftChangesForm(page PlanningPage) {
+	<form class="stack" method="post">
+		<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
+		<input type="hidden" name="action" value="discard-draft-changes"/>
+		<input type="hidden" name="command_id" value={ page.CommandID }/>
+		<input type="hidden" name="expected_draft_revision" value={ strconv.Itoa(page.CurrentPreview.DraftRevision) }/>
+		<fieldset id="discard-changes" { page.Errors.Attributes("discard-changes")... }>
+			<legend>Discard Draft changes</legend>
+			for _, change := range page.CurrentPreview.Changes {
+				if change.Status == "Effective" {
+					if reversible(change) {
+						<label>
+							<input type="checkbox" name="change_id" value={ strconv.Itoa(change.ID) }/>
+							{ draftChangeSentence(change, newDraftEntityNames(page.Draft)) }
+						</label>
+					} else {
+						<p data-irreversible-change={ strconv.Itoa(change.ID) }>
+							{ draftChangeSentence(change, newDraftEntityNames(page.Draft)) }
+							{ " " }A new item cannot be discarded; delete it instead.
+						</p>
+					}
+				}
+			}
+		</fieldset>
+		@FieldError(page.Errors, "discard-changes")
+		<label for="discard-confirmed">
+			<input
+				id="discard-confirmed"
+				type="checkbox"
+				name="confirmed"
+				value="true"
+				required
+				{ page.Errors.Attributes("discard-confirmed")... }
+			/>
+			Discard the selected changes and restore their prior values
+		</label>
+		@FieldError(page.Errors, "discard-confirmed")
+		<button type="submit">Discard Draft changes</button>
 	</form>
 }

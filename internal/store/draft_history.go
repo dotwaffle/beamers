@@ -20,6 +20,10 @@ import (
 	"github.com/dotwaffle/beamers/ent/track"
 )
 
+// ErrDraftChangeIrreversible means a Draft change records no prior value,
+// so Discard and Revert cannot restore one. A creation is such a change.
+var ErrDraftChangeIrreversible = errors.New("draft change has no reversible fact evidence")
+
 // DraftHistoryParams identifies one revision-bound history operation.
 type DraftHistoryParams struct {
 	EventID, ActorAccountID, ExpectedDraftRevision int
@@ -90,7 +94,7 @@ func (transaction *CommandTx) changeDraftHistory(ctx context.Context, params Dra
 			After  json.RawMessage `json:"after"`
 		}
 		if err = json.Unmarshal([]byte(change.PayloadJSON), &evidence); err != nil || len(evidence.Before) == 0 || string(evidence.Before) == "null" {
-			return EditDraftResult{}, errors.New("draft change has no reversible fact evidence")
+			return EditDraftResult{}, ErrDraftChangeIrreversible
 		}
 		currentFact, currentErr := transaction.currentDraftFact(ctx, change)
 		if currentErr != nil {

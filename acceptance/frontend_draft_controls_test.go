@@ -1,6 +1,7 @@
 package acceptance_test
 
 import (
+	"html"
 	"maps"
 	"net/http"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/fieldmaskpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	rundownv1 "github.com/dotwaffle/beamers/gen/beamers/rundown/v1"
@@ -184,6 +186,147 @@ func TestPlanningDeletesNeverPublishedDraftSessions(t *testing.T) {
 	// rejection; the double submit replays.
 	if len(outcomes) != 2 || outcomes["Succeeded "] != 1 || outcomes["Rejected "] != 3 {
 		t.Fatalf("Draft Session deletion Audit Entries = %v", outcomes)
+	}
+	server.stop(t)
+}
+
+// discardForm returns the Draft discard form of the Planning page.
+func discardForm(t *testing.T, body string) string {
+	t.Helper()
+	for _, form := range regexp.MustCompile(`(?s)<form\b.*?</form>`).FindAllString(body, -1) {
+		if strings.Contains(form, `name="action" value="discard-draft-changes"`) {
+			return form
+		}
+	}
+	t.Fatalf("Planning page has no Draft discard form")
+	return ""
+}
+
+// discardChoice returns the change ID of the discard checkbox whose label
+// names the text.
+func discardChoice(t *testing.T, form, text string) string {
+	t.Helper()
+	expression := regexp.MustCompile(`(?s)name="change_id" value="(\d+)"[^>]*>\s*([^<]*)`)
+	for _, match := range expression.FindAllStringSubmatch(form, -1) {
+		if strings.Contains(html.UnescapeString(match[2]), text) {
+			return match[1]
+		}
+	}
+	t.Fatalf("Draft discard form offers no change that names %q", text)
+	return ""
+}
+
+// TestPlanningDiscardsSelectedDraftChanges discards one reversible Draft
+// change, with the refusals of an irreversible, an empty, an unconfirmed,
+// a stale and a malformed submission.
+func TestPlanningDiscardsSelectedDraftChanges(t *testing.T) {
+	administrator, server := startAuthenticatedAdministrator(t)
+	keynoteID := prepareActiveSchedule(t, administrator, server)
+	draftID := addDraftSession(t, administrator, server, "Unpublished Workshop")
+	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, administrator, server.address)
+	current, err := rundownClient.GetCrewRundown(
+		t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
+	)
+	if err != nil {
+		t.Fatalf("load Rundown before the rename: %v", err)
+	}
+	if _, err = rundownClient.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
+		EventId: 1, CommandId: "rename-keynote-in-draft", ExpectedDraftRevision: current.Msg.GetDraftRevision(),
+		Sessions: []*rundownv1.SessionDraft{{
+			Id: keynoteID, Title: "Draft Keynote Title",
+			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"title"}},
+		}},
+	})); err != nil {
+		t.Fatalf("rename the keynote in the Draft: %v", err)
+	}
+	administrator.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	page := getFrontendPage(t, administrator, server.address, planningPath)
+	form := discardForm(t, page.body)
+	if strings.Contains(form, " checked") || !strings.Contains(form, "A new item cannot be discarded; delete it instead.") {
+		t.Fatalf("Draft discard form preselects a change or offers no text for a new item")
+	}
+	rename := discardChoice(t, form, "Draft Keynote Title")
+	irreversible := regexp.MustCompile(`data-irreversible-change="(\d+)"`).FindStringSubmatch(form)
+	if len(irreversible) != 2 || strings.Contains(form, `name="change_id" value="`+irreversible[1]+`"`) {
+		t.Fatalf("Draft discard form offers a checkbox for a new item")
+	}
+	values := frontendNamedValues(form, "csrf_token", "action", "command_id", "expected_draft_revision")
+	values.Set("change_id", rename)
+	values.Set("confirmed", "true")
+	for name, change := range map[string]url.Values{
+		"repeated change_id": {"change_id": {rename, rename}},
+		"signed change_id":   {"change_id": {"+" + rename}},
+		"repeated confirmed": {"confirmed": {"true", "true"}},
+		"signed revision":    {"expected_draft_revision": {"+" + values.Get("expected_draft_revision")}},
+	} {
+		malformed := maps.Clone(values)
+		maps.Copy(malformed, change)
+		if answer := postFrontendForm(t, administrator, server.address, planningPath, malformed); answer.status != http.StatusBadRequest {
+			t.Fatalf("Draft discard with a %s = %d", name, answer.status)
+		}
+	}
+	if answer := postFrontendForm(t, administrator, server.address, planningPath+"?change_id="+rename, values); answer.status != http.StatusBadRequest {
+		t.Fatalf("Draft discard with a query string = %d", answer.status)
+	}
+	for field, change := range map[string]url.Values{
+		"discard-changes":   {"change_id": nil},
+		"discard-confirmed": {"confirmed": nil},
+	} {
+		refusedValues := maps.Clone(values)
+		maps.Copy(refusedValues, change)
+		refused := postFrontendForm(t, administrator, server.address, planningPath, refusedValues)
+		if refused.status != http.StatusUnprocessableEntity {
+			t.Fatalf("Draft discard without %s = %d %q", field, refused.status, frontendAlerts(refused.body))
+		}
+		message := map[string]string{
+			"discard-changes": "Choose at least one change to discard.", "discard-confirmed": "Confirm the discard.",
+		}[field]
+		assertAccessibleFormErrors(t, refused, map[string]string{field: message})
+		if strings.Contains(discardForm(t, refused.body), " checked") {
+			t.Fatalf("refused Draft discard keeps a selection")
+		}
+	}
+	crafted := maps.Clone(values)
+	crafted.Set("change_id", irreversible[1])
+	crafted.Set("command_id", "browser-discard-new-session")
+	if answer := postFrontendForm(t, administrator, server.address, planningPath, crafted); answer.status != http.StatusConflict ||
+		!strings.Contains(strings.Join(frontendAlerts(answer.body), " "), "A change without a prior value cannot be restored") {
+		t.Fatalf("discard of a new item = %d %q", answer.status, frontendAlerts(answer.body))
+	}
+	stale := maps.Clone(values)
+	revision, err := strconv.Atoi(values.Get("expected_draft_revision"))
+	if err != nil || revision == 0 {
+		t.Fatalf("Draft revision %q", values.Get("expected_draft_revision"))
+	}
+	stale.Set("expected_draft_revision", strconv.Itoa(revision-1))
+	stale.Set("command_id", "browser-stale-discard")
+	if answer := postFrontendForm(t, administrator, server.address, planningPath, stale); answer.status != http.StatusConflict ||
+		!strings.Contains(strings.Join(frontendAlerts(answer.body), " "), "Draft changed.") {
+		t.Fatalf("stale Draft discard = %d %q", answer.status, frontendAlerts(answer.body))
+	}
+
+	for attempt := range 2 {
+		if answer := postFrontendForm(t, administrator, server.address, planningPath, values); answer.status != http.StatusSeeOther {
+			t.Fatalf("Draft discard, attempt %d = %d %q", attempt, answer.status, frontendAlerts(answer.body))
+		}
+	}
+	after := getFrontendPage(t, administrator, server.address, planningPath)
+	if strings.Contains(after.body, "Draft Keynote Title") ||
+		!strings.Contains(after.body, "Session #"+strconv.FormatInt(keynoteID, 10)+": Opening Keynote") ||
+		!strings.Contains(after.body, "Session #"+strconv.Itoa(draftID)+": Unpublished Workshop") {
+		t.Fatalf("Planning page after the discard does not show the prior title and the kept new Session")
+	}
+	entries, _ := readAuditHistory(t, administrator, server.address)
+	succeeded := 0
+	for _, entry := range entries {
+		if entry.Action == "DiscardDraftChanges" && entry.Outcome == "Succeeded" {
+			succeeded++
+		}
+	}
+	if succeeded != 1 {
+		t.Fatalf("Draft discard Audit Entries = %d, want 1", succeeded)
 	}
 	server.stop(t)
 }

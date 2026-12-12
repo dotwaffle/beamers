@@ -25,6 +25,8 @@ var (
 	ErrCommandConflict = store.ErrCommandConflict
 	// ErrDraftRevisionConflict means the proposed Draft base is no longer valid.
 	ErrDraftRevisionConflict = store.ErrDraftRevisionConflict
+	// ErrDraftChangeIrreversible means a Draft change has no prior value to restore.
+	ErrDraftChangeIrreversible = store.ErrDraftChangeIrreversible
 )
 
 // rundownAuthorizationRejections maps the Capability Table's refusal back
