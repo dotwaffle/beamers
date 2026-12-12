@@ -12,6 +12,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/displayviews"
 	"github.com/dotwaffle/beamers/internal/events"
 	"github.com/dotwaffle/beamers/internal/rundown"
+	"github.com/dotwaffle/beamers/internal/schedulebaseline"
 	"github.com/dotwaffle/beamers/internal/sessioncontrol"
 )
 
@@ -38,6 +39,8 @@ type OperationsPage struct {
 	Adjustment            time.Duration
 	ReinstatePreview      *sessioncontrol.ReinstatePreview
 	PullForwardPreview    *sessioncontrol.PullForwardPreview
+	BaselinePreview       *schedulebaseline.Preview
+	BaselineCaptured      bool
 	ForecastStart         time.Time
 	LaneIDs               []int
 	LocationIDs           []int
@@ -414,6 +417,9 @@ templ Operations(page OperationsPage) {
 							</form>
 						</section>
 					}
+					if page.CanProduce {
+						@scheduleBaselineSection(page)
+					}
 					<section>
 						<h2>Displays</h2>
 						if page.CanAdministerDisplays {
@@ -654,6 +660,89 @@ templ liveDetailsForm(page OperationsPage, session rundown.CrewSession) {
 			<button type="submit">Correct live details</button>
 		</form>
 	</details>
+}
+
+// scheduleBaselineSection previews and captures the Public Schedule
+// Baseline. A capture is final, so the form needs a confirmation and, for
+// an Event that is not Active, the typed Event name.
+templ scheduleBaselineSection(page OperationsPage) {
+	<section id="schedule-baseline">
+		<h2>Public Schedule Baseline</h2>
+		if page.BaselineCaptured {
+			<p role="status">The Public Schedule Baseline is captured.</p>
+		} else {
+			if page.BaselinePreview != nil {
+				<p>
+					{ page.BaselinePreview.EventName }
+					if page.BaselinePreview.Active {
+						<span> is the Active Event.</span>
+					} else {
+						<span> is not the Active Event.</span>
+					}
+				</p>
+				<ul>
+					for _, session := range page.BaselinePreview.Sessions {
+						<li data-baseline-session={ strconv.Itoa(session.ID) }>
+							{ session.Title }
+							<span> starts </span>
+							@EventTime(session.ForecastStart, page.Event.Timezone, page.Event.EventLocale)
+						</li>
+					}
+				</ul>
+				if len(page.BaselinePreview.ValidationFailures) > 0 {
+					<ul role="alert">
+						for _, finding := range page.BaselinePreview.ValidationFailures {
+							<li data-baseline-failure={ strconv.Itoa(finding.SessionID) }>
+								{ page.sessionTitle(finding.SessionID) }: { finding.Message }
+							</li>
+						}
+					</ul>
+				} else {
+					@scheduleBaselineCaptureForm(page, *page.BaselinePreview)
+				}
+			}
+			<form method="post" action={ operationsPath(page.Event.ID) }>
+				<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
+				<input type="hidden" name="action" value="preview-schedule-baseline"/>
+				<button type="submit">Preview the Public Schedule Baseline</button>
+			</form>
+		}
+	</section>
+}
+
+templ scheduleBaselineCaptureForm(page OperationsPage, preview schedulebaseline.Preview) {
+	<form class="stack" method="post" action={ operationsPath(page.Event.ID) }>
+		<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
+		<input type="hidden" name="action" value="capture-schedule-baseline"/>
+		<input type="hidden" name="command_id" value={ page.CommandIDs["capture-schedule-baseline"] }/>
+		<input type="hidden" name="published_revision" value={ strconv.Itoa(preview.Confirmation.PublishedRevision) }/>
+		<input type="hidden" name="fingerprint" value={ preview.Confirmation.Fingerprint }/>
+		if preview.RequiresNonActiveAcknowledgment {
+			<label for={ OperationFieldID("capture-schedule-baseline", 0, "acknowledged_event_name") }>
+				Type the Event name to capture a baseline for an Event that is not Active
+			</label>
+			<input
+				id={ OperationFieldID("capture-schedule-baseline", 0, "acknowledged_event_name") }
+				name="acknowledged_event_name"
+				required
+				{ page.Errors.Attributes(OperationFieldID("capture-schedule-baseline", 0, "acknowledged_event_name"))... }
+			/>
+			@FieldError(page.Errors, OperationFieldID("capture-schedule-baseline", 0, "acknowledged_event_name"))
+		}
+		<label for={ OperationFieldID("capture-schedule-baseline", 0, "confirmed") }>
+			<input
+				id={ OperationFieldID("capture-schedule-baseline", 0, "confirmed") }
+				type="checkbox"
+				name="confirmed"
+				value="true"
+				required
+				{ page.Errors.Attributes(OperationFieldID("capture-schedule-baseline", 0, "confirmed"))... }
+			/>
+			Capture is final and cannot be repeated.
+		</label>
+		@FieldError(page.Errors, OperationFieldID("capture-schedule-baseline", 0, "confirmed"))
+		<button type="submit">Capture the Public Schedule Baseline</button>
+	</form>
 }
 
 templ timingEffects(effects []sessioncontrol.TargetEffect, event events.Event) {

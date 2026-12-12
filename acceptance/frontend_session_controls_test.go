@@ -136,12 +136,18 @@ func frontendAlerts(body string) []string {
 	for _, part := range strings.Split(body, `role="alert"`)[1:] {
 		start := strings.Index(part, ">")
 		end := strings.Index(part, "</")
+		if summary := strings.Index(part, "</section>"); strings.HasPrefix(part, ` tabindex`) && summary != -1 {
+			end = summary
+		}
 		if start != -1 && end > start {
-			alerts = append(alerts, part[start+1:end])
+			text := frontendMarkup.ReplaceAllString(part[start+1:end], " ")
+			alerts = append(alerts, strings.Join(strings.Fields(html.UnescapeString(text)), " "))
 		}
 	}
 	return alerts
 }
+
+var frontendMarkup = regexp.MustCompile(`<[^>]*>`)
 
 // controlFormValues returns every hidden field of the page form that posts
 // the action.
@@ -576,4 +582,192 @@ func TestOperationsCorrectsLiveDetails(t *testing.T) {
 		t.Fatalf("Run history after the corrections = %d", history.status)
 	}
 	server.stop(t)
+}
+
+// TestOperationsCapturesThePublicScheduleBaseline previews and captures the
+// Public Schedule Baseline of the Active Event and of an Event that is not
+// Active, with the refusals of an unconfirmed, a stale, an unacknowledged,
+// a repeated, a crafted and a malformed submission.
+func TestOperationsCapturesThePublicScheduleBaseline(t *testing.T) {
+	administrator, server := startAuthenticatedAdministrator(t)
+	keynoteID := prepareActiveSchedule(t, administrator, server)
+	administrator.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	operations := "/backstage/events/1/operations"
+	page := getFrontendPage(t, administrator, server.address, operations)
+	previewForm := controlFormValues(t, page.body, "preview-schedule-baseline")
+	if answer := postFrontendForm(t, administrator, server.address, operations+"?x=1", previewForm); answer.status != http.StatusBadRequest {
+		t.Fatalf("Baseline preview with a query string = %d", answer.status)
+	}
+	preview := postFrontendForm(t, administrator, server.address, operations, previewForm)
+	section := baselineSection(t, preview.body)
+	if preview.status != http.StatusOK || !strings.Contains(section, "is the Active Event.") ||
+		!strings.Contains(section, `data-baseline-session="`+strconv.FormatInt(keynoteID, 10)+`"`) ||
+		strings.Contains(section, `name="acknowledged_event_name"`) {
+		t.Fatalf("Baseline preview = %d", preview.status)
+	}
+	capture := controlFormValues(t, section, "capture-schedule-baseline")
+	if capture.Get("fingerprint") == "" || capture.Get("command_id") == "" || capture.Get("published_revision") == "" {
+		t.Fatalf("Baseline capture form fields %v", slices.Sorted(maps.Keys(capture)))
+	}
+	capture.Set("confirmed", "true")
+	for name, value := range map[string]string{
+		"fingerprint": capture.Get("fingerprint"), "published_revision": "+" + capture.Get("published_revision"),
+	} {
+		malformed := maps.Clone(capture)
+		if name == "fingerprint" {
+			malformed.Add(name, value)
+		} else {
+			malformed.Set(name, value)
+		}
+		if answer := postFrontendForm(t, administrator, server.address, operations, malformed); answer.status != http.StatusBadRequest {
+			t.Fatalf("Baseline capture with a malformed %s = %d", name, answer.status)
+		}
+	}
+	if answer := postFrontendForm(t, administrator, server.address, operations+"?confirmed=true", capture); answer.status != http.StatusBadRequest {
+		t.Fatalf("Baseline capture with a query string = %d", answer.status)
+	}
+
+	// Without confirmation the handler refuses, and the fresh form is new.
+	unconfirmed := maps.Clone(capture)
+	unconfirmed.Del("confirmed")
+	refused := postFrontendForm(t, administrator, server.address, operations, unconfirmed)
+	if refused.status != http.StatusUnprocessableEntity {
+		t.Fatalf("unconfirmed Baseline capture = %d %q", refused.status, frontendAlerts(refused.body))
+	}
+	assertAccessibleFormErrors(t, refused, map[string]string{
+		"capture-schedule-baseline-confirmed": "Confirm the capture.",
+	})
+	if retry := controlFormValues(t, baselineSection(t, refused.body), "capture-schedule-baseline"); retry.Get("command_id") == capture.Get("command_id") ||
+		retry.Get("fingerprint") != capture.Get("fingerprint") {
+		t.Fatalf("refused Baseline capture does not offer a new command for the same preview")
+	}
+
+	// A Published change makes the preview stale.
+	editPublishedSession(t, administrator, server, "rename-keynote-before-baseline", &rundownv1.SessionDraft{
+		Id: keynoteID, Title: "Renamed Keynote",
+		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"title"}},
+	})
+	stale := postFrontendForm(t, administrator, server.address, operations, capture)
+	if stale.status != http.StatusConflict || !strings.Contains(baselineSection(t, stale.body), "Renamed Keynote") {
+		t.Fatalf("stale Baseline capture = %d %q", stale.status, frontendAlerts(stale.body))
+	}
+	assertAccessibleFormErrors(t, stale, map[string]string{
+		"capture-schedule-baseline-confirmed": "The Public Schedule changed; review the preview and capture again.",
+	})
+	fresh := controlFormValues(t, baselineSection(t, stale.body), "capture-schedule-baseline")
+	if fresh.Get("fingerprint") == capture.Get("fingerprint") || fresh.Get("command_id") == capture.Get("command_id") {
+		t.Fatalf("stale Baseline capture does not offer a fresh preview")
+	}
+	fresh.Set("confirmed", "true")
+	for attempt := range 2 {
+		if answer := postFrontendForm(t, administrator, server.address, operations, fresh); answer.status != http.StatusSeeOther {
+			t.Fatalf("Baseline capture, attempt %d = %d %q", attempt, answer.status, frontendAlerts(answer.body))
+		}
+	}
+	captured := postFrontendForm(t, administrator, server.address, operations, previewForm)
+	if section := baselineSection(t, captured.body); captured.status != http.StatusOK ||
+		!strings.Contains(section, "The Public Schedule Baseline is captured.") ||
+		strings.Contains(section, `value="capture-schedule-baseline"`) {
+		t.Fatalf("Baseline preview after the capture = %d", captured.status)
+	}
+	again := maps.Clone(fresh)
+	again.Set("command_id", "browser-repeat-baseline-capture")
+	if answer := postFrontendForm(t, administrator, server.address, operations, again); answer.status != http.StatusConflict ||
+		!strings.Contains(strings.Join(frontendAlerts(answer.body), " "), "The Public Schedule Baseline is already captured.") {
+		t.Fatalf("repeated Baseline capture = %d %q", answer.status, frontendAlerts(answer.body))
+	}
+
+	// An Operator sees no Baseline section, and a crafted preview is refused.
+	operator := provisionOperatorWithLanes(t, administrator, server, nil)
+	operatorPage := getFrontendPage(t, operator, server.address, operations)
+	if strings.Contains(operatorPage.body, `id="schedule-baseline"`) {
+		t.Fatalf("Operations page shows the Baseline section to an Operator")
+	}
+	crafted := maps.Clone(previewForm)
+	crafted.Set("csrf_token", requireFrontendCSRF(t, operatorPage))
+	if answer := postFrontendForm(t, operator, server.address, operations, crafted); answer.status != http.StatusForbidden {
+		t.Fatalf("Baseline preview by an Operator = %d", answer.status)
+	}
+
+	entries, _ := readAuditHistory(t, administrator, server.address)
+	outcomes := map[string]int{}
+	for _, entry := range entries {
+		if entry.Action == "CapturePublicScheduleBaseline" {
+			outcomes[entry.Outcome+" "+entry.Reason]++
+		}
+	}
+	if len(outcomes) != 3 || outcomes["Succeeded "] != 1 || outcomes["Rejected stale_preview"] != 1 ||
+		outcomes["Rejected already_captured"] != 1 {
+		t.Fatalf("Baseline Audit Entries = %v", outcomes)
+	}
+	server.stop(t)
+}
+
+// TestOperationsCapturesABaselineForAnEventThatIsNotActive requires the
+// typed Event name before it captures the baseline of an Event that is not
+// Active.
+func TestOperationsCapturesABaselineForAnEventThatIsNotActive(t *testing.T) {
+	administrator, server := startAuthenticatedAdministrator(t)
+	administrator.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	assertJSONRequest(
+		t, administrator, server.address, "/admin/events",
+		map[string]string{
+			"name": "Revision 2100", "planned_start_date": "2100-09-01",
+			"planned_end_date": "2100-09-02", "timezone": "Europe/Berlin",
+			"event_locale": "en-GB", "content_language": "en-GB",
+			"event_day_boundary": "06:00", "command_id": "create-baseline-event",
+		},
+		http.StatusCreated,
+		"{\"id\":1,\"name\":\"Revision 2100\",\"planned_start_date\":\"2100-09-01\",\"planned_end_date\":\"2100-09-02\",\"timezone\":\"Europe/Berlin\",\"event_locale\":\"en-GB\",\"content_language\":\"en-GB\",\"event_day_boundary\":\"06:00\",\"revision\":1}\n",
+	)
+	assertJSONRequest(
+		t, administrator, server.address, "/admin/events/1/grants",
+		map[string]any{"account_id": 1, "role": "Producer", "command_id": "grant-baseline-producer"},
+		http.StatusCreated, "{\"event_id\":1,\"account_id\":1,\"role\":\"Producer\"}\n",
+	)
+	operations := "/backstage/events/1/operations"
+	page := getFrontendPage(t, administrator, server.address, operations)
+	preview := postFrontendForm(t, administrator, server.address, operations,
+		controlFormValues(t, page.body, "preview-schedule-baseline"))
+	section := baselineSection(t, preview.body)
+	if preview.status != http.StatusOK || !strings.Contains(section, "is not the Active Event.") ||
+		!strings.Contains(section, `name="acknowledged_event_name"`) {
+		t.Fatalf("Baseline preview of an Event that is not Active = %d", preview.status)
+	}
+	capture := controlFormValues(t, section, "capture-schedule-baseline")
+	capture.Set("confirmed", "true")
+	capture.Set("acknowledged_event_name", "Revision 2099")
+	refused := postFrontendForm(t, administrator, server.address, operations, capture)
+	if refused.status != http.StatusUnprocessableEntity {
+		t.Fatalf("Baseline capture with another Event name = %d %q", refused.status, frontendAlerts(refused.body))
+	}
+	assertAccessibleFormErrors(t, refused, map[string]string{
+		"capture-schedule-baseline-acknowledged-event-name": "Type the Event name exactly as shown.",
+	})
+	if strings.Contains(refused.body, `value="Revision 2099"`) {
+		t.Fatalf("refused Baseline capture keeps the typed Event name")
+	}
+	retry := controlFormValues(t, baselineSection(t, refused.body), "capture-schedule-baseline")
+	retry.Set("confirmed", "true")
+	retry.Set("acknowledged_event_name", "Revision 2100")
+	if answer := postFrontendForm(t, administrator, server.address, operations, retry); answer.status != http.StatusSeeOther {
+		t.Fatalf("Baseline capture with the Event name = %d %q", answer.status, frontendAlerts(answer.body))
+	}
+	server.stop(t)
+}
+
+// baselineSection returns the Public Schedule Baseline section of the
+// Operations page.
+func baselineSection(t *testing.T, body string) string {
+	t.Helper()
+	start := strings.Index(body, `<section id="schedule-baseline">`)
+	if start == -1 {
+		t.Fatalf("Operations page has no Baseline section")
+	}
+	section, _, _ := strings.Cut(body[start:], "</section>")
+	return section
 }

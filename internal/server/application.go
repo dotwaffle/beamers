@@ -900,6 +900,8 @@ func (application *application) buildHandler(
 		installation.Competition(),
 		installation.Displays(),
 		application.config.DisplayStream,
+		installation.ScheduleBaselineQueries(),
+		installation.ScheduleBaselineCommands(),
 		application.config.Logger,
 	)
 	registerControlRoutes(

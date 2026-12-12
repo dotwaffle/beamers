@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/events"
 	"github.com/dotwaffle/beamers/internal/frontend"
 	"github.com/dotwaffle/beamers/internal/rundown"
+	"github.com/dotwaffle/beamers/internal/schedulebaseline"
 	"github.com/dotwaffle/beamers/internal/sessioncontrol"
 )
 
@@ -38,6 +40,8 @@ type operationHandlers struct {
 	competition *competition.Service
 	displays    *displays.Service
 	stream      *displaystream.Hub
+	baseline    *schedulebaseline.Queries
+	capture     *schedulebaseline.Commands
 }
 
 type operationPreview struct {
@@ -51,12 +55,16 @@ type operationPreview struct {
 	locationIDs   []int
 	reinstatement *sessioncontrol.ReinstatePreview
 	pullForward   *sessioncontrol.PullForwardPreview
+	// baseline is the Public Schedule Baseline preview; baselineCaptured
+	// means the preview found the baseline captured.
+	baseline         *schedulebaseline.Preview
+	baselineCaptured bool
 }
 
 // shown reports whether the preview renders a confirmation section.
 func (preview operationPreview) shown() bool {
 	return preview.target != nil || preview.end != nil || preview.reinstatement != nil ||
-		preview.pullForward != nil
+		preview.pullForward != nil || preview.baseline != nil || preview.baselineCaptured
 }
 
 var errInvalidOperationInput = errors.New("invalid operation input")
@@ -81,11 +89,29 @@ func controlForm(request *http.Request, multi ...string) (url.Values, error) {
 	return request.PostForm, nil
 }
 
+// errBaselineConfirmation means a Public Schedule Baseline capture was not
+// confirmed. The handler refuses it, because the command has no
+// confirmation member.
+var errBaselineConfirmation = errors.New("public schedule baseline capture requires confirmation")
+
+// controlRevisionValue matches a non-negative decimal revision.
+var controlRevisionValue = regexp.MustCompile(`^(0|[1-9]\d{0,17})$`)
+
 // controlPositiveID parses one required positive decimal field of a
 // control form.
 func controlPositiveID(form url.Values, name string) (int, error) {
 	value := form.Get(name)
 	if !decimalIDValue.MatchString(value) {
+		return 0, errControlForm
+	}
+	return strconv.Atoi(value)
+}
+
+// controlRevision parses one required non-negative revision field of a
+// control form.
+func controlRevision(form url.Values, name string) (int, error) {
+	value := form.Get(name)
+	if !controlRevisionValue.MatchString(value) {
 		return 0, errControlForm
 	}
 	return strconv.Atoi(value)
@@ -101,6 +127,8 @@ func registerOperationRoutes(
 	competitionService *competition.Service,
 	displayService *displays.Service,
 	stream *displaystream.Hub,
+	baselineQueries *schedulebaseline.Queries,
+	baselineCommands *schedulebaseline.Commands,
 	logger *slog.Logger,
 ) {
 	handlers := operationHandlers{
@@ -112,6 +140,7 @@ func registerOperationRoutes(
 		activation: activationService, events: eventService,
 		rundown: rundownQueries, sessions: sessionService,
 		competition: competitionService, displays: displayService, stream: stream,
+		baseline: baselineQueries, capture: baselineCommands,
 	}
 	route := backstagePageRoute()
 	route.maxBodyBytes = maxOperationsFormBodyBytes
@@ -300,6 +329,10 @@ func (handlers operationHandlers) submit(
 		err = handlers.previewPullForward(request, actor, event.ID, &preview)
 	case "pull-forward":
 		err = handlers.pullForward(request, actor, event.ID, &preview)
+	case "preview-schedule-baseline":
+		err = handlers.previewBaseline(request, actor, event.ID, &preview)
+	case "capture-schedule-baseline":
+		err = handlers.captureBaseline(request, actor, event.ID)
 	default:
 		preview.sessionID, preview.revision, err = operationSessionInput(request)
 		if err == nil {
@@ -439,6 +472,67 @@ func (handlers operationHandlers) pullForward(
 		ExpectedLiveStateRevision: preview.revision,
 		PreviewFingerprint:        form.Get("preview_fingerprint"),
 		Confirmed:                 form.Get("confirmed") == "true",
+	})
+	return err
+}
+
+// previewBaseline reads the Public Sessions that a capture records.
+func (handlers operationHandlers) previewBaseline(
+	request *http.Request,
+	actor auth.Account,
+	eventID int,
+	preview *operationPreview,
+) error {
+	if _, err := controlForm(request); err != nil {
+		return err
+	}
+	return handlers.readBaseline(request, actor, eventID, preview)
+}
+
+// readBaseline reads the baseline preview. A captured baseline is a
+// status, not an error.
+func (handlers operationHandlers) readBaseline(
+	request *http.Request,
+	actor auth.Account,
+	eventID int,
+	preview *operationPreview,
+) error {
+	found, err := handlers.baseline.Preview(request.Context(), actor, eventID)
+	if errors.Is(err, schedulebaseline.ErrAlreadyCaptured) {
+		preview.baselineCaptured = true
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	preview.baseline = &found
+	return nil
+}
+
+// captureBaseline confirms one baseline preview from the posted fields
+// only, so an exact resubmit replays.
+func (handlers operationHandlers) captureBaseline(
+	request *http.Request,
+	actor auth.Account,
+	eventID int,
+) error {
+	form, err := controlForm(request)
+	if err != nil {
+		return err
+	}
+	revision, err := controlRevision(form, "published_revision")
+	if err != nil {
+		return err
+	}
+	if form.Get("confirmed") != "true" {
+		return errBaselineConfirmation
+	}
+	_, err = handlers.capture.Capture(request.Context(), actor, schedulebaseline.CaptureInput{
+		EventID: eventID, CommandID: form.Get("command_id"),
+		Confirmation: schedulebaseline.Confirmation{
+			PublishedRevision: revision, Fingerprint: form.Get("fingerprint"),
+		},
+		AcknowledgedEventName: form.Get("acknowledged_event_name"),
 	})
 	return err
 }
@@ -660,6 +754,12 @@ func (handlers operationHandlers) refreshOperationPreview(
 			errors.Is(reason, sessioncontrol.ErrPullForwardConfirmation)) {
 		return handlers.readPullForward(request, actor, event.ID, preview)
 	}
+	if request.Form.Get("action") == "capture-schedule-baseline" &&
+		(errors.Is(reason, schedulebaseline.ErrStalePreview) ||
+			errors.Is(reason, schedulebaseline.ErrNonActiveAcknowledgment) ||
+			errors.Is(reason, errBaselineConfirmation)) {
+		return handlers.readBaseline(request, actor, event.ID, preview)
+	}
 	if request.Form.Get("action") == "end-session" &&
 		(errors.Is(reason, sessioncontrol.ErrLiveStateRevisionConflict) ||
 			errors.Is(reason, sessioncontrol.ErrDeferredEntriesConfirmation) ||
@@ -718,6 +818,13 @@ var operationFormErrorRules = []formErrorRule{
 	rule(matchAll(matchErr(sessioncontrol.ErrLiveDetailFields), matchAction("correct-live-details")),
 		"update_fields", "Fields to correct",
 		"Choose at least one field; a title needs 1 to 200 characters, a speaker at most 200, public details at most 10,000."),
+	rule(matchAll(matchErr(schedulebaseline.ErrStalePreview), matchAction("capture-schedule-baseline")),
+		"confirmed", "Capture confirmation",
+		"The Public Schedule changed; review the preview and capture again."),
+	rule(matchAll(matchErr(errBaselineConfirmation), matchAction("capture-schedule-baseline")),
+		"confirmed", "Capture confirmation", "Confirm the capture."),
+	rule(matchAll(matchErr(schedulebaseline.ErrNonActiveAcknowledgment), matchAction("capture-schedule-baseline")),
+		"acknowledged_event_name", "Event name", "Type the Event name exactly as shown."),
 	rule(matchAll(matchErr(sessioncontrol.ErrDeferredEntriesConfirmation), matchAction("end-session")),
 		"confirmed_deferred_entries", "Deferred Entries confirmation", "Confirm deferred Entries."),
 	rule(matchAll(matchErr(errInvalidOperationInput), matchAction("preview-adjust-target")),
@@ -849,6 +956,17 @@ func operationError(err error) (int, string, bool) {
 		return http.StatusConflict, err.Error(), true
 	case errors.Is(err, displays.ErrDisplayNotFound):
 		return http.StatusNotFound, "Display not found.", true
+	case errors.Is(err, schedulebaseline.ErrProducerRequired):
+		return http.StatusForbidden, "Producer authority required.", true
+	case errors.Is(err, schedulebaseline.ErrStalePreview):
+		return http.StatusConflict, "The Public Schedule changed; review the preview again.", true
+	case errors.Is(err, schedulebaseline.ErrAlreadyCaptured):
+		return http.StatusConflict, "The Public Schedule Baseline is already captured.", true
+	case errors.Is(err, schedulebaseline.ErrInvalidBaseline):
+		return http.StatusUnprocessableEntity, "Every Public Session needs a valid Forecast Start before capture.", true
+	case errors.Is(err, schedulebaseline.ErrNonActiveAcknowledgment),
+		errors.Is(err, errBaselineConfirmation):
+		return http.StatusUnprocessableEntity, "Check the Public Schedule Baseline details and try again.", true
 	case errors.Is(err, sessioncontrol.ErrLiveStateRevisionConflict):
 		return http.StatusConflict, "Session changed; reload and try again.", true
 	case errors.Is(err, sessioncontrol.ErrCompetitionPreflightBlocked):
@@ -969,6 +1087,13 @@ func (handlers operationHandlers) render(
 		handlers.browser.frontendError(response, request, "create Display Enrollment command identity", err)
 		return
 	}
+	if preview.baseline != nil {
+		commandIDs["capture-schedule-baseline"], err = planningCommandID(handlers.browser.random)
+		if err != nil {
+			handlers.browser.frontendError(response, request, "create Baseline command identity", err)
+			return
+		}
+	}
 	handlers.browser.render(
 		response,
 		request,
@@ -994,6 +1119,8 @@ func (handlers operationHandlers) render(
 			Adjustment:            preview.adjustment,
 			ReinstatePreview:      preview.reinstatement,
 			PullForwardPreview:    preview.pullForward,
+			BaselinePreview:       preview.baseline,
+			BaselineCaptured:      preview.baselineCaptured,
 			ForecastStart:         preview.forecastStart,
 			LaneIDs:               preview.laneIDs,
 			LocationIDs:           preview.locationIDs,
