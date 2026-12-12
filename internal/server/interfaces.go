@@ -151,6 +151,16 @@ func (routes *routeMux) ServeHTTP(response http.ResponseWriter, request *http.Re
 	routes.handler.ServeHTTP(response, request)
 }
 
+// pattern returns the registered pattern that serves the request, or an
+// empty string when no route matches.
+func (routes *routeMux) pattern(request *http.Request) string {
+	_, pattern := routes.mux.Handler(request)
+	if _, ok := routes.contracts[pattern]; !ok {
+		return ""
+	}
+	return pattern
+}
+
 func (routes *routeMux) contract(request *http.Request) (routeContract, bool) {
 	_, pattern := routes.mux.Handler(request)
 	contract, ok := routes.contracts[pattern]
@@ -199,6 +209,7 @@ func protectInterfaces(
 		if !found {
 			switch {
 			case prefersJSON(request):
+				countJSONRefusal(next, request, jsonCodeNotFound)
 				writeJSONNotFound(response, request)
 			case unmatchedBrowserRequest(request):
 				serveBrowserRecovery(response, request, http.StatusNotFound)
@@ -217,6 +228,7 @@ func protectInterfaces(
 		if policy.publicOnly && kind != publicInterface {
 			switch {
 			case contract.jsonErrors:
+				countJSONRefusal(next, request, jsonCodeNotFound)
 				writeJSONNotFound(response, request)
 			case contract.browserWarningPage && acceptsHTML(request):
 				serveBrowserRecovery(response, request, http.StatusNotFound)
@@ -232,6 +244,9 @@ func protectInterfaces(
 			kind == crewInterface && policy.allowInsecureCrew ||
 			kind == displayInterface && policy.allowInsecureDisplay
 		if !secure && !allowPlaintext {
+			if contract.jsonErrors {
+				countJSONRefusal(next, request, jsonCodeForStatus(http.StatusForbidden))
+			}
 			serveRouteError(
 				response,
 				request,

@@ -8,21 +8,27 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 )
 
 // The error codes of a JSON route (ADR 0062). A client decides by the code
 // and by recorded, never by the HTTP status class.
 const (
-	jsonCodeInvalidArgument   = "invalid_argument"
-	jsonCodeUnauthenticated   = "unauthenticated"
-	jsonCodePermissionDenied  = "permission_denied"
-	jsonCodeNotFound          = "not_found"
-	jsonCodeMethodNotAllowed  = "method_not_allowed"
-	jsonCodeResourceExhausted = "resource_exhausted"
-	jsonCodeMaintenance       = "maintenance"
-	jsonCodeUnavailable       = "unavailable"
-	jsonCodeDeadlineExceeded  = "deadline_exceeded"
-	jsonCodeInternal          = "internal"
+	jsonCodeInvalidArgument    = "invalid_argument"
+	jsonCodeUnauthenticated    = "unauthenticated"
+	jsonCodePermissionDenied   = "permission_denied"
+	jsonCodeNotFound           = "not_found"
+	jsonCodeMethodNotAllowed   = "method_not_allowed"
+	jsonCodeAborted            = "aborted"
+	jsonCodeFailedPrecondition = "failed_precondition"
+	jsonCodeReloadRequired     = "reload_required"
+	jsonCodeResourceExhausted  = "resource_exhausted"
+	jsonCodeMaintenance        = "maintenance"
+	jsonCodeUnavailable        = "unavailable"
+	jsonCodeDeadlineExceeded   = "deadline_exceeded"
+	jsonCodeInternal           = "internal"
 )
 
 // requestIDHeader carries the request ID that the server mints.
@@ -133,4 +139,68 @@ func prefersJSON(request *http.Request) bool {
 		}
 	}
 	return false
+}
+
+// jsonResponsesMetric counts the answers of JSON routes. Its labels are
+// bounded: the registered pattern or jsonUnmatchedRoute, GET, POST or
+// _OTHER, and one code. A request ID or a command ID is never a label.
+const (
+	jsonResponsesMetric = "beamers.json.responses"
+	jsonUnmatchedRoute  = "unmatched"
+	jsonCodeOK          = "ok"
+)
+
+// jsonResponseCounter counts JSON answers. The zero value counts nothing.
+type jsonResponseCounter struct {
+	counter metric.Int64Counter
+}
+
+func newJSONResponseCounter(provider metric.MeterProvider) (jsonResponseCounter, error) {
+	if provider == nil {
+		return jsonResponseCounter{}, nil
+	}
+	counter, err := provider.Meter("github.com/dotwaffle/beamers/internal/server").Int64Counter(
+		jsonResponsesMetric,
+		metric.WithDescription("Answers of JSON routes by route, method and code."),
+		metric.WithUnit("{response}"),
+	)
+	if err != nil {
+		return jsonResponseCounter{}, err
+	}
+	return jsonResponseCounter{counter: counter}, nil
+}
+
+func (responses jsonResponseCounter) add(ctx context.Context, route, method, code string) {
+	if responses.counter == nil {
+		return
+	}
+	responses.counter.Add(ctx, 1, metric.WithAttributes(
+		attribute.String("http.route", route),
+		attribute.String("http.request.method", jsonMethodLabel(method)),
+		attribute.String("beamers.code", code),
+	))
+}
+
+// jsonMethodLabel keeps an arbitrary method token out of the labels.
+func jsonMethodLabel(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodPost:
+		return method
+	default:
+		return "_OTHER"
+	}
+}
+
+// jsonRefusalCounter counts a JSON answer that a step before the route
+// handler writes. The application implements it.
+type jsonRefusalCounter interface {
+	countJSONRefusal(request *http.Request, code string)
+}
+
+// countJSONRefusal counts a refusal before the route handler, when the
+// handler counts JSON answers at all.
+func countJSONRefusal(next any, request *http.Request, code string) {
+	if counter, ok := next.(jsonRefusalCounter); ok {
+		counter.countJSONRefusal(request, code)
+	}
 }
