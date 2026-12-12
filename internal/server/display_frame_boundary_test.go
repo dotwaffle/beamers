@@ -46,6 +46,7 @@ type boundaryFixture struct {
 	displayID    int
 	locationID   int
 	credential   string
+	dataDir      string
 }
 
 var boundaryFixtureStart = time.Date(2026, 8, 21, 9, 30, 0, 0, time.UTC)
@@ -131,7 +132,7 @@ func newBoundaryFixture(t *testing.T, viewKey string) *boundaryFixture {
 	fixture := &boundaryFixture{
 		installation: installation, actor: actor, clock: clock, tickets: tickets,
 		eventID: event.ID, displayID: claimed.ID, locationID: published.Locations[0].ID,
-		credential: enrollment.Credential,
+		credential: enrollment.Credential, dataDir: dataDir,
 	}
 	fixture.assign(t, viewKey, "boundary-assign")
 	return fixture

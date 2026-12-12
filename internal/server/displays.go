@@ -52,23 +52,13 @@ func registerDisplayRoutes(
 		enrollmentLimiter:     newAuthFailureLimiter(time.Now, logger),
 		invalidations:         &displayInvalidationCache{},
 	}
-	mux.HandleFunc(
-		"/display",
-		routeContract{
-			kind: displayInterface, mutatesOnRead: true, browserWarningPage: true,
-		},
-		handlers.display,
-	)
+	mux.HandleFunc("/display", displayPageRoute(), handlers.display)
 	mux.HandleFunc("/display/client.js", displayRoute(), handlers.clientJavaScript)
 	mux.HandleFunc(displays.ChakraPetchRegularPath(), displayRoute(), handlers.font)
 	mux.HandleFunc(displays.OpenSansPath(), displayRoute(), handlers.font)
 	mux.HandleFunc(displays.StylesheetPath(), displayRoute(), handlers.stylesheet)
 	mux.HandleFunc("/display/assets/", displayRoute(), handlers.clientJavaScript)
-	mux.HandleFunc(
-		"/display/events",
-		routeContract{kind: displayInterface, persistent: true},
-		handlers.events,
-	)
+	mux.HandleFunc("/display/events", displayEventsRoute(), handlers.events)
 	mux.HandleFunc("/admin/displays", crewRoute(), handlers.list)
 	mux.HandleFunc(
 		"/admin/displays/enroll",
@@ -549,4 +539,12 @@ func clearDisplayEnrollmentCookie(response http.ResponseWriter, request *http.Re
 		Name: displayEnrollmentCookieName, Path: "/display", Expires: time.Unix(1, 0).UTC(), MaxAge: -1,
 		HttpOnly: true, Secure: requestIsSecure(request), SameSite: http.SameSiteStrictMode,
 	})
+}
+
+func displayPageRoute() routeContract {
+	return routeContract{kind: displayInterface, mutatesOnRead: true, browserWarningPage: true}
+}
+
+func displayEventsRoute() routeContract {
+	return routeContract{kind: displayInterface, persistent: true}
 }

@@ -1,7 +1,6 @@
 # Render Display frames on the server
 
-Status: accepted, partly implemented.
-The Display behavior during maintenance is not implemented: see "Implementation status".
+Status: accepted, implemented.
 Amends ADR-0006, ADR-0039 and ADR-0048.
 
 The server renders each Display frame with templ, and the Display client inserts that markup.
@@ -71,4 +70,8 @@ The previewed Theme replaces the built-in Theme after composition, so a Draft wi
 Only a successful preview response permits framing by the same origin.
 The Event Theme page shows it in an `iframe` with `sandbox="allow-same-origin"`.
 
-A JSON maintenance response for the frame route, and the Display behavior during maintenance and an upgrade, are not implemented.
+During a Restore, an upgrade, and a shutdown, `/display/frame` and `/display/acknowledgment` answer 503 with the `X-Beamers-Maintenance` header and the JSON error form with the code `maintenance`.
+During an upgrade, `/display` and `/display/events` answer 503 with the same header.
+The shutdown drain refuses frame requests with shutdown maintenance.
+The client treats each maintenance kind as maintenance: it keeps the frame and shows Stale.
+Stale stays across retries, the preflight, and the acknowledgment until a frame with status 200, a refused credential, or a preflight that names the available versions.

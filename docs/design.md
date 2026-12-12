@@ -547,6 +547,9 @@ Displays retain their last committed frame across server restarts, upgrades, tra
 They reconnect with bounded backoff and jitter, verify protocol and markup compatibility, request the current frame, and reload content-addressed assets automatically when required.
 Each frame gives the time of its next refresh.
 At that time a Display requests a new frame, so a Forecast End, a change of Event day, and the expiry of an Override change the Display with no write.
+During a Restore, an upgrade, or a shutdown, the Display routes answer maintenance, and a Display keeps its frame and shows Stale.
+Stale stays through failed retries until the server answers with a frame, refuses the Display credential, or names the available versions.
+The shutdown drain refuses frame requests, so a Display does not get a frame from a process that is stopping.
 Ordinary recovery never requires a manual refresh.
 
 Completed Results Reveals restore directly to final state after reconnect or restart.

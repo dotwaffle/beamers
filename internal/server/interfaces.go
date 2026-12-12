@@ -59,6 +59,9 @@ type routeContract struct {
 	// jsonErrors makes every error of the route, also one raised before the
 	// handler, use the JSON form {"code", "message"}.
 	jsonErrors bool
+	// rejectDuringDrain refuses the route with shutdown maintenance while
+	// the shutdown drain refuses mutations. The route stays a read.
+	rejectDuringDrain bool
 }
 
 func crewRoute() routeContract {

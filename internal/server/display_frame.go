@@ -42,6 +42,7 @@ const (
 	codeMethodNotAllowed       = "method_not_allowed"
 	codeSecureTransport        = "secure_transport_required"
 	codeCrossOriginRequest     = "cross_origin_request_rejected"
+	codeMaintenance            = "maintenance"
 	displayFrameOutcomeOK      = "ok"
 	displayFrameMeterName      = "github.com/dotwaffle/beamers/internal/server"
 	displayFramesCounter       = "beamers.display.frames"
@@ -94,20 +95,23 @@ func registerDisplayFrameRoutes(
 		refusals:              newDisplayRefusalLog(time.Now),
 		frames:                frames, acknowledgments: acknowledgments,
 	}
-	mux.HandleFunc(
-		"/display/frame",
-		routeContract{kind: displayInterface, jsonErrors: true},
-		handlers.frame,
-	)
-	mux.HandleFunc(
-		"/display/acknowledgment",
-		routeContract{
-			kind: displayInterface, jsonErrors: true,
-			maxBodyBytes: displayAcknowledgmentBodyBytes,
-		},
-		handlers.acknowledgment,
-	)
+	mux.HandleFunc("/display/frame", displayFrameRoute(), handlers.frame)
+	mux.HandleFunc("/display/acknowledgment", displayAcknowledgmentRoute(), handlers.acknowledgment)
 	return nil
+}
+
+// displayFrameRoute is the contract of the frame route. A frame during the
+// shutdown drain would name a state that the next process may not serve,
+// so the drain refuses it with maintenance (ADR 0064).
+func displayFrameRoute() routeContract {
+	return routeContract{kind: displayInterface, jsonErrors: true, rejectDuringDrain: true}
+}
+
+func displayAcknowledgmentRoute() routeContract {
+	return routeContract{
+		kind: displayInterface, jsonErrors: true,
+		maxBodyBytes: displayAcknowledgmentBodyBytes,
+	}
 }
 
 type displayFrameTheme struct {

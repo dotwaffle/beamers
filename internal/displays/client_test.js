@@ -147,6 +147,119 @@ test("maintenance retains the frame and reports Stale instead of Disconnected", 
   assert.equal(browser.eventSources.length, 1);
 });
 
+for (const kind of ["upgrade", "restore", "shutdown"]) {
+  test(`${kind} maintenance keeps Stale across failed retries until a frame arrives`, async () => {
+    const browser = await startBrowser({
+      entry: "standby",
+      frames: [
+        {status: 503, maintenance: kind},
+        {fail: true},
+        {status: 503},
+        {fixture: "standby"},
+      ],
+    });
+    assert.equal(browser.indicator.dataset.connection, "stale");
+    await browser.advance(500);
+    assert.equal(browser.frameRequests, 2);
+    assert.equal(browser.indicator.dataset.connection, "stale");
+    await browser.advance(1000);
+    assert.equal(browser.frameRequests, 3);
+    assert.equal(browser.indicator.dataset.connection, "stale");
+    await browser.advance(2000);
+    assert.equal(browser.frameRequests, 4);
+    assert.equal(browser.indicator.dataset.connection, "connecting");
+    browser.eventSources[0].emit("open");
+    assert.equal(browser.indicator.dataset.connection, "connected");
+  });
+}
+
+test("a stream failure during maintenance keeps Stale", async () => {
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "standby"}, {status: 503, maintenance: "restore"}],
+  });
+  browser.eventSources[0].emit("open");
+  browser.invalidate();
+  await browser.flush();
+  assert.equal(browser.indicator.dataset.connection, "stale");
+  browser.eventSources[0].emit("error");
+  assert.equal(browser.indicator.dataset.connection, "stale");
+});
+
+test("a refused credential ends the Stale latch", async () => {
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{status: 503, maintenance: "upgrade"}, {status: 401}],
+  });
+  assert.equal(browser.indicator.dataset.connection, "stale");
+  await browser.advance(500);
+  assert.equal(browser.frameRequests, 2);
+  assert.equal(browser.indicator.dataset.connection, "disconnected");
+});
+
+test("a maintenance answer to the preflight keeps Stale, and a version answer ends it", async () => {
+  const hanging = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "standby"}, {status: 503, maintenance: "upgrade"}],
+    preflight: {hang: true},
+  });
+  hanging.invalidate();
+  await hanging.flush();
+  assert.equal(hanging.indicator.dataset.connection, "stale");
+  hanging.invalidate({markup_version: "beamers.display.markup.v2"});
+  await hanging.flush();
+  assert.equal(hanging.entryRequests, 1);
+  assert.equal(hanging.indicator.dataset.connection, "stale");
+
+  const maintained = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "standby"}, {status: 503, maintenance: "upgrade"}],
+    preflight: {maintenance: "upgrade"},
+  });
+  maintained.eventSources[0].emit("open");
+  maintained.invalidate({markup_version: "beamers.display.markup.v2"});
+  await maintained.flush();
+  assert.equal(maintained.entryRequests, 1);
+  assert.equal(maintained.reloads, 0);
+  assert.equal(maintained.indicator.dataset.connection, "stale");
+  await maintained.advance(500);
+  assert.equal(maintained.frameRequests, 2);
+  assert.equal(maintained.indicator.dataset.connection, "stale");
+
+  const answered = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "standby"}, {status: 503, maintenance: "upgrade"}],
+    preflight: {asset: "asset-current", markup: markupVersion},
+  });
+  answered.invalidate();
+  await answered.flush();
+  assert.equal(answered.indicator.dataset.connection, "stale");
+  answered.invalidate({markup_version: "beamers.display.markup.v2"});
+  await answered.flush();
+  assert.equal(answered.entryRequests, 1);
+  assert.equal(answered.reloads, 0);
+  assert.equal(answered.indicator.dataset.connection, "disconnected");
+});
+
+test("a maintenance answer to an acknowledgment sets Stale and is not a refusal", async () => {
+  const browser = await startBrowser({
+    entry: "standby",
+    frames: [{fixture: "standby"}],
+    acknowledgmentStatuses: [{status: 503, maintenance: "shutdown"}],
+  });
+  assert.equal(browser.indicator.dataset.connection, "stale");
+  for (let refresh = 0; refresh < 3; refresh++) {
+    browser.invalidate();
+    await browser.flush();
+  }
+  assert.equal(browser.frameRequests, 4);
+  assert.equal(browser.indicator.dataset.connection, "stale");
+  assert.equal(browser.html.dataset.acknowledgment, undefined);
+  // An open stream is not an authoritative answer.
+  browser.eventSources[0].emit("open");
+  assert.equal(browser.indicator.dataset.connection, "stale");
+});
+
 test("invalidation requests a frame instead of treating SSE as authority", async () => {
   const browser = await startBrowser({
     entry: "standby",
@@ -1235,9 +1348,15 @@ async function startBrowser(options = {}) {
     if (url === "/display/acknowledgment") {
       const parsed = JSON.parse(request.body);
       acknowledgments.push(parsed);
+      // An answer is a status, or {status, maintenance}.
       const statuses = options.acknowledgmentStatuses ?? [204];
-      const status = statuses[Math.min(acknowledgments.length - 1, statuses.length - 1)];
-      return {ok: status >= 200 && status < 300, status, headers: headers({})};
+      const answer = statuses[Math.min(acknowledgments.length - 1, statuses.length - 1)];
+      const status = answer.status ?? answer;
+      return {
+        ok: status >= 200 && status < 300,
+        status,
+        headers: headers({"X-Beamers-Maintenance": answer.maintenance}),
+      };
     }
     if (url === "/display") {
       browser.entryRequests++;
@@ -1250,6 +1369,9 @@ async function startBrowser(options = {}) {
           browser.preflightAborts++;
           throw error;
         }
+      }
+      if (preflight.maintenance) {
+        return {ok: false, status: 503, headers: headers({"X-Beamers-Maintenance": preflight.maintenance})};
       }
       return {
         ok: true,

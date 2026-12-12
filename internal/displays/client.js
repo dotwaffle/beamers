@@ -71,6 +71,11 @@ let eventSource;
 let eventSourceStreamId = "";
 let streamConnected = false;
 let updateFailing = false;
+// maintenanceLatched keeps Stale on screen from the first maintenance
+// answer until an authoritative answer that is not maintenance: a frame
+// with status 200, a refused credential, or a preflight that names the
+// available versions. Transport failures and retries keep it.
+let maintenanceLatched = false;
 
 let requestGeneration = 0;
 let requestActive = false;
@@ -157,7 +162,7 @@ function completeRequest(outcome) {
     }
     return;
   case "maintenance":
-    setConnection("stale", "Stale during maintenance. Retrying…");
+    enterMaintenance();
     scheduleRetry();
     return;
   default:
@@ -165,7 +170,7 @@ function completeRequest(outcome) {
       authenticationFailures++;
     }
     if (!updateFailing) {
-      setConnection("disconnected", "Connection lost. Reconnecting…");
+      showDisconnected("Connection lost. Reconnecting…");
     }
     if (authenticationFailures >= failureLimit) {
       authenticationFailures = 0;
@@ -217,11 +222,15 @@ async function fetchFrameOnce() {
       signal: controller.signal,
     });
     if (!response.ok) {
-      if (response.headers.get("X-Beamers-Maintenance") === "upgrade") {
+      if (maintenanceAnswer(response)) {
         throw new MaintenanceError();
+      }
+      if (response.status === 401) {
+        leaveMaintenance();
       }
       throw new FrameRequestError(response.status);
     }
+    leaveMaintenance();
     const frame = await response.json();
     const completedAt = performance.now();
     const elapsed = completedAt - startedAt;
@@ -434,7 +443,7 @@ function ensureEventStream(frame) {
     }
     streamConnected = true;
     recoveryAttempt = 0;
-    if (!updateFailing) {
+    if (!updateFailing && !maintenanceLatched) {
       setConnection("connected", "Connected");
     }
   });
@@ -466,7 +475,7 @@ function ensureEventStream(frame) {
     eventSourceStreamId = "";
     streamConnected = false;
     if (!updateFailing) {
-      setConnection("disconnected", "Connection lost. Reconnecting…");
+      showDisconnected("Connection lost. Reconnecting…");
     }
     // A complete frame comes before live updates again (ADR 0038).
     scheduleRetry();
@@ -481,7 +490,9 @@ async function controlledReload(assetVersion, markupVersion) {
     return;
   }
   reloadActive = true;
-  setConnection("incompatible", "Updating Display…");
+  if (!maintenanceLatched) {
+    setConnection("incompatible", "Updating Display…");
+  }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), requestTimeoutMilliseconds);
   try {
@@ -491,8 +502,16 @@ async function controlledReload(assetVersion, markupVersion) {
       headers: {"X-Beamers-Display-Preflight": "1"},
       signal: controller.signal,
     });
+    if (maintenanceAnswer(response)) {
+      enterMaintenance();
+      releaseReload();
+      return;
+    }
     const availableAsset = response.headers.get("X-Beamers-Display-Asset");
     const availableMarkup = response.headers.get("X-Beamers-Display-Markup");
+    if (response.ok && availableAsset && availableMarkup) {
+      leaveMaintenance();
+    }
     if (!response.ok || !availableAsset || !availableMarkup ||
         (assetVersion && availableAsset !== assetVersion) ||
         (markupVersion && availableMarkup !== markupVersion)) {
@@ -516,8 +535,37 @@ async function controlledReload(assetVersion, markupVersion) {
 
 function releaseReload() {
   reloadActive = false;
-  setConnection("disconnected", "Connection lost. Reconnecting…");
+  showDisconnected("Connection lost. Reconnecting…");
   scheduleRetry();
+}
+
+// maintenanceAnswer reports a maintenance answer of any kind: upgrade,
+// restore or shutdown.
+function maintenanceAnswer(response) {
+  return Boolean(response.headers.get("X-Beamers-Maintenance"));
+}
+
+function enterMaintenance() {
+  maintenanceLatched = true;
+  setConnection("stale", "Stale during maintenance. Retrying…");
+}
+
+function leaveMaintenance() {
+  if (!maintenanceLatched) {
+    return;
+  }
+  maintenanceLatched = false;
+  setConnection("connecting", "Connecting…");
+}
+
+// showDisconnected shows a lost connection, but keeps Stale while the
+// maintenance latch is set.
+function showDisconnected(message) {
+  if (maintenanceLatched) {
+    setConnection("stale", "Stale during maintenance. Retrying…");
+    return;
+  }
+  setConnection("disconnected", message);
 }
 
 // parseFrame parses both parts of a frame into detached nodes. Template
@@ -930,6 +978,12 @@ async function acknowledgeFrame(proof, rendererUnstable) {
     });
   } catch {
     // Applied-state reporting never replaces the frame on screen.
+    return;
+  }
+  // A maintenance answer is not a refusal. It sets Stale, and the periodic
+  // refresh finds the end of the maintenance.
+  if (maintenanceAnswer(response)) {
+    enterMaintenance();
     return;
   }
   // The client never starts a request because of a refusal. A newer frame
