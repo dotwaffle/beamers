@@ -389,27 +389,27 @@ func TestCrewControlsProgramThroughJSON(t *testing.T) {
 }
 
 type programJSONResultChannel struct {
-	ViewerAccountID      int    `json:"viewer_account_id"`
-	ControlGeneration    string `json:"control_generation"`
-	LiveStateRevision    int    `json:"live_state_revision"`
-	ControlStateRevision int    `json:"control_state_revision"`
-	Preview              *struct {
-		Ref json.RawMessage `json:"ref"`
-	} `json:"preview"`
-	Items []struct {
-		Ref json.RawMessage `json:"ref"`
-	} `json:"items"`
-	ProgramOutput *struct {
-		Ref    json.RawMessage `json:"ref"`
-		Result *struct {
-			Status string `json:"status"`
-			Replay bool   `json:"replay"`
-		} `json:"result"`
-	} `json:"program_output"`
+	ViewerAccountID      int                     `json:"viewer_account_id"`
+	ControlGeneration    string                  `json:"control_generation"`
+	LiveStateRevision    int                     `json:"live_state_revision"`
+	ControlStateRevision int                     `json:"control_state_revision"`
+	Preview              *programJSONResultItem  `json:"preview"`
+	Next                 *programJSONResultItem  `json:"next"`
+	Items                []programJSONResultItem `json:"items"`
+	ProgramOutput        *programJSONResultItem  `json:"program_output"`
 }
 
-// programResultFixture is a Live Ceremony with a claimed Program Channel
-// and its first Result on Program Output.
+type programJSONResultItem struct {
+	Ref    json.RawMessage `json:"ref"`
+	Result *struct {
+		Status  string `json:"status"`
+		Release string `json:"release"`
+		Replay  bool   `json:"replay"`
+	} `json:"result"`
+}
+
+// programResultFixture is a Live Ceremony with a claimed Program Channel.
+// newProgramResultFixture also takes its first Result to Program Output.
 type programResultFixture struct {
 	t          *testing.T
 	program    programJSONClient
@@ -417,6 +417,19 @@ type programResultFixture struct {
 }
 
 func newProgramResultFixture(t *testing.T, administrator *http.Client, server *runningServer) programResultFixture {
+	t.Helper()
+	fixture := newClaimedProgramResultFixture(t, administrator, server)
+	channel := fixture.read()
+	take := fixture.common("result-json-take", channel)
+	take["preview"] = channel.Preview.Ref
+	take["expected_live_state_revision"] = channel.LiveStateRevision
+	fixture.program.mustApply("take", take)
+	return fixture
+}
+
+func newClaimedProgramResultFixture(
+	t *testing.T, administrator *http.Client, server *runningServer,
+) programResultFixture {
 	t.Helper()
 	prepareActiveSchedule(t, administrator, server)
 	ceremonyID := prepareBrowserPrizegiving(t, administrator, server)
@@ -429,11 +442,6 @@ func newProgramResultFixture(t *testing.T, administrator *http.Client, server *r
 	claim := fixture.common("result-json-claim", channel)
 	claim["action"] = "Claim"
 	program.mustApply("control", claim)
-	channel = fixture.read()
-	take := fixture.common("result-json-take", channel)
-	take["preview"] = channel.Preview.Ref
-	take["expected_live_state_revision"] = channel.LiveStateRevision
-	program.mustApply("take", take)
 	return fixture
 }
 
@@ -486,11 +494,81 @@ func TestCrewActsOnResultsThroughJSON(t *testing.T) {
 	if status := fixture.read().ProgramOutput.Result.Status; status != "Revealed" {
 		t.Fatalf("Result after Skip to final = %s", status)
 	}
+	revealed := fixture.read()
 	fixture.act("result-json-replay", "ReplayReveal")
-	if replayed := fixture.read().ProgramOutput.Result; !replayed.Replay {
-		t.Fatalf("Result after Replay reveal = %+v", replayed)
+	// Replay reveal starts a new presentation only.
+	replayed := fixture.read()
+	if result := replayed.ProgramOutput.Result; !result.Replay || result.Status != "Revealed" ||
+		result.Release != revealed.ProgramOutput.Result.Release ||
+		replayed.LiveStateRevision <= revealed.LiveStateRevision {
+		t.Fatalf("Result after Replay reveal = %+v at revision %d, before %+v at revision %d",
+			result, replayed.LiveStateRevision, revealed.ProgramOutput.Result, revealed.LiveStateRevision)
+	}
+
+	// Only the Control Owner acts on a Result; the refusal is recorded.
+	producer := provisionProgramProducer(t, fixture.program.client, server)
+	other := fixture
+	other.program.client = producer
+	current := other.read()
+	body := other.common("result-json-not-owner", current)
+	body["action"] = "ReplayReveal"
+	body["item"] = current.ProgramOutput.Ref
+	body["expected_program_revision"] = current.LiveStateRevision
+	for attempt := range 2 {
+		other.program.recordedRefusal(
+			other.program.command("result-action", body), http.StatusForbidden, "permission_denied",
+			attempt == 1, false,
+		)
 	}
 	server.stop(t)
+}
+
+// TestCrewSkipsAResultFromStageThroughJSON skips the Pending Result that is
+// both Preview and Next, so it never reaches Program Output.
+func TestCrewSkipsAResultFromStageThroughJSON(t *testing.T) {
+	administrator, server := startAuthenticatedAdministrator(t)
+	fixture := newClaimedProgramResultFixture(t, administrator, server)
+	before := fixture.read()
+	if before.Preview == nil || before.Next == nil || before.Preview.Result == nil ||
+		before.Preview.Result.Status != "Pending" || !bytes.Equal(before.Preview.Ref, before.Next.Ref) {
+		t.Fatalf("claimed Ceremony channel = %+v", before)
+	}
+	body := fixture.common("result-json-skip-from-stage", before)
+	body["action"] = "SkipFromStage"
+	body["item"] = before.Preview.Ref
+	body["expected_program_revision"] = before.LiveStateRevision
+	fixture.program.mustApply("result-action", body)
+	after := fixture.read()
+	if after.LiveStateRevision <= before.LiveStateRevision ||
+		len(after.Items) != 1 || after.Items[0].Result.Status != "Skipped" ||
+		!bytes.Equal(after.ProgramOutput.Ref, before.ProgramOutput.Ref) {
+		t.Fatalf("channel after Skip from stage = %+v", after)
+	}
+	server.stop(t)
+}
+
+// provisionProgramProducer creates a second Producer of the Event and signs
+// it in.
+func provisionProgramProducer(t *testing.T, administrator *http.Client, server *runningServer) *http.Client {
+	t.Helper()
+	const password = "producer correct horse battery staple"
+	assertJSONRequest(
+		t, administrator, server.address, "/admin/accounts",
+		map[string]string{"name": "Pat Producer", "password": password, "command_id": "create-account-pat"},
+		http.StatusCreated, "{\"id\":2,\"name\":\"Pat Producer\",\"administrator\":false}\n",
+	)
+	assertJSONRequest(
+		t, administrator, server.address, "/admin/events/1/grants",
+		map[string]any{"account_id": 2, "role": "Producer", "command_id": "grant-pat-producer"},
+		http.StatusCreated, "{\"event_id\":1,\"account_id\":2,\"role\":\"Producer\"}\n",
+	)
+	producer := authenticatedClient(t)
+	assertJSONRequest(
+		t, producer, server.address, "/auth/sign-in",
+		map[string]string{"name": "Pat Producer", "password": password},
+		http.StatusNoContent, "",
+	)
+	return producer
 }
 
 // TestOnlyTheChannelReadPublishesAnElapsedReveal pins that the Program

@@ -6,6 +6,7 @@ import vm from "node:vm";
 // The fixtures pin the JSON that control.js reads and sends to the Go
 // projection and decoders; program_json_test.go reads the same files.
 const channelFixture = new URL("testdata/channel.json", import.meta.url);
+const resultChannelFixture = new URL("testdata/result-channel.json", import.meta.url);
 const commandsFixture = new URL("testdata/commands.json", import.meta.url);
 const RELOAD_KEY = "beamers-program-reload";
 
@@ -92,9 +93,14 @@ function fakeDocument() {
     createTextNode: (text) => ({textContent: text}),
   };
   document.createElement = () => new FakeElement(document);
-  document.controls = ["CLAIM", "REQUEST_HANDOVER", "HANDOVER", "TAKEOVER"].map((action) => {
+  document.controls = ["CLAIM", "REQUEST_HANDOVER", "HANDOVER", "TAKEOVER", "DISCONNECT"].map((action) => {
     const button = new FakeElement(document);
     button.dataset.controlAction = `CONTROL_ACTION_${action}`;
+    return button;
+  });
+  document.results = ["Reveal", "ReplayReveal", "SkipToFinal", "SkipFromStage"].map((action) => {
+    const button = new FakeElement(document);
+    button.dataset.resultAction = action;
     return button;
   });
   document.querySelector = (selector) => {
@@ -103,7 +109,11 @@ function fakeDocument() {
     return nodes.get(selector);
   };
   document.querySelectorAll = (selector) =>
-    selector === "[data-control-action]" ? document.controls : [];
+    selector === "[data-control-action]"
+      ? document.controls
+      : selector === "[data-result-action]"
+      ? document.results
+      : [];
   document.querySelector("#connection-status").textContent = "Loading authoritative state…";
   return document;
 }
@@ -120,6 +130,17 @@ function answer(status, body, build = "build-a") {
 
 function channel(overrides = {}) {
   return {...JSON.parse(fs.readFileSync(channelFixture, "utf8")).channel, ...overrides};
+}
+
+// resultChannel is the Prizegiving fixture: a Taken Result on Program
+// Output, and a Pending Result with the same title as Next and Preview.
+function resultChannel(overrides = {}) {
+  return {...JSON.parse(fs.readFileSync(resultChannelFixture, "utf8")).channel, ...overrides};
+}
+
+// withStatus returns the item with another Result status.
+function withStatus(item, status) {
+  return {...item, result: {...item.result, status}};
 }
 
 function refusal(status, code, message, members = {}) {
@@ -330,12 +351,17 @@ test("command IDs fall back to random bytes outside a secure context", () => {
 });
 
 test("the console sends the bodies that the Go decoders accept", async () => {
-  const {env} = await started();
+  const {env, console} = await started();
   await click(env.document.controls[0]);
   const beacon = env.node("#program-items").buttons().find((button) => button.textContent === "Beacon");
   await click(beacon);
   await click(env.node("#take"));
   await click(env.node("#defer"));
+  env.channel = resultChannel();
+  await console.read();
+  await click(env.document.controls[4]);
+  await click(env.document.results[0]);
+  await click(env.document.results[3]);
   const sent = env.posts().map((request) => ({
     route: request.url.replace("/crew/program/2/", ""),
     body: request.init.body,
@@ -405,6 +431,8 @@ test("a page that starts in the upgrade shell keeps its stream and retries the r
   assert.equal(env.due().map((timer) => timer.delay).join(","), "1000");
   await click(env.node("#take"));
   await click(env.document.controls[0]);
+  await click(env.document.controls[4]);
+  for (const button of env.document.results) await click(button);
   assert.equal(env.posts().length, 0);
   assert.equal(env.node("#connection-status").textContent, "Loading authoritative state…");
   env.fire(env.due()[0]);
@@ -863,4 +891,178 @@ test("a takeover asks once and its retry sends the same bytes", async () => {
   const [first, second] = env.posts();
   assert.equal(second.init.body, first.init.body);
   assert.equal(JSON.parse(first.init.body).confirmed, true);
+});
+
+test("Result buttons show the actions that the Result on stage offers", async () => {
+  const env = fakeEnvironment();
+  env.channel = resultChannel();
+  const {console} = await started(env);
+  const shown = () => env.document.results
+    .filter((button) => !button.hidden)
+    .map((button) => button.textContent)
+    .join(",");
+  const output = env.channel.program_output;
+  assert.equal(shown(), "Reveal Best,Skip to final Best,Skip from stage Best");
+  const cases = [
+    ["Revealing", "Skip to final Best,Skip from stage Best"],
+    ["Revealed", "Replay reveal Best,Skip from stage Best"],
+    ["Skipped", "Skip from stage Best"],
+  ];
+  for (const [status, want] of cases) {
+    env.channel = resultChannel({program_output: withStatus(output, status)});
+    await console.read();
+    assert.equal(shown(), want, status);
+  }
+  // Skip from stage needs a Pending Result that is both Preview and Next.
+  env.channel = resultChannel({preview: env.channel.current});
+  await console.read();
+  assert.equal(shown(), "Reveal Best,Skip to final Best");
+  const later = resultChannel().next;
+  env.channel = resultChannel({
+    preview: {...later, ref: {...later.ref, result: {...later.ref.result, display_order: 3}}},
+  });
+  await console.read();
+  assert.equal(shown(), "Reveal Best,Skip to final Best");
+  env.channel = resultChannel({preview: withStatus(resultChannel().next, "Skipped")});
+  await console.read();
+  assert.equal(shown(), "Reveal Best,Skip to final Best");
+  env.channel = resultChannel({preview_unavailable: true});
+  await console.read();
+  assert.equal(shown(), "Reveal Best,Skip to final Best");
+  // Only the connected Control Owner sees Result actions.
+  for (const owner of [
+    {account_id: 2, name: "Other", connected: true},
+    {account_id: 1, name: "Ada Admin", connected: false},
+    undefined,
+  ]) {
+    env.channel = resultChannel({control_owner: owner});
+    await console.read();
+    assert.equal(shown(), "", JSON.stringify(owner));
+    for (const button of env.document.results) await click(button);
+  }
+  // An Entry on stage offers no Result action.
+  env.channel = channel();
+  await console.read();
+  assert.equal(shown(), "");
+  for (const button of env.document.results) await click(button);
+  assert.equal(env.posts().length, 0);
+});
+
+test("a Result action names its Result by the complete reference", async () => {
+  const env = fakeEnvironment();
+  env.channel = resultChannel();
+  await started(env);
+  await click(env.document.results[0]);
+  const [reveal] = env.posts();
+  assert.equal(reveal.url, "/crew/program/2/result-action");
+  const body = JSON.parse(reveal.init.body);
+  assert.equal(body.action, "Reveal");
+  assert.equal(JSON.stringify(body.item), JSON.stringify(env.channel.program_output.ref));
+  assert.equal(body.control_generation, "generation-fixture");
+  assert.equal(body.expected_program_revision, 9);
+  assert.equal(body.expected_control_state_revision, 4);
+  assert.equal(body.expected_account_id, 1);
+  // The Pending Result with the same title is a different item.
+  await click(env.document.results[3]);
+  const skip = JSON.parse(env.posts()[1].init.body);
+  assert.equal(skip.action, "SkipFromStage");
+  assert.equal(JSON.stringify(skip.item), JSON.stringify(env.channel.next.ref));
+  assert.ok(!api.sameRef(skip.item, body.item));
+});
+
+test("Skip from stage asks once and names the position", async () => {
+  const env = fakeEnvironment();
+  env.channel = resultChannel();
+  await started(env);
+  const skip = env.document.results[3];
+  env.confirmAnswer = false;
+  await click(skip);
+  assert.equal(env.posts().length, 0);
+  assert.equal(env.confirms[0], "Skip Best (position 2) from stage? It is still published at ceremony end.");
+  env.confirmAnswer = true;
+  env.commandAnswers.push(new Error("offline"));
+  await click(skip);
+  assert.equal(skip.textContent, "Retry exact Skip from stage Best");
+  await click(skip);
+  assert.equal(env.confirms.length, 2);
+  const [first, second] = env.posts();
+  assert.equal(second.init.body, first.init.body);
+  // Other Result actions never ask.
+  await click(env.document.results[0]);
+  assert.equal(env.confirms.length, 2);
+});
+
+test("a pending Reveal keeps its retry after its button is hidden", async () => {
+  const env = fakeEnvironment();
+  env.channel = resultChannel();
+  await started(env);
+  const revealing = resultChannel({program_output: withStatus(resultChannel().program_output, "Revealing")});
+  env.commandAnswers.push(new Error("timeout"));
+  env.readAnswers.push(answer(200, {channel: revealing}));
+  await click(env.document.results[0]);
+  assert.equal(env.document.results[0].hidden, true);
+  const retry = env.pendingButton("Retry exact Reveal Best");
+  assert.ok(retry);
+  await click(retry);
+  const [first, second] = env.posts();
+  assert.equal(second.init.body, first.init.body);
+  assert.equal(env.pendingText(), "");
+});
+
+test("a pending action on one Result does not repeat on another Result", async () => {
+  const env = fakeEnvironment();
+  env.channel = resultChannel();
+  const {console} = await started(env);
+  env.commandAnswers.push(new Error("timeout"));
+  await click(env.document.results[0]);
+  assert.equal(env.document.results[0].textContent, "Retry exact Reveal Best");
+  const other = {...resultChannel().next, result: {...resultChannel().next.result, status: "Taken"}};
+  env.channel = resultChannel({program_output: other});
+  await console.read();
+  assert.equal(env.document.results[0].textContent, "Reveal Best");
+  await click(env.document.results[0]);
+  const bodies = env.posts().map((request) => JSON.parse(request.init.body));
+  assert.equal(bodies.length, 2);
+  assert.notEqual(bodies[1].command_id, bodies[0].command_id);
+  assert.equal(bodies[1].item.result.display_order, 2);
+});
+
+test("a suspended page sends no Result action", async () => {
+  const env = fakeEnvironment();
+  env.channel = resultChannel();
+  await started(env);
+  env.commandAnswers.push(refusal(409, "account_mismatch", "Another Account is signed in."));
+  // The suspension reads at once, and the attempt reads after its answer.
+  env.readAnswers.push(refusal(403, "permission_denied", "denied"), refusal(403, "permission_denied", "denied"));
+  await click(env.document.results[0]);
+  assert.ok(env.document.results.every((button) => button.disabled || button.hidden));
+  await click(env.document.results[0]);
+  await click(env.document.results[3]);
+  assert.equal(env.posts().length, 1);
+  assert.equal(env.confirms.length, 0);
+});
+
+test("Disconnect shows only for the connected owner and keeps control", async () => {
+  const {env, console} = await started();
+  const disconnect = env.document.controls[4];
+  assert.equal(disconnect.hidden, false);
+  assert.equal(disconnect.textContent, "Mark me disconnected");
+  assert.equal(env.node("#disconnect-hint").hidden, false);
+  await click(disconnect);
+  const body = JSON.parse(env.posts()[0].init.body);
+  assert.equal(body.action, "Disconnect");
+  assert.equal(body.confirmed, false);
+  assert.equal(body.expected_account_id, 1);
+  for (const owner of [
+    {account_id: 1, name: "Ada Admin", connected: false},
+    {account_id: 2, name: "Other", connected: true},
+    undefined,
+  ]) {
+    env.channel = channel({control_owner: owner});
+    await console.read();
+    assert.equal(disconnect.hidden, true, JSON.stringify(owner));
+    assert.equal(env.node("#disconnect-hint").hidden, true);
+    await click(disconnect);
+  }
+  assert.equal(env.posts().length, 1);
 });

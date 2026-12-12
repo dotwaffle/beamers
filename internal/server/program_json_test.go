@@ -468,8 +468,9 @@ func TestProgramJSONReadRefusals(t *testing.T) {
 // The console fixtures pin the JSON that control.js reads and sends to the
 // Go projection and decoders. control_test.js reads the same files.
 const (
-	consoleChannelFixture  = "../programview/testdata/channel.json"
-	consoleCommandsFixture = "../programview/testdata/commands.json"
+	consoleChannelFixture       = "../programview/testdata/channel.json"
+	consoleResultChannelFixture = "../programview/testdata/result-channel.json"
+	consoleCommandsFixture      = "../programview/testdata/commands.json"
 )
 
 func consoleFixtureView() programcontrol.View {
@@ -502,25 +503,67 @@ func consoleFixtureView() programcontrol.View {
 	}
 }
 
-func TestProgramJSONMatchesTheConsoleFixtures(t *testing.T) {
-	t.Parallel()
-	encoded, err := json.Marshal(programJSONChannelAnswer{
-		Channel: programJSONChannelFrom(consoleFixtureView(), 1, nil),
-	})
-	if err != nil {
-		t.Fatalf("encode console channel: %v", err)
-	}
-	if os.Getenv("UPDATE_CONSOLE_FIXTURES") != "" {
-		if err = os.WriteFile(consoleChannelFixture, append(encoded, '\n'), 0o600); err != nil {
-			t.Fatalf("write console channel fixture: %v", err)
+// consoleResultFixtureView is a Prizegiving channel: a Taken Result on
+// Program Output, and a Pending Result with the same title as Next and
+// Preview.
+func consoleResultFixtureView() programcontrol.View {
+	result := func(
+		ref store.PrizegivingResultItemRef,
+		status prizegivingvalue.StageStatus,
+	) programcontrol.Item {
+		return programcontrol.Item{
+			Kind: programcontrol.ItemResult, Title: "Best",
+			Result: &programcontrol.ResultDetail{
+				Ref: ref, Status: status, Release: prizegivingvalue.ReleaseHeld,
+			},
 		}
 	}
-	fixture, err := os.ReadFile(consoleChannelFixture)
-	if err != nil {
-		t.Fatalf("read console channel fixture: %v", err)
+	onStage := result(store.PrizegivingResultItemRef{
+		Kind: prizegivingvalue.ItemCompetitionResults, CompetitionSessionID: 3, DisplayOrder: 1,
+	}, prizegivingvalue.StageTaken)
+	next := result(store.PrizegivingResultItemRef{
+		Kind: prizegivingvalue.ItemEventAward, AwardKey: "best", DisplayOrder: 2,
+	}, prizegivingvalue.StagePending)
+	return programcontrol.View{
+		State: programcontrol.State{
+			Channel: programcontrol.Channel{
+				EventID: 1, SessionID: 2, Name: "Prizegiving", Revision: 9,
+				Items:   []programcontrol.Item{onStage, next},
+				Current: onStage, Next: next, Output: onStage,
+				TakenAt: time.Date(2026, 8, 21, 14, 0, 0, 0, time.UTC),
+			},
+			ControlRevision: 4,
+			Owner:           &programcontrol.Owner{AccountID: 1, Name: "Ada Admin", Connected: true},
+			Preview:         next,
+		},
+		Generation: "generation-fixture",
 	}
-	if string(fixture) != string(encoded)+"\n" {
-		t.Fatalf("console channel fixture differs from the projection:\n%s\n%s", fixture, encoded)
+}
+
+func TestProgramJSONMatchesTheConsoleFixtures(t *testing.T) {
+	t.Parallel()
+	for path, view := range map[string]programcontrol.View{
+		consoleChannelFixture:       consoleFixtureView(),
+		consoleResultChannelFixture: consoleResultFixtureView(),
+	} {
+		encoded, err := json.Marshal(programJSONChannelAnswer{
+			Channel: programJSONChannelFrom(view, 1, nil),
+		})
+		if err != nil {
+			t.Fatalf("encode console channel: %v", err)
+		}
+		if os.Getenv("UPDATE_CONSOLE_FIXTURES") != "" {
+			if err = os.WriteFile(path, append(encoded, '\n'), 0o600); err != nil {
+				t.Fatalf("write console channel fixture: %v", err)
+			}
+		}
+		fixture, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read console channel fixture: %v", err)
+		}
+		if string(fixture) != string(encoded)+"\n" {
+			t.Fatalf("console channel fixture %s differs from the projection:\n%s\n%s", path, fixture, encoded)
+		}
 	}
 
 	raw, err := os.ReadFile(consoleCommandsFixture)
@@ -550,6 +593,10 @@ func TestProgramJSONMatchesTheConsoleFixtures(t *testing.T) {
 		"defer-entry": func(request *http.Request) *jsonFailure {
 			var decoded programJSONCommand[programJSONDeferEntry]
 			return decodeProgramJSONCommand(validateProgramJSONDeferEntry)(request, &decoded)
+		},
+		"result-action": func(request *http.Request) *jsonFailure {
+			var decoded programJSONCommand[programJSONResultAction]
+			return decodeProgramJSONCommand(validateProgramJSONResultAction)(request, &decoded)
 		},
 	}
 	seen := map[string]bool{}

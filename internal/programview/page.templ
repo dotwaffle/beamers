@@ -44,8 +44,17 @@ templ Page(eventID int, sessionID int, channelName string, buildVersion string) 
 						<button type="button" data-control-action="CONTROL_ACTION_REQUEST_HANDOVER">Request handover</button>
 						<button type="button" data-control-action="CONTROL_ACTION_HANDOVER">Hand over</button>
 						<button type="button" data-control-action="CONTROL_ACTION_TAKEOVER">Confirmed takeover</button>
+						<button type="button" data-control-action="CONTROL_ACTION_DISCONNECT" aria-describedby="disconnect-hint" hidden>Mark me disconnected</button>
 						<button type="button" id="take" class="take">Take Preview</button>
 						<button type="button" id="defer" hidden>Defer current Entry</button>
+					</div>
+					<p id="disconnect-hint" hidden>Disconnect marks your presence only: you keep control, and a new Program stream from your Account marks you connected again.</p>
+					<h3 id="result-heading">Result</h3>
+					<div class="actions" role="group" aria-labelledby="result-heading">
+						<button type="button" data-result-action="Reveal" hidden>Reveal</button>
+						<button type="button" data-result-action="ReplayReveal" hidden>Replay reveal</button>
+						<button type="button" data-result-action="SkipToFinal" hidden>Skip to final</button>
+						<button type="button" data-result-action="SkipFromStage" hidden>Skip from stage</button>
 					</div>
 				</section>
 				<section id="pending-region" aria-labelledby="pending-heading">

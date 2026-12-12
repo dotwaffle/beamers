@@ -28,7 +28,16 @@ const CONTROL_LABELS = {
   RequestHandover: "Request handover",
   Handover: "Hand over",
   Takeover: "Confirmed takeover",
-  Disconnect: "Disconnect",
+  Disconnect: "Mark me disconnected",
+};
+// RESULT_ACTIONS names the item that each Result action acts on and the
+// statuses that offer it. The service decides; the page hides only what
+// cannot apply now.
+const RESULT_ACTIONS = {
+  Reveal: {label: "Reveal", onStage: true, statuses: ["Taken"]},
+  ReplayReveal: {label: "Replay reveal", onStage: true, statuses: ["Revealed"]},
+  SkipToFinal: {label: "Skip to final", onStage: true, statuses: ["Taken", "Revealing"]},
+  SkipFromStage: {label: "Skip from stage", onStage: false, statuses: ["Pending"]},
 };
 
 // Codes of steps that are pure functions of the request bytes, its headers
@@ -86,6 +95,35 @@ function refKey(ref) {
 
 function sameRef(left, right) {
   return Boolean(left) && Boolean(right) && refKey(left) === refKey(right);
+}
+
+// resultTarget returns the Result that an action names: Program Output, or
+// for Skip from stage the Preview when it is also Next.
+function resultTarget(channel, action) {
+  const spec = RESULT_ACTIONS[action];
+  if (!spec) return null;
+  const item = spec.onStage
+    ? channel.program_output
+    : channel.preview_unavailable || !sameRef(channel.preview?.ref, channel.next?.ref)
+    ? null
+    : channel.preview;
+  // Only a Result item carries Result state.
+  return item?.result ? item : null;
+}
+
+// connectedOwner reports whether the viewer is the connected Control Owner.
+function connectedOwner(channel) {
+  const owner = channel.control_owner;
+  return Boolean(owner?.connected) && owner.account_id === channel.viewer_account_id;
+}
+
+// resultOffered reports whether the page shows an action for its Result.
+function resultOffered(channel, action, item) {
+  return connectedOwner(channel) && RESULT_ACTIONS[action].statuses.includes(item.result.status);
+}
+
+function resultActionKey(action, ref) {
+  return `program-result-${action}-${refKey(ref)}`;
 }
 
 function itemLabel(item) {
@@ -480,9 +518,13 @@ function createConsole(env) {
 
   function changeControl(domAction) {
     const action = CONTROL_ACTIONS[domAction];
-    if (!action || state.suspended) return Promise.resolve();
+    if (!action || !state.channel || state.suspended) return Promise.resolve();
     const actionKey = `program-control-${action}`;
     const repeat = pendingFor(actionKey) !== undefined;
+    // Disconnect marks presence only, so only the connected owner sends it.
+    if (!repeat && action === "Disconnect" && !connectedOwner(state.channel)) {
+      return Promise.resolve();
+    }
     // A repeat sends the stored bytes and asks nothing again.
     if (!repeat && action === "Takeover" &&
         !env.confirm("Take control from the current owner?")) {
@@ -493,6 +535,36 @@ function createConsole(env) {
       action,
       confirmed: action === "Takeover",
     }));
+  }
+
+  // actOnResult sends one Result action for the Result that the page
+  // shows now. Its action key names the complete item reference, so an
+  // action on another Result is a new command.
+  function actOnResult(action) {
+    if (!state.channel || state.suspended) return Promise.resolve();
+    const item = resultTarget(state.channel, action);
+    if (!item) return Promise.resolve();
+    const actionKey = resultActionKey(action, item.ref);
+    const repeat = pendingFor(actionKey) !== undefined;
+    if (!repeat && !resultOffered(state.channel, action, item)) return Promise.resolve();
+    // A repeat sends the stored bytes and asks nothing again.
+    if (!repeat && action === "SkipFromStage" && !env.confirm(
+      `Skip ${itemLabel(item)} (position ${item.ref.result?.display_order}) from stage? ` +
+        "It is still published at ceremony end.",
+    )) {
+      return Promise.resolve();
+    }
+    return command(
+      actionKey,
+      `${RESULT_ACTIONS[action].label} ${itemLabel(item)}`,
+      "result-action",
+      (commandId) => ({
+        ...guards(state.channel, commandId),
+        action,
+        item: item.ref,
+        expected_program_revision: state.channel.live_state_revision,
+      }),
+    );
   }
 
   function selectPreview(item) {
@@ -628,8 +700,13 @@ function createConsole(env) {
       const pending = pendingFor(`program-control-${action}`);
       button.textContent = pending ? `Retry exact ${CONTROL_LABELS[action]}` : CONTROL_LABELS[action];
       button.disabled = state.suspended || (pending !== undefined && entryBlocked(pending));
+      if (action === "Disconnect") {
+        button.hidden = pending === undefined && !connectedOwner(channel);
+        node("#disconnect-hint").hidden = button.hidden;
+      }
     }
     for (const button of node("#program-items").children) button.disabled = state.suspended;
+    renderResultControls(channel);
     const takeButton = node("#take");
     const pendingTake = pendingFor("program-take");
     takeButton.textContent = pendingTake ? "Retry exact Take" : "Take Preview";
@@ -646,6 +723,23 @@ function createConsole(env) {
       ? `Defer ${itemLabel(channel.next)}`
       : "Defer current Entry";
     deferButton.disabled = state.suspended || (pendingDefer !== undefined && entryBlocked(pendingDefer));
+  }
+
+  // renderResultControls shows each Result action that applies to the
+  // Result on stage, and the retry of a pending one.
+  function renderResultControls(channel) {
+    for (const button of document.querySelectorAll("[data-result-action]")) {
+      const action = button.dataset.resultAction;
+      const item = resultTarget(channel, action);
+      const pending = item ? pendingFor(resultActionKey(action, item.ref)) : undefined;
+      // A pending action whose Result moved on keeps its retry in the
+      // Pending commands region only.
+      button.hidden = !(item && resultOffered(channel, action, item));
+      button.textContent = pending
+        ? `Retry exact ${pending.label}`
+        : `${RESULT_ACTIONS[action].label}${item ? ` ${itemLabel(item)}` : ""}`;
+      button.disabled = state.suspended || (pending !== undefined && entryBlocked(pending));
+    }
   }
 
   // renderNotice writes the notice outside the Pending commands region, so
@@ -712,6 +806,9 @@ function createConsole(env) {
     for (const button of document.querySelectorAll("[data-control-action]")) {
       button.addEventListener("click", () => changeControl(button.dataset.controlAction).catch(showError));
     }
+    for (const button of document.querySelectorAll("[data-result-action]")) {
+      button.addEventListener("click", () => actOnResult(button.dataset.resultAction).catch(showError));
+    }
     node("#take").addEventListener("click", () => take().catch(showError));
     node("#defer").addEventListener("click", () => deferEntry().catch(showError));
     env.addBeforeUnloadListener((event) => {
@@ -721,7 +818,7 @@ function createConsole(env) {
     return read();
   }
 
-  return {start, read, take, deferEntry, selectPreview, changeControl, state, attempt, dismiss};
+  return {start, read, take, deferEntry, selectPreview, changeControl, actOnResult, state, attempt, dismiss};
 }
 
 function browserEnvironment() {
