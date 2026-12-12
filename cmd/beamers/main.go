@@ -56,6 +56,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = runInit(ctx, args[1:], stdout, stderr)
 	case "bootstrap":
 		err = runBootstrap(ctx, args[1:], stdout, stderr)
+	case "admin":
+		err = runAdmin(ctx, args[1:], stdout, stderr)
 	case "backup":
 		err = runBackup(ctx, args[1:], stdout, stderr)
 	case "restore":
@@ -901,6 +903,7 @@ func printUsage(output io.Writer) {
 Commands:
   init                Create a new installation in a data directory.
   bootstrap           Issue the setup credential for the first Administrator.
+  admin               Grant Administrator authority, or recover an Account.
   serve               Run the server.
   demo                Run a disposable installation with sample data.
   backup              Write a Backup archive, or verify one (backup verify).

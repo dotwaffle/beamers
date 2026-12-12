@@ -498,6 +498,9 @@ func TestHelpRequestsSucceed(t *testing.T) {
 		{"help"},
 		{"init", "-h"},
 		{"bootstrap", "-h"},
+		{"admin", "-h"},
+		{"admin", "grant", "-h"},
+		{"admin", "recover", "-h"},
 		{"serve", "-h"},
 		{"demo", "-h"},
 		{"backup", "-h"},
@@ -517,6 +520,69 @@ func TestHelpRequestsSucceed(t *testing.T) {
 			}
 			if stdout.Len()+stderr.Len() == 0 {
 				t.Error("help wrote nothing")
+			}
+		})
+	}
+}
+
+// TestAdminCommandsRunWhileTheServiceIsStopped proves the offline path of the
+// host commands: a recovery prints a setup token once, and a refusal fails.
+func TestAdminCommandsRunWhileTheServiceIsStopped(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "installation")
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"init", "--data-dir", dataDir}, &stdout, &stderr); code != 0 {
+		t.Fatalf("init exit code = %d: %s", code, stderr.String())
+	}
+
+	tests := []struct {
+		name       string
+		args       []string
+		wantCode   int
+		wantStdout string
+		wantStderr string
+	}{
+		{
+			name:       "recover a missing Account",
+			args:       []string{"admin", "recover", "--data-dir", dataDir, "--account", "ada"},
+			wantCode:   1,
+			wantStderr: "enabled Account not found",
+		},
+		{
+			name:       "recover with a new Administrator",
+			args:       []string{"admin", "recover", "--data-dir", dataDir, "--account", "Ada", "--create"},
+			wantStdout: "Setup token for ada:",
+		},
+		{
+			name:       "grant to an Administrator",
+			args:       []string{"admin", "grant", "--data-dir", dataDir, "--account", "ada"},
+			wantCode:   1,
+			wantStderr: "administrator authority is unchanged",
+		},
+		{
+			name:       "no Account named",
+			args:       []string{"admin", "grant", "--data-dir", dataDir},
+			wantCode:   1,
+			wantStderr: "-account is required",
+		},
+		{
+			name:       "unknown admin command",
+			args:       []string{"admin", "revoke"},
+			wantCode:   1,
+			wantStderr: "unknown admin command",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			stdout.Reset()
+			stderr.Reset()
+			if code := run(t.Context(), test.args, &stdout, &stderr); code != test.wantCode {
+				t.Fatalf("exit code = %d, want %d: %s", code, test.wantCode, stderr.String())
+			}
+			if !strings.Contains(stdout.String(), test.wantStdout) {
+				t.Errorf("stdout = %q, want it to contain %q", stdout.String(), test.wantStdout)
+			}
+			if !strings.Contains(stderr.String(), test.wantStderr) {
+				t.Errorf("stderr = %q, want it to contain %q", stderr.String(), test.wantStderr)
 			}
 		})
 	}

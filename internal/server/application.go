@@ -15,6 +15,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/backup"
 	"github.com/dotwaffle/beamers/internal/displaystream"
 	"github.com/dotwaffle/beamers/internal/federation"
+	"github.com/dotwaffle/beamers/internal/hostsocket"
 	"github.com/dotwaffle/beamers/internal/operations"
 	"github.com/dotwaffle/beamers/internal/replication"
 )
@@ -55,6 +56,11 @@ type application struct {
 	persistent      map[uint64]bool
 	drained         chan struct{}
 	scheduleMetrics *scheduleStreamMetrics
+	// closing is set when a shutdown starts, and it is never cleared. A
+	// Restore or an upgrade that finishes later must not admit requests.
+	closing bool
+	// hostSocket accepts host commands. It is nil until Run creates it.
+	hostSocket *hostsocket.Server
 }
 
 func newUpgradeApplication(
@@ -139,6 +145,13 @@ func (application *application) ServeHTTP(
 	if contract.kind == probeInterface {
 		application.mu.Unlock()
 		handler.ServeHTTP(response, request)
+		return
+	}
+	if application.closing {
+		// The shutdown state is permanent. No later change of the other
+		// lifecycle flags can admit a request.
+		application.mu.Unlock()
+		serveMaintenance(response, request, "shutdown")
 		return
 	}
 	if application.maintenance {
@@ -268,6 +281,8 @@ func (application *application) runRestoreMaintenance(
 		return err
 	}
 	application.stopReplication(ctx)
+	// The installation lock is released next, so stop the host socket first.
+	application.closeHostSocket()
 	if err = installation.Close(); err != nil {
 		application.setUnavailable(installation)
 		return err
@@ -285,6 +300,13 @@ func (application *application) runRestoreMaintenance(
 	}
 
 	application.mu.Lock()
+	if application.closing {
+		// A shutdown started during the Restore. It has taken the old
+		// installation, so close the new one here and admit nothing.
+		application.restoring = false
+		application.mu.Unlock()
+		return errors.Join(operationErr, reopened.Close())
+	}
 	application.installation = reopened
 	application.handler = handler
 	application.maintenance = false
@@ -297,6 +319,8 @@ func (application *application) runRestoreMaintenance(
 	application.config.ScheduleStream.Notify()
 	application.mu.Unlock()
 	application.startReplication(application.replicationContext()) //nolint:contextcheck // Replication follows the server, not the completed Restore request.
+	// The Restore replaced the data directory, and the socket file with it.
+	application.listenForHostCommands(context.WithoutCancel(ctx))
 	return operationErr
 }
 
@@ -304,6 +328,10 @@ func (application *application) beginRestore(
 	ctx context.Context,
 ) (*operations.Installation, error) {
 	application.mu.Lock()
+	if application.closing {
+		application.mu.Unlock()
+		return nil, errApplicationClosing
+	}
 	if application.restoring {
 		application.mu.Unlock()
 		return nil, errRestoreInProgress
@@ -332,6 +360,11 @@ func (application *application) beginRestore(
 	case <-ctx.Done():
 		application.mu.Lock()
 		application.restoring = false
+		if application.closing {
+			// A shutdown started. Its state stays.
+			application.mu.Unlock()
+			return nil, context.Cause(ctx)
+		}
 		application.maintenance = false
 		application.maintenanceKind = ""
 		application.accepting = installation != nil && installation.StartupError() == nil
@@ -341,6 +374,10 @@ func (application *application) beginRestore(
 		return nil, context.Cause(ctx)
 	}
 }
+
+// errApplicationClosing means a shutdown started, so no Restore and no
+// upgrade can begin.
+var errApplicationClosing = errors.New("the service is shutting down")
 
 func (application *application) finishRequestLocked() {
 	application.active--
@@ -366,6 +403,10 @@ func (application *application) applyPreparedUpgrade(
 	approval operations.UpgradeApproval,
 ) (operations.UpgradeResult, error) {
 	application.mu.Lock()
+	if application.closing {
+		application.mu.Unlock()
+		return operations.UpgradeResult{}, errApplicationClosing
+	}
 	if application.upgradeApplying || application.upgrade == nil {
 		application.mu.Unlock()
 		return operations.UpgradeResult{}, errors.New("upgrade is not available")
@@ -375,6 +416,10 @@ func (application *application) applyPreparedUpgrade(
 	application.upgradeApplying = true
 	application.mu.Unlock()
 
+	// The upgrade can release the installation lock, on a failure and when
+	// the installation opens again. Stop the host socket first. A completed
+	// upgrade starts it again.
+	application.closeHostSocket()
 	result, err := upgrade.Apply(ctx, approval)
 	if err != nil {
 		application.mu.Lock()
@@ -398,6 +443,12 @@ func (application *application) applyPreparedUpgrade(
 		return result, err
 	}
 	application.mu.Lock()
+	if application.closing {
+		// A shutdown started during the upgrade. Admit nothing.
+		application.upgradeApplying = false
+		application.mu.Unlock()
+		return result, reopened.Close()
+	}
 	application.installation = reopened
 	application.handler = handler
 	application.accepting = true
@@ -408,11 +459,32 @@ func (application *application) applyPreparedUpgrade(
 	application.rejectStreams = false
 	application.mu.Unlock()
 	application.startReplication(application.replicationContext()) //nolint:contextcheck // Replication follows the server, not the completed upgrade request.
+	application.listenForHostCommands(context.WithoutCancel(ctx))
 	return result, nil
 }
 
 func (application *application) Close() error {
 	application.beginShutdown()
+	// Close the host socket while this process still owns the installation.
+	// After the lock is released, the path can belong to a later service.
+	var socketErr error
+	if application.hostSocket != nil {
+		socketErr = application.hostSocket.Close()
+	}
+	// A shutdown after a serve failure reaches this point without a drain.
+	// The shutdown canceled each tracked request, so wait for them to return
+	// before storage closes under them. The wait has the shutdown limit.
+	application.mu.Lock()
+	active, drained := application.active, application.drained
+	application.mu.Unlock()
+	if active > 0 {
+		timer := time.NewTimer(application.config.ShutdownTimeout)
+		select {
+		case <-drained:
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
 	application.mu.Lock()
 	installation := application.installation
 	application.installation = nil
@@ -423,7 +495,7 @@ func (application *application) Close() error {
 	if installation != nil {
 		installationErr = installation.Close()
 	}
-	return errors.Join(installationErr, upgrade.Close())
+	return errors.Join(socketErr, installationErr, upgrade.Close())
 }
 
 func (application *application) startReplication(ctx context.Context) {
@@ -491,6 +563,7 @@ func (replicationLifetimeContext) Value(any) any {
 func (application *application) beginShutdown() {
 	application.mu.Lock()
 	defer application.mu.Unlock()
+	application.closing = true
 	application.accepting = false
 	application.maintenance = true
 	application.maintenanceKind = "shutdown"

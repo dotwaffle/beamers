@@ -20,6 +20,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/backup"
 	"github.com/dotwaffle/beamers/internal/displaystream"
 	"github.com/dotwaffle/beamers/internal/federation"
+	"github.com/dotwaffle/beamers/internal/hostsocket"
 	"github.com/dotwaffle/beamers/internal/operations"
 	"github.com/dotwaffle/beamers/internal/replication"
 	"github.com/dotwaffle/beamers/internal/telemetry"
@@ -255,6 +256,14 @@ func Run(ctx context.Context, config Config) error {
 		"scheme", scheme,
 	)
 
+	application.hostSocket = hostsocket.NewServer(config.DataDir, application, config.Logger)
+	application.listenForHostCommands(ctx)
+	defer func() {
+		if closeErr := application.hostSocket.Close(); closeErr != nil {
+			config.Logger.Warn("close host socket", "component", "host", "error", closeErr)
+		}
+	}()
+
 	serveResult := make(chan error, 2)
 	serving := 1
 	go func() {
@@ -300,6 +309,9 @@ func Run(ctx context.Context, config Config) error {
 
 	select {
 	case err := <-serveResult:
+		// Refuse new work before the last replication sync, so nothing
+		// commits after it.
+		application.beginShutdown()
 		cancelReplication()
 		closeContext, cancel := context.WithTimeout(
 			context.WithoutCancel(ctx),
