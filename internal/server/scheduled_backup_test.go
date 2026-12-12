@@ -6,20 +6,28 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel/metric/noop"
+	"go.opentelemetry.io/otel/propagation"
+	tracenoop "go.opentelemetry.io/otel/trace/noop"
+
 	"github.com/dotwaffle/beamers/internal/backup"
 	"github.com/dotwaffle/beamers/internal/hostsocket"
+	"github.com/dotwaffle/beamers/internal/operations"
 	"github.com/dotwaffle/beamers/internal/scheduledbackup"
 	"github.com/dotwaffle/beamers/internal/store"
 )
@@ -134,6 +142,16 @@ func (points *runPoints) hook(ctx context.Context, point string) error {
 		return context.Cause(ctx)
 	}
 }
+
+// newDisarmedRunPoints pauses nothing until arm is called, so the start
+// cleanup can pass the point.
+func newDisarmedRunPoints(pause string) *runPoints {
+	points := newRunPoints(pause, false)
+	points.paused.Store(true)
+	return points
+}
+
+func (points *runPoints) arm() { points.paused.Store(false) }
 
 func (points *runPoints) waitReached(t *testing.T) {
 	t.Helper()
@@ -452,10 +470,11 @@ func TestBrowserStagingStopsAScheduledRun(t *testing.T) {
 	}
 }
 
-// blockingDestination blocks or fails each write to the partial file.
+// blockingDestination passes each write to the partial file through write,
+// which can delay it, fail it, or forward it to the file.
 type blockingDestination struct {
 	scheduledbackup.Destination
-	write func([]byte) (int, error)
+	write func(file scheduledbackup.File, content []byte) (int, error)
 }
 
 func (destination blockingDestination) Create(name string) (scheduledbackup.File, error) {
@@ -468,68 +487,106 @@ func (destination blockingDestination) Create(name string) (scheduledbackup.File
 
 type blockingFile struct {
 	scheduledbackup.File
-	write func([]byte) (int, error)
+	write func(file scheduledbackup.File, content []byte) (int, error)
 }
 
-func (file blockingFile) Write(content []byte) (int, error) { return file.write(content) }
+func (file blockingFile) Write(content []byte) (int, error) { return file.write(file.File, content) }
 
-// TestWritesCompleteWhileTheBackupDirectoryBlocksOrFails proves B5(a): a
-// real write command completes while the destination write of a run is
-// blocked, and while it fails.
+// commandLatencyLimit is the maximum of a durable live-command
+// acknowledgment in docs/capacity.md.
+const commandLatencyLimit = 2 * time.Second
+
+// runCommands runs write commands one after another until done is closed,
+// and returns the count and the longest latency. started, when it is not
+// nil, is called as the first command starts.
+func runCommands(t *testing.T, application *application, done <-chan struct{}, started func()) (int, time.Duration) {
+	t.Helper()
+	var slowest time.Duration
+	deadline := time.Now().Add(testWait)
+	for count := 1; ; count++ {
+		if time.Now().After(deadline) {
+			t.Errorf("the run did not end while %d write commands ran", count)
+			return count, slowest
+		}
+		begin := time.Now()
+		if count == 1 && started != nil {
+			started()
+		}
+		if err := recoverAccount(t.Context(), application, fmt.Sprintf("Ada%d", count)); err != nil {
+			t.Errorf("write command %d: %v", count, err)
+			return count, slowest
+		}
+		slowest = max(slowest, time.Since(begin))
+		select {
+		case <-done:
+			return count, slowest
+		default:
+		}
+	}
+}
+
+// TestWritesCompleteWhileTheBackupDirectoryBlocksOrFails proves B5(a):
+// write commands that run while the destination write of a run is blocked,
+// and while it fails, complete within the latency limit.
 func TestWritesCompleteWhileTheBackupDirectoryBlocksOrFails(t *testing.T) {
 	t.Parallel()
-	t.Run("blocked", func(t *testing.T) {
-		t.Parallel()
-		writing := make(chan struct{})
-		unblock := make(chan struct{})
-		var once sync.Once
-		points := newRunPoints("", false)
-		fixture := newScheduledFixture(t, points, func(hooks *scheduledbackup.Hooks) {
-			hooks.OpenDestination = func(path string) (scheduledbackup.Destination, error) {
-				destination, err := scheduledbackup.OpenDestination(path)
-				return blockingDestination{Destination: destination, write: func([]byte) (int, error) {
-					once.Do(func() { close(writing) })
-					<-unblock
-					return 0, errors.New("the Backup directory did not answer")
-				}}, err
+	for _, mode := range []string{"blocked", "failing"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			writing := make(chan struct{})
+			release := make(chan struct{})
+			var once sync.Once
+			points := newRunPoints("", false)
+			fixture := newScheduledFixture(t, points, func(hooks *scheduledbackup.Hooks) {
+				hooks.OpenDestination = func(path string) (scheduledbackup.Destination, error) {
+					destination, err := scheduledbackup.OpenDestination(path)
+					write := func(scheduledbackup.File, []byte) (int, error) {
+						once.Do(func() { close(writing) })
+						<-release
+						return 0, errors.New("the Backup directory failed")
+					}
+					return blockingDestination{Destination: destination, write: write}, err
+				}
+			})
+			fixture.clock.fire(t)
+			select {
+			case <-writing:
+			case <-time.After(testWait):
+				t.Fatal("the run did not write")
+			}
+			runEnded := make(chan struct{})
+			if mode == "blocked" {
+				// Commands run while the write is blocked, then the write
+				// returns.
+				blockedDone := make(chan struct{})
+				close(blockedDone)
+				count, slowest := runCommands(t, fixture.application, blockedDone, nil)
+				close(release)
+				points.waitRunEnd(t)
+				reportLatency(t, count, slowest)
+			} else {
+				// The write fails as the first command starts, and commands
+				// run until the failed run has removed its files.
+				go func() {
+					<-points.runEnded
+					close(runEnded)
+				}()
+				count, slowest := runCommands(t, fixture.application, runEnded, func() { close(release) })
+				reportLatency(t, count, slowest)
+			}
+			if attempt := fixture.lastAttempt(t); attempt.ReasonClass != scheduledbackup.ClassDestination {
+				t.Fatalf("attempt = %+v", attempt)
 			}
 		})
-		fixture.clock.fire(t)
-		select {
-		case <-writing:
-		case <-time.After(testWait):
-			t.Fatal("the run did not write")
-		}
-		if err := recoverAccount(t.Context(), fixture.application, "Ada"); err != nil {
-			close(unblock)
-			t.Fatalf("write during a blocked destination: %v", err)
-		}
-		close(unblock)
-		points.waitRunEnd(t)
-		if attempt := fixture.lastAttempt(t); attempt.ReasonClass != scheduledbackup.ClassDestination {
-			t.Fatalf("attempt = %+v", attempt)
-		}
-	})
-	t.Run("failing", func(t *testing.T) {
-		t.Parallel()
-		points := newRunPoints("", false)
-		fixture := newScheduledFixture(t, points, func(hooks *scheduledbackup.Hooks) {
-			hooks.OpenDestination = func(path string) (scheduledbackup.Destination, error) {
-				destination, err := scheduledbackup.OpenDestination(path)
-				return blockingDestination{Destination: destination, write: func([]byte) (int, error) {
-					return 0, errors.New("the Backup directory is full")
-				}}, err
-			}
-		})
-		fixture.clock.fire(t)
-		points.waitRunEnd(t)
-		if attempt := fixture.lastAttempt(t); attempt.ReasonClass != scheduledbackup.ClassDestination {
-			t.Fatalf("attempt = %+v", attempt)
-		}
-		if err := recoverAccount(t.Context(), fixture.application, "Ada"); err != nil {
-			t.Fatalf("write after a failed destination: %v", err)
-		}
-	})
+	}
+}
+
+func reportLatency(t *testing.T, count int, slowest time.Duration) {
+	t.Helper()
+	if count == 0 || slowest > commandLatencyLimit {
+		t.Fatalf("%d write commands, the slowest took %s, limit %s", count, slowest, commandLatencyLimit)
+	}
+	t.Logf("%d write commands, the slowest took %s", count, slowest)
 }
 
 // TestAWriteCompletesWhileTheSnapshotHoldsAReadTransaction proves B5(a)
@@ -614,7 +671,10 @@ func TestShutdownFinalizersReleaseStorageWhileABackupRunIsBlocked(t *testing.T) 
 	// the kernel does not return from.
 	blocked := make(chan struct{})
 	t.Cleanup(func() { close(blocked) })
-	storageStarted := false
+	// The storage finalizer can still run when finalizeShutdown returns,
+	// so the test waits for its signal and reads no shared variable.
+	storageRan := make(chan struct{})
+	var mu sync.Mutex
 	found := make(map[string]string)
 	_, _ = finalizeShutdown(
 		ctx,
@@ -625,14 +685,25 @@ func TestShutdownFinalizersReleaseStorageWhileABackupRunIsBlocked(t *testing.T) 
 				return nil
 			},
 			storage: func(context.Context) error {
-				storageStarted = true
+				close(storageRan)
 				return nil
 			},
 		},
-		func(result finalizerResult) { found[result.name] = result.status() },
+		func(result finalizerResult) {
+			mu.Lock()
+			defer mu.Unlock()
+			found[result.name] = result.status()
+		},
 	)
-	if !storageStarted || found["backup"] != "timeout" || found["storage"] != "complete" {
-		t.Fatalf("storage started %t, statuses %v", storageStarted, found)
+	select {
+	case <-storageRan:
+	case <-time.After(testWait):
+		t.Fatal("storage did not close while the Backup finalizer was blocked")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if found["backup"] != "timeout" {
+		t.Fatalf("finalizer statuses = %v, want the Backup finalizer timed out", found)
 	}
 }
 
@@ -666,5 +737,178 @@ func TestTheBackupGateRefusesAdmission(t *testing.T) {
 		if !errors.Is(admitErr, scheduledbackup.ErrUnavailable) {
 			t.Errorf("admit while %s = %v, want unavailable", name, admitErr)
 		}
+	}
+}
+
+// TestAWorkerLeftByShutdownChangesNothingAfterReopen proves B2 and B10: a
+// shutdown whose budget ended releases storage while a worker is inside a
+// gated section. Storage opens again, the worker resumes, and it starts no
+// change of the data directory.
+func TestAWorkerLeftByShutdownChangesNothingAfterReopen(t *testing.T) {
+	t.Parallel()
+	for _, point := range []string{scheduledbackup.PointInsideSnapshot, scheduledbackup.PointStateRename} {
+		t.Run(point, func(t *testing.T) {
+			t.Parallel()
+			points := newDisarmedRunPoints(point)
+			fixture := newScheduledFixture(t, points, nil)
+			record := fixture.record(t)
+			points.arm()
+			fixture.clock.fire(t)
+			points.waitReached(t)
+			// Staging that the run made before the shutdown stays for the
+			// next run to remove. The worker adds nothing.
+			staging := fixture.staging(t)
+			expired, cancel := context.WithCancel(t.Context())
+			cancel()
+			if err := fixture.application.shutdown(expired); err != nil {
+				t.Fatalf("shutdown: %v", err)
+			}
+			reopened, err := operations.OpenInstallation(t.Context(), fixture.dataDir)
+			if err != nil {
+				t.Fatalf("open the installation again: %v", err)
+			}
+			t.Cleanup(func() {
+				if closeErr := reopened.Close(); closeErr != nil {
+					t.Errorf("close the installation: %v", closeErr)
+				}
+			})
+			close(points.release)
+			points.waitRunEnd(t)
+			if got := fixture.record(t); got != record {
+				t.Fatalf("the worker replaced the state record:\n%s\nwant\n%s", got, record)
+			}
+			if got := fixture.staging(t); !slices.Equal(got, staging) {
+				t.Fatalf("staging = %v, was %v when the shutdown started", got, staging)
+			}
+			if point == scheduledbackup.PointInsideSnapshot && len(staging) != 0 {
+				t.Fatalf("staging before the snapshot = %v", staging)
+			}
+			entries, err := os.ReadDir(fixture.dataDir)
+			if err != nil {
+				t.Fatalf("list data directory: %v", err)
+			}
+			for _, entry := range entries {
+				if strings.HasPrefix(entry.Name(), ".beamers-scheduled-backup.json-") {
+					t.Fatalf("the worker left %s", entry.Name())
+				}
+			}
+		})
+	}
+}
+
+// TestShutdownStopsASchedulerThatNeverStarted proves that each shutdown
+// path stops a configured scheduler that did not start: a start that
+// failed before Start, Local Recovery Mode, and a pending upgrade.
+func TestShutdownStopsASchedulerThatNeverStarted(t *testing.T) {
+	t.Parallel()
+	t.Run("a start that failed before Start", func(t *testing.T) {
+		t.Parallel()
+		fixture := newRestoreRefusalFixture(t, func(config *applicationConfig) {
+			config.ScheduledBackup = privateBackupTarget(t, config.DataDir, config.AttachmentsDir)
+		})
+		expired, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := fixture.application.shutdown(expired); err != nil {
+			t.Fatalf("shutdown: %v", err)
+		}
+		if err := fixture.application.shutdown(expired); err != nil {
+			t.Fatalf("second shutdown: %v", err)
+		}
+	})
+	t.Run("a pending upgrade", func(t *testing.T) {
+		t.Parallel()
+		dataDir := filepath.Join(t.TempDir(), "installation")
+		if err := os.Mkdir(dataDir, 0o700); err != nil {
+			t.Fatalf("create data directory: %v", err)
+		}
+		application := newUpgradeApplication(applicationConfig{Config: Config{
+			DataDir: dataDir, AttachmentsDir: filepath.Join(dataDir, "attachments"),
+			Logger: slog.New(slog.DiscardHandler),
+		}, ScheduledBackup: privateBackupTarget(t, dataDir, "")}, nil)
+		if application.scheduledBackup == nil {
+			t.Fatal("the upgrade application has no scheduler")
+		}
+		if err := application.Close(); err != nil {
+			t.Fatalf("close: %v", err)
+		}
+		if err := application.Close(); err != nil {
+			t.Fatalf("second close: %v", err)
+		}
+	})
+	t.Run("Local Recovery Mode", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		dataDir := filepath.Join(root, "installation")
+		backupDir := filepath.Join(root, "backups")
+		if err := os.Mkdir(backupDir, 0o700); err != nil {
+			t.Fatalf("create Backup directory: %v", err)
+		}
+		address := reserveTCPAddress(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		result := make(chan error, 1)
+		go func() {
+			result <- Run(ctx, Config{
+				DataDir: dataDir, ListenAddress: address,
+				BuildVersion: "test", ShutdownTimeout: 5 * time.Second,
+				Logger:         slog.New(slog.DiscardHandler),
+				TracerProvider: tracenoop.NewTracerProvider(),
+				MeterProvider:  noop.NewMeterProvider(),
+				Propagator:     propagation.TraceContext{},
+				Backup: scheduledbackup.Settings{
+					Dir: backupDir, Interval: time.Minute, KeepLast: 8, KeepDays: 7,
+				},
+			})
+		}()
+		waitForLiveness(t, address, result)
+		cancel()
+		if err := <-result; err != nil && !errors.Is(err, context.Canceled) {
+			t.Fatalf("stop server: %v", err)
+		}
+	})
+}
+
+// privateBackupTarget validates a new private Backup directory for an
+// installation at dataDir.
+func privateBackupTarget(t *testing.T, dataDir, attachmentsDir string) *scheduledbackup.Target {
+	t.Helper()
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	if err := os.Mkdir(backupDir, 0o700); err != nil {
+		t.Fatalf("create Backup directory: %v", err)
+	}
+	target, err := scheduledbackup.Validate(scheduledbackup.ValidateInput{
+		Settings: scheduledbackup.Settings{Dir: backupDir, Interval: time.Minute, KeepLast: 8, KeepDays: 7},
+		DataDir:  dataDir, AttachmentsDir: attachmentsDir, UID: os.Geteuid(),
+	})
+	if err != nil {
+		t.Fatalf("validate scheduled Backup: %v", err)
+	}
+	return &target
+}
+
+// waitForLiveness waits until the server at address answers its liveness
+// probe, or fails when the server stops.
+func waitForLiveness(t *testing.T, address string, result <-chan error) {
+	t.Helper()
+	client := &http.Client{Timeout: time.Second}
+	deadline := time.Now().Add(testWait)
+	for {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+address+"/livez", http.NoBody)
+		if err != nil {
+			t.Fatalf("create request: %v", err)
+		}
+		response, err := client.Do(request)
+		if err == nil {
+			_ = response.Body.Close()
+			return
+		}
+		select {
+		case runErr := <-result:
+			t.Fatalf("server stopped: %v", runErr)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the server did not answer: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

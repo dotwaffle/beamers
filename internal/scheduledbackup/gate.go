@@ -31,6 +31,13 @@ type Token interface {
 	// error of ctx when ctx is done. leave ends the section. The gate waits
 	// for an open section before it changes the installation.
 	Enter(ctx context.Context) (leave func(), err error)
+	// Check fails like Enter when the admission was revoked or ctx is
+	// done, and opens nothing. A run calls it inside a section before each
+	// change of the data directory, so a run that the gate revoked while
+	// it was in a section starts no further change. A gate that did not
+	// wait for the section, as a shutdown whose budget ended, can then
+	// release the installation.
+	Check(ctx context.Context) error
 	// SchemaVersion is the schema version of the admitted installation.
 	SchemaVersion() int
 	// Release ends the admission.

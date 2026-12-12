@@ -9,8 +9,14 @@ import (
 )
 
 // writeFileAtomically writes content to name in directory: a temporary
-// file, sync, rename, and directory sync.
-func writeFileAtomically(directory, name string, content []byte) (returnErr error) {
+// file, sync, rename, and directory sync. live, when it is not nil, is
+// called before the rename. An error from it stops the write and removes
+// the temporary file, so a run that lost its admission while it wrote does
+// not replace the file. The caller checks its admission before the call.
+func writeFileAtomically(directory, name string, content []byte, live func() error) (returnErr error) {
+	if live == nil {
+		live = func() error { return nil }
+	}
 	temporary, err := os.CreateTemp(directory, name+"-*")
 	if err != nil {
 		return fmt.Errorf("create %s: %w", name, err)
@@ -30,6 +36,9 @@ func writeFileAtomically(directory, name string, content []byte) (returnErr erro
 	if err = errors.Join(err, temporary.Close()); err != nil {
 		return fmt.Errorf("write %s: %w", name, err)
 	}
+	if liveErr := live(); liveErr != nil {
+		return liveErr
+	}
 	if err = os.Rename(temporaryPath, filepath.Join(directory, name)); err != nil {
 		return fmt.Errorf("install %s: %w", name, err)
 	}
@@ -47,15 +56,23 @@ func syncDirectory(path string) error {
 	return errors.Join(directory.Sync(), directory.Close())
 }
 
+// Errors of readSmallFile that prove the file itself is wrong, apart from an
+// ordinary I/O error.
+var (
+	errNotRegular = errors.New("not a regular file")
+	errTooLarge   = errors.New("too large")
+)
+
 // readSmallFile reads a regular file of at most limit bytes. A link or
-// another kind of file is refused.
+// another kind of file is refused with errNotRegular, and a larger file
+// with errTooLarge.
 func readSmallFile(path string, limit int64) ([]byte, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
+		return nil, fmt.Errorf("%s: %w", filepath.Base(path), errNotRegular)
 	}
 	file, err := os.Open(path) //nolint:gosec // A fixed name in the data directory.
 	if err != nil {
@@ -69,7 +86,7 @@ func readSmallFile(path string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(content)) > limit {
-		return nil, fmt.Errorf("%s is too large", filepath.Base(path))
+		return nil, fmt.Errorf("%s: %w", filepath.Base(path), errTooLarge)
 	}
 	return content, nil
 }

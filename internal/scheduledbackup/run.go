@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -29,6 +30,9 @@ const (
 	ClassStaging          = "staging"
 	ClassSnapshot         = "snapshot"
 	ClassCheck            = "check"
+	// ClassArchiveChanged means the file that step 7 published is not the
+	// file that step 6 verified.
+	ClassArchiveChanged = "archive_changed"
 )
 
 // Named points of a run, for Hooks.Point.
@@ -43,6 +47,11 @@ const (
 	PointPublish         = "publish"
 	PointFinishSection   = "finish_section"
 	PointFailureSection  = "failure_section"
+	// PointStateRename is called inside a section before a run renames
+	// the owner file or the state record into place.
+	PointStateRename = "state_rename"
+	// PointPrune is called before the run prunes.
+	PointPrune = "prune"
 	// PointRunEnd is called after a worker ended and the scheduler can
 	// start the next run. Its error is ignored.
 	PointRunEnd = "run_end"
@@ -101,8 +110,16 @@ type run struct {
 	// partial is set while the partial file exists.
 	partial  string
 	prepared *backup.PreparedArchive
-	// published is the final name that step 7 linked.
-	published   string
+	// partialInfo describes the partial file, from the descriptor that
+	// step 6 verified.
+	partialInfo fs.FileInfo
+	// published is the final name that step 7 linked, and publishedInfo
+	// describes the file under it.
+	published     string
+	publishedInfo fs.FileInfo
+	// changed are confirmed names whose file changed, found by reconcile
+	// and pruning. Beamers keeps them.
+	changed     []string
 	unresolved  []string
 	sameDevice  bool
 	publishedAt time.Time
@@ -121,6 +138,23 @@ func (current *run) section(ctx context.Context, point string, work func() error
 	}
 	defer leave()
 	return work()
+}
+
+// live fails when the admission was revoked or ctx is done. A section
+// calls it before each change of the data directory.
+func (current *run) live(ctx context.Context) error {
+	return current.token.Check(ctx)
+}
+
+// liveBeforeRename is the check that writeFileAtomically calls before it
+// renames a file into place.
+func (current *run) liveBeforeRename(ctx context.Context) func() error {
+	return func() error {
+		if err := current.scheduler.point(ctx, PointStateRename); err != nil {
+			return err
+		}
+		return current.live(ctx)
+	}
 }
 
 // execute runs the steps of B4. A run with snapshot false stops after
@@ -158,7 +192,7 @@ func (current *run) openDestination(ctx context.Context) error {
 	if err := current.scheduler.point(ctx, PointDestinationOpen); err != nil {
 		return err
 	}
-	destination, err := current.scheduler.hooks.OpenDestination(current.scheduler.target.Dir)
+	destination, err := current.scheduler.hooks.OpenDestination(current.scheduler.target.configuredDir())
 	if err != nil {
 		return classed(ClassDestination, err)
 	}
@@ -177,11 +211,14 @@ func (current *run) openDestination(ctx context.Context) error {
 func (current *run) cleanupAndReconcile(ctx context.Context) error {
 	target := current.scheduler.target
 	err := current.section(ctx, PointCleanupSection, func() error {
-		owner, ownerErr := loadOrCreateOwner(target.DataDir, current.scheduler.hooks.Random)
+		owner, ownerErr := loadOrCreateOwner(target.DataDir, current.scheduler.hooks.Random, current.liveBeforeRename(ctx))
 		if ownerErr != nil {
 			return classed(ClassOwner, ownerErr)
 		}
 		current.owner = owner
+		if liveErr := current.live(ctx); liveErr != nil {
+			return liveErr
+		}
 		if cleanErr := removeStaging(target.DataDir, owner); cleanErr != nil {
 			return classed(ClassStaging, cleanErr)
 		}
@@ -205,6 +242,8 @@ func (current *run) cleanupAndReconcile(ctx context.Context) error {
 	if err != nil {
 		return classed(ClassDestination, err)
 	}
+	current.changed = result.changed
+	current.scheduler.observeChanged(current.changed)
 	for name, failure := range result.failed {
 		current.scheduler.logger.Warn(
 			"scheduled Backup archive is unconfirmed; Beamers keeps it and checks it again",
@@ -218,7 +257,7 @@ func (current *run) cleanupAndReconcile(ctx context.Context) error {
 	}
 	current.state = result.state
 	return current.section(ctx, PointRecordSection, func() error {
-		return classed(ClassState, writeRecord(target.DataDir, current.state))
+		return classed(ClassState, writeRecord(target.DataDir, current.state, current.liveBeforeRename(ctx)))
 	})
 }
 
@@ -282,18 +321,33 @@ func (current *run) takeSnapshot(ctx context.Context) error {
 		if err := current.scheduler.point(ctx, PointInsideSnapshot); err != nil {
 			return err
 		}
+		// Each change of the data directory below starts only while the
+		// admission holds.
+		if err := current.live(ctx); err != nil {
+			return err
+		}
 		stagingRoot, err := ensureStagingRoot(target.DataDir)
 		if err != nil {
 			return classed(ClassStaging, err)
 		}
 		stagingPath := filepath.Join(stagingRoot, stagingName(current.owner, current.stamp))
+		if liveErr := current.live(ctx); liveErr != nil {
+			return liveErr
+		}
 		if err = os.Mkdir(stagingPath, 0o700); err != nil {
 			return classed(ClassStaging, fmt.Errorf("create the Backup staging directory: %w", err))
 		}
 		current.stagingPath = stagingPath
 		snapshotPath := filepath.Join(stagingPath, "beamers.db")
+		if liveErr := current.live(ctx); liveErr != nil {
+			return liveErr
+		}
 		if err = current.scheduler.snapshot(ctx, target.DataDir, snapshotPath); err != nil {
 			return classed(ClassSnapshot, err)
+		}
+		// The sanitizer changes the staged snapshot.
+		if liveErr := current.live(ctx); liveErr != nil {
+			return liveErr
 		}
 		prepared, err := backup.PrepareArchive(ctx, backup.PrepareInput{
 			DataDir:        target.DataDir,
@@ -355,6 +409,9 @@ func (current *run) writePartial(ctx context.Context) (returnErr error) {
 	if _, err = current.prepared.Check(ctx, file, info.Size()); err != nil {
 		return classed(ClassCheck, err)
 	}
+	// The identity of the file that Check read through this descriptor.
+	// Step 7 requires the published name to be this file.
+	current.partialInfo = info
 	return classed(ClassDestination, file.Sync())
 }
 
@@ -428,6 +485,11 @@ func (current *run) publish(ctx context.Context) error {
 		return classed(ClassDestination, fmt.Errorf("publish the scheduled Backup: %w", err))
 	}
 	current.published = final
+	if err := current.checkPublished(final); err != nil {
+		// The name stays in place as unresolved and is never deleted.
+		current.unresolved = append(current.unresolved, final)
+		return err
+	}
 	if err := current.destination.SyncDirectory(); err != nil {
 		// The name stays in place as unresolved. Reconcile tries it again.
 		current.unresolved = append(current.unresolved, final)
@@ -442,11 +504,38 @@ func (current *run) publish(ctx context.Context) error {
 	} else {
 		current.partial = ""
 	}
-	identity, err := pathIdentity(current.scheduler.target.Dir)
-	if err != nil || identity != current.scheduler.target.Identity {
-		return classed(ClassDirectoryChanged, errDirectoryChanged)
+	if err := current.checkConfiguredDir(); err != nil {
+		return err
 	}
 	current.publishedAt = current.scheduler.clock.Now()
+	return nil
+}
+
+// checkPublished requires the file under the published name to be the file
+// that step 6 verified: the same file, by device and inode, with the same
+// size. A file that replaced the partial name before the link fails it.
+func (current *run) checkPublished(name string) error {
+	info, err := current.destination.Lstat(name)
+	if err != nil {
+		return classed(ClassArchiveChanged, fmt.Errorf("inspect the published Backup: %w", err))
+	}
+	if current.partialInfo == nil || !info.Mode().IsRegular() ||
+		!os.SameFile(current.partialInfo, info) || info.Size() != current.partialInfo.Size() {
+		return classed(ClassArchiveChanged, fmt.Errorf("publish %s: %w", name, errArchiveChanged))
+	}
+	current.publishedInfo = info
+	return nil
+}
+
+// checkConfiguredDir requires the configured path of the Backup directory
+// to be the directory that the service started with. It follows a link in
+// the configured path, so a link that points elsewhere now fails it.
+func (current *run) checkConfiguredDir() error {
+	target := current.scheduler.target
+	identity, err := pathIdentity(target.configuredDir())
+	if err != nil || identity != target.Identity {
+		return classed(ClassDirectoryChanged, errDirectoryChanged)
+	}
 	return nil
 }
 
@@ -458,14 +547,18 @@ func (current *run) finish(ctx context.Context) error {
 	state.Owner = current.owner
 	state.Confirmed = append(state.Confirmed, confirmedArchive{
 		Name: current.published, Stamp: current.stamp, Authority: manifest.Authority != nil,
+		Size: current.publishedInfo.Size(), ModifiedAt: current.publishedInfo.ModTime(),
 	})
 	state.Last = &lastArchive{Name: current.published, SnapshotAt: current.stamp, PublishedAt: current.publishedAt}
 	state = state.finished()
 	err := current.section(ctx, PointFinishSection, func() error {
-		if writeErr := writeRecord(target.DataDir, state); writeErr != nil {
+		if writeErr := writeRecord(target.DataDir, state, current.liveBeforeRename(ctx)); writeErr != nil {
 			return classed(ClassState, writeErr)
 		}
 		current.state = state
+		if liveErr := current.live(ctx); liveErr != nil {
+			return liveErr
+		}
 		removeErr := os.RemoveAll(current.stagingPath)
 		if removeErr == nil {
 			current.stagingPath = ""
@@ -476,6 +569,14 @@ func (current *run) finish(ctx context.Context) error {
 		return err
 	}
 	current.scheduler.observeState(state)
+	if pointErr := current.scheduler.point(ctx, PointPrune); pointErr != nil {
+		return pointErr
+	}
+	// Pruning trusts the directory only while the configured path still
+	// names it.
+	if dirErr := current.checkConfiguredDir(); dirErr != nil {
+		return dirErr
+	}
 	current.prune()
 	return nil
 }
@@ -491,8 +592,22 @@ func (current *run) prune() {
 		keepLast:  target.KeepLast,
 		keepDays:  target.KeepDays,
 	})
+	confirmed := current.state.confirmedNames()
 	var failures []string
 	for _, name := range selection {
+		// The file under the name must still be the file that a run
+		// verified. A file that changed is reported and kept. A change
+		// between this check and the Remove is not detected: the
+		// standard library has no unlink of a checked file.
+		info, statErr := current.destination.Lstat(name)
+		if statErr != nil || !confirmed[name].sameFile(info) {
+			current.changed = append(current.changed, name)
+			current.scheduler.logger.Warn(
+				"scheduled Backup archive changed; Beamers keeps it",
+				slog.String("component", "backup"), slog.String("archive", name),
+			)
+			continue
+		}
 		if err := current.destination.Remove(name); err != nil {
 			failures = append(failures, name)
 			current.scheduler.logger.Warn(
@@ -503,6 +618,7 @@ func (current *run) prune() {
 		}
 	}
 	current.scheduler.observePrune(failures)
+	current.scheduler.observeChanged(current.changed)
 }
 
 // cleanup runs after a failed run. It removes the partial file through the
@@ -524,6 +640,9 @@ func (current *run) cleanup(ctx context.Context) {
 	cleanupContext := context.WithoutCancel(ctx)
 	err := current.section(cleanupContext, PointFailureSection, func() error {
 		if current.stagingPath != "" {
+			if liveErr := current.live(cleanupContext); liveErr != nil {
+				return liveErr
+			}
 			if removeErr := os.RemoveAll(current.stagingPath); removeErr != nil {
 				return removeErr
 			}
@@ -536,7 +655,10 @@ func (current *run) cleanup(ctx context.Context) {
 		state.Owner = current.owner
 		state.Unresolved = append(state.Unresolved, current.unresolved...)
 		state = state.finished()
-		if writeErr := writeRecord(current.scheduler.target.DataDir, state); writeErr != nil {
+		if liveErr := current.live(cleanupContext); liveErr != nil {
+			return liveErr
+		}
+		if writeErr := writeRecord(current.scheduler.target.DataDir, state, current.liveBeforeRename(cleanupContext)); writeErr != nil {
 			return writeErr
 		}
 		current.state = state

@@ -95,8 +95,11 @@ type Scheduler struct {
 	hooks         Hooks
 
 	mu sync.Mutex
-	// started is set by Start. stop cancels the loop and each run.
+	// started is set by Start, and by a Stop before Start. stopped is set
+	// by the first Stop. stop cancels the loop and each run. It is nil when
+	// Start never ran.
 	started bool
+	stopped bool
 	stop    context.CancelFunc
 	// joined is closed when the loop and the last worker have ended.
 	joined    chan struct{}
@@ -119,6 +122,7 @@ type status struct {
 	state            record
 	stateKnown       bool
 	pruneFailures    []string
+	changed          []string
 }
 
 // New makes a scheduler. Start starts it.
@@ -164,14 +168,21 @@ func (scheduler *Scheduler) Start() {
 	go scheduler.loop(ctx)
 }
 
-// Stop cancels the loop and the active run. Wait waits for them.
+// Stop cancels the loop and the active run. Wait waits for them. Stop is
+// safe before Start and safe to call more than once.
 func (scheduler *Scheduler) Stop() {
 	if scheduler == nil {
 		return
 	}
 	scheduler.mu.Lock()
 	defer scheduler.mu.Unlock()
+	if scheduler.stopped {
+		return
+	}
+	scheduler.stopped = true
 	if !scheduler.started {
+		// A scheduler that never started has nothing to join. A later
+		// Start does nothing.
 		scheduler.started = true
 		close(scheduler.joined)
 		return
@@ -402,6 +413,14 @@ func (scheduler *Scheduler) observeState(state record) {
 	scheduler.status.stateKnown = true
 }
 
+// observeChanged records the confirmed names whose file changed in the last
+// run.
+func (scheduler *Scheduler) observeChanged(names []string) {
+	scheduler.mu.Lock()
+	defer scheduler.mu.Unlock()
+	scheduler.status.changed = slices.Clone(names)
+}
+
 func (scheduler *Scheduler) observePrune(failures []string) {
 	scheduler.mu.Lock()
 	defer scheduler.mu.Unlock()
@@ -482,6 +501,9 @@ type Status struct {
 	Unconfirmed   []string `json:"unconfirmed"`
 	ClockError    string   `json:"clock_error,omitempty"`
 	PruneFailures []string `json:"prune_failures,omitempty"`
+	// Changed are confirmed names whose file is not the archive that a run
+	// verified. Beamers keeps them and never deletes them.
+	Changed []string `json:"changed,omitempty"`
 }
 
 // Status returns the state of the scheduled Backup now.
@@ -507,6 +529,7 @@ func (scheduler *Scheduler) Status() Status {
 		ProtectedArchive:  scheduler.status.state.Protected,
 		Unconfirmed:       slices.Clone(scheduler.status.state.Unresolved),
 		PruneFailures:     slices.Clone(scheduler.status.pruneFailures),
+		Changed:           slices.Clone(scheduler.status.changed),
 	}
 	if found.Unconfirmed == nil {
 		found.Unconfirmed = []string{}

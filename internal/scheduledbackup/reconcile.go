@@ -4,23 +4,31 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"time"
 
 	"github.com/dotwaffle/beamers/internal/backup"
 )
 
-// reconcileResult is the record after reconcile and the names that failed.
+// reconcileResult is the record after reconcile, the names that failed,
+// and the confirmed names whose file changed.
 type reconcileResult struct {
-	state  record
-	failed map[string]error
+	state   record
+	failed  map[string]error
+	changed []string
 }
+
+// errArchiveChanged means the file under a confirmed name is not the file
+// that a run verified. Beamers never deletes it.
+var errArchiveChanged = errors.New("the file under the name is not the archive that was verified")
 
 // reconcile confirms the final names of owner in the Backup directory that
 // the record does not cover. It runs outside gated sections: it reads the
 // Backup directory through the handle and writes nothing in the data
-// directory. A name that fails any check stays unresolved and is never
-// deleted.
+// directory. A confirmed name whose file changed, and a name that fails any
+// check, stays unresolved and is never deleted. A confirmed name with no
+// identity, from a record of version 1, is verified again.
 func reconcile(ctx context.Context, destination Destination, owner string, previous record) (reconcileResult, error) {
 	names, err := destination.List()
 	if err != nil {
@@ -32,30 +40,40 @@ func reconcile(ctx context.Context, destination Destination, owner string, previ
 			onDisk[name] = stamp
 		}
 	}
+	result := reconcileResult{failed: make(map[string]error)}
 	known := make(map[string]confirmedArchive)
 	if previous.Owner == owner {
 		for name, archive := range previous.confirmedNames() {
-			if _, exists := onDisk[name]; exists {
-				known[name] = archive
+			if _, exists := onDisk[name]; !exists || !archive.hasIdentity() {
+				continue
 			}
+			info, statErr := destination.Lstat(name)
+			if statErr != nil || !archive.sameFile(info) {
+				result.failed[name] = errors.Join(errArchiveChanged, statErr)
+				result.changed = append(result.changed, name)
+				continue
+			}
+			known[name] = archive
 		}
 	}
 	examine := make([]string, 0, len(onDisk))
 	for name := range onDisk {
-		if _, confirmed := known[name]; !confirmed {
+		_, confirmed := known[name]
+		_, changed := result.failed[name]
+		if !confirmed && !changed {
 			examine = append(examine, name)
 		}
 	}
 	slices.Sort(examine)
-	result := reconcileResult{failed: make(map[string]error)}
+	slices.Sort(result.changed)
 	var confirmedNow []confirmedArchive
 	for _, name := range examine {
-		authority, confirmErr := confirmArchive(ctx, destination, name, onDisk[name])
+		archive, confirmErr := confirmArchive(ctx, destination, name, onDisk[name])
 		if confirmErr != nil {
 			result.failed[name] = confirmErr
 			continue
 		}
-		confirmedNow = append(confirmedNow, confirmedArchive{Name: name, Stamp: onDisk[name], Authority: authority})
+		confirmedNow = append(confirmedNow, archive)
 	}
 	if len(confirmedNow) > 0 {
 		if syncErr := destination.SyncDirectory(); syncErr != nil {
@@ -81,37 +99,49 @@ func reconcile(ctx context.Context, destination Destination, owner string, previ
 }
 
 // confirmArchive verifies one published archive through the handle, checks
-// that its stamp is the created_at of its Manifest, and syncs it. It
-// returns whether the archive holds an authority entry.
-func confirmArchive(ctx context.Context, destination Destination, name string, stamp time.Time) (bool, error) {
+// that its stamp is the created_at of its Manifest, and syncs it. The name
+// must be a regular file, not a link, and the file that it opens must be
+// the file that it names. It returns the confirmed archive with the
+// identity of the file that it verified.
+func confirmArchive(ctx context.Context, destination Destination, name string, stamp time.Time) (confirmedArchive, error) {
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return confirmedArchive{}, err
+	}
+	named, err := destination.Lstat(name)
+	if err != nil {
+		return confirmedArchive{}, fmt.Errorf("inspect %s: %w", name, err)
+	}
+	if !named.Mode().IsRegular() {
+		return confirmedArchive{}, fmt.Errorf("%s is not a regular file", name)
 	}
 	file, err := destination.Open(name)
 	if err != nil {
-		return false, fmt.Errorf("open %s: %w", name, err)
+		return confirmedArchive{}, fmt.Errorf("open %s: %w", name, err)
 	}
 	defer func() {
 		_ = file.Close()
 	}()
 	info, err := file.Stat()
 	if err != nil {
-		return false, fmt.Errorf("inspect %s: %w", name, err)
+		return confirmedArchive{}, fmt.Errorf("inspect %s: %w", name, err)
 	}
-	if !info.Mode().IsRegular() {
-		return false, fmt.Errorf("%s is not a regular file", name)
+	if !os.SameFile(named, info) {
+		return confirmedArchive{}, fmt.Errorf("%s: %w", name, errArchiveChanged)
 	}
 	manifest, err := backup.VerifyReader(ctx, file, info.Size())
 	if err != nil {
-		return false, fmt.Errorf("verify %s: %w", name, err)
+		return confirmedArchive{}, fmt.Errorf("verify %s: %w", name, err)
 	}
 	if !stampOf(manifest.CreatedAt).Equal(stamp) {
-		return false, fmt.Errorf("%s: %w", name, errStampMismatch)
+		return confirmedArchive{}, fmt.Errorf("%s: %w", name, errStampMismatch)
 	}
 	if err = file.Sync(); err != nil {
-		return false, fmt.Errorf("sync %s: %w", name, err)
+		return confirmedArchive{}, fmt.Errorf("sync %s: %w", name, err)
 	}
-	return manifest.Authority != nil, nil
+	return confirmedArchive{
+		Name: name, Stamp: stamp, Authority: manifest.Authority != nil,
+		Size: info.Size(), ModifiedAt: info.ModTime(),
+	}, nil
 }
 
 var errStampMismatch = errors.New("the stamp in the name is not the snapshot time in the Manifest")

@@ -42,7 +42,7 @@ func TestRunFailsWhenTheBackupDirectoryChangesDuringTheRun(t *testing.T) {
 func TestRunNeverReplacesAnExistingName(t *testing.T) {
 	t.Parallel()
 	fixture := newFixture(t)
-	owner, err := loadOrCreateOwner(fixture.target.DataDir, fixture.hooks.Random)
+	owner, err := loadOrCreateOwner(fixture.target.DataDir, fixture.hooks.Random, nil)
 	if err != nil {
 		t.Fatalf("create owner: %v", err)
 	}

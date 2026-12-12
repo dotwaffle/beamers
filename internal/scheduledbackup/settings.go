@@ -46,9 +46,15 @@ type Identity struct {
 }
 
 // Target is a validated Backup directory and the installation that it
-// serves. All paths are resolved.
+// serves. Settings.Dir, DataDir and AttachmentsDir are resolved.
 type Target struct {
 	Settings
+	// ConfiguredDir is the Backup directory as the host configured it,
+	// made absolute, with its links kept. Each run opens the directory
+	// through it and checks its identity again before it reports success
+	// and before it prunes, so a link that points to another directory
+	// later fails the run.
+	ConfiguredDir  string
 	DataDir        string
 	AttachmentsDir string
 	// Identity is the device and inode of the Backup directory at startup.
@@ -109,6 +115,9 @@ func resolveTarget(input ValidateInput) (Target, error) {
 	}
 	if target.AttachmentsDir, err = ResolvePath(attachmentsDir); err != nil {
 		return Target{}, fmt.Errorf("resolve the Attachment Store: %w", err)
+	}
+	if target.ConfiguredDir, err = filepath.Abs(input.Settings.Dir); err != nil {
+		return Target{}, fmt.Errorf("make the Backup directory absolute: %w", err)
 	}
 	if target.Dir, err = ResolvePath(input.Settings.Dir); err != nil {
 		return Target{}, fmt.Errorf("resolve the Backup directory: %w", err)
@@ -213,4 +222,13 @@ func directoryIdentity(path string) (Identity, bool, error) {
 		return Identity{}, false, errors.New("directory identity is not available on this platform")
 	}
 	return identityOf(stat), true, nil
+}
+
+// configuredDir is the path through which a run reaches the Backup
+// directory. A Target that Validate did not make has only Dir.
+func (target Target) configuredDir() string {
+	if target.ConfiguredDir != "" {
+		return target.ConfiguredDir
+	}
+	return target.Dir
 }

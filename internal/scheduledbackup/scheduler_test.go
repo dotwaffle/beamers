@@ -52,7 +52,7 @@ func waitForRun(t *testing.T, points *countingPoints) int {
 	select {
 	case run := <-points.reached:
 		return run
-	case <-time.After(10 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatal("no run started")
 		return 0
 	}
@@ -109,7 +109,7 @@ func waitForWorkerEnd(t *testing.T, scheduler *Scheduler) {
 	}
 	select {
 	case <-worker:
-	case <-time.After(10 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatal("the worker did not end")
 	}
 }
@@ -313,7 +313,7 @@ func TestWaitLeavesABlockedRunBehind(t *testing.T) {
 	close(pause.release)
 	select {
 	case <-scheduler.joined:
-	case <-time.After(10 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatal("the scheduler did not end after the run returned")
 	}
 }

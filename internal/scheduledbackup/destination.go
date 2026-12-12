@@ -31,6 +31,8 @@ type Destination interface {
 	Create(name string) (File, error)
 	// Open opens a file for reading.
 	Open(name string) (File, error)
+	// Lstat describes name without following a link.
+	Lstat(name string) (fs.FileInfo, error)
 	// Link gives oldName the new name newName. It fails when newName
 	// exists.
 	Link(oldName, newName string) error
@@ -72,6 +74,10 @@ func (destination *rootDestination) Create(name string) (File, error) {
 
 func (destination *rootDestination) Open(name string) (File, error) {
 	return destination.root.Open(name)
+}
+
+func (destination *rootDestination) Lstat(name string) (fs.FileInfo, error) {
+	return destination.root.Lstat(name)
 }
 
 func (destination *rootDestination) Link(oldName, newName string) error {

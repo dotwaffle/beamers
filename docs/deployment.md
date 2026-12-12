@@ -249,8 +249,9 @@ The client secret is not stored in browser configuration or Backups.
 ## Remove the replication flag
 
 Beamers no longer replicates the database with Litestream, and the server refuses `--replica-url` as an unknown flag.
-A host that passed `--replica-url` must remove the flag and set `--backup-dir`, or the server does not start.
-"Back up on a schedule" describes the replacement.
+A host that passed `--replica-url` must remove the flag, or the server does not start.
+The server starts without `--backup-dir`, but then it writes no scheduled Backup.
+Set `--backup-dir` when you remove `--replica-url`, as "Back up on a schedule" describes.
 
 A scheduled Backup holds the database and the Attachments.
 `beamers backup` archives them together too, but it needs the exclusive installation lock that `serve` holds, so stop the service before you run it.
@@ -321,29 +322,39 @@ The server writes these files in the Backup directory:
   A failed run removes it, and the next run removes a partial file that a stopped process left.
 
 The server never changes a file in the Backup directory with another name or another owner.
-So two installations can share one Backup directory.
+Give each installation a Backup directory of its own.
+Two installations that share one Backup directory are not supported.
 A Backup does not hold the owner file, and a Restore replaces the data directory with the owner file in it.
 So after a Restore, the installation makes a new owner, and it does not prune the Backups of the earlier owner.
 Delete those by hand when you do not need them.
 
 If you clone a data directory with a filesystem copy, delete `.beamers-backup-owner` in the clone before the clone starts.
-Two installations with the same owner that share one Backup directory are not supported.
-If the owner file has other content, the scheduled Backup stops and diagnostics show the error.
-Delete the file to get a new owner.
+If the owner file is not a regular file, or holds other content, the scheduled Backup stops and diagnostics show the error.
+Check the file first.
+When you delete it, the installation makes a new owner, and it never prunes the Backups of the old owner.
+An error while the server reads the file, such as an I/O error, fails only that run, and the next run tries again.
 
 ### What a run does
 
 A run takes a snapshot of the database on a read-only connection of its own, with a time limit of 2 minutes.
 For a Sanitized Backup, the run removes the credentials from the snapshot.
-The run writes the partial file and verifies it.
-It then links the partial file to the final name, syncs the directory, and removes the partial name.
-The run then records the new Backup and prunes.
+The run writes the partial file and verifies it through the open file.
+It then links the partial file to the final name, and checks that the final name is the file that it verified.
+If another file took the place of the partial file, the run fails with the reason class `archive_changed`, and the final name stays as an unconfirmed name.
+The run then syncs the directory, removes the partial name, records the new Backup with its size and modification time, and prunes.
 
 Pruning keeps the newest `--backup-keep-last` Backups, and the newest Backup of each of the last `--backup-keep-days` UTC days.
 Pruning never removes the Backup that the run published.
 It never removes the protected Backup: the newest confirmed Backup that holds the authority of the host.
 So a Sanitized run, or a run on a host with no usable authority, keeps one Backup with the authority.
 A run that cannot delete a Backup reports it in diagnostics, and the run does not fail.
+
+Before the run deletes a Backup, it checks the file under the name through the directory handle.
+The file must be a regular file, not a link, with the size and the modification time that the record holds.
+A file that changed is not deleted.
+Diagnostics show its name in `changed`, and the next run keeps it as an unconfirmed name.
+A file that another program replaces after this check and before the delete is not detected.
+A replacement with the same size and the same modification time is not detected either.
 
 Only one run is active at a time.
 When the next run is due and a run is still active, the server counts a skipped run and logs it.
@@ -359,9 +370,13 @@ If the clock moved back and the new stamp is not later than the newest Backup, t
 
 At the start of each run, the server checks each published name of this owner that the record does not confirm.
 It verifies the archive, compares the manifest time with the stamp in the name, and syncs the file and the directory.
+The server also checks each confirmed name against the size and the modification time in the record.
+A confirmed name whose file changed leaves the confirmed set and stays as an unconfirmed name.
 A name that fails a check stays as an unconfirmed name.
 The server reports it in diagnostics and checks it again in the next run.
 The server never deletes an unconfirmed name, and pruning does not count it.
+A record that an earlier version wrote has no size and no modification time.
+The first run of this version verifies each of its names again before the name can be pruned.
 Look at each unconfirmed name.
 Delete it by hand when it is damaged.
 
@@ -383,8 +398,14 @@ The server does not count space that other programs use.
 
 A call to the Backup directory that the kernel does not return from cannot be stopped, for example on a network mount that went away.
 A shutdown, a Restore, and an upgrade wait for such a run only inside their time budget, and then continue.
-After that, the run writes nothing in the data directory.
+A shutdown does not wait past its budget, and a blocked run can stay until the process exits.
+A run whose admission the server revoked starts no further change of the data directory.
+A change that the run started before, such as a snapshot or a sync, can still complete.
 Diagnostics show `earlier_run_blocked` as true until the run returns, and no other run starts before then.
+
+The server checks the configured path of the Backup directory at the start of a run, before it reports success, and before it prunes.
+If the path is a link that points to another directory now, the run fails with the reason class `directory_changed`.
+Restart the service after you change the Backup directory.
 
 A scheduled Backup is not continuous replication.
 The interval is the time between attempts, not a recovery point.
@@ -410,9 +431,10 @@ The `backup.scheduled` object of `/diagnostics` shows the scheduled Backup:
 | `unconfirmed` | The unconfirmed names. |
 | `clock_error` | A Backup stamp more than one interval in the future. |
 | `prune_failures` | The Backups that the last run could not delete. |
+| `changed` | Confirmed names whose file is not the Backup that a run verified. The server keeps them. |
 
 The result is `succeeded`, `failed`, or `not_run`.
-The reason class is one of `browser_staging`, `unavailable`, `canceled`, `destination`, `directory_changed`, `space`, `clock`, `owner`, `state`, `staging`, `snapshot`, and `check`.
+The reason class is one of `browser_staging`, `unavailable`, `canceled`, `destination`, `directory_changed`, `archive_changed`, `space`, `clock`, `owner`, `state`, `staging`, `snapshot`, and `check`.
 The `backup.status` and `backup.age_seconds` fields still show the Backup that a person requested.
 The server also logs each published, failed, and skipped run with `component=backup`.
 

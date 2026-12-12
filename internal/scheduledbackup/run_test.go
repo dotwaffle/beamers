@@ -27,7 +27,7 @@ func TestRunPublishesAVerifiedArchive(t *testing.T) {
 	if attempt.Result != ResultSucceeded {
 		t.Fatalf("run attempt = %+v", attempt)
 	}
-	owner, err := loadOrCreateOwner(fixture.target.DataDir, nil)
+	owner, err := loadOrCreateOwner(fixture.target.DataDir, nil, nil)
 	if err != nil {
 		t.Fatalf("read owner: %v", err)
 	}
@@ -528,7 +528,7 @@ func TestRunRecordFailureStopsBeforePruning(t *testing.T) {
 func TestStartCleanupRemovesOnlyThisOwner(t *testing.T) {
 	t.Parallel()
 	fixture := newFixture(t)
-	owner, err := loadOrCreateOwner(fixture.target.DataDir, fixture.hooks.Random)
+	owner, err := loadOrCreateOwner(fixture.target.DataDir, fixture.hooks.Random, nil)
 	if err != nil {
 		t.Fatalf("create owner: %v", err)
 	}
@@ -579,7 +579,7 @@ func TestReconcileNeverDeletesAnUnresolvedName(t *testing.T) {
 	if attempt := fixture.runNow(t, scheduler); attempt.Result != ResultSucceeded {
 		t.Fatalf("attempt = %+v", attempt)
 	}
-	owner, err := loadOrCreateOwner(fixture.target.DataDir, nil)
+	owner, err := loadOrCreateOwner(fixture.target.DataDir, nil, nil)
 	if err != nil {
 		t.Fatalf("read owner: %v", err)
 	}
@@ -630,7 +630,7 @@ func TestReconcileAdoptsTheArchivesOfARecordOfAnotherOwner(t *testing.T) {
 	}
 	owner := state.Owner
 	state.Owner = strings.Repeat("ef", 16)
-	if err = writeRecord(fixture.target.DataDir, state); err != nil {
+	if err = writeRecord(fixture.target.DataDir, state, nil); err != nil {
 		t.Fatalf("write state: %v", err)
 	}
 	destination, err := OpenDestination(fixture.target.Dir)

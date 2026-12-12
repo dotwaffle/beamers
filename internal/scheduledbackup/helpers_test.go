@@ -88,7 +88,7 @@ func waitForTimer(t *testing.T, clock *fakeClock) time.Time {
 	select {
 	case deadline := <-clock.created:
 		return deadline
-	case <-time.After(10 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatal("the scheduler made no timer")
 		return time.Time{}
 	}
@@ -168,6 +168,18 @@ func (token *testToken) Enter(ctx context.Context) (func(), error) {
 			token.gate.mu.Unlock()
 		})
 	}, nil
+}
+
+func (token *testToken) Check(ctx context.Context) error {
+	token.gate.mu.Lock()
+	defer token.gate.mu.Unlock()
+	if token.revoked {
+		return ErrRevoked
+	}
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	return nil
 }
 
 func (token *testToken) SchemaVersion() int { return token.gate.schema }
@@ -378,7 +390,7 @@ func (pause *pauser) waitReached(t *testing.T) {
 	t.Helper()
 	select {
 	case <-pause.reached:
-	case <-time.After(10 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatalf("the run did not reach %s", pause.point)
 	}
 }

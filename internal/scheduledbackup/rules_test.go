@@ -287,7 +287,7 @@ func TestArchiveNames(t *testing.T) {
 func TestOwnerFile(t *testing.T) {
 	t.Parallel()
 	dataDir := t.TempDir()
-	owner, err := loadOrCreateOwner(dataDir, bytes.NewReader(bytes.Repeat([]byte{0xab}, 16)))
+	owner, err := loadOrCreateOwner(dataDir, bytes.NewReader(bytes.Repeat([]byte{0xab}, 16)), nil)
 	if err != nil || owner != strings.Repeat("ab", 16) {
 		t.Fatalf("new owner = %q, %v", owner, err)
 	}
@@ -295,7 +295,7 @@ func TestOwnerFile(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("owner file = %v, %v", info, err)
 	}
-	again, err := loadOrCreateOwner(dataDir, bytes.NewReader(bytes.Repeat([]byte{2}, 16)))
+	again, err := loadOrCreateOwner(dataDir, bytes.NewReader(bytes.Repeat([]byte{2}, 16)), nil)
 	if err != nil || again != owner {
 		t.Fatalf("second load = %q, %v", again, err)
 	}
@@ -311,7 +311,7 @@ func TestOwnerFile(t *testing.T) {
 			if writeErr := os.WriteFile(filepath.Join(dataDir, ownerFileName), []byte(content), 0o600); writeErr != nil {
 				t.Fatalf("write owner: %v", writeErr)
 			}
-			if _, loadErr := loadOrCreateOwner(dataDir, nil); !errors.Is(loadErr, ErrOwnerFile) {
+			if _, loadErr := loadOrCreateOwner(dataDir, nil, nil); !errors.Is(loadErr, ErrOwnerFile) {
 				t.Fatalf("load of %q = %v", content, loadErr)
 			}
 		})
@@ -322,7 +322,7 @@ func TestOwnerFile(t *testing.T) {
 	if err = os.Symlink(filepath.Join(dataDir, "elsewhere"), filepath.Join(dataDir, ownerFileName)); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}
-	if _, err = loadOrCreateOwner(dataDir, nil); !errors.Is(err, ErrOwnerFile) {
+	if _, err = loadOrCreateOwner(dataDir, nil, nil); !errors.Is(err, ErrOwnerFile) {
 		t.Fatalf("load of a link = %v", err)
 	}
 }

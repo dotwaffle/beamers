@@ -83,6 +83,19 @@ func (token *backupToken) Enter(ctx context.Context) (func(), error) {
 	}, nil
 }
 
+// Check refuses a revoked token or a done ctx without opening a section.
+func (token *backupToken) Check(ctx context.Context) error {
+	token.application.mu.Lock()
+	defer token.application.mu.Unlock()
+	if token.revoked {
+		return scheduledbackup.ErrRevoked
+	}
+	if err := ctx.Err(); err != nil {
+		return context.Cause(ctx)
+	}
+	return nil
+}
+
 // SchemaVersion is the schema version of the admitted installation.
 func (token *backupToken) SchemaVersion() int {
 	return token.installation.SchemaVersion()
