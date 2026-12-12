@@ -51,7 +51,8 @@ func (installation *SQLite) Snapshot(ctx context.Context, destination string) er
 	return syncFile(destination)
 }
 
-// SanitizeSnapshot removes authentication material from a closed snapshot.
+// SanitizeSnapshot removes authentication material from a closed snapshot,
+// including the bytes of the deleted rows.
 func SanitizeSnapshot(ctx context.Context, path string) (returnErr error) {
 	database, err := openDatabase(ctx, path)
 	if err != nil {
@@ -85,6 +86,14 @@ func SanitizeSnapshot(ctx context.Context, path string) (returnErr error) {
 	}
 	if err = transaction.Commit(); err != nil {
 		return fmt.Errorf("commit Backup sanitization: %w", err)
+	}
+	// DELETE only marks the pages of a row as free, and the row bytes stay in
+	// the file. VACUUM writes the live rows to a new image, and the truncating
+	// checkpoint moves that image into the file and empties the write-ahead log.
+	for _, statement := range []string{"VACUUM", "PRAGMA wal_checkpoint(TRUNCATE)"} {
+		if _, err = database.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("erase deleted Backup authentication material: %w", err)
+		}
 	}
 	return syncFile(path)
 }
