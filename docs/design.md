@@ -363,11 +363,13 @@ Version one guarantees landscape 16:9 Layouts from 720p through 4K and safe degr
 
 Displays run in borderless browser or kiosk mode, with Chromium as the reference implementation.
 They render time locally from server synchronization, retain their last committed frame when disconnected, and show a slowly pulsing connection indicator to distinguish disconnection from a frozen renderer.
-Reconnection obtains a complete authoritative snapshot before resuming live updates.
+The server renders each Display frame with the same templates as the Display page, and the Display client inserts the markup (ADR 0064).
+Reconnection requests the current frame before resuming live updates.
 Crew and control Views certify the current and previous major Chromium and Firefox releases.
 The public Schedule and phone-based Enrollment additionally certify current Safari.
 All Crew controls support touch and keyboard.
-Go WebAssembly and WASI are not version-one dependencies, but the Display state protocol remains renderer-neutral for later experiments or native receivers.
+Go WebAssembly and WASI are not version-one dependencies.
+Beamers does not offer a renderer-neutral Display snapshot for other clients (ADR 0064).
 
 ### Program control
 
@@ -453,8 +455,9 @@ Server-rendered handlers call application modules directly rather than making lo
 Version one begins with unary RPCs.
 
 SSE carries scoped, revisioned change notifications and heartbeats to public browsers, signed-in Accounts, Displays, and Crew consoles.
-Connect provides complete snapshots, commands, and Display acknowledgments.
-A client resnapshots after reconnect, a sequence gap, an Active Event change, or incompatible state.
+Connect provides complete snapshots and commands.
+A Display gets its server-rendered frame from `GET /display/frame` and acknowledges it with `POST /display/acknowledgment`, both as JSON over HTTP with the Display cookie (ADR 0064).
+A client resnapshots, and a Display requests its frame, after reconnect, a sequence gap, an Active Event change, or incompatible state.
 Slow subscribers are disconnected and recover from a snapshot rather than blocking commands.
 
 Pinned htmx, its official SSE extension, and application assets are embedded in the Go binary.
@@ -541,7 +544,9 @@ An explicit data directory preserves state and refuses to overwrite an existing 
 ### Display continuity
 
 Displays retain their last committed frame across server restarts, upgrades, transport interruption, and recoverable rendering failures.
-They reconnect with bounded backoff and jitter, verify protocol compatibility, resnapshot, and reload content-addressed assets automatically when required.
+They reconnect with bounded backoff and jitter, verify protocol and markup compatibility, request the current frame, and reload content-addressed assets automatically when required.
+Each frame gives the time of its next refresh.
+At that time a Display requests a new frame, so a Forecast End, a change of Event day, and the expiry of an Override change the Display with no write.
 Ordinary recovery never requires a manual refresh.
 
 Completed Results Reveals restore directly to final state after reconnect or restart.
@@ -687,8 +692,9 @@ Semantic state colors for live, warning, danger, and success are Theme fields, e
 Operational state is always carried by text and shape as well as color, and a Session's publication, Audience Visibility, and lifecycle axes are presented separately rather than collapsed into one indicator.
 
 Theme editing creates an immutable Draft Theme Revision.
-Preview renders representative pages and Displays.
-Activation blocks known contrast or legibility failures.
+Preview renders representative pages.
+Each Display variant previews through the Display frame renderer, with fixed sample content, no script, and no ambient effect (ADR 0064).
+Activation blocks known contrast or legibility failures, but they do not stop the preview.
 Rollback activates an earlier revision.
 Emergency Alerts always use a certified built-in presentation.
 

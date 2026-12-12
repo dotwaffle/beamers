@@ -1,6 +1,7 @@
 # Render Display frames on the server
 
-Status: accepted, not yet implemented.
+Status: accepted, partly implemented.
+The Display behavior during maintenance is not implemented: see "Implementation status".
 Amends ADR-0006, ADR-0039 and ADR-0048.
 
 The server renders each Display frame with templ, and the Display client inserts that markup.
@@ -46,3 +47,28 @@ Beamers does not offer a renderer-neutral JSON snapshot for other clients.
 
 A Display that is disconnected across a time boundary shows the frame from before that boundary until it connects again.
 The frame endpoints replace the snapshot and acknowledgment RPCs of the Display, so this work comes before the Display part of ADR 0062.
+
+## Implementation status
+
+The server renders each frame with the templ components of the Display page.
+The Display client no longer builds View markup.
+It installs the main content and the overlays of a frame, binds clocks, timers, progress bars, thresholds, and rotation from data attributes, and acknowledges the frame after it is on screen.
+
+`GET /display/frame` returns the frame as JSON with `Cache-Control: no-store`.
+It holds every field that "Guarantee" names.
+`POST /display/acknowledgment` accepts the acknowledgment proof, the clock offset and uncertainty, and the renderer state.
+Both routes authenticate the Display with its credential cookie, which has the path `/display`.
+The markup contract version is `beamers.display.markup.v1`.
+
+The frame identity holds a stream, a sequence, a digest of the markup, and the Installation and Event Theme Revisions.
+The time of the next refresh is the earliest of an Override expiry, a Forecast End of a Session that a Widget shows, and the Event day boundary of a Timeline.
+
+The snapshot and acknowledgment RPCs of the Display are removed from the server, and their paths return 404.
+The Protocol Buffer source and the generated code of the Display service remain.
+
+Theme Preview renders each Display variant at `GET /backstage/events/{eventID}/theme/display-preview`, with fixed sample content and no script.
+The previewed Theme replaces the built-in Theme after composition, so a Draft with contrast findings still previews.
+Only a successful preview response permits framing by the same origin.
+The Event Theme page shows it in an `iframe` with `sandbox="allow-same-origin"`.
+
+A JSON maintenance response for the frame route, and the Display behavior during maintenance and an upgrade, are not implemented.
