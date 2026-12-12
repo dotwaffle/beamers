@@ -48,7 +48,7 @@ var (
 	// ErrBootstrapUnavailable means host bootstrap cannot issue a credential.
 	ErrBootstrapUnavailable = store.ErrBootstrapUnavailable
 	// ErrAdministratorRequired means Account administration lacked installation authority.
-	ErrAdministratorRequired = errors.New("administrator authority required")
+	ErrAdministratorRequired = store.ErrAdministratorRequired
 	// ErrAccountExists means the requested Account name is already in use.
 	ErrAccountExists = store.ErrAccountExists
 	// ErrRegistrationClosed means visitors cannot create new Accounts.

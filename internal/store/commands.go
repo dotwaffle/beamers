@@ -44,6 +44,8 @@ type commandOutcome struct {
 }
 
 type commandReceiptParams struct {
+	Actor          CommandActor
+	HostUser       string
 	ActorAccountID int
 	CommandID      string
 	PayloadHash    string
@@ -68,7 +70,9 @@ func findCommandReceipt(
 	if err != nil {
 		return "", false, opaqueError("read Command Receipt", err)
 	}
-	if found.ActorAccountID != params.ActorAccountID ||
+	if (found.ActorKind == commandreceipt.ActorKindHost) != (params.Actor == CommandActorHost) ||
+		found.ActorHostUser != params.HostUser ||
+		found.ActorAccountID != params.ActorAccountID ||
 		found.PayloadHash != params.PayloadHash || found.Action != params.Action {
 		return "", false, ErrCommandConflict
 	}
@@ -81,7 +85,6 @@ func createCommandReceipt(
 	params commandReceiptParams,
 ) error {
 	create := transaction.CommandReceipt.Create().
-		SetActorAccountID(params.ActorAccountID).
 		SetCommandID(params.CommandID).
 		SetPayloadHash(params.PayloadHash).
 		SetAction(params.Action).
@@ -89,8 +92,23 @@ func createCommandReceipt(
 		SetTargetID(params.TargetID).
 		SetOutcomeJSON(params.OutcomeJSON).
 		SetCreatedAt(params.Now)
+	if params.Actor == CommandActorHost {
+		create.SetActorKind(commandreceipt.ActorKindHost).SetActorHostUser(params.HostUser)
+	} else {
+		create.SetActorAccountID(params.ActorAccountID)
+	}
 	_, err := create.Save(ctx)
 	return err
+}
+
+// setAuditActor records who acted. The host has no Account.
+func setAuditActor(audit *ent.AuditEntryCreate, identity CommandIdentity) {
+	if identity.Actor == CommandActorHost {
+		audit.SetActorKind(auditentry.ActorKindHost)
+		return
+	}
+	audit.SetActorKind(auditentry.ActorKindAccount).
+		SetActorAccountID(identity.ActorAccountID)
 }
 
 func decodeCommandReceipt(outcome string, target any, description string) error {
@@ -121,8 +139,10 @@ func auditRejectedCommand(
 		SetTargetID(identity.CommandID).
 		SetResult(auditentry.ResultRejected).
 		SetReason("command_id_conflict")
-	create.SetActorKind(auditentry.ActorKindAccount).
-		SetActorAccountID(identity.ActorAccountID)
+	if identity.Actor == CommandActorHost {
+		create.SetNote("host user: " + identity.HostUser)
+	}
+	setAuditActor(create, identity)
 	_, err := create.Save(ctx)
 	return err
 }

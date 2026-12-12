@@ -199,8 +199,9 @@ var (
 	// CommandReceiptsColumns holds the columns for the "command_receipts" table.
 	CommandReceiptsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
-		{Name: "actor_kind", Type: field.TypeEnum, Enums: []string{"Account", "UploadLink"}, Default: "Account"},
+		{Name: "actor_kind", Type: field.TypeEnum, Enums: []string{"Account", "UploadLink", "Host"}, Default: "Account"},
 		{Name: "actor_upload_link_id", Type: field.TypeInt, Nullable: true},
+		{Name: "actor_host_user", Type: field.TypeString, Nullable: true, Size: 200},
 		{Name: "command_id", Type: field.TypeString, Unique: true, Size: 200},
 		{Name: "payload_hash", Type: field.TypeString, Size: 64},
 		{Name: "action", Type: field.TypeString, Size: 100},
@@ -218,7 +219,7 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "command_receipts_accounts_command_receipts",
-				Columns:    []*schema.Column{CommandReceiptsColumns[10]},
+				Columns:    []*schema.Column{CommandReceiptsColumns[11]},
 				RefColumns: []*schema.Column{AccountsColumns[0]},
 				OnDelete:   schema.SetNull,
 			},
@@ -952,6 +953,29 @@ var (
 				Name:    "federatedidentity_provider_subject",
 				Unique:  true,
 				Columns: []*schema.Column{FederatedIdentitiesColumns[1], FederatedIdentitiesColumns[2]},
+			},
+		},
+	}
+	// HostSetupTokensColumns holds the columns for the "host_setup_tokens" table.
+	HostSetupTokensColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "token_hash", Type: field.TypeString, Unique: true, Size: 64},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "expires_at", Type: field.TypeTime},
+		{Name: "used_at", Type: field.TypeTime, Nullable: true},
+		{Name: "account_id", Type: field.TypeInt},
+	}
+	// HostSetupTokensTable holds the schema information for the "host_setup_tokens" table.
+	HostSetupTokensTable = &schema.Table{
+		Name:       "host_setup_tokens",
+		Columns:    HostSetupTokensColumns,
+		PrimaryKey: []*schema.Column{HostSetupTokensColumns[0]},
+		ForeignKeys: []*schema.ForeignKey{
+			{
+				Symbol:     "host_setup_tokens_accounts_host_setup_tokens",
+				Columns:    []*schema.Column{HostSetupTokensColumns[5]},
+				RefColumns: []*schema.Column{AccountsColumns[0]},
+				OnDelete:   schema.NoAction,
 			},
 		},
 	}
@@ -2282,6 +2306,7 @@ var (
 		EventThemeRevisionsTable,
 		FavoriteSessionsTable,
 		FederatedIdentitiesTable,
+		HostSetupTokensTable,
 		ImportReferencesTable,
 		InstallationsTable,
 		InstallationThemeRevisionsTable,
@@ -2367,6 +2392,7 @@ func init() {
 	FavoriteSessionsTable.ForeignKeys[0].RefTable = AccountsTable
 	FavoriteSessionsTable.ForeignKeys[1].RefTable = SessionsTable
 	FederatedIdentitiesTable.ForeignKeys[0].RefTable = AccountsTable
+	HostSetupTokensTable.ForeignKeys[0].RefTable = AccountsTable
 	ImportReferencesTable.ForeignKeys[0].RefTable = EventsTable
 	InstallationsTable.ForeignKeys[0].RefTable = EventsTable
 	InstallationsTable.ForeignKeys[1].RefTable = InstallationThemeRevisionsTable

@@ -21,6 +21,10 @@ type Row struct {
 	// Scope is the Event scope dimension the row is judged against, and the
 	// dimension of facts the command's plan must supply.
 	Scope Scope
+	// Host marks an action that only the holder of host authority may
+	// perform. A Host row admits no Account, and every other row refuses the
+	// host, so host authority reaches only the actions that name it.
+	Host bool
 	// Code is the durable rejection code recorded when a required Capability
 	// is missing. It is the code the imperative guard this row mirrors
 	// produces today; parity forbids changing it.
@@ -34,11 +38,23 @@ type Row struct {
 	Note string
 }
 
+// hostCode is the durable rejection code recorded when host authority and the
+// row disagree: an Account asked for a Host action, or the host asked for an
+// action that belongs to an Account.
+func (row Row) hostCode() string {
+	if row.Host {
+		return codeHostAuthorityRequired
+	}
+	return codeHostNotPermitted
+}
+
 // Durable rejection codes the table produces. Every one except
 // codeManageResultsRequired is a code some imperative guard already produces;
 // parity forbids changing them.
 const (
 	codeAdministratorRequired    = "administrator_required"
+	codeHostAuthorityRequired    = "host_authority_required"
+	codeHostNotPermitted         = "host_not_permitted"
 	codeEventAccessDenied        = "event_access_denied"
 	codeProducerRequired         = "producer_required"
 	codeOperatorRequired         = "operator_required"
@@ -64,6 +80,11 @@ var table = []Row{
 	// Administrator boolean; role expansion maps the flag to all six.
 	{Action: "CreateAccount", Capabilities: []Capability{AdministerAccounts}, Scope: ScopeNone, Code: codeAdministratorRequired, ScopeCode: codeAdministratorRequired},
 	{Action: "DisableAccount", Capabilities: []Capability{AdministerAccounts}, Scope: ScopeNone, Code: codeAdministratorRequired, ScopeCode: codeAdministratorRequired},
+	{Action: "GrantAdministrator", Capabilities: []Capability{AdministerAccounts}, Scope: ScopeNone, Code: codeAdministratorRequired, ScopeCode: codeAdministratorRequired},
+	{Action: "RevokeAdministrator", Capabilities: []Capability{AdministerAccounts}, Scope: ScopeNone, Code: codeAdministratorRequired, ScopeCode: codeAdministratorRequired},
+	{Action: "HostGrantAdministrator", Host: true, Scope: ScopeNone},
+	{Action: "HostRecoverAccount", Host: true, Scope: ScopeNone},
+	{Action: "RedeemHostSetupToken", Scope: ScopeNone},
 	{Action: "IssueAccountRecoveryToken", Capabilities: []Capability{AdministerAccounts}, Scope: ScopeNone, Code: codeAdministratorRequired, ScopeCode: codeAdministratorRequired},
 	{Action: "CreateEvent", Capabilities: []Capability{AdministerEvents}, Scope: ScopeNone, Code: codeAdministratorRequired, ScopeCode: codeAdministratorRequired},
 	{Action: "CreateEventGrant", Capabilities: []Capability{AdministerEvents}, Scope: ScopeNone, Code: codeAdministratorRequired, ScopeCode: codeAdministratorRequired},

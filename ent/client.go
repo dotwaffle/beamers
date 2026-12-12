@@ -43,6 +43,7 @@ import (
 	"github.com/dotwaffle/beamers/ent/eventthemerevision"
 	"github.com/dotwaffle/beamers/ent/favoritesession"
 	"github.com/dotwaffle/beamers/ent/federatedidentity"
+	"github.com/dotwaffle/beamers/ent/hostsetuptoken"
 	"github.com/dotwaffle/beamers/ent/importreference"
 	"github.com/dotwaffle/beamers/ent/installation"
 	"github.com/dotwaffle/beamers/ent/installationthemerevision"
@@ -145,6 +146,8 @@ type Client struct {
 	FavoriteSession *FavoriteSessionClient
 	// FederatedIdentity is the client for interacting with the FederatedIdentity builders.
 	FederatedIdentity *FederatedIdentityClient
+	// HostSetupToken is the client for interacting with the HostSetupToken builders.
+	HostSetupToken *HostSetupTokenClient
 	// ImportReference is the client for interacting with the ImportReference builders.
 	ImportReference *ImportReferenceClient
 	// Installation is the client for interacting with the Installation builders.
@@ -258,6 +261,7 @@ func (c *Client) init() {
 	c.EventThemeRevision = NewEventThemeRevisionClient(c.config)
 	c.FavoriteSession = NewFavoriteSessionClient(c.config)
 	c.FederatedIdentity = NewFederatedIdentityClient(c.config)
+	c.HostSetupToken = NewHostSetupTokenClient(c.config)
 	c.ImportReference = NewImportReferenceClient(c.config)
 	c.Installation = NewInstallationClient(c.config)
 	c.InstallationThemeRevision = NewInstallationThemeRevisionClient(c.config)
@@ -415,6 +419,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		EventThemeRevision:          NewEventThemeRevisionClient(cfg),
 		FavoriteSession:             NewFavoriteSessionClient(cfg),
 		FederatedIdentity:           NewFederatedIdentityClient(cfg),
+		HostSetupToken:              NewHostSetupTokenClient(cfg),
 		ImportReference:             NewImportReferenceClient(cfg),
 		Installation:                NewInstallationClient(cfg),
 		InstallationThemeRevision:   NewInstallationThemeRevisionClient(cfg),
@@ -499,6 +504,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		EventThemeRevision:          NewEventThemeRevisionClient(cfg),
 		FavoriteSession:             NewFavoriteSessionClient(cfg),
 		FederatedIdentity:           NewFederatedIdentityClient(cfg),
+		HostSetupToken:              NewHostSetupTokenClient(cfg),
 		ImportReference:             NewImportReferenceClient(cfg),
 		Installation:                NewInstallationClient(cfg),
 		InstallationThemeRevision:   NewInstallationThemeRevisionClient(cfg),
@@ -572,7 +578,7 @@ func (c *Client) Use(hooks ...Hook) {
 		c.DisplayEnrollment, c.DisplayOverride, c.DisplayOverrideState, c.DraftChange,
 		c.DraftChangeDependency, c.DraftEdit, c.Event, c.EventAwardsDraft,
 		c.EventGrant, c.EventSlug, c.EventThemeRevision, c.FavoriteSession,
-		c.FederatedIdentity, c.ImportReference, c.Installation,
+		c.FederatedIdentity, c.HostSetupToken, c.ImportReference, c.Installation,
 		c.InstallationThemeRevision, c.Lane, c.LaneDraft, c.LanePublishedVersion,
 		c.Location, c.LocationDraft, c.LocationPublishedVersion, c.Migration,
 		c.PasswordCredential, c.Prizegiving, c.PrizegivingCompetition,
@@ -598,7 +604,7 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.DisplayEnrollment, c.DisplayOverride, c.DisplayOverrideState, c.DraftChange,
 		c.DraftChangeDependency, c.DraftEdit, c.Event, c.EventAwardsDraft,
 		c.EventGrant, c.EventSlug, c.EventThemeRevision, c.FavoriteSession,
-		c.FederatedIdentity, c.ImportReference, c.Installation,
+		c.FederatedIdentity, c.HostSetupToken, c.ImportReference, c.Installation,
 		c.InstallationThemeRevision, c.Lane, c.LaneDraft, c.LanePublishedVersion,
 		c.Location, c.LocationDraft, c.LocationPublishedVersion, c.Migration,
 		c.PasswordCredential, c.Prizegiving, c.PrizegivingCompetition,
@@ -672,6 +678,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.FavoriteSession.mutate(ctx, m)
 	case *FederatedIdentityMutation:
 		return c.FederatedIdentity.mutate(ctx, m)
+	case *HostSetupTokenMutation:
+		return c.HostSetupToken.mutate(ctx, m)
 	case *ImportReferenceMutation:
 		return c.ImportReference.mutate(ctx, m)
 	case *InstallationMutation:
@@ -980,6 +988,22 @@ func (c *AccountClient) QueryRecoveryTokens(_m *Account) *RecoveryTokenQuery {
 			sqlgraph.From(account.Table, account.FieldID, id),
 			sqlgraph.To(recoverytoken.Table, recoverytoken.FieldID),
 			sqlgraph.Edge(sqlgraph.O2M, false, account.RecoveryTokensTable, account.RecoveryTokensColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// QueryHostSetupTokens queries the host_setup_tokens edge of a Account.
+func (c *AccountClient) QueryHostSetupTokens(_m *Account) *HostSetupTokenQuery {
+	query := (&HostSetupTokenClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(account.Table, account.FieldID, id),
+			sqlgraph.To(hostsetuptoken.Table, hostsetuptoken.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, account.HostSetupTokensTable, account.HostSetupTokensColumn),
 		)
 		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
 		return fromV, nil
@@ -6016,6 +6040,157 @@ func (c *FederatedIdentityClient) mutate(ctx context.Context, m *FederatedIdenti
 		return (&FederatedIdentityDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown FederatedIdentity mutation op: %q", m.Op())
+	}
+}
+
+// HostSetupTokenClient is a client for the HostSetupToken schema.
+type HostSetupTokenClient struct {
+	config
+}
+
+// NewHostSetupTokenClient returns a client for the HostSetupToken from the given config.
+func NewHostSetupTokenClient(c config) *HostSetupTokenClient {
+	return &HostSetupTokenClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `hostsetuptoken.Hooks(f(g(h())))`.
+func (c *HostSetupTokenClient) Use(hooks ...Hook) {
+	c.hooks.HostSetupToken = append(c.hooks.HostSetupToken, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `hostsetuptoken.Intercept(f(g(h())))`.
+func (c *HostSetupTokenClient) Intercept(interceptors ...Interceptor) {
+	c.inters.HostSetupToken = append(c.inters.HostSetupToken, interceptors...)
+}
+
+// Create returns a builder for creating a HostSetupToken entity.
+func (c *HostSetupTokenClient) Create() *HostSetupTokenCreate {
+	mutation := newHostSetupTokenMutation(c.config, OpCreate)
+	return &HostSetupTokenCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of HostSetupToken entities.
+func (c *HostSetupTokenClient) CreateBulk(builders ...*HostSetupTokenCreate) *HostSetupTokenCreateBulk {
+	return &HostSetupTokenCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *HostSetupTokenClient) MapCreateBulk(slice any, setFunc func(*HostSetupTokenCreate, int)) *HostSetupTokenCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &HostSetupTokenCreateBulk{err: fmt.Errorf("calling to HostSetupTokenClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*HostSetupTokenCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &HostSetupTokenCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for HostSetupToken.
+func (c *HostSetupTokenClient) Update() *HostSetupTokenUpdate {
+	mutation := newHostSetupTokenMutation(c.config, OpUpdate)
+	return &HostSetupTokenUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *HostSetupTokenClient) UpdateOne(_m *HostSetupToken) *HostSetupTokenUpdateOne {
+	mutation := newHostSetupTokenMutation(c.config, OpUpdateOne, withHostSetupToken(_m))
+	return &HostSetupTokenUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *HostSetupTokenClient) UpdateOneID(id int) *HostSetupTokenUpdateOne {
+	mutation := newHostSetupTokenMutation(c.config, OpUpdateOne, withHostSetupTokenID(id))
+	return &HostSetupTokenUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for HostSetupToken.
+func (c *HostSetupTokenClient) Delete() *HostSetupTokenDelete {
+	mutation := newHostSetupTokenMutation(c.config, OpDelete)
+	return &HostSetupTokenDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *HostSetupTokenClient) DeleteOne(_m *HostSetupToken) *HostSetupTokenDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *HostSetupTokenClient) DeleteOneID(id int) *HostSetupTokenDeleteOne {
+	builder := c.Delete().Where(hostsetuptoken.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &HostSetupTokenDeleteOne{builder}
+}
+
+// Query returns a query builder for HostSetupToken.
+func (c *HostSetupTokenClient) Query() *HostSetupTokenQuery {
+	return &HostSetupTokenQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeHostSetupToken},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a HostSetupToken entity by its id.
+func (c *HostSetupTokenClient) Get(ctx context.Context, id int) (*HostSetupToken, error) {
+	return c.Query().Where(hostsetuptoken.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *HostSetupTokenClient) GetX(ctx context.Context, id int) *HostSetupToken {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// QueryAccount queries the account edge of a HostSetupToken.
+func (c *HostSetupTokenClient) QueryAccount(_m *HostSetupToken) *AccountQuery {
+	query := (&AccountClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(hostsetuptoken.Table, hostsetuptoken.FieldID, id),
+			sqlgraph.To(account.Table, account.FieldID),
+			sqlgraph.Edge(sqlgraph.M2O, true, hostsetuptoken.AccountTable, hostsetuptoken.AccountColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// Hooks returns the client hooks.
+func (c *HostSetupTokenClient) Hooks() []Hook {
+	hooks := c.hooks.HostSetupToken
+	return append(hooks[:len(hooks):len(hooks)], hostsetuptoken.Hooks[:]...)
+}
+
+// Interceptors returns the client interceptors.
+func (c *HostSetupTokenClient) Interceptors() []Interceptor {
+	inters := c.inters.HostSetupToken
+	return append(inters[:len(inters):len(inters)], hostsetuptoken.Interceptors[:]...)
+}
+
+func (c *HostSetupTokenClient) mutate(ctx context.Context, m *HostSetupTokenMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&HostSetupTokenCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&HostSetupTokenUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&HostSetupTokenUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&HostSetupTokenDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown HostSetupToken mutation op: %q", m.Op())
 	}
 }
 
@@ -12367,15 +12542,15 @@ type (
 		DisplayAssignment, DisplayCredential, DisplayEnrollment, DisplayOverride,
 		DisplayOverrideState, DraftChange, DraftChangeDependency, DraftEdit, Event,
 		EventAwardsDraft, EventGrant, EventSlug, EventThemeRevision, FavoriteSession,
-		FederatedIdentity, ImportReference, Installation, InstallationThemeRevision,
-		Lane, LaneDraft, LanePublishedVersion, Location, LocationDraft,
-		LocationPublishedVersion, Migration, PasswordCredential, Prizegiving,
-		PrizegivingCompetition, PublicScheduleBaseline, PublicScheduleBaselineEntry,
-		RecoveryCode, RecoveryToken, RegistrationPolicy, ReleasedProfileEntry,
-		ReopenWindow, ResultsCorrection, ResultsPublication, Rundown, Session,
-		SessionCancellation, SessionDraft, SessionPublishedVersion, SessionRun,
-		SessionRunAmendment, Track, TrackDraft, TrackPublishedVersion, Vote,
-		VotingEligibility, VotingKey, VotingTally, WebAuthnCredential []ent.Hook
+		FederatedIdentity, HostSetupToken, ImportReference, Installation,
+		InstallationThemeRevision, Lane, LaneDraft, LanePublishedVersion, Location,
+		LocationDraft, LocationPublishedVersion, Migration, PasswordCredential,
+		Prizegiving, PrizegivingCompetition, PublicScheduleBaseline,
+		PublicScheduleBaselineEntry, RecoveryCode, RecoveryToken, RegistrationPolicy,
+		ReleasedProfileEntry, ReopenWindow, ResultsCorrection, ResultsPublication,
+		Rundown, Session, SessionCancellation, SessionDraft, SessionPublishedVersion,
+		SessionRun, SessionRunAmendment, Track, TrackDraft, TrackPublishedVersion,
+		Vote, VotingEligibility, VotingKey, VotingTally, WebAuthnCredential []ent.Hook
 	}
 	inters struct {
 		Account, AccountPreference, AccountProfile, AccountSession, Attachment,
@@ -12384,15 +12559,16 @@ type (
 		DisplayAssignment, DisplayCredential, DisplayEnrollment, DisplayOverride,
 		DisplayOverrideState, DraftChange, DraftChangeDependency, DraftEdit, Event,
 		EventAwardsDraft, EventGrant, EventSlug, EventThemeRevision, FavoriteSession,
-		FederatedIdentity, ImportReference, Installation, InstallationThemeRevision,
-		Lane, LaneDraft, LanePublishedVersion, Location, LocationDraft,
-		LocationPublishedVersion, Migration, PasswordCredential, Prizegiving,
-		PrizegivingCompetition, PublicScheduleBaseline, PublicScheduleBaselineEntry,
-		RecoveryCode, RecoveryToken, RegistrationPolicy, ReleasedProfileEntry,
-		ReopenWindow, ResultsCorrection, ResultsPublication, Rundown, Session,
-		SessionCancellation, SessionDraft, SessionPublishedVersion, SessionRun,
-		SessionRunAmendment, Track, TrackDraft, TrackPublishedVersion, Vote,
-		VotingEligibility, VotingKey, VotingTally, WebAuthnCredential []ent.Interceptor
+		FederatedIdentity, HostSetupToken, ImportReference, Installation,
+		InstallationThemeRevision, Lane, LaneDraft, LanePublishedVersion, Location,
+		LocationDraft, LocationPublishedVersion, Migration, PasswordCredential,
+		Prizegiving, PrizegivingCompetition, PublicScheduleBaseline,
+		PublicScheduleBaselineEntry, RecoveryCode, RecoveryToken, RegistrationPolicy,
+		ReleasedProfileEntry, ReopenWindow, ResultsCorrection, ResultsPublication,
+		Rundown, Session, SessionCancellation, SessionDraft, SessionPublishedVersion,
+		SessionRun, SessionRunAmendment, Track, TrackDraft, TrackPublishedVersion,
+		Vote, VotingEligibility, VotingKey, VotingTally,
+		WebAuthnCredential []ent.Interceptor
 	}
 )
 

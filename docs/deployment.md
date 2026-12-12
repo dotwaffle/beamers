@@ -268,6 +268,37 @@ Restore enforces these fixed version-one archive limits before decompression:
 
 Verification and extraction honor cancellation and deadlines, and a rejected Restore removes its private staging data.
 
+## Recover Administrator access
+
+Use these commands when no Administrator can sign in, or when a second Account needs Administrator authority.
+Run them as the user that owns the data directory, which is the user that runs the service, or as root.
+No other user has host authority.
+
+```sh
+sudo -u beamers /usr/local/bin/beamers admin recover \
+  --data-dir=/var/lib/beamers/data --account=ada
+```
+
+The command prints a setup token once, and it does not set a password.
+The token works once, for 15 minutes.
+Open `/host-setup` on the Crew Interface, enter the token, and set a new password.
+This replaces each credential of the Account and signs out each of its sessions.
+Run the command again if the token is lost: the new token replaces the old one.
+
+Add `--create` to make a new Administrator Account with that handle.
+To give Administrator authority to an Account that exists, run `beamers admin grant` with the same options.
+
+The commands work while the service runs and while it is stopped.
+A running service accepts them on the Unix-domain socket `host.sock` in the data directory, and it reads the user of the caller from the kernel.
+On a platform other than Linux, or when the path of the socket is too long for the platform, stop the service first.
+With Docker Compose, run the command in the service container with `docker compose exec`, as the user of the service.
+
+Beamers refuses both commands while storage is degraded or the installation is in Maintenance Mode.
+Restore first.
+A Restore invalidates each setup token that was issued before it.
+Each command writes an Audit Entry and a Command Receipt that name the host and the numeric operating-system user.
+Beamers also refuses the commands, when the service is stopped, while a Restore or an upgrade is prepared and not finished.
+
 ## Readiness and shutdown
 
 - `/livez` proves the process is alive.

@@ -345,6 +345,18 @@ func (f FederatedIdentityFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.FederatedIdentityMutation", m)
 }
 
+// The HostSetupTokenFunc type is an adapter to allow the use of ordinary
+// function as HostSetupToken mutator.
+type HostSetupTokenFunc func(context.Context, *ent.HostSetupTokenMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f HostSetupTokenFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.HostSetupTokenMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.HostSetupTokenMutation", m)
+}
+
 // The ImportReferenceFunc type is an adapter to allow the use of ordinary
 // function as ImportReference mutator.
 type ImportReferenceFunc func(context.Context, *ent.ImportReferenceMutation) (ent.Value, error)

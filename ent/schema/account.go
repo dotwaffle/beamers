@@ -24,7 +24,7 @@ func (Account) Fields() []ent.Field {
 		field.String("name").NotEmpty().MaxLen(200),
 		field.String("normalized_name").NotEmpty().MaxLen(200).Unique(),
 		field.Bytes("webauthn_user_handle").Optional().Unique().Immutable().Sensitive(),
-		field.Bool("administrator").Immutable(),
+		field.Bool("administrator"),
 		field.Time("created_at").Default(time.Now).Immutable(),
 		field.Time("disabled_at").Optional().Nillable(),
 	}
@@ -41,6 +41,7 @@ func (Account) Edges() []ent.Edge {
 		edge.To("sessions", AccountSession.Type),
 		edge.To("recovery_codes", RecoveryCode.Type),
 		edge.To("recovery_tokens", RecoveryToken.Type),
+		edge.To("host_setup_tokens", HostSetupToken.Type),
 		edge.To("event_grants", EventGrant.Type),
 		edge.To("favorite_sessions", FavoriteSession.Type),
 		edge.To("competition_entries", CompetitionEntry.Type),

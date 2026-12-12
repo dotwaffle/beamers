@@ -319,7 +319,11 @@ Otherwise an allowed provider creates a distinct Account.
 Accounts generate single-use Recovery Codes.
 An Administrator may issue a short-lived recovery token after offline identity verification.
 That action is audited and revokes existing sessions.
-Host bootstrap remains the recovery path for the last Administrator.
+Host recovery is the recovery path for the last Administrator, and for an installation in which no Administrator can sign in.
+The host command `beamers admin recover` issues a Host Setup Token, and the person redeems it at `/host-setup` on the Crew Interface.
+The host command `beamers admin grant` gives Administrator authority to an Account.
+Beamers refuses to disable, or to revoke the authority of, the last Administrator who is enabled and has an active Credential.
+ADR 0066 decides this.
 
 Profiles are private by default.
 An Account may publish its Display Name and selected released Entries.

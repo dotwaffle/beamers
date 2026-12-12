@@ -24,6 +24,7 @@ import (
 	"github.com/dotwaffle/beamers/ent/eventgrant"
 	"github.com/dotwaffle/beamers/ent/favoritesession"
 	"github.com/dotwaffle/beamers/ent/federatedidentity"
+	"github.com/dotwaffle/beamers/ent/hostsetuptoken"
 	"github.com/dotwaffle/beamers/ent/passwordcredential"
 	"github.com/dotwaffle/beamers/ent/predicate"
 	"github.com/dotwaffle/beamers/ent/recoverycode"
@@ -50,6 +51,7 @@ type AccountQuery struct {
 	withSessions               *AccountSessionQuery
 	withRecoveryCodes          *RecoveryCodeQuery
 	withRecoveryTokens         *RecoveryTokenQuery
+	withHostSetupTokens        *HostSetupTokenQuery
 	withEventGrants            *EventGrantQuery
 	withFavoriteSessions       *FavoriteSessionQuery
 	withCompetitionEntries     *CompetitionEntryQuery
@@ -265,6 +267,28 @@ func (_q *AccountQuery) QueryRecoveryTokens() *RecoveryTokenQuery {
 			sqlgraph.From(account.Table, account.FieldID, selector),
 			sqlgraph.To(recoverytoken.Table, recoverytoken.FieldID),
 			sqlgraph.Edge(sqlgraph.O2M, false, account.RecoveryTokensTable, account.RecoveryTokensColumn),
+		)
+		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
+		return fromU, nil
+	}
+	return query
+}
+
+// QueryHostSetupTokens chains the current query on the "host_setup_tokens" edge.
+func (_q *AccountQuery) QueryHostSetupTokens() *HostSetupTokenQuery {
+	query := (&HostSetupTokenClient{config: _q.config}).Query()
+	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
+		if err := _q.prepareQuery(ctx); err != nil {
+			return nil, err
+		}
+		selector := _q.sqlQuery(ctx)
+		if err := selector.Err(); err != nil {
+			return nil, err
+		}
+		step := sqlgraph.NewStep(
+			sqlgraph.From(account.Table, account.FieldID, selector),
+			sqlgraph.To(hostsetuptoken.Table, hostsetuptoken.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, account.HostSetupTokensTable, account.HostSetupTokensColumn),
 		)
 		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
 		return fromU, nil
@@ -692,6 +716,7 @@ func (_q *AccountQuery) Clone() *AccountQuery {
 		withSessions:               _q.withSessions.Clone(),
 		withRecoveryCodes:          _q.withRecoveryCodes.Clone(),
 		withRecoveryTokens:         _q.withRecoveryTokens.Clone(),
+		withHostSetupTokens:        _q.withHostSetupTokens.Clone(),
 		withEventGrants:            _q.withEventGrants.Clone(),
 		withFavoriteSessions:       _q.withFavoriteSessions.Clone(),
 		withCompetitionEntries:     _q.withCompetitionEntries.Clone(),
@@ -793,6 +818,17 @@ func (_q *AccountQuery) WithRecoveryTokens(opts ...func(*RecoveryTokenQuery)) *A
 		opt(query)
 	}
 	_q.withRecoveryTokens = query
+	return _q
+}
+
+// WithHostSetupTokens tells the query-builder to eager-load the nodes that are connected to
+// the "host_setup_tokens" edge. The optional arguments are used to configure the query builder of the edge.
+func (_q *AccountQuery) WithHostSetupTokens(opts ...func(*HostSetupTokenQuery)) *AccountQuery {
+	query := (&HostSetupTokenClient{config: _q.config}).Query()
+	for _, opt := range opts {
+		opt(query)
+	}
+	_q.withHostSetupTokens = query
 	return _q
 }
 
@@ -990,7 +1026,7 @@ func (_q *AccountQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*Acco
 	var (
 		nodes       = []*Account{}
 		_spec       = _q.querySpec()
-		loadedTypes = [18]bool{
+		loadedTypes = [19]bool{
 			_q.withPasswordCredential != nil,
 			_q.withWebauthnCredentials != nil,
 			_q.withFederatedIdentities != nil,
@@ -999,6 +1035,7 @@ func (_q *AccountQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*Acco
 			_q.withSessions != nil,
 			_q.withRecoveryCodes != nil,
 			_q.withRecoveryTokens != nil,
+			_q.withHostSetupTokens != nil,
 			_q.withEventGrants != nil,
 			_q.withFavoriteSessions != nil,
 			_q.withCompetitionEntries != nil,
@@ -1083,6 +1120,13 @@ func (_q *AccountQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*Acco
 		if err := _q.loadRecoveryTokens(ctx, query, nodes,
 			func(n *Account) { n.Edges.RecoveryTokens = []*RecoveryToken{} },
 			func(n *Account, e *RecoveryToken) { n.Edges.RecoveryTokens = append(n.Edges.RecoveryTokens, e) }); err != nil {
+			return nil, err
+		}
+	}
+	if query := _q.withHostSetupTokens; query != nil {
+		if err := _q.loadHostSetupTokens(ctx, query, nodes,
+			func(n *Account) { n.Edges.HostSetupTokens = []*HostSetupToken{} },
+			func(n *Account, e *HostSetupToken) { n.Edges.HostSetupTokens = append(n.Edges.HostSetupTokens, e) }); err != nil {
 			return nil, err
 		}
 	}
@@ -1381,6 +1425,36 @@ func (_q *AccountQuery) loadRecoveryTokens(ctx context.Context, query *RecoveryT
 	}
 	query.Where(predicate.RecoveryToken(func(s *sql.Selector) {
 		s.Where(sql.InValues(s.C(account.RecoveryTokensColumn), fks...))
+	}))
+	neighbors, err := query.All(ctx)
+	if err != nil {
+		return err
+	}
+	for _, n := range neighbors {
+		fk := n.AccountID
+		node, ok := nodeids[fk]
+		if !ok {
+			return fmt.Errorf(`unexpected referenced foreign-key "account_id" returned %v for node %v`, fk, n.ID)
+		}
+		assign(node, n)
+	}
+	return nil
+}
+func (_q *AccountQuery) loadHostSetupTokens(ctx context.Context, query *HostSetupTokenQuery, nodes []*Account, init func(*Account), assign func(*Account, *HostSetupToken)) error {
+	fks := make([]driver.Value, 0, len(nodes))
+	nodeids := make(map[int]*Account)
+	for i := range nodes {
+		fks = append(fks, nodes[i].ID)
+		nodeids[nodes[i].ID] = nodes[i]
+		if init != nil {
+			init(nodes[i])
+		}
+	}
+	if len(query.ctx.Fields) > 0 {
+		query.ctx.AppendFieldOnce(hostsetuptoken.FieldAccountID)
+	}
+	query.Where(predicate.HostSetupToken(func(s *sql.Selector) {
+		s.Where(sql.InValues(s.C(account.HostSetupTokensColumn), fks...))
 	}))
 	neighbors, err := query.All(ctx)
 	if err != nil {

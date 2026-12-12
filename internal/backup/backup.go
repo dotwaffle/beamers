@@ -183,6 +183,8 @@ func CreateWithStorage(
 		if sanitizeErr := store.SanitizeSnapshot(ctx, snapshotPath); sanitizeErr != nil {
 			return Manifest{}, sanitizeErr
 		}
+	} else if removeErr := store.RemoveHostSetupTokens(ctx, snapshotPath); removeErr != nil {
+		return Manifest{}, removeErr
 	}
 	databaseHash, err := fileSHA256(ctx, snapshotPath)
 	if err != nil {

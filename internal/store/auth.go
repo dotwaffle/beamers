@@ -17,6 +17,7 @@ import (
 	"github.com/dotwaffle/beamers/ent/eventgrant"
 	"github.com/dotwaffle/beamers/ent/favoritesession"
 	"github.com/dotwaffle/beamers/ent/federatedidentity"
+	"github.com/dotwaffle/beamers/ent/hostsetuptoken"
 	"github.com/dotwaffle/beamers/ent/passwordcredential"
 	"github.com/dotwaffle/beamers/ent/recoverycode"
 	"github.com/dotwaffle/beamers/ent/recoverytoken"
@@ -469,14 +470,10 @@ func (transaction *CommandTx) DisableAccount(
 		return DisabledAccount{}, opaqueError("load Account to disable", err)
 	}
 	if target.Administrator {
-		administrators, countErr := transaction.transaction.Account.Query().Where(
-			account.AdministratorEQ(true), account.DisabledAtIsNil(),
-		).Count(authorizedContext)
-		if countErr != nil {
-			return DisabledAccount{}, opaqueError("count enabled Administrators", countErr)
-		}
-		if administrators <= 1 {
-			return DisabledAccount{}, ErrLastAdministrator
+		if lastErr := requireAnotherUsableAdministrator(
+			authorizedContext, transaction.transaction.Client(), accountID,
+		); lastErr != nil {
+			return DisabledAccount{}, lastErr
 		}
 	}
 	placeholder := "\x1fdisabled-account-" + strconv.Itoa(accountID)
@@ -499,6 +496,11 @@ func (transaction *CommandTx) DisableAccount(
 		Where(recoverytoken.AccountIDEQ(accountID)).
 		Exec(ctx); deleteErr != nil {
 		return DisabledAccount{}, opaqueError("detach Recovery Tokens", deleteErr)
+	}
+	if _, deleteErr := transaction.transaction.HostSetupToken.Delete().
+		Where(hostsetuptoken.AccountIDEQ(accountID)).
+		Exec(ctx); deleteErr != nil {
+		return DisabledAccount{}, opaqueError("detach Host Setup Tokens", deleteErr)
 	}
 	updated, err := transaction.transaction.Account.Update().Where(
 		account.IDEQ(accountID),
@@ -543,6 +545,44 @@ func (transaction *CommandTx) DisableAccount(
 		return DisabledAccount{}, opaqueError("revoke Account Event Grants", err)
 	}
 	return DisabledAccount{ID: target.ID, Name: target.Name}, nil
+}
+
+// requireAnotherUsableAdministrator refuses with ErrLastAdministrator unless
+// an Administrator other than accountID can still sign in. A usable
+// Administrator is enabled and has at least one active credential. An
+// Administrator Account that a Sanitized Restore preserved has no credential,
+// so it does not count.
+//
+// Each caller must run this in the write transaction that removes the
+// authority of accountID. The installation has one writer connection and
+// starts each transaction with BEGIN IMMEDIATE, so two Administrators that act
+// on each other cannot both pass.
+//
+// A write that revokes one credential does not call this. RemovePassword and
+// RevokeWebAuthnCredential refuse to remove the final credential of an
+// Account, so they cannot make an Administrator unusable.
+func requireAnotherUsableAdministrator(
+	ctx context.Context,
+	client *ent.Client,
+	accountID int,
+) error {
+	usable, err := client.Account.Query().Where(
+		account.IDNEQ(accountID),
+		account.AdministratorEQ(true),
+		account.DisabledAtIsNil(),
+		account.Or(
+			account.HasPasswordCredentialWith(passwordcredential.RevokedAtIsNil()),
+			account.HasWebauthnCredentialsWith(webauthncredential.RevokedAtIsNil()),
+			account.HasFederatedIdentitiesWith(federatedidentity.RevokedAtIsNil()),
+		),
+	).Exist(ctx)
+	if err != nil {
+		return opaqueError("find another usable Administrator", err)
+	}
+	if !usable {
+		return ErrLastAdministrator
+	}
+	return nil
 }
 
 // CreateAccount mutates Account state without owning command lifecycle evidence.
@@ -828,15 +868,10 @@ func (transaction *CommandTx) IssueRecoveryToken(
 		return opaqueError("load recovery Account", err)
 	}
 	if target.Administrator {
-		administrators, countErr := transaction.transaction.Account.Query().Where(
-			account.AdministratorEQ(true),
-			account.DisabledAtIsNil(),
-		).Count(authorizedContext)
-		if countErr != nil {
-			return opaqueError("count enabled Administrators for recovery", countErr)
-		}
-		if administrators <= 1 {
-			return ErrLastAdministrator
+		if lastErr := requireAnotherUsableAdministrator(
+			authorizedContext, transaction.transaction.Client(), params.AccountID,
+		); lastErr != nil {
+			return lastErr
 		}
 	}
 	if _, err = transaction.transaction.RecoveryToken.Delete().
@@ -979,18 +1014,8 @@ func findRecoveryAccount(
 		return nil, 0, 0, err
 	}
 	if found.Administrator {
-		administrators, countErr := client.Account.Query().Where(
-			account.AdministratorEQ(true),
-			account.DisabledAtIsNil(),
-		).Count(ctx)
-		if countErr != nil {
-			return nil, 0, 0, opaqueError(
-				"count enabled Administrators for recovery",
-				countErr,
-			)
-		}
-		if administrators <= 1 {
-			return nil, 0, 0, ErrLastAdministrator
+		if lastErr := requireAnotherUsableAdministrator(ctx, client, found.ID); lastErr != nil {
+			return nil, 0, 0, lastErr
 		}
 	}
 	code, codeErr := client.RecoveryCode.Query().Where(
@@ -1037,10 +1062,17 @@ func findEnabledRecoveryAccount(
 	return found, nil
 }
 
-// CreateAccountSession persists a new session for an authenticated Account.
+// CreateAccountSession persists a new session for an Account whose password
+// the caller verified against passwordHash.
+//
+// The caller read that hash before this transaction. A recovery can replace
+// the password and revoke each session in between, so the transaction checks
+// that the Account is enabled and that the same hash is still its active
+// password. It returns ErrInvalidSession when it is not.
 func (installation *SQLite) CreateAccountSession(
 	ctx context.Context,
 	accountID int,
+	passwordHash string,
 	tokenHash string,
 	now time.Time,
 	expiresAt time.Time,
@@ -1050,6 +1082,18 @@ func (installation *SQLite) CreateAccountSession(
 	}
 
 	return withTx(ctx, installation.client, "Account session creation", func(transaction *ent.Tx) ([]string, error) {
+		current, err := transaction.PasswordCredential.Query().Where(
+			passwordcredential.AccountIDEQ(accountID),
+			passwordcredential.PasswordHashEQ(passwordHash),
+			passwordcredential.RevokedAtIsNil(),
+			passwordcredential.HasAccountWith(account.DisabledAtIsNil()),
+		).Exist(ctx)
+		if err != nil {
+			return nil, opaqueError("check the verified password", err)
+		}
+		if !current {
+			return nil, ErrInvalidSession
+		}
 		return createBoundedAccountSession(ctx, transaction, accountID, tokenHash, now, expiresAt)
 	})
 }

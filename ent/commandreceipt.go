@@ -24,6 +24,8 @@ type CommandReceipt struct {
 	ActorKind commandreceipt.ActorKind `json:"actor_kind,omitempty"`
 	// ActorUploadLinkID holds the value of the "actor_upload_link_id" field.
 	ActorUploadLinkID int `json:"actor_upload_link_id,omitempty"`
+	// ActorHostUser holds the value of the "actor_host_user" field.
+	ActorHostUser string `json:"actor_host_user,omitempty"`
 	// CommandID holds the value of the "command_id" field.
 	CommandID string `json:"command_id,omitempty"`
 	// PayloadHash holds the value of the "payload_hash" field.
@@ -71,7 +73,7 @@ func (*CommandReceipt) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case commandreceipt.FieldID, commandreceipt.FieldActorAccountID, commandreceipt.FieldActorUploadLinkID:
 			values[i] = new(sql.NullInt64)
-		case commandreceipt.FieldActorKind, commandreceipt.FieldCommandID, commandreceipt.FieldPayloadHash, commandreceipt.FieldAction, commandreceipt.FieldTargetType, commandreceipt.FieldTargetID, commandreceipt.FieldOutcomeJSON:
+		case commandreceipt.FieldActorKind, commandreceipt.FieldActorHostUser, commandreceipt.FieldCommandID, commandreceipt.FieldPayloadHash, commandreceipt.FieldAction, commandreceipt.FieldTargetType, commandreceipt.FieldTargetID, commandreceipt.FieldOutcomeJSON:
 			values[i] = new(sql.NullString)
 		case commandreceipt.FieldCreatedAt:
 			values[i] = new(sql.NullTime)
@@ -113,6 +115,12 @@ func (_m *CommandReceipt) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field actor_upload_link_id", values[i])
 			} else if value.Valid {
 				_m.ActorUploadLinkID = int(value.Int64)
+			}
+		case commandreceipt.FieldActorHostUser:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field actor_host_user", values[i])
+			} else if value.Valid {
+				_m.ActorHostUser = value.String
 			}
 		case commandreceipt.FieldCommandID:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -205,6 +213,9 @@ func (_m *CommandReceipt) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("actor_upload_link_id=")
 	builder.WriteString(fmt.Sprintf("%v", _m.ActorUploadLinkID))
+	builder.WriteString(", ")
+	builder.WriteString("actor_host_user=")
+	builder.WriteString(_m.ActorHostUser)
 	builder.WriteString(", ")
 	builder.WriteString("command_id=")
 	builder.WriteString(_m.CommandID)

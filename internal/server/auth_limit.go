@@ -230,6 +230,16 @@ func recoveryFailureKeys(
 		}
 }
 
+// hostSetupFailureKeys returns the limiter keys for a Host Setup Token
+// redemption. A token names no Account before it is valid, so each client has
+// one key for this flow. The key has its own prefix, so it shares nothing
+// with the recovery of an Account that has a similar handle.
+func hostSetupFailureKeys(request *http.Request) (authFailureKey, authFailureKey) {
+	client := authClientAddress(request)
+	return authFailureKey{value: "client|" + client, limit: clientFailureLimit},
+		authFailureKey{value: "host-setup|" + client, limit: principalFailureLimit}
+}
+
 func accountUploadLimitKeys(
 	request *http.Request,
 	accountID int,

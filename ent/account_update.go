@@ -22,6 +22,7 @@ import (
 	"github.com/dotwaffle/beamers/ent/eventgrant"
 	"github.com/dotwaffle/beamers/ent/favoritesession"
 	"github.com/dotwaffle/beamers/ent/federatedidentity"
+	"github.com/dotwaffle/beamers/ent/hostsetuptoken"
 	"github.com/dotwaffle/beamers/ent/passwordcredential"
 	"github.com/dotwaffle/beamers/ent/predicate"
 	"github.com/dotwaffle/beamers/ent/recoverycode"
@@ -70,6 +71,20 @@ func (_u *AccountUpdate) SetNormalizedName(v string) *AccountUpdate {
 func (_u *AccountUpdate) SetNillableNormalizedName(v *string) *AccountUpdate {
 	if v != nil {
 		_u.SetNormalizedName(*v)
+	}
+	return _u
+}
+
+// SetAdministrator sets the "administrator" field.
+func (_u *AccountUpdate) SetAdministrator(v bool) *AccountUpdate {
+	_u.mutation.SetAdministrator(v)
+	return _u
+}
+
+// SetNillableAdministrator sets the "administrator" field if the given value is not nil.
+func (_u *AccountUpdate) SetNillableAdministrator(v *bool) *AccountUpdate {
+	if v != nil {
+		_u.SetAdministrator(*v)
 	}
 	return _u
 }
@@ -224,6 +239,21 @@ func (_u *AccountUpdate) AddRecoveryTokens(v ...*RecoveryToken) *AccountUpdate {
 		ids[i] = v[i].ID
 	}
 	return _u.AddRecoveryTokenIDs(ids...)
+}
+
+// AddHostSetupTokenIDs adds the "host_setup_tokens" edge to the HostSetupToken entity by IDs.
+func (_u *AccountUpdate) AddHostSetupTokenIDs(ids ...int) *AccountUpdate {
+	_u.mutation.AddHostSetupTokenIDs(ids...)
+	return _u
+}
+
+// AddHostSetupTokens adds the "host_setup_tokens" edges to the HostSetupToken entity.
+func (_u *AccountUpdate) AddHostSetupTokens(v ...*HostSetupToken) *AccountUpdate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddHostSetupTokenIDs(ids...)
 }
 
 // AddEventGrantIDs adds the "event_grants" edge to the EventGrant entity by IDs.
@@ -504,6 +534,27 @@ func (_u *AccountUpdate) RemoveRecoveryTokens(v ...*RecoveryToken) *AccountUpdat
 	return _u.RemoveRecoveryTokenIDs(ids...)
 }
 
+// ClearHostSetupTokens clears all "host_setup_tokens" edges to the HostSetupToken entity.
+func (_u *AccountUpdate) ClearHostSetupTokens() *AccountUpdate {
+	_u.mutation.ClearHostSetupTokens()
+	return _u
+}
+
+// RemoveHostSetupTokenIDs removes the "host_setup_tokens" edge to HostSetupToken entities by IDs.
+func (_u *AccountUpdate) RemoveHostSetupTokenIDs(ids ...int) *AccountUpdate {
+	_u.mutation.RemoveHostSetupTokenIDs(ids...)
+	return _u
+}
+
+// RemoveHostSetupTokens removes "host_setup_tokens" edges to HostSetupToken entities.
+func (_u *AccountUpdate) RemoveHostSetupTokens(v ...*HostSetupToken) *AccountUpdate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveHostSetupTokenIDs(ids...)
+}
+
 // ClearEventGrants clears all "event_grants" edges to the EventGrant entity.
 func (_u *AccountUpdate) ClearEventGrants() *AccountUpdate {
 	_u.mutation.ClearEventGrants()
@@ -776,6 +827,9 @@ func (_u *AccountUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.WebauthnUserHandleCleared() {
 		_spec.ClearField(account.FieldWebauthnUserHandle, field.TypeBytes)
+	}
+	if value, ok := _u.mutation.Administrator(); ok {
+		_spec.SetField(account.FieldAdministrator, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.DisabledAt(); ok {
 		_spec.SetField(account.FieldDisabledAt, field.TypeTime, value)
@@ -1088,6 +1142,51 @@ func (_u *AccountUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(recoverytoken.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.HostSetupTokensCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   account.HostSetupTokensTable,
+			Columns: []string{account.HostSetupTokensColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(hostsetuptoken.FieldID, field.TypeInt),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedHostSetupTokensIDs(); len(nodes) > 0 && !_u.mutation.HostSetupTokensCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   account.HostSetupTokensTable,
+			Columns: []string{account.HostSetupTokensColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(hostsetuptoken.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.HostSetupTokensIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   account.HostSetupTokensTable,
+			Columns: []string{account.HostSetupTokensColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(hostsetuptoken.FieldID, field.TypeInt),
 			},
 		}
 		for _, k := range nodes {
@@ -1593,6 +1692,20 @@ func (_u *AccountUpdateOne) SetNillableNormalizedName(v *string) *AccountUpdateO
 	return _u
 }
 
+// SetAdministrator sets the "administrator" field.
+func (_u *AccountUpdateOne) SetAdministrator(v bool) *AccountUpdateOne {
+	_u.mutation.SetAdministrator(v)
+	return _u
+}
+
+// SetNillableAdministrator sets the "administrator" field if the given value is not nil.
+func (_u *AccountUpdateOne) SetNillableAdministrator(v *bool) *AccountUpdateOne {
+	if v != nil {
+		_u.SetAdministrator(*v)
+	}
+	return _u
+}
+
 // SetDisabledAt sets the "disabled_at" field.
 func (_u *AccountUpdateOne) SetDisabledAt(v time.Time) *AccountUpdateOne {
 	_u.mutation.SetDisabledAt(v)
@@ -1743,6 +1856,21 @@ func (_u *AccountUpdateOne) AddRecoveryTokens(v ...*RecoveryToken) *AccountUpdat
 		ids[i] = v[i].ID
 	}
 	return _u.AddRecoveryTokenIDs(ids...)
+}
+
+// AddHostSetupTokenIDs adds the "host_setup_tokens" edge to the HostSetupToken entity by IDs.
+func (_u *AccountUpdateOne) AddHostSetupTokenIDs(ids ...int) *AccountUpdateOne {
+	_u.mutation.AddHostSetupTokenIDs(ids...)
+	return _u
+}
+
+// AddHostSetupTokens adds the "host_setup_tokens" edges to the HostSetupToken entity.
+func (_u *AccountUpdateOne) AddHostSetupTokens(v ...*HostSetupToken) *AccountUpdateOne {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddHostSetupTokenIDs(ids...)
 }
 
 // AddEventGrantIDs adds the "event_grants" edge to the EventGrant entity by IDs.
@@ -2021,6 +2149,27 @@ func (_u *AccountUpdateOne) RemoveRecoveryTokens(v ...*RecoveryToken) *AccountUp
 		ids[i] = v[i].ID
 	}
 	return _u.RemoveRecoveryTokenIDs(ids...)
+}
+
+// ClearHostSetupTokens clears all "host_setup_tokens" edges to the HostSetupToken entity.
+func (_u *AccountUpdateOne) ClearHostSetupTokens() *AccountUpdateOne {
+	_u.mutation.ClearHostSetupTokens()
+	return _u
+}
+
+// RemoveHostSetupTokenIDs removes the "host_setup_tokens" edge to HostSetupToken entities by IDs.
+func (_u *AccountUpdateOne) RemoveHostSetupTokenIDs(ids ...int) *AccountUpdateOne {
+	_u.mutation.RemoveHostSetupTokenIDs(ids...)
+	return _u
+}
+
+// RemoveHostSetupTokens removes "host_setup_tokens" edges to HostSetupToken entities.
+func (_u *AccountUpdateOne) RemoveHostSetupTokens(v ...*HostSetupToken) *AccountUpdateOne {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveHostSetupTokenIDs(ids...)
 }
 
 // ClearEventGrants clears all "event_grants" edges to the EventGrant entity.
@@ -2325,6 +2474,9 @@ func (_u *AccountUpdateOne) sqlSave(ctx context.Context) (_node *Account, err er
 	}
 	if _u.mutation.WebauthnUserHandleCleared() {
 		_spec.ClearField(account.FieldWebauthnUserHandle, field.TypeBytes)
+	}
+	if value, ok := _u.mutation.Administrator(); ok {
+		_spec.SetField(account.FieldAdministrator, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.DisabledAt(); ok {
 		_spec.SetField(account.FieldDisabledAt, field.TypeTime, value)
@@ -2637,6 +2789,51 @@ func (_u *AccountUpdateOne) sqlSave(ctx context.Context) (_node *Account, err er
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(recoverytoken.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.HostSetupTokensCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   account.HostSetupTokensTable,
+			Columns: []string{account.HostSetupTokensColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(hostsetuptoken.FieldID, field.TypeInt),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedHostSetupTokensIDs(); len(nodes) > 0 && !_u.mutation.HostSetupTokensCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   account.HostSetupTokensTable,
+			Columns: []string{account.HostSetupTokensColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(hostsetuptoken.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.HostSetupTokensIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   account.HostSetupTokensTable,
+			Columns: []string{account.HostSetupTokensColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(hostsetuptoken.FieldID, field.TypeInt),
 			},
 		}
 		for _, k := range nodes {

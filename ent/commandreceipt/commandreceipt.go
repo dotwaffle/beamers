@@ -22,6 +22,8 @@ const (
 	FieldActorKind = "actor_kind"
 	// FieldActorUploadLinkID holds the string denoting the actor_upload_link_id field in the database.
 	FieldActorUploadLinkID = "actor_upload_link_id"
+	// FieldActorHostUser holds the string denoting the actor_host_user field in the database.
+	FieldActorHostUser = "actor_host_user"
 	// FieldCommandID holds the string denoting the command_id field in the database.
 	FieldCommandID = "command_id"
 	// FieldPayloadHash holds the string denoting the payload_hash field in the database.
@@ -55,6 +57,7 @@ var Columns = []string{
 	FieldActorAccountID,
 	FieldActorKind,
 	FieldActorUploadLinkID,
+	FieldActorHostUser,
 	FieldCommandID,
 	FieldPayloadHash,
 	FieldAction,
@@ -83,6 +86,8 @@ var (
 	Hooks        [2]ent.Hook
 	Interceptors [1]ent.Interceptor
 	Policy       ent.Policy
+	// ActorHostUserValidator is a validator for the "actor_host_user" field. It is called by the builders before save.
+	ActorHostUserValidator func(string) error
 	// CommandIDValidator is a validator for the "command_id" field. It is called by the builders before save.
 	CommandIDValidator func(string) error
 	// PayloadHashValidator is a validator for the "payload_hash" field. It is called by the builders before save.
@@ -109,6 +114,7 @@ const DefaultActorKind = ActorKindAccount
 const (
 	ActorKindAccount    ActorKind = "Account"
 	ActorKindUploadLink ActorKind = "UploadLink"
+	ActorKindHost       ActorKind = "Host"
 )
 
 func (ak ActorKind) String() string {
@@ -118,7 +124,7 @@ func (ak ActorKind) String() string {
 // ActorKindValidator is a validator for the "actor_kind" field enum values. It is called by the builders before save.
 func ActorKindValidator(ak ActorKind) error {
 	switch ak {
-	case ActorKindAccount, ActorKindUploadLink:
+	case ActorKindAccount, ActorKindUploadLink, ActorKindHost:
 		return nil
 	default:
 		return fmt.Errorf("commandreceipt: invalid enum value for actor_kind field: %q", ak)
@@ -146,6 +152,11 @@ func ByActorKind(opts ...sql.OrderTermOption) OrderOption {
 // ByActorUploadLinkID orders the results by the actor_upload_link_id field.
 func ByActorUploadLinkID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldActorUploadLinkID, opts...).ToFunc()
+}
+
+// ByActorHostUser orders the results by the actor_host_user field.
+func ByActorHostUser(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldActorHostUser, opts...).ToFunc()
 }
 
 // ByCommandID orders the results by the command_id field.

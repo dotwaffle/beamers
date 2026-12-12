@@ -56,6 +56,8 @@ type AccountEdges struct {
 	RecoveryCodes []*RecoveryCode `json:"recovery_codes,omitempty"`
 	// RecoveryTokens holds the value of the recovery_tokens edge.
 	RecoveryTokens []*RecoveryToken `json:"recovery_tokens,omitempty"`
+	// HostSetupTokens holds the value of the host_setup_tokens edge.
+	HostSetupTokens []*HostSetupToken `json:"host_setup_tokens,omitempty"`
 	// EventGrants holds the value of the event_grants edge.
 	EventGrants []*EventGrant `json:"event_grants,omitempty"`
 	// FavoriteSessions holds the value of the favorite_sessions edge.
@@ -78,7 +80,7 @@ type AccountEdges struct {
 	DraftEdits []*DraftEdit `json:"draft_edits,omitempty"`
 	// loadedTypes holds the information for reporting if a
 	// type was loaded (or requested) in eager-loading or not.
-	loadedTypes [18]bool
+	loadedTypes [19]bool
 }
 
 // PasswordCredentialOrErr returns the PasswordCredential value or an error if the edge
@@ -159,10 +161,19 @@ func (e AccountEdges) RecoveryTokensOrErr() ([]*RecoveryToken, error) {
 	return nil, &NotLoadedError{edge: "recovery_tokens"}
 }
 
+// HostSetupTokensOrErr returns the HostSetupTokens value or an error if the edge
+// was not loaded in eager-loading.
+func (e AccountEdges) HostSetupTokensOrErr() ([]*HostSetupToken, error) {
+	if e.loadedTypes[8] {
+		return e.HostSetupTokens, nil
+	}
+	return nil, &NotLoadedError{edge: "host_setup_tokens"}
+}
+
 // EventGrantsOrErr returns the EventGrants value or an error if the edge
 // was not loaded in eager-loading.
 func (e AccountEdges) EventGrantsOrErr() ([]*EventGrant, error) {
-	if e.loadedTypes[8] {
+	if e.loadedTypes[9] {
 		return e.EventGrants, nil
 	}
 	return nil, &NotLoadedError{edge: "event_grants"}
@@ -171,7 +182,7 @@ func (e AccountEdges) EventGrantsOrErr() ([]*EventGrant, error) {
 // FavoriteSessionsOrErr returns the FavoriteSessions value or an error if the edge
 // was not loaded in eager-loading.
 func (e AccountEdges) FavoriteSessionsOrErr() ([]*FavoriteSession, error) {
-	if e.loadedTypes[9] {
+	if e.loadedTypes[10] {
 		return e.FavoriteSessions, nil
 	}
 	return nil, &NotLoadedError{edge: "favorite_sessions"}
@@ -180,7 +191,7 @@ func (e AccountEdges) FavoriteSessionsOrErr() ([]*FavoriteSession, error) {
 // CompetitionEntriesOrErr returns the CompetitionEntries value or an error if the edge
 // was not loaded in eager-loading.
 func (e AccountEdges) CompetitionEntriesOrErr() ([]*CompetitionEntry, error) {
-	if e.loadedTypes[10] {
+	if e.loadedTypes[11] {
 		return e.CompetitionEntries, nil
 	}
 	return nil, &NotLoadedError{edge: "competition_entries"}
@@ -189,7 +200,7 @@ func (e AccountEdges) CompetitionEntriesOrErr() ([]*CompetitionEntry, error) {
 // SubmittedPresentationsOrErr returns the SubmittedPresentations value or an error if the edge
 // was not loaded in eager-loading.
 func (e AccountEdges) SubmittedPresentationsOrErr() ([]*Session, error) {
-	if e.loadedTypes[11] {
+	if e.loadedTypes[12] {
 		return e.SubmittedPresentations, nil
 	}
 	return nil, &NotLoadedError{edge: "submitted_presentations"}
@@ -198,7 +209,7 @@ func (e AccountEdges) SubmittedPresentationsOrErr() ([]*Session, error) {
 // VotingEligibilitiesOrErr returns the VotingEligibilities value or an error if the edge
 // was not loaded in eager-loading.
 func (e AccountEdges) VotingEligibilitiesOrErr() ([]*VotingEligibility, error) {
-	if e.loadedTypes[12] {
+	if e.loadedTypes[13] {
 		return e.VotingEligibilities, nil
 	}
 	return nil, &NotLoadedError{edge: "voting_eligibilities"}
@@ -207,7 +218,7 @@ func (e AccountEdges) VotingEligibilitiesOrErr() ([]*VotingEligibility, error) {
 // RedeemedVotingKeysOrErr returns the RedeemedVotingKeys value or an error if the edge
 // was not loaded in eager-loading.
 func (e AccountEdges) RedeemedVotingKeysOrErr() ([]*VotingKey, error) {
-	if e.loadedTypes[13] {
+	if e.loadedTypes[14] {
 		return e.RedeemedVotingKeys, nil
 	}
 	return nil, &NotLoadedError{edge: "redeemed_voting_keys"}
@@ -216,7 +227,7 @@ func (e AccountEdges) RedeemedVotingKeysOrErr() ([]*VotingKey, error) {
 // VotesOrErr returns the Votes value or an error if the edge
 // was not loaded in eager-loading.
 func (e AccountEdges) VotesOrErr() ([]*Vote, error) {
-	if e.loadedTypes[14] {
+	if e.loadedTypes[15] {
 		return e.Votes, nil
 	}
 	return nil, &NotLoadedError{edge: "votes"}
@@ -225,7 +236,7 @@ func (e AccountEdges) VotesOrErr() ([]*Vote, error) {
 // AuditEntriesOrErr returns the AuditEntries value or an error if the edge
 // was not loaded in eager-loading.
 func (e AccountEdges) AuditEntriesOrErr() ([]*AuditEntry, error) {
-	if e.loadedTypes[15] {
+	if e.loadedTypes[16] {
 		return e.AuditEntries, nil
 	}
 	return nil, &NotLoadedError{edge: "audit_entries"}
@@ -234,7 +245,7 @@ func (e AccountEdges) AuditEntriesOrErr() ([]*AuditEntry, error) {
 // CommandReceiptsOrErr returns the CommandReceipts value or an error if the edge
 // was not loaded in eager-loading.
 func (e AccountEdges) CommandReceiptsOrErr() ([]*CommandReceipt, error) {
-	if e.loadedTypes[16] {
+	if e.loadedTypes[17] {
 		return e.CommandReceipts, nil
 	}
 	return nil, &NotLoadedError{edge: "command_receipts"}
@@ -243,7 +254,7 @@ func (e AccountEdges) CommandReceiptsOrErr() ([]*CommandReceipt, error) {
 // DraftEditsOrErr returns the DraftEdits value or an error if the edge
 // was not loaded in eager-loading.
 func (e AccountEdges) DraftEditsOrErr() ([]*DraftEdit, error) {
-	if e.loadedTypes[17] {
+	if e.loadedTypes[18] {
 		return e.DraftEdits, nil
 	}
 	return nil, &NotLoadedError{edge: "draft_edits"}
@@ -373,6 +384,11 @@ func (_m *Account) QueryRecoveryCodes() *RecoveryCodeQuery {
 // QueryRecoveryTokens queries the "recovery_tokens" edge of the Account entity.
 func (_m *Account) QueryRecoveryTokens() *RecoveryTokenQuery {
 	return NewAccountClient(_m.config).QueryRecoveryTokens(_m)
+}
+
+// QueryHostSetupTokens queries the "host_setup_tokens" edge of the Account entity.
+func (_m *Account) QueryHostSetupTokens() *HostSetupTokenQuery {
+	return NewAccountClient(_m.config).QueryHostSetupTokens(_m)
 }
 
 // QueryEventGrants queries the "event_grants" edge of the Account entity.

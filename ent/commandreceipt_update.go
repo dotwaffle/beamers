@@ -71,6 +71,9 @@ func (_u *CommandReceiptUpdate) sqlSave(ctx context.Context) (_node int, err err
 	if _u.mutation.ActorUploadLinkIDCleared() {
 		_spec.ClearField(commandreceipt.FieldActorUploadLinkID, field.TypeInt)
 	}
+	if _u.mutation.ActorHostUserCleared() {
+		_spec.ClearField(commandreceipt.FieldActorHostUser, field.TypeString)
+	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
 			err = &NotFoundError{commandreceipt.Label}
@@ -164,6 +167,9 @@ func (_u *CommandReceiptUpdateOne) sqlSave(ctx context.Context) (_node *CommandR
 	}
 	if _u.mutation.ActorUploadLinkIDCleared() {
 		_spec.ClearField(commandreceipt.FieldActorUploadLinkID, field.TypeInt)
+	}
+	if _u.mutation.ActorHostUserCleared() {
+		_spec.ClearField(commandreceipt.FieldActorHostUser, field.TypeString)
 	}
 	_node = &CommandReceipt{config: _u.config}
 	_spec.Assign = _node.assignValues

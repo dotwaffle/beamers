@@ -67,6 +67,11 @@ _Avoid_: Event Grant, Submission Eligibility
 **Recovery Code**: An Account-generated, single-use secret that restores access when ordinary Credentials are unavailable.
 _Avoid_: Voting Key, bootstrap token
 
+**Host Setup Token**: A single-use secret that a host recovery issues for one Account.
+Its redemption sets a new password, replaces each other Credential of the Account, and revokes each session.
+It lives for 15 minutes, and a Restore invalidates it.
+_Avoid_: Recovery Code, bootstrap token, recovery token
+
 **Disabled Account**: A retired Account whose sessions, Credentials, and Event Grants are revoked and whose private personal data is detached while its stable identity remains available to Audit Entries.
 _Avoid_: erased history, active Account
 

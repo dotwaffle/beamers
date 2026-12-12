@@ -549,6 +549,29 @@ func HasRecoveryTokensWith(preds ...predicate.RecoveryToken) predicate.Account {
 	})
 }
 
+// HasHostSetupTokens applies the HasEdge predicate on the "host_setup_tokens" edge.
+func HasHostSetupTokens() predicate.Account {
+	return predicate.Account(func(s *sql.Selector) {
+		step := sqlgraph.NewStep(
+			sqlgraph.From(Table, FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, HostSetupTokensTable, HostSetupTokensColumn),
+		)
+		sqlgraph.HasNeighbors(s, step)
+	})
+}
+
+// HasHostSetupTokensWith applies the HasEdge predicate on the "host_setup_tokens" edge with a given conditions (other predicates).
+func HasHostSetupTokensWith(preds ...predicate.HostSetupToken) predicate.Account {
+	return predicate.Account(func(s *sql.Selector) {
+		step := newHostSetupTokensStep()
+		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
+			for _, p := range preds {
+				p(s)
+			}
+		})
+	})
+}
+
 // HasEventGrants applies the HasEdge predicate on the "event_grants" edge.
 func HasEventGrants() predicate.Account {
 	return predicate.Account(func(s *sql.Selector) {

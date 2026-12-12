@@ -80,7 +80,7 @@ func TestSanitizedBackupIncludesConfiguredAttachmentsAndRemovesCredentials(t *te
 	}
 	assertZIPContent(t, archive.File, attachmentName, content)
 	databasePath := filepath.Join(t.TempDir(), "restored.db")
-	extractZIPEntry(t, archive.File, databaseName, databasePath)
+	extractZIPDatabase(t, archive.File, databasePath)
 	// A deleted row stays in the free pages of the file until SQLite
 	// overwrites it, so a row count of zero does not prove removal.
 	sanitizedBytes, err := os.ReadFile(databasePath)
@@ -474,7 +474,7 @@ func testBackupRetainsSecureCreateAccountReceipt(t *testing.T, mode Mode) {
 		}
 	})
 	databasePath := filepath.Join(t.TempDir(), "backup.db")
-	extractZIPEntry(t, archive.File, databaseName, databasePath)
+	extractZIPDatabase(t, archive.File, databasePath)
 	err = archive.Close()
 	archiveOpen = false
 	if err != nil {
@@ -1508,6 +1508,61 @@ func TestForcedUnsupportedRestoreReportsUnknownSchemaAndMakesNoSafetyClaim(
 	}
 }
 
+// hostSetupTokenDigest is the digest of the Host Setup Token that
+// seedBackupState stores.
+var hostSetupTokenDigest = fmt.Sprintf("%064x", 0x5e70)
+
+// TestFullFidelityBackupOmitsHostSetupTokens proves that a Restore cannot
+// bring back a Host Setup Token. A Full-Fidelity Backup keeps each credential
+// and holds no Host Setup Token, not even in the free pages of the file.
+func TestFullFidelityBackupOmitsHostSetupTokens(t *testing.T) {
+	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
+	dataDir := filepath.Join(t.TempDir(), "installation")
+	if err := store.Initialize(ctx, dataDir); err != nil {
+		t.Fatalf("initialize installation: %v", err)
+	}
+	content := []byte("immutable attachment")
+	digest := fmt.Sprintf("%x", sha256.Sum256(content))
+	storageKey := filepath.Join("sha256", digest[:2], digest)
+	attachmentPath := filepath.Join(dataDir, "attachments", storageKey)
+	if err := os.MkdirAll(filepath.Dir(attachmentPath), 0o700); err != nil {
+		t.Fatalf("prepare Attachment directory: %v", err)
+	}
+	if err := os.WriteFile(attachmentPath, content, 0o600); err != nil {
+		t.Fatalf("write Attachment: %v", err)
+	}
+	seedBackupState(t, ctx, dataDir, storageKey, digest, int64(len(content)))
+	archivePath := filepath.Join(t.TempDir(), "backup.zip")
+	if _, err := Create(ctx, CreateInput{
+		DataDir: dataDir, OutputPath: archivePath, Mode: FullFidelity,
+		Configuration: testConfiguration(t, dataDir, ""),
+	}); err != nil {
+		t.Fatalf("create Backup: %v", err)
+	}
+
+	archive, err := zip.OpenReader(archivePath)
+	if err != nil {
+		t.Fatalf("open Backup: %v", err)
+	}
+	t.Cleanup(func() {
+		if closeErr := archive.Close(); closeErr != nil {
+			t.Errorf("close Backup: %v", closeErr)
+		}
+	})
+	databasePath := filepath.Join(t.TempDir(), "restored.db")
+	extractZIPDatabase(t, archive.File, databasePath)
+	databaseBytes, err := os.ReadFile(databasePath)
+	if err != nil {
+		t.Fatalf("read Backup database: %v", err)
+	}
+	if !bytes.Contains(databaseBytes, []byte("secret-hash")) {
+		t.Fatal("Full-Fidelity Backup lost a credential")
+	}
+	if bytes.Contains(databaseBytes, []byte(hostSetupTokenDigest)) {
+		t.Fatal("Full-Fidelity Backup holds a Host Setup Token")
+	}
+}
+
 func seedBackupState(
 	t *testing.T,
 	ctx context.Context,
@@ -1556,6 +1611,10 @@ func seedBackupState(
 		{
 			"INSERT INTO recovery_tokens (account_id, token_hash, created_at, expires_at) VALUES (1, ?, ?, ?)",
 			[]any{fmt.Sprintf("%064x", 4), now, now.Add(time.Hour)},
+		},
+		{
+			"INSERT INTO host_setup_tokens (account_id, token_hash, created_at, expires_at) VALUES (1, ?, ?, ?)",
+			[]any{hostSetupTokenDigest, now, now.Add(time.Hour)},
 		},
 		{
 			"INSERT INTO events (id, name, planned_start_date, planned_end_date, timezone, event_locale, event_day_boundary, created_at) VALUES (1, 'Event', '2026-07-24', '2026-07-24', 'UTC', 'en-US', '00:00', ?)",
@@ -1612,8 +1671,10 @@ func assertZIPContent(t *testing.T, files []*zip.File, name string, want []byte)
 	t.Fatalf("Backup entry %q not found", name)
 }
 
-func extractZIPEntry(t *testing.T, files []*zip.File, name, destination string) {
+// extractZIPDatabase writes the database entry of a Backup to destination.
+func extractZIPDatabase(t *testing.T, files []*zip.File, destination string) {
 	t.Helper()
+	const name = databaseName
 	for _, file := range files {
 		if file.Name != name {
 			continue
@@ -1694,6 +1755,26 @@ func rewriteZIPEntry(t *testing.T, source, destination, name string, replacement
 
 func makeUnsupportedBackup(t *testing.T, sourcePath, destinationPath string) {
 	t.Helper()
+	current, err := store.CurrentSchemaVersion()
+	if err != nil {
+		t.Fatalf("read current schema version: %v", err)
+	}
+	rewriteBackupDatabase(
+		t, sourcePath, destinationPath, current+1,
+		"CREATE TABLE future_state (id integer PRIMARY KEY); PRAGMA user_version = "+fmt.Sprint(current+1),
+	)
+}
+
+// rewriteBackupDatabase copies a Backup and runs a statement on its database.
+// It keeps the manifest in step with the changed database. A schema version
+// above zero replaces the schema versions of the manifest.
+func rewriteBackupDatabase(
+	t *testing.T,
+	sourcePath, destinationPath string,
+	schemaVersion int,
+	statement string,
+) {
+	t.Helper()
 	source, err := zip.OpenReader(sourcePath)
 	if err != nil {
 		t.Fatalf("open supported Backup: %v", err)
@@ -1704,20 +1785,12 @@ func makeUnsupportedBackup(t *testing.T, sourcePath, destinationPath string) {
 		}
 	}()
 	databasePath := filepath.Join(t.TempDir(), "future.db")
-	extractZIPEntry(t, source.File, databaseName, databasePath)
+	extractZIPDatabase(t, source.File, databasePath)
 	database, err := sql.Open("sqlite", databasePath)
 	if err != nil {
 		t.Fatalf("open future database: %v", err)
 	}
-	current, err := store.CurrentSchemaVersion()
-	if err != nil {
-		t.Fatalf("read current schema version: %v", err)
-	}
-	if _, err = database.ExecContext(
-		t.Context(),
-		"CREATE TABLE future_state (id integer PRIMARY KEY); PRAGMA user_version = "+
-			fmt.Sprint(current+1),
-	); err != nil {
+	if _, err = database.ExecContext(t.Context(), statement); err != nil {
 		_ = database.Close()
 		t.Fatalf("create future schema element: %v", err)
 	}
@@ -1753,9 +1826,11 @@ func makeUnsupportedBackup(t *testing.T, sourcePath, destinationPath string) {
 				t.Fatalf("decode manifest: %v", decodeErr)
 			}
 			_ = input.Close()
-			manifest.SchemaVersion = current + 1
-			manifest.MinimumReaderSchemaVersion = current + 1
-			manifest.MinimumWriterSchemaVersion = current + 1
+			if schemaVersion > 0 {
+				manifest.SchemaVersion = schemaVersion
+				manifest.MinimumReaderSchemaVersion = schemaVersion
+				manifest.MinimumWriterSchemaVersion = schemaVersion
+			}
 			manifest.DatabaseSHA256 = databaseHash
 			content, err = json.Marshal(manifest)
 		case databaseName:
@@ -1783,5 +1858,52 @@ func makeUnsupportedBackup(t *testing.T, sourcePath, destinationPath string) {
 	}
 	if err = errors.Join(writer.Close(), output.Close()); err != nil {
 		t.Fatalf("close unsupported Backup: %v", err)
+	}
+}
+
+// TestRestoreRefusesAHostSetupTokenEvenWhenForced proves that an archive of
+// the current schema with a Host Setup Token is refused, and that the refusal
+// does not open the forced Restore of an unsupported schema.
+func TestRestoreRefusesAHostSetupTokenEvenWhenForced(t *testing.T) {
+	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
+	sourceDataDir := filepath.Join(t.TempDir(), "source")
+	if err := store.Initialize(ctx, sourceDataDir); err != nil {
+		t.Fatalf("initialize source installation: %v", err)
+	}
+	clean := filepath.Join(t.TempDir(), "clean.zip")
+	if _, err := Create(ctx, CreateInput{
+		DataDir: sourceDataDir, OutputPath: clean,
+		Configuration: testConfiguration(t, sourceDataDir, ""),
+	}); err != nil {
+		t.Fatalf("create Backup: %v", err)
+	}
+	withToken := filepath.Join(t.TempDir(), "token.zip")
+	rewriteBackupDatabase(t, clean, withToken, 0, `
+INSERT INTO accounts (id, name, normalized_name, administrator, created_at)
+VALUES (1, 'Admin', 'admin', 1, '2026-12-12 10:00:00');
+INSERT INTO host_setup_tokens (account_id, token_hash, created_at, expires_at)
+VALUES (1, '`+strings.Repeat("a", 64)+`', '2026-12-12 10:00:00', '2026-12-12 11:00:00');`)
+	// This archive also fails another validation, which must not hide the
+	// token from the forced Restore.
+	invalidWithToken := filepath.Join(t.TempDir(), "invalid-token.zip")
+	rewriteBackupDatabase(t, withToken, invalidWithToken, 0, "DELETE FROM installations")
+	targetDataDir := filepath.Join(t.TempDir(), "target")
+	forced := RestoreInput{
+		ForceUnsupported: true, ForceReason: "keep the token",
+		AcknowledgeUnsupportedRisks: true,
+	}
+	invalidForced := forced
+	invalidForced.InputPath = invalidWithToken
+	for name, input := range map[string]RestoreInput{
+		"normal":         {InputPath: withToken},
+		"forced":         {InputPath: withToken, ForceUnsupported: true, ForceReason: forced.ForceReason, AcknowledgeUnsupportedRisks: true},
+		"invalid forced": invalidForced,
+	} {
+		input.DataDir = targetDataDir
+		input.Configuration = testConfiguration(t, targetDataDir, "")
+		if _, err := PrepareRestore(ctx, input); err == nil ||
+			!strings.Contains(err.Error(), "Host Setup Token") {
+			t.Errorf("%s Restore of an archive with a token error = %v, want a refusal that names the token", name, err)
+		}
 	}
 }

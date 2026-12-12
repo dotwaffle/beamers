@@ -34,6 +34,7 @@ import (
 	"github.com/dotwaffle/beamers/ent/eventthemerevision"
 	"github.com/dotwaffle/beamers/ent/favoritesession"
 	"github.com/dotwaffle/beamers/ent/federatedidentity"
+	"github.com/dotwaffle/beamers/ent/hostsetuptoken"
 	"github.com/dotwaffle/beamers/ent/importreference"
 	"github.com/dotwaffle/beamers/ent/installation"
 	"github.com/dotwaffle/beamers/ent/installationthemerevision"
@@ -552,8 +553,12 @@ func init() {
 	commandreceipt.Interceptors[0] = commandreceiptMixinInters0[0]
 	commandreceiptFields := schema.CommandReceipt{}.Fields()
 	_ = commandreceiptFields
+	// commandreceiptDescActorHostUser is the schema descriptor for actor_host_user field.
+	commandreceiptDescActorHostUser := commandreceiptFields[3].Descriptor()
+	// commandreceipt.ActorHostUserValidator is a validator for the "actor_host_user" field. It is called by the builders before save.
+	commandreceipt.ActorHostUserValidator = commandreceiptDescActorHostUser.Validators[0].(func(string) error)
 	// commandreceiptDescCommandID is the schema descriptor for command_id field.
-	commandreceiptDescCommandID := commandreceiptFields[3].Descriptor()
+	commandreceiptDescCommandID := commandreceiptFields[4].Descriptor()
 	// commandreceipt.CommandIDValidator is a validator for the "command_id" field. It is called by the builders before save.
 	commandreceipt.CommandIDValidator = func() func(string) error {
 		validators := commandreceiptDescCommandID.Validators
@@ -571,7 +576,7 @@ func init() {
 		}
 	}()
 	// commandreceiptDescPayloadHash is the schema descriptor for payload_hash field.
-	commandreceiptDescPayloadHash := commandreceiptFields[4].Descriptor()
+	commandreceiptDescPayloadHash := commandreceiptFields[5].Descriptor()
 	// commandreceipt.PayloadHashValidator is a validator for the "payload_hash" field. It is called by the builders before save.
 	commandreceipt.PayloadHashValidator = func() func(string) error {
 		validators := commandreceiptDescPayloadHash.Validators
@@ -589,7 +594,7 @@ func init() {
 		}
 	}()
 	// commandreceiptDescAction is the schema descriptor for action field.
-	commandreceiptDescAction := commandreceiptFields[5].Descriptor()
+	commandreceiptDescAction := commandreceiptFields[6].Descriptor()
 	// commandreceipt.ActionValidator is a validator for the "action" field. It is called by the builders before save.
 	commandreceipt.ActionValidator = func() func(string) error {
 		validators := commandreceiptDescAction.Validators
@@ -607,7 +612,7 @@ func init() {
 		}
 	}()
 	// commandreceiptDescTargetType is the schema descriptor for target_type field.
-	commandreceiptDescTargetType := commandreceiptFields[6].Descriptor()
+	commandreceiptDescTargetType := commandreceiptFields[7].Descriptor()
 	// commandreceipt.TargetTypeValidator is a validator for the "target_type" field. It is called by the builders before save.
 	commandreceipt.TargetTypeValidator = func() func(string) error {
 		validators := commandreceiptDescTargetType.Validators
@@ -625,7 +630,7 @@ func init() {
 		}
 	}()
 	// commandreceiptDescTargetID is the schema descriptor for target_id field.
-	commandreceiptDescTargetID := commandreceiptFields[7].Descriptor()
+	commandreceiptDescTargetID := commandreceiptFields[8].Descriptor()
 	// commandreceipt.TargetIDValidator is a validator for the "target_id" field. It is called by the builders before save.
 	commandreceipt.TargetIDValidator = func() func(string) error {
 		validators := commandreceiptDescTargetID.Validators
@@ -643,11 +648,11 @@ func init() {
 		}
 	}()
 	// commandreceiptDescOutcomeJSON is the schema descriptor for outcome_json field.
-	commandreceiptDescOutcomeJSON := commandreceiptFields[8].Descriptor()
+	commandreceiptDescOutcomeJSON := commandreceiptFields[9].Descriptor()
 	// commandreceipt.OutcomeJSONValidator is a validator for the "outcome_json" field. It is called by the builders before save.
 	commandreceipt.OutcomeJSONValidator = commandreceiptDescOutcomeJSON.Validators[0].(func(string) error)
 	// commandreceiptDescCreatedAt is the schema descriptor for created_at field.
-	commandreceiptDescCreatedAt := commandreceiptFields[9].Descriptor()
+	commandreceiptDescCreatedAt := commandreceiptFields[10].Descriptor()
 	// commandreceipt.DefaultCreatedAt holds the default value on creation for the created_at field.
 	commandreceipt.DefaultCreatedAt = commandreceiptDescCreatedAt.Default.(func() time.Time)
 	competitionentryMixin := schema.CompetitionEntry{}.Mixin()
@@ -1735,6 +1740,45 @@ func init() {
 	federatedidentityDescCreatedAt := federatedidentityFields[3].Descriptor()
 	// federatedidentity.DefaultCreatedAt holds the default value on creation for the created_at field.
 	federatedidentity.DefaultCreatedAt = federatedidentityDescCreatedAt.Default.(func() time.Time)
+	hostsetuptokenMixin := schema.HostSetupToken{}.Mixin()
+	hostsetuptoken.Policy = privacy.NewPolicies(hostsetuptokenMixin[0], schema.HostSetupToken{})
+	hostsetuptoken.Hooks[0] = func(next ent.Mutator) ent.Mutator {
+		return ent.MutateFunc(func(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+			if err := hostsetuptoken.Policy.EvalMutation(ctx, m); err != nil {
+				return nil, err
+			}
+			return next.Mutate(ctx, m)
+		})
+	}
+	hostsetuptokenMixinHooks0 := hostsetuptokenMixin[0].Hooks()
+
+	hostsetuptoken.Hooks[1] = hostsetuptokenMixinHooks0[0]
+	hostsetuptokenMixinInters0 := hostsetuptokenMixin[0].Interceptors()
+	hostsetuptoken.Interceptors[0] = hostsetuptokenMixinInters0[0]
+	hostsetuptokenFields := schema.HostSetupToken{}.Fields()
+	_ = hostsetuptokenFields
+	// hostsetuptokenDescTokenHash is the schema descriptor for token_hash field.
+	hostsetuptokenDescTokenHash := hostsetuptokenFields[1].Descriptor()
+	// hostsetuptoken.TokenHashValidator is a validator for the "token_hash" field. It is called by the builders before save.
+	hostsetuptoken.TokenHashValidator = func() func(string) error {
+		validators := hostsetuptokenDescTokenHash.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(token_hash string) error {
+			for _, fn := range fns {
+				if err := fn(token_hash); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// hostsetuptokenDescCreatedAt is the schema descriptor for created_at field.
+	hostsetuptokenDescCreatedAt := hostsetuptokenFields[2].Descriptor()
+	// hostsetuptoken.DefaultCreatedAt holds the default value on creation for the created_at field.
+	hostsetuptoken.DefaultCreatedAt = hostsetuptokenDescCreatedAt.Default.(func() time.Time)
 	importreferenceMixin := schema.ImportReference{}.Mixin()
 	importreference.Policy = privacy.NewPolicies(importreferenceMixin[0], schema.ImportReference{})
 	importreference.Hooks[0] = func(next ent.Mutator) ent.Mutator {

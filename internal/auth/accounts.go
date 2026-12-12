@@ -498,6 +498,12 @@ func (service *Service) DisableAccount(
 			if !validDisableReason(reason) {
 				return accountRejectionExecution[struct{}](ErrDisableReasonRequired), nil
 			}
+			if currentErr := transaction.RequireAdministrator(actor.Context(ctx), actor.ID); currentErr != nil {
+				if errors.Is(currentErr, ErrAdministratorRequired) {
+					return accountRejectionExecution[struct{}](currentErr), nil
+				}
+				return command.Execution[struct{}]{}, currentErr
+			}
 			disabled, disableErr := transaction.DisableAccount(actor.Context(ctx), accountID, identity.Now)
 			if errors.Is(disableErr, ErrDisableAccountNotFound) || errors.Is(disableErr, ErrLastAdministrator) {
 				return accountRejectionExecution[struct{}](disableErr), nil
@@ -538,6 +544,10 @@ var accountRejections = command.RejectionTable{
 		{Err: ErrRecoveryReasonRequired, Code: "recovery_reason_required"},
 		{Err: ErrRecoveryAccountNotFound, Code: "recovery_account_not_found"},
 		{Err: ErrLastAdministrator, Code: "last_administrator"},
+		{Err: ErrAdministratorAccountNotFound, Code: "administrator_account_not_found"},
+		{Err: ErrAdministratorUnchanged, Code: "administrator_unchanged"},
+		{Err: ErrInvalidHostSetupToken, Code: "invalid_host_setup_token"},
+		{Err: ErrHostCommandAlreadyApplied, Code: "host_command_already_applied"},
 		{Err: ErrFinalCredential, Code: "final_credential"},
 		{Err: ErrProfileEntryUnavailable, Code: "profile_entry_unavailable"},
 		{Err: store.ErrInvalidSession, Code: "credential_not_found", Restored: ErrInvalidSession},

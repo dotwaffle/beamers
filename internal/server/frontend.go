@@ -80,6 +80,9 @@ func registerFrontendRoutes(
 	backstageFormRoute := backstagePageRoute()
 	backstageFormRoute.maxBodyBytes = maxAuthBodyBytes
 	mux.HandleFunc("/admin/registration", backstageFormRoute, handlers.registrationPolicy)
+	// A redemption makes an Administrator session, so it follows the
+	// transport rules of the Crew Interface.
+	mux.HandleFunc("/host-setup", backstageFormRoute, handlers.hostSetup)
 	for _, path := range []string{
 		frontend.StylesheetPath,
 		frontend.ChakraRegularPath,
@@ -617,6 +620,103 @@ func (handlers frontendHandlers) recover(response http.ResponseWriter, request *
 		setSessionCookie(response, request, session)
 		http.Redirect(response, request, "/", http.StatusSeeOther)
 	}
+}
+
+// hostSetup redeems a Host Setup Token: it sets a new password, replaces each
+// other credential of the Account, and signs the person in.
+func (handlers frontendHandlers) hostSetup(response http.ResponseWriter, request *http.Request) {
+	csrfToken, err := handlers.csrfToken(response, request)
+	if err != nil {
+		handlers.frontendError(response, request, "create CSRF proof", err)
+		return
+	}
+	switch request.Method {
+	case http.MethodGet, http.MethodHead:
+		handlers.renderHostSetup(response, request, csrfToken, http.StatusOK, nil)
+		return
+	case http.MethodPost:
+	default:
+		frontendMethodNotAllowed(response, http.MethodGet+", "+http.MethodHead+", "+http.MethodPost)
+		return
+	}
+	if !handlers.validForm(response, request) {
+		return
+	}
+	// Each wrong token counts against the client, and against one shared key,
+	// because a token names no Account before it is valid.
+	clientKey, tokenKey := hostSetupFailureKeys(request)
+	if retryAfter, blocked := handlers.limiter.reserve(clientKey, tokenKey); blocked {
+		writeAuthRateLimit(response, retryAfter)
+		return
+	}
+	session, err := handlers.authentication.RedeemHostSetupToken(
+		request.Context(),
+		request.Form.Get("token"),
+		request.Form.Get("password"),
+		request.Form.Get("command_id"),
+	)
+	switch {
+	case errors.Is(err, auth.ErrAuthenticationBusy):
+		handlers.limiter.release(clientKey, tokenKey)
+		writeAuthRateLimit(response, time.Second)
+	case errors.Is(err, auth.ErrInvalidHostSetupToken):
+		handlers.renderHostSetup(response, request, csrfToken, http.StatusUnauthorized, frontend.FormErrors{{
+			FieldID: "host-setup-token",
+			Label:   "Setup token",
+			Message: "The setup token is not valid. Ask the host operator for a new one.",
+		}})
+	case errors.Is(err, auth.ErrInvalidAccountDetails):
+		handlers.limiter.release(clientKey, tokenKey)
+		handlers.renderHostSetup(response, request, csrfToken, http.StatusUnprocessableEntity, frontend.FormErrors{{
+			FieldID: "host-setup-password",
+			Label:   "New Password",
+			Message: "Enter a password of 12 to 1024 characters.",
+		}})
+	case errors.Is(err, auth.ErrCommandConflict):
+		// The form carried the Command ID of another command. The token is
+		// not used, and the page that this renders has a new Command ID.
+		handlers.limiter.release(clientKey, tokenKey)
+		handlers.renderHostSetup(response, request, csrfToken, http.StatusConflict, frontend.FormErrors{{
+			FieldID: "host-setup-token",
+			Label:   "Setup token",
+			Message: "The request changed. Enter the setup token again.",
+		}})
+	case errors.Is(err, auth.ErrHostCommandAlreadyApplied):
+		handlers.limiter.release(clientKey, tokenKey)
+		handlers.renderHostSetup(response, request, csrfToken, http.StatusConflict, frontend.FormErrors{{
+			FieldID: "host-setup-token",
+			Label:   "Setup token",
+			Message: "The setup token was already used. Sign in with the new password.",
+		}})
+	case err != nil:
+		handlers.limiter.release(clientKey, tokenKey)
+		handlers.frontendError(response, request, "redeem Host Setup Token", err)
+	default:
+		handlers.limiter.release(clientKey, tokenKey)
+		handlers.limiter.reset(tokenKey)
+		setSessionCookie(response, request, session)
+		http.Redirect(response, request, "/", http.StatusSeeOther)
+	}
+}
+
+// renderHostSetup renders the page with a new Command ID, so a second attempt
+// is a new command.
+func (handlers frontendHandlers) renderHostSetup(
+	response http.ResponseWriter,
+	request *http.Request,
+	csrfToken string,
+	status int,
+	formErrors frontend.FormErrors,
+) {
+	commandID, err := planningCommandID(handlers.random)
+	if err != nil {
+		handlers.frontendError(response, request, "create host setup command identity", err)
+		return
+	}
+	handlers.render(
+		response, request, status,
+		frontend.HostSetup(csrfToken, commandID, formErrors, reducedEffectsCookie(request)),
+	)
 }
 
 func (handlers frontendHandlers) renderRecoverFailure(

@@ -65,6 +65,11 @@ func ActorUploadLinkID(v int) predicate.CommandReceipt {
 	return predicate.CommandReceipt(sql.FieldEQ(FieldActorUploadLinkID, v))
 }
 
+// ActorHostUser applies equality check predicate on the "actor_host_user" field. It's identical to ActorHostUserEQ.
+func ActorHostUser(v string) predicate.CommandReceipt {
+	return predicate.CommandReceipt(sql.FieldEQ(FieldActorHostUser, v))
+}
+
 // CommandID applies equality check predicate on the "command_id" field. It's identical to CommandIDEQ.
 func CommandID(v string) predicate.CommandReceipt {
 	return predicate.CommandReceipt(sql.FieldEQ(FieldCommandID, v))
@@ -198,6 +203,81 @@ func ActorUploadLinkIDIsNil() predicate.CommandReceipt {
 // ActorUploadLinkIDNotNil applies the NotNil predicate on the "actor_upload_link_id" field.
 func ActorUploadLinkIDNotNil() predicate.CommandReceipt {
 	return predicate.CommandReceipt(sql.FieldNotNull(FieldActorUploadLinkID))
+}
+
+// ActorHostUserEQ applies the EQ predicate on the "actor_host_user" field.
+func ActorHostUserEQ(v string) predicate.CommandReceipt {
+	return predicate.CommandReceipt(sql.FieldEQ(FieldActorHostUser, v))
+}
+
+// ActorHostUserNEQ applies the NEQ predicate on the "actor_host_user" field.
+func ActorHostUserNEQ(v string) predicate.CommandReceipt {
+	return predicate.CommandReceipt(sql.FieldNEQ(FieldActorHostUser, v))
+}
+
+// ActorHostUserIn applies the In predicate on the "actor_host_user" field.
+func ActorHostUserIn(vs ...string) predicate.CommandReceipt {
+	return predicate.CommandReceipt(sql.FieldIn(FieldActorHostUser, vs...))
+}
+
+// ActorHostUserNotIn applies the NotIn predicate on the "actor_host_user" field.
+func ActorHostUserNotIn(vs ...string) predicate.CommandReceipt {
+	return predicate.CommandReceipt(sql.FieldNotIn(FieldActorHostUser, vs...))
+}
+
+// ActorHostUserGT applies the GT predicate on the "actor_host_user" field.
+func ActorHostUserGT(v string) predicate.CommandReceipt {
+	return predicate.CommandReceipt(sql.FieldGT(FieldActorHostUser, v))
+}
+
+// ActorHostUserGTE applies the GTE predicate on the "actor_host_user" field.
+func ActorHostUserGTE(v string) predicate.CommandReceipt {
+	return predicate.CommandReceipt(sql.FieldGTE(FieldActorHostUser, v))
+}
+
+// ActorHostUserLT applies the LT predicate on the "actor_host_user" field.
+func ActorHostUserLT(v string) predicate.CommandReceipt {
+	return predicate.CommandReceipt(sql.FieldLT(FieldActorHostUser, v))
+}
+
+// ActorHostUserLTE applies the LTE predicate on the "actor_host_user" field.
+func ActorHostUserLTE(v string) predicate.CommandReceipt {
+	return predicate.CommandReceipt(sql.FieldLTE(FieldActorHostUser, v))
+}
+
+// ActorHostUserContains applies the Contains predicate on the "actor_host_user" field.
+func ActorHostUserContains(v string) predicate.CommandReceipt {
+	return predicate.CommandReceipt(sql.FieldContains(FieldActorHostUser, v))
+}
+
+// ActorHostUserHasPrefix applies the HasPrefix predicate on the "actor_host_user" field.
+func ActorHostUserHasPrefix(v string) predicate.CommandReceipt {
+	return predicate.CommandReceipt(sql.FieldHasPrefix(FieldActorHostUser, v))
+}
+
+// ActorHostUserHasSuffix applies the HasSuffix predicate on the "actor_host_user" field.
+func ActorHostUserHasSuffix(v string) predicate.CommandReceipt {
+	return predicate.CommandReceipt(sql.FieldHasSuffix(FieldActorHostUser, v))
+}
+
+// ActorHostUserIsNil applies the IsNil predicate on the "actor_host_user" field.
+func ActorHostUserIsNil() predicate.CommandReceipt {
+	return predicate.CommandReceipt(sql.FieldIsNull(FieldActorHostUser))
+}
+
+// ActorHostUserNotNil applies the NotNil predicate on the "actor_host_user" field.
+func ActorHostUserNotNil() predicate.CommandReceipt {
+	return predicate.CommandReceipt(sql.FieldNotNull(FieldActorHostUser))
+}
+
+// ActorHostUserEqualFold applies the EqualFold predicate on the "actor_host_user" field.
+func ActorHostUserEqualFold(v string) predicate.CommandReceipt {
+	return predicate.CommandReceipt(sql.FieldEqualFold(FieldActorHostUser, v))
+}
+
+// ActorHostUserContainsFold applies the ContainsFold predicate on the "actor_host_user" field.
+func ActorHostUserContainsFold(v string) predicate.CommandReceipt {
+	return predicate.CommandReceipt(sql.FieldContainsFold(FieldActorHostUser, v))
 }
 
 // CommandIDEQ applies the EQ predicate on the "command_id" field.

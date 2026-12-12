@@ -253,6 +253,13 @@ func (service *Service) IssueRecoveryToken(
 			case reason == "" || len(reason) > 1000:
 				return accountRejectionExecution[RecoveryToken](ErrRecoveryReasonRequired), nil
 			}
+			// The identity of the actor was read before this transaction.
+			if currentErr := transaction.RequireAdministrator(actor.Context(ctx), actor.ID); currentErr != nil {
+				if errors.Is(currentErr, ErrAdministratorRequired) {
+					return accountRejectionExecution[RecoveryToken](currentErr), nil
+				}
+				return command.Execution[RecoveryToken]{}, currentErr
+			}
 			issueErr := transaction.IssueRecoveryToken(actor.Context(ctx), store.RecoveryTokenParams{
 				AccountID: accountID,
 				TokenHash: tokenDigest(token),
