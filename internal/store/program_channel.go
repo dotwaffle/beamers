@@ -21,7 +21,8 @@ var (
 	ErrProgramRevision = errors.New("program Channel revision conflict")
 	// ErrProgramItem means Preview selected no current Competition Program Item.
 	ErrProgramItem = errors.New("invalid Program Item")
-	// ErrPrizegivingNotLive means a Result Item Take targeted a non-Live Ceremony.
+	// ErrPrizegivingNotLive means a Result Item Take or a Result action
+	// targeted a Ceremony that is not Live.
 	ErrPrizegivingNotLive = errors.New("Prizegiving Ceremony is not Live")
 )
 
@@ -399,25 +400,43 @@ func (transaction *CommandTx) TakeProgramItem(
 }
 
 // CheckPrizegivingResultAction returns the refusal of the state that every
-// Prizegiving Result action requires, and writes nothing. A caller records a
-// refusal of this check before ApplyPrizegivingResultAction or
-// SkipPrizegivingResultFromStage writes.
+// Prizegiving Result action requires, and writes nothing: the Event is the
+// Active Event and its Ceremony is Live. A caller records a refusal of this
+// check before ApplyPrizegivingResultAction or SkipPrizegivingResultFromStage
+// writes.
 func (transaction *CommandTx) CheckPrizegivingResultAction(
 	ctx context.Context,
-	eventID int,
+	eventID, sessionID int,
 ) error {
 	if err := requireActor(ctx, "CommandTx.CheckPrizegivingResultAction"); err != nil {
 		return err
 	}
-	return transaction.checkPrizegivingResultAction(ctx, eventID)
+	return transaction.checkPrizegivingResultAction(ctx, eventID, sessionID)
 }
 
 // checkPrizegivingResultAction is the guard that both Result writes share.
+// A Result action outside a Live Ceremony would restart or change a
+// presentation on Displays after the Ceremony ended or before it started.
 func (transaction *CommandTx) checkPrizegivingResultAction(
 	ctx context.Context,
-	eventID int,
+	eventID, sessionID int,
 ) error {
-	return transaction.requireActiveEvent(ctx, eventID)
+	if err := transaction.requireActiveEvent(ctx, eventID); err != nil {
+		return err
+	}
+	ceremony, err := transaction.transaction.Session.Query().
+		Where(session.IDEQ(sessionID), session.EventIDEQ(eventID)).
+		Only(ctx)
+	if ent.IsNotFound(err) {
+		return ErrSessionNotFound
+	}
+	if err != nil {
+		return opaqueError("load Prizegiving Ceremony for Result action", err)
+	}
+	if ceremony.Lifecycle != session.LifecycleLive {
+		return ErrPrizegivingNotLive
+	}
+	return nil
 }
 
 // ApplyPrizegivingResultAction atomically persists stage and Program Output state.
@@ -429,7 +448,9 @@ func (transaction *CommandTx) ApplyPrizegivingResultAction(
 		return ProgramChannelState{}, err
 	}
 
-	if err := transaction.checkPrizegivingResultAction(ctx, params.EventID); err != nil {
+	if err := transaction.checkPrizegivingResultAction(
+		ctx, params.EventID, params.SessionID,
+	); err != nil {
 		return ProgramChannelState{}, err
 	}
 	current, err := transaction.LoadProgramChannelAt(
@@ -499,7 +520,9 @@ func (transaction *CommandTx) SkipPrizegivingResultFromStage(
 		return ProgramChannelState{}, err
 	}
 
-	if err := transaction.checkPrizegivingResultAction(ctx, params.EventID); err != nil {
+	if err := transaction.checkPrizegivingResultAction(
+		ctx, params.EventID, params.SessionID,
+	); err != nil {
 		return ProgramChannelState{}, err
 	}
 	current, err := transaction.LoadProgramChannel(

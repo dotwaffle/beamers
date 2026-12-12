@@ -53,8 +53,8 @@ var (
 	ErrResultRevealRunning = results.ErrResultRevealRunning
 	// ErrEventNotActive means the Event is not the Active Event.
 	ErrEventNotActive = store.ErrEventNotActive
-	// ErrPrizegivingNotLive means a Result Take targeted a Ceremony that is
-	// not Live.
+	// ErrPrizegivingNotLive means a Result Take or a Result action targeted a
+	// Ceremony that is not Live.
 	ErrPrizegivingNotLive = store.ErrPrizegivingNotLive
 	// ErrEntryOrderLocked means an Entry Take came before the Competition is
 	// Live or after it ended.
@@ -1591,7 +1591,7 @@ func (service *Service) applyResultAction(
 		return takeRejection(current, control, code, transitionErr), nil
 	}
 	if checkErr := application.transaction.CheckPrizegivingResultAction(
-		actor.Context(ctx), input.EventID,
+		actor.Context(ctx), input.EventID, input.SessionID,
 	); checkErr != nil {
 		return checkedRejection(current, control, checkErr)
 	}

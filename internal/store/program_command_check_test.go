@@ -86,7 +86,7 @@ func TestProgramCommandChecksRefuseBeforeAnyWrite(t *testing.T) {
 	}
 	checkResult := func() error {
 		return checkInCommittedCommand(t, installation, ctx, func(command *CommandTx) error {
-			return command.CheckPrizegivingResultAction(ctx, event.ID)
+			return command.CheckPrizegivingResultAction(ctx, event.ID, competition.ID)
 		})
 	}
 
@@ -97,9 +97,6 @@ func TestProgramCommandChecksRefuseBeforeAnyWrite(t *testing.T) {
 		t.Fatalf("Result action check of a non-Active Event = %v, want %v", err, ErrEventNotActive)
 	}
 	client.Installation.Create().SetActiveEventID(event.ID).SaveX(fixtureContext)
-	if err = checkResult(); err != nil {
-		t.Fatalf("Result action check of the Active Event = %v", err)
-	}
 	if err = checkTake(take); !errors.Is(err, ErrEntryOrderLocked) {
 		t.Fatalf("Entry Take check before the Competition is Live = %v, want %v", err, ErrEntryOrderLocked)
 	}
@@ -217,6 +214,48 @@ func TestTakeCheckRefusesAResultBeforeItsCeremonyIsLive(t *testing.T) {
 	}
 }
 
+// TestResultActionCheckRequiresALiveCeremony pins the lifecycle rule of every
+// Prizegiving Result action: a delayed action that arrives before the
+// Ceremony starts or after it ends is refused before any write.
+func TestResultActionCheckRequiresALiveCeremony(t *testing.T) {
+	t.Parallel()
+	client := openEntTestClient(t)
+	installation := &SQLite{client: client}
+	fixtureContext := hostMaintenanceContext(t.Context())
+	event := createSchemaTestEvent(t, client)
+	client.Installation.Create().SetActiveEventID(event.ID).SaveX(fixtureContext)
+	ceremony := createPublishedResultsSession(
+		t, client, event.ID, sessionpublishedversion.TypeCeremony, "Prizegiving",
+	)
+	other := createSchemaTestEvent(t, client)
+	otherCeremony := createPublishedResultsSession(
+		t, client, other.ID, sessionpublishedversion.TypeCeremony, "Other Prizegiving",
+	)
+	ctx := producerTestContext(t, event.ID)
+	check := func(sessionID int) error {
+		return checkInCommittedCommand(t, installation, ctx, func(command *CommandTx) error {
+			return command.CheckPrizegivingResultAction(ctx, event.ID, sessionID)
+		})
+	}
+
+	for _, lifecycle := range []session.Lifecycle{
+		session.LifecycleScheduled, session.LifecycleEnded, session.LifecycleCanceled,
+	} {
+		ceremony.Update().SetLifecycle(lifecycle).SaveX(fixtureContext)
+		if err := check(ceremony.ID); !errors.Is(err, ErrPrizegivingNotLive) {
+			t.Errorf("Result action check of a %s Ceremony = %v, want %v", lifecycle, err, ErrPrizegivingNotLive)
+		}
+	}
+	ceremony.Update().SetLifecycle(session.LifecycleLive).SaveX(fixtureContext)
+	if err := check(ceremony.ID); err != nil {
+		t.Errorf("Result action check of a Live Ceremony = %v", err)
+	}
+	otherCeremony.Update().SetLifecycle(session.LifecycleLive).SaveX(fixtureContext)
+	if err := check(otherCeremony.ID); !errors.Is(err, ErrSessionNotFound) {
+		t.Errorf("Result action check of a Ceremony of another Event = %v, want %v", err, ErrSessionNotFound)
+	}
+}
+
 // producerTestContext is the context of a Producer of the Event.
 func producerTestContext(t *testing.T, eventID int) context.Context {
 	t.Helper()
@@ -301,7 +340,7 @@ func TestProgramCommandChecksRefuseAnUndeclaredActor(t *testing.T) {
 	checks := map[string]error{
 		"CheckTakeProgramItem":         command.CheckTakeProgramItem(ctx, TakeProgramItemParams{}),
 		"CheckDeferCompetitionEntry":   command.CheckDeferCompetitionEntry(ctx, DeferCompetitionEntryParams{}),
-		"CheckPrizegivingResultAction": command.CheckPrizegivingResultAction(ctx, 0),
+		"CheckPrizegivingResultAction": command.CheckPrizegivingResultAction(ctx, 0, 0),
 	}
 	for name, err := range checks {
 		if !errors.Is(err, ErrActorNotPermitted) {

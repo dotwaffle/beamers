@@ -1571,11 +1571,26 @@ func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Replay Result: %v", err)
 	}
+	// Replay starts a new presentation only: the status and the release stay,
+	// and the Program revision moves so that Displays restart it.
 	if !replayed.Committed ||
 		!replayed.State.Channel.Output.Result.Replay ||
 		replayed.State.Channel.Output.Result.RevealSeed !=
-			revealed.Channel.Output.Result.RevealSeed {
+			revealed.Channel.Output.Result.RevealSeed ||
+		replayed.State.Channel.Output.Result.Status != "Revealed" ||
+		replayed.State.Channel.Output.Result.Release !=
+			revealed.Channel.Output.Result.Release ||
+		replayed.State.Channel.Revision <= revealed.Channel.Revision {
 		t.Fatalf("Replayed Program Result = %+v", replayed)
+	}
+	afterReplay, err := storage.LoadResultsPublication(
+		systemactor.NewContext(t.Context(), systemactor.HostMaintenance),
+		eventID,
+		store.ResultsPublicationPrizegiving,
+		ceremonyID,
+	)
+	if err != nil || afterReplay.Revision != progressive.Revision {
+		t.Fatalf("Progressive Publication after Replay = %+v, %v", afterReplay, err)
 	}
 	secondTaken, err := programService.Take(
 		t.Context(),
@@ -1692,6 +1707,30 @@ func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 	)
 	if err != nil || ended.Lifecycle != "Ended" {
 		t.Fatalf("end resolved Prizegiving = %+v, %v", ended, err)
+	}
+	// A Replay sent before the End and delivered after it must not restart
+	// the presentation: the refusal is recorded, also for its repeat.
+	delayedReplay := programcontrol.ResultActionInput{
+		EventID: eventID, SessionID: ceremonyID,
+		CommandID:               "replay-after-prizegiving-end",
+		Action:                  programcontrol.ResultReplayReveal,
+		Item:                    secondRevealed.State.Channel.Output,
+		ExpectedProgramRevision: secondRevealed.State.Channel.Revision,
+		ExpectedControlRevision: secondRevealed.State.ControlRevision,
+	}
+	for attempt := range 2 {
+		_, err = programService.ActOnResult(t.Context(), actor, delayedReplay)
+		if !errors.Is(err, programcontrol.ErrPrizegivingNotLive) ||
+			!command.Recorded(err) || command.Replayed(err) != (attempt == 1) {
+			t.Fatalf("Replay after the Ceremony End, attempt %d = %v, want a recorded refusal", attempt, err)
+		}
+	}
+	afterEnd, err := programService.Current(t.Context(), actor, eventID, ceremonyID)
+	if err != nil ||
+		afterEnd.Channel.Revision != secondRevealed.State.Channel.Revision ||
+		afterEnd.Channel.Output.Result == nil ||
+		afterEnd.Channel.Output.Result.Replay {
+		t.Fatalf("Program Output after the delayed Replay = %+v, %v", afterEnd, err)
 	}
 	finalPublication, err := storage.LoadResultsPublication(
 		systemactor.NewContext(t.Context(), systemactor.HostMaintenance),
