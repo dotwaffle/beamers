@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/authz"
@@ -85,10 +86,16 @@ func (service *Service) DegradedCause() error {
 
 // ProjectDisplaySnapshot retains healthy Display routing and overlays the
 // process-owned Emergency Alert while authoritative storage is unavailable.
+//
+// The instant at is the projection instant of the Display frame. A cached
+// state that holds a timed Override which has expired at that instant is
+// refused with ErrCachedOverrideExpired, unless an Emergency Alert covers
+// every Override. The cache cannot tell which lower Override takes the slot.
 func (service *Service) ProjectDisplaySnapshot(
 	credentialHash string,
 	current store.DisplaySnapshotState,
 	loadErr error,
+	at time.Time,
 ) (store.DisplaySnapshotState, error) {
 	if credentialHash == "" {
 		return store.DisplaySnapshotState{}, errors.New("display credential hash is required")
@@ -96,6 +103,7 @@ func (service *Service) ProjectDisplaySnapshot(
 	service.degradedMu.Lock()
 	defer service.degradedMu.Unlock()
 
+	fromCache := false
 	if loadErr == nil && !service.degraded {
 		service.displaySnapshots[credentialHash] = cloneDisplaySnapshot(current)
 	} else {
@@ -110,21 +118,58 @@ func (service *Service) ProjectDisplaySnapshot(
 			return store.DisplaySnapshotState{}, loadErr
 		}
 		current = cloneDisplaySnapshot(cached)
+		fromCache = true
 	}
+	current = service.overlayDegradedEmergencyLocked(current)
+	if fromCache && cachedOverrideExpired(current, at) {
+		return store.DisplaySnapshotState{}, ErrCachedOverrideExpired
+	}
+	return current, nil
+}
+
+// overlayDegradedEmergencyLocked applies the process-owned Emergency Alert.
+// The caller holds degradedMu.
+func (service *Service) overlayDegradedEmergencyLocked(
+	current store.DisplaySnapshotState,
+) store.DisplaySnapshotState {
 	if service.degradedCurrent == nil {
-		return current, nil
+		return current
 	}
 	emergency := *service.degradedCurrent
 	if !emergency.ClearedAt.IsZero() {
 		if current.EmergencyAlert != nil && current.EmergencyAlert.ID == emergency.ID {
 			current.EmergencyAlert = nil
 		}
-		return current, nil
+		return current
 	}
 	if degradedTargetMatches(current, emergency.EventID, emergency.Target) {
 		current.EmergencyAlert = &emergency
 	}
-	return current, nil
+	return current
+}
+
+// cachedOverrideExpired reports whether a cached state shows a timed
+// Override that has expired at the instant at. A current Emergency Alert
+// covers every other Override, so their expiry changes nothing on screen.
+func cachedOverrideExpired(current store.DisplaySnapshotState, at time.Time) bool {
+	if current.EmergencyAlert != nil && !overrideExpired(*current.EmergencyAlert, at) {
+		return false
+	}
+	for _, found := range []*store.DisplayOverride{
+		current.StageMessage,
+		current.TechnicalDifficulties,
+		current.UrgentNotice,
+		current.EmergencyAlert,
+	} {
+		if found != nil && overrideExpired(*found, at) {
+			return true
+		}
+	}
+	return false
+}
+
+func overrideExpired(found store.DisplayOverride, at time.Time) bool {
+	return !found.UntilCleared && !found.ExpiresAt.After(at)
 }
 
 // Recover persists process-owned Emergency Alert state and evidence in original

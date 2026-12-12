@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -213,6 +214,34 @@ func TestCapacityWorkflowProfiles(t *testing.T) {
 		if strings.Contains(contents, "- "+legacy) ||
 			strings.Contains(contents, `"`+legacy+`"`) {
 			t.Errorf("workflow retains legacy profile %q", legacy)
+		}
+	}
+}
+
+func TestCapacitySnapshotReadsTheStageTimerFrame(t *testing.T) {
+	fixture, err := os.ReadFile(filepath.Join("..", "displays", "testdata", "frames", "stage-timer.json"))
+	if err != nil {
+		t.Fatalf("read Stage Timer frame fixture: %v", err)
+	}
+	var frame displayFrameResponse
+	if err = json.Unmarshal(fixture, &frame); err != nil {
+		t.Fatalf("decode Stage Timer frame fixture: %v", err)
+	}
+	reordered := strings.Replace(frame.Main, `data-live-state-revision="4" data-session-id="41"`,
+		`data-session-id="41" data-live-state-revision="4"`, 1)
+	if reordered == frame.Main {
+		t.Fatal("Stage Timer frame fixture has no Session attributes")
+	}
+	for _, main := range []string{frame.Main, reordered} {
+		frame.Main = main
+		snapshot := newCapacitySnapshot(frame)
+		revision, revisionErr := capacityLiveRevision(snapshot, 41)
+		if snapshot.StageTimer == nil || revisionErr != nil || revision != 4 {
+			t.Fatalf("capacity snapshot timer %v, revision %d, %v; want an anchor and revision 4",
+				snapshot.StageTimer, revision, revisionErr)
+		}
+		if _, parseErr := time.Parse(time.RFC3339Nano, snapshot.StageTimer.Anchor); parseErr != nil {
+			t.Fatalf("parse Stage Timer anchor: %v", parseErr)
 		}
 	}
 }
@@ -1752,40 +1781,54 @@ func readCapacityInvalidation(reader *bufio.Reader) error {
 	}
 }
 
+// capacitySnapshot is the part of one Display frame that the soak reads.
+// The Stage Timer values come from the bind attributes of the frame markup.
 type capacitySnapshot struct {
-	ServerTime           string `json:"serverTime"`
-	ProtocolVersion      string `json:"protocolVersion"`
-	AssetVersion         string `json:"assetVersion"`
-	StreamID             string `json:"streamId"`
-	StreamPosition       string `json:"streamPosition"`
-	ActiveEventID        string `json:"activeEventId"`
-	ActivationGeneration string `json:"activationGeneration"`
-	PublishedRevision    string `json:"publishedRevision"`
-	Standby              bool   `json:"standby"`
-	SnapshotToken        string `json:"snapshotToken"`
-	StageTimer           *struct {
-		Anchor string `json:"anchor"`
-	} `json:"stageTimer"`
+	ServerTime          string
+	StreamID            string
+	StreamPosition      string
+	AcknowledgmentProof string
+	StageTimer          *struct {
+		Anchor string
+	}
 	Sessions []struct {
-		ID                string `json:"id"`
-		LiveStateRevision string `json:"liveStateRevision"`
-	} `json:"sessions"`
-	StageMessage struct {
-		ID       string `json:"id"`
-		Revision string `json:"revision"`
-	} `json:"stageMessage"`
-	TechnicalDifficulties struct {
-		ID       string `json:"id"`
-		Revision string `json:"revision"`
-	} `json:"technicalDifficulties"`
-	UrgentNotice struct {
-		ID       string `json:"id"`
-		Revision string `json:"revision"`
-	} `json:"urgentNotice"`
-	EmergencyAlert struct {
-		ID       string `json:"id"`
-		Revision string `json:"revision"`
-	} `json:"emergencyAlert"`
+		ID                string
+		LiveStateRevision string
+	}
+}
+
+var (
+	capacityTimerAnchorPattern = regexp.MustCompile(`data-timer-anchor="([^"]+)"`)
+	capacityTimerRegionPattern = regexp.MustCompile(
+		`data-session-id="([0-9]+)"[^>]*data-live-state-revision="([0-9]+)"` +
+			`|data-live-state-revision="([0-9]+)"[^>]*data-session-id="([0-9]+)"`,
+	)
+)
+
+// newCapacitySnapshot reads the Stage Timer anchor and the live Session
+// revision from the frame markup. templ writes spread attributes in an
+// unspecified order, so the pattern accepts both orders.
+func newCapacitySnapshot(frame displayFrameResponse) capacitySnapshot {
+	snapshot := capacitySnapshot{
+		ServerTime:          frame.ServerTime,
+		StreamID:            frame.StreamID,
+		StreamPosition:      strconv.FormatUint(frame.StreamPosition, 10),
+		AcknowledgmentProof: frame.AcknowledgmentProof,
+	}
+	if anchor := capacityTimerAnchorPattern.FindStringSubmatch(frame.Main); anchor != nil {
+		snapshot.StageTimer = &struct{ Anchor string }{Anchor: anchor[1]}
+	}
+	if region := capacityTimerRegionPattern.FindStringSubmatch(frame.Main); region != nil {
+		id, revision := region[1], region[2]
+		if id == "" {
+			id, revision = region[4], region[3]
+		}
+		snapshot.Sessions = append(snapshot.Sessions, struct {
+			ID                string
+			LiveStateRevision string
+		}{ID: id, LiveStateRevision: revision})
+	}
+	return snapshot
 }
 
 type capacityClock struct {
@@ -1814,45 +1857,33 @@ func fetchCapacitySnapshot(
 	credential string,
 ) (capacitySnapshot, capacityClock, error) {
 	started := time.Now()
-	request, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodPost,
-		baseURL+"/beamers.display.v1.DisplayService/GetSnapshot",
-		strings.NewReader("{}"),
-	)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/display/frame", http.NoBody)
 	if err != nil {
 		return capacitySnapshot{}, capacityClock{}, err
 	}
-	request.Header.Set("Content-Type", "application/json")
 	request.AddCookie(&http.Cookie{Name: displayCookieName, Value: credential})
 	response, err := client.Do(request)
 	if err != nil {
-		return capacitySnapshot{}, capacityClock{}, fmt.Errorf("fetch Display Snapshot: %w", err)
+		return capacitySnapshot{}, capacityClock{}, fmt.Errorf("fetch Display frame: %w", err)
 	}
 	if response.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(response.Body)
 		_ = response.Body.Close()
-		return capacitySnapshot{}, capacityClock{}, fmt.Errorf(
-			"fetch Display Snapshot = %d %q",
-			response.StatusCode,
-			body,
-		)
+		return capacitySnapshot{}, capacityClock{}, fmt.Errorf("fetch Display frame = %d", response.StatusCode)
 	}
-	var decoded struct {
-		Snapshot capacitySnapshot `json:"snapshot"`
-	}
-	decodeErr := json.NewDecoder(response.Body).Decode(&decoded)
+	var frame displayFrameResponse
+	decodeErr := json.NewDecoder(response.Body).Decode(&frame)
 	closeErr := response.Body.Close()
 	if err = errors.Join(decodeErr, closeErr); err != nil {
-		return capacitySnapshot{}, capacityClock{}, fmt.Errorf("decode Display Snapshot: %w", err)
+		return capacitySnapshot{}, capacityClock{}, fmt.Errorf("decode Display frame: %w", err)
 	}
+	snapshot := newCapacitySnapshot(frame)
 	finished := time.Now()
-	serverTime, err := time.Parse(time.RFC3339Nano, decoded.Snapshot.ServerTime)
+	serverTime, err := time.Parse(time.RFC3339Nano, snapshot.ServerTime)
 	if err != nil {
 		return capacitySnapshot{}, capacityClock{}, fmt.Errorf("parse Display server time: %w", err)
 	}
 	midpoint := finished.Add(-finished.Sub(started) / 2)
-	return decoded.Snapshot, capacityClock{
+	return snapshot, capacityClock{
 		localReference:  midpoint,
 		serverReference: serverTime,
 		uncertainty:     finished.Sub(started) / 2,
@@ -1868,64 +1899,32 @@ func acknowledgeCapacitySnapshot(
 	clock capacityClock,
 ) error {
 	body, err := json.Marshal(map[string]any{
-		"protocol_version":          snapshot.ProtocolVersion,
-		"asset_version":             snapshot.AssetVersion,
-		"stream_id":                 snapshot.StreamID,
-		"stream_position":           snapshot.StreamPosition,
-		"active_event_id":           snapshot.ActiveEventID,
-		"activation_generation":     snapshot.ActivationGeneration,
-		"published_revision":        snapshot.PublishedRevision,
-		"stage_message_id":          capacityProtoInteger(snapshot.StageMessage.ID),
-		"stage_message_revision":    capacityProtoInteger(snapshot.StageMessage.Revision),
-		"technical_difficulties_id": capacityProtoInteger(snapshot.TechnicalDifficulties.ID),
-		"technical_difficulties_revision": capacityProtoInteger(
-			snapshot.TechnicalDifficulties.Revision,
-		),
-		"urgent_notice_id":               capacityProtoInteger(snapshot.UrgentNotice.ID),
-		"urgent_notice_revision":         capacityProtoInteger(snapshot.UrgentNotice.Revision),
-		"emergency_alert_id":             capacityProtoInteger(snapshot.EmergencyAlert.ID),
-		"emergency_alert_revision":       capacityProtoInteger(snapshot.EmergencyAlert.Revision),
-		"standby":                        snapshot.Standby,
+		"acknowledgment_proof":           snapshot.AcknowledgmentProof,
 		"clock_offset_milliseconds":      clock.offset().Milliseconds(),
 		"clock_uncertainty_milliseconds": clock.uncertainty.Milliseconds(),
 		"renderer_unstable":              false,
-		"snapshot_token":                 snapshot.SnapshotToken,
 	})
 	if err != nil {
 		return err
 	}
 	request, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodPost,
-		baseURL+"/beamers.display.v1.DisplayService/Acknowledge",
-		bytes.NewReader(body),
+		ctx, http.MethodPost, baseURL+"/display/acknowledgment", bytes.NewReader(body),
 	)
 	if err != nil {
 		return err
 	}
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Sec-Fetch-Site", "same-origin")
 	request.AddCookie(&http.Cookie{Name: displayCookieName, Value: credential})
 	response, err := client.Do(request)
 	if err != nil {
-		return fmt.Errorf("acknowledge Display Snapshot: %w", err)
+		return fmt.Errorf("acknowledge Display frame: %w", err)
 	}
-	if response.StatusCode != http.StatusOK {
-		body, _ = io.ReadAll(response.Body)
+	if response.StatusCode != http.StatusNoContent {
 		_ = response.Body.Close()
-		return fmt.Errorf(
-			"acknowledge Display Snapshot = %d %q",
-			response.StatusCode,
-			body,
-		)
+		return fmt.Errorf("acknowledge Display frame = %d", response.StatusCode)
 	}
 	return response.Body.Close()
-}
-
-func capacityProtoInteger(value string) string {
-	if value == "" {
-		return "0"
-	}
-	return value
 }
 
 func capacityLiveRevision(snapshot capacitySnapshot, sessionID int) (int64, error) {

@@ -23,6 +23,7 @@ const (
 	displayEnrollmentCookieName = "beamers_display_enrollment"
 	displayClaimRecoveryCookie  = "beamers_display_claim_recovery"
 	displayConnectCookiePath    = "/beamers.display.v1.DisplayService"
+	displayPreflightHeader      = "X-Beamers-Display-Preflight"
 )
 
 type displayHandlers struct {
@@ -108,9 +109,7 @@ func (handlers displayHandlers) display(response http.ResponseWriter, request *h
 	snapshot, currentErr := handlers.service.Current(request.Context(), credential)
 	if currentErr == nil {
 		clearDisplayEnrollmentCookie(response, request)
-		response.Header().Set("Cache-Control", "no-store")
-		response.Header().Set("X-Beamers-Display-Asset", snapshot.AssetVersion)
-		response.Header().Set("X-Beamers-Display-Protocol", snapshot.ProtocolVersion)
+		setDisplayVersionHeaders(response, snapshot)
 		response.Header().Set("Content-Type", "text/html; charset=utf-8")
 		page := displays.DisplayPage(snapshot)
 		if err := page.Render(request.Context(), response); err != nil {
@@ -121,6 +120,13 @@ func (handlers displayHandlers) display(response http.ResponseWriter, request *h
 	if !errors.Is(currentErr, displays.ErrDisplayAuthentication) {
 		handlers.logger.ErrorContext(request.Context(), "Display authentication failed", "error", currentErr)
 		http.Error(response, "Display unavailable", http.StatusInternalServerError)
+		return
+	}
+	// A preflight of the Display client only reads. It never enters
+	// Enrollment and never sets a cookie, so background retries create
+	// nothing.
+	if request.Header.Get(displayPreflightHeader) != "" {
+		http.Error(response, "Display authentication required", http.StatusUnauthorized)
 		return
 	}
 	enrollmentKey := authFailureKey{

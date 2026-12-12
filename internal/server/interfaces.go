@@ -56,6 +56,9 @@ type routeContract struct {
 	// or an upload. It shows a warning when a network peer can read it.
 	plaintextWarning bool
 	recoveryLimit    int
+	// jsonErrors makes every error of the route, also one raised before the
+	// handler, use the JSON form {"code", "message"}.
+	jsonErrors bool
 }
 
 func crewRoute() routeContract {
@@ -332,6 +335,10 @@ func serveRouteError(
 	status int,
 	message string,
 ) {
+	if contract.jsonErrors {
+		writeJSONError(response, status, jsonErrorCode(message), message)
+		return
+	}
 	if contract.browserWarningPage && acceptsHTML(request) && browserRecoveryStatus(status) {
 		serveBrowserRecovery(response, request, status)
 		return

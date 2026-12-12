@@ -69,6 +69,13 @@ type Hub struct {
 	nextID           uint64
 	subscribers      map[uint64]subscriber
 	snapshotTokenKey [snapshotTokenKeyBytes]byte
+	frameSequence    uint64
+	proofEpoch       uint64
+	proofKey         [proofKeyBytes]byte
+	ledger           map[int64]*acknowledgmentRecord
+	// acknowledgmentQueued is a test seam. It runs when an acknowledgment
+	// section is about to wait for the lock of its Display.
+	acknowledgmentQueued func(displayID int64)
 }
 
 // New creates one process-local Display stream.
@@ -82,9 +89,13 @@ func New(streamID string, queueCapacity int) (*Hub, error) {
 	hub := &Hub{
 		streamID: streamID, queueCapacity: queueCapacity,
 		subscribers: make(map[uint64]subscriber),
+		ledger:      make(map[int64]*acknowledgmentRecord),
 	}
 	if _, err := rand.Read(hub.snapshotTokenKey[:]); err != nil {
 		return nil, errors.Join(errors.New("generate Display snapshot token key"), err)
+	}
+	if _, err := rand.Read(hub.proofKey[:]); err != nil {
+		return nil, errors.Join(errors.New("generate Display acknowledgment proof key"), err)
 	}
 	return hub, nil
 }

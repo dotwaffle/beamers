@@ -4,7 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -381,56 +381,33 @@ func TestDisplaySnapshotContainsOnlyAuthorizedPublicActiveEventState(t *testing.
 	prepareActiveSchedule(t, administrator, server)
 	displayClient := enrollAndAssignDisplay(t, administrator, server, "Overview Display", "event-overview")
 
-	result := requestJSON(
-		t.Context(),
-		displayClient,
-		server.address,
-		"/beamers.display.v1.DisplayService/GetSnapshot",
-		map[string]any{},
-	)
-	if result.err != nil {
-		t.Fatalf("Get Display Snapshot: %v", result.err)
+	frame, result := requestDisplayFrame(t, displayClient, server.address)
+	if result.err != nil || result.status != http.StatusOK {
+		t.Fatalf("Display frame = %d %q, %v", result.status, displayErrorCode(result), result.err)
 	}
-	if result.status != http.StatusOK {
-		t.Fatalf("Get Display Snapshot = %d %q, want %d", result.status, result.body, http.StatusOK)
+	if got := result.header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Display frame Cache-Control = %q, want no-store", got)
 	}
-	for _, want := range []string{
-		`"protocolVersion":"beamers.display.v1"`,
-		`"displayId":"1"`,
-		`"activeEventId":"1"`,
-		`"activationGeneration":"1"`,
-		`"publishedRevision":"1"`,
-		`"eventTimezone":"Europe/Berlin"`,
-		`"viewKey":"event-overview"`,
-		`"title":"Opening Keynote"`,
-	} {
-		if !strings.Contains(result.body, want) {
-			t.Errorf("Display Snapshot missing %s: %s", want, result.body)
+	snapshot := displayFrameState(t, frame)
+	if snapshot.ProtocolVersion != "beamers.display.v1" || snapshot.ActiveEventID != "1" ||
+		snapshot.ActivationGeneration != "1" || snapshot.PublishedRevision != "1" ||
+		snapshot.Composition.Layout.Key != "event-overview" {
+		t.Errorf("Display frame state = versions %q, Event %q generation %q revision %q, Layout %q",
+			snapshot.ProtocolVersion, snapshot.ActiveEventID, snapshot.ActivationGeneration,
+			snapshot.PublishedRevision, snapshot.Composition.Layout.Key)
+	}
+	for _, want := range []string{`data-display-id="1"`, "Opening Keynote", `data-region="schedule"`} {
+		if !strings.Contains(snapshot.Main, want) {
+			t.Errorf("Display frame markup has no %s", want)
 		}
 	}
 	for _, private := range []string{"Private Soundcheck", "radio channel 4", "CrewOnly"} {
-		if strings.Contains(result.body, private) {
-			t.Errorf("Display Snapshot leaked %q: %s", private, result.body)
+		if strings.Contains(snapshot.Main+snapshot.Overlays, private) {
+			t.Errorf("Display frame leaked %q", private)
 		}
 	}
-	var decoded struct {
-		Snapshot struct {
-			StreamID       string `json:"streamId"`
-			StreamPosition string `json:"streamPosition"`
-			SnapshotToken  string `json:"snapshotToken"`
-		} `json:"snapshot"`
-	}
-	if err := json.Unmarshal([]byte(result.body), &decoded); err != nil {
-		t.Fatalf("decode Display Snapshot: %v", err)
-	}
-	if decoded.Snapshot.StreamID == "" {
-		t.Errorf("Display Snapshot missing stream ID: %s", result.body)
-	}
-	if decoded.Snapshot.SnapshotToken == "" {
-		t.Errorf("Display Snapshot missing acknowledgment token: %s", result.body)
-	}
-	if _, err := strconv.ParseUint(decoded.Snapshot.StreamPosition, 10, 64); err != nil {
-		t.Errorf("Display Snapshot stream position = %q: %v", decoded.Snapshot.StreamPosition, err)
+	if snapshot.StreamID == "" || snapshot.AcknowledgmentProof == "" || frame.Frame.Digest == "" {
+		t.Error("Display frame has no stream ID, frame digest or acknowledgment proof")
 	}
 	server.stop(t)
 }
@@ -440,31 +417,15 @@ func TestDisplaySSEStreamsRevisionedInvalidationsAfterSnapshot(t *testing.T) {
 	sessionID := prepareActiveSchedule(t, administrator, server)
 	displayClient := enrollAndAssignDisplay(t, administrator, server, "Streaming Display", "event-overview")
 
-	snapshotResult := requestJSON(
-		t.Context(),
-		displayClient,
-		server.address,
-		"/beamers.display.v1.DisplayService/GetSnapshot",
-		map[string]any{},
-	)
-	if snapshotResult.err != nil || snapshotResult.status != http.StatusOK {
-		t.Fatalf(
-			"Get Display Snapshot = %d %q, %v, want %d",
-			snapshotResult.status,
-			snapshotResult.body,
-			snapshotResult.err,
-			http.StatusOK,
-		)
-	}
+	frameState := readDisplaySnapshot(t, displayClient, server.address)
 	var snapshot struct {
 		Snapshot struct {
-			StreamID       string `json:"streamId"`
-			StreamPosition string `json:"streamPosition"`
-		} `json:"snapshot"`
+			StreamID       string
+			StreamPosition string
+		}
 	}
-	if err := json.Unmarshal([]byte(snapshotResult.body), &snapshot); err != nil {
-		t.Fatalf("decode Display Snapshot: %v", err)
-	}
+	snapshot.Snapshot.StreamID = frameState.StreamID
+	snapshot.Snapshot.StreamPosition = frameState.StreamPosition
 	snapshotPosition, err := strconv.ParseUint(snapshot.Snapshot.StreamPosition, 10, 64)
 	if err != nil {
 		t.Fatalf("parse Display Snapshot stream position: %v", err)
@@ -659,84 +620,44 @@ func TestDisplayAcknowledgesAppliedStateIndependentlyOfCommands(t *testing.T) {
 		"{\"display_id\":1,\"event_id\":1,\"location_id\":1,\"view_key\":\"location-signage\"}\n",
 	)
 	delayed := acknowledge(previouslyApplied)
-	if delayed.err != nil || delayed.status != http.StatusOK {
-		t.Fatalf(
-			"delayed Display acknowledgment = %d %q, %v, want %d",
-			delayed.status,
-			delayed.body,
-			delayed.err,
-			http.StatusOK,
-		)
+	if delayed.err != nil || delayed.status != http.StatusNoContent {
+		t.Fatalf("delayed Display acknowledgment = %d %q, %v, want %d",
+			delayed.status, displayErrorCode(delayed), delayed.err, http.StatusNoContent)
 	}
 	applied := readApplied()
 	acknowledged := acknowledge(applied)
-	if acknowledged.err != nil {
-		t.Fatalf("Acknowledge Display state: %v", acknowledged.err)
-	}
-	if acknowledged.status != http.StatusOK {
-		t.Fatalf("Acknowledge Display state = %d %q, want %d", acknowledged.status, acknowledged.body, http.StatusOK)
+	if acknowledged.err != nil || acknowledged.status != http.StatusNoContent {
+		t.Fatalf("Acknowledge Display frame = %d %q, %v, want %d",
+			acknowledged.status, displayErrorCode(acknowledged), acknowledged.err, http.StatusNoContent)
 	}
 	for _, want := range []string{
-		`"displayId":"1"`,
-		fmt.Sprintf(`"streamId":%q`, applied.StreamID),
-		fmt.Sprintf(`"streamPosition":%q`, applied.StreamPosition),
-		`"activeEventId":"1"`,
-		`"activationGeneration":"1"`,
-		`"publishedRevision":"1"`,
-		`"appliedAt":`,
+		`"id":1`,
+		`"applied_active_event_id":1`,
+		`"applied_activation_generation":1`,
+		`"applied_published_revision":1`,
+		`"applied_at":`,
 	} {
-		if !strings.Contains(acknowledged.body, want) {
-			t.Errorf("Display acknowledgment missing %s: %s", want, acknowledged.body)
-		}
+		assertDisplayListContains(t, administrator, server.address, want)
 	}
 	replayed := acknowledge(applied)
-	if replayed.err != nil || replayed.status != http.StatusOK || replayed.body != acknowledged.body {
-		t.Errorf(
-			"idempotent Display acknowledgment = %d %q, %v, want %d %q",
-			replayed.status,
-			replayed.body,
-			replayed.err,
-			http.StatusOK,
-			acknowledged.body,
-		)
+	if replayed.err != nil || replayed.status != http.StatusNoContent {
+		t.Errorf("retried Display acknowledgment = %d %q, %v, want %d",
+			replayed.status, displayErrorCode(replayed), replayed.err, http.StatusNoContent)
 	}
 	regressed := acknowledge(previouslyApplied)
-	if regressed.err != nil {
-		t.Fatalf("send regressed Display acknowledgment: %v", regressed.err)
+	if regressed.err != nil || regressed.status != http.StatusConflict || displayErrorCode(regressed) != "stale_frame" {
+		t.Errorf("regressed Display acknowledgment = %d %q, %v, want 409 stale_frame",
+			regressed.status, displayErrorCode(regressed), regressed.err)
 	}
-	if regressed.status != http.StatusBadRequest ||
-		!strings.Contains(regressed.body, `"code":"failed_precondition"`) {
-		t.Errorf(
-			"regressed Display acknowledgment = %d %q, want failed_precondition",
-			regressed.status,
-			regressed.body,
-		)
-	}
-	impossible := requestJSON(
-		t.Context(),
-		displayClient,
-		server.address,
-		"/beamers.display.v1.DisplayService/Acknowledge",
-		map[string]any{
-			"protocol_version":      applied.ProtocolVersion,
-			"stream_id":             applied.StreamID,
-			"stream_position":       applied.StreamPosition,
-			"active_event_id":       "999",
-			"activation_generation": applied.ActivationGeneration,
-			"published_revision":    applied.PublishedRevision,
-			"snapshot_token":        applied.SnapshotToken,
-		},
-	)
-	if impossible.err != nil {
-		t.Fatalf("send impossible Display acknowledgment: %v", impossible.err)
-	}
-	if impossible.status != http.StatusBadRequest ||
-		!strings.Contains(impossible.body, `"code":"invalid_argument"`) {
-		t.Errorf(
-			"impossible Display acknowledgment = %d %q, want invalid_argument",
-			impossible.status,
-			impossible.body,
-		)
+	forged := applied
+	parts := strings.Split(applied.AcknowledgmentProof, ".")
+	parts[1] = base64.RawURLEncoding.EncodeToString([]byte(`{"display_id":1,"active_event_id":999}`))
+	forged.AcknowledgmentProof = strings.Join(parts, ".")
+	impossible := acknowledge(forged)
+	if impossible.err != nil || impossible.status != http.StatusBadRequest ||
+		displayErrorCode(impossible) != "invalid_acknowledgment" {
+		t.Errorf("forged Display acknowledgment = %d %q, %v, want 400 invalid_acknowledgment",
+			impossible.status, displayErrorCode(impossible), impossible.err)
 	}
 	server.stop(t)
 }
@@ -1087,34 +1008,18 @@ func TestProducerConfiguresAccessibleBuiltInDisplayViews(t *testing.T) {
 		}
 	}
 
-	snapshot := requestJSON(
-		t.Context(),
-		displayClient,
-		server.address,
-		"/beamers.display.v1.DisplayService/GetSnapshot",
-		map[string]any{},
-	)
-	if snapshot.err != nil || snapshot.status != http.StatusOK {
-		t.Fatalf("Get Display Snapshot = %d %q, %v", snapshot.status, snapshot.body, snapshot.err)
-	}
+	configuredFrame := readDisplaySnapshot(t, displayClient, server.address)
 	for _, want := range []string{
-		`"composition":{`,
-		`"layout":{"key":"event-overview"`,
-		`"rotationSeconds":30`,
-		`"theme":{"branding":"FOSDEM"`,
-		`"transition":"none"`,
+		`data-layout="event-overview"`,
+		`data-rotation-seconds="30"`,
+		"FOSDEM",
+		"display-transition-none",
 	} {
-		if !strings.Contains(snapshot.body, want) {
-			t.Errorf("Display Snapshot missing %s: %s", want, snapshot.body)
+		if !strings.Contains(configuredFrame.Main, want) {
+			t.Errorf("configured Display frame has no %s", want)
 		}
 	}
-	var decodedSnapshot struct {
-		Snapshot displaySnapshotState `json:"snapshot"`
-	}
-	if err := json.Unmarshal([]byte(snapshot.body), &decodedSnapshot); err != nil {
-		t.Fatalf("decode configured Display Snapshot: %v", err)
-	}
-	layout := decodedSnapshot.Snapshot.Composition.Layout
+	layout := configuredFrame.Composition.Layout
 	if layout.Key != "event-overview" || layout.RotationSeconds != 30 ||
 		len(layout.Regions) != 3 ||
 		layout.Regions[0].Name != "header" ||
@@ -1183,21 +1088,8 @@ func TestProducerConfiguresAccessibleBuiltInDisplayViews(t *testing.T) {
 			persisted.err,
 		)
 	}
-	restartedSnapshot := requestJSON(
-		t.Context(),
-		displayClient,
-		restarted.address,
-		"/beamers.display.v1.DisplayService/GetSnapshot",
-		map[string]any{},
-	)
-	if restartedSnapshot.err != nil || restartedSnapshot.status != http.StatusOK ||
-		!strings.Contains(restartedSnapshot.body, `"branding":"FOSDEM"`) {
-		t.Errorf(
-			"restarted Display Snapshot = %d %q, %v",
-			restartedSnapshot.status,
-			restartedSnapshot.body,
-			restartedSnapshot.err,
-		)
+	if restartedFrame := readDisplaySnapshot(t, displayClient, restarted.address); !strings.Contains(restartedFrame.Main, "FOSDEM") {
+		t.Error("restarted Display frame lost the FOSDEM branding")
 	}
 	restarted.stop(t)
 }
@@ -1228,22 +1120,13 @@ func TestLocationSignageRendersPublicScheduleAndNeutralCrewOnlyOccupancy(t *test
 			t.Errorf("Location Signage leaked %q: %s", private, body)
 		}
 	}
-	snapshot := requestJSON(
-		t.Context(),
-		displayClient,
-		server.address,
-		"/beamers.display.v1.DisplayService/GetSnapshot",
-		map[string]any{},
-	)
-	if snapshot.err != nil || snapshot.status != http.StatusOK {
-		t.Fatalf("Get Location Signage Snapshot = %d %q, %v", snapshot.status, snapshot.body, snapshot.err)
+	signage := readDisplaySnapshot(t, displayClient, server.address)
+	if !strings.Contains(signage.Main, "Location unavailable until ") {
+		t.Error("Location Signage frame has no neutral occupancy")
 	}
-	if !strings.Contains(snapshot.body, `"availabilityMessage":"Location unavailable until `) {
-		t.Errorf("Location Signage Snapshot missing neutral occupancy: %s", snapshot.body)
-	}
-	for _, private := range []string{`"id":"2"`, `"title":"Private Soundcheck"`, "radio channel 4"} {
-		if strings.Contains(snapshot.body, private) {
-			t.Errorf("Location Signage Snapshot leaked %q: %s", private, snapshot.body)
+	for _, private := range []string{`data-session-id="2"`, "Private Soundcheck", "radio channel 4"} {
+		if strings.Contains(signage.Main+signage.Overlays, private) {
+			t.Errorf("Location Signage frame leaked %q", private)
 		}
 	}
 	server.stop(t)
@@ -1452,23 +1335,15 @@ func TestDisplaySnapshotIdentifiesItsCompatibleClientAsset(t *testing.T) {
 		t.Fatalf("Display entry document has no asset version: %s", entryBody)
 	}
 
-	snapshot := requestJSON(
-		t.Context(),
-		displayClient,
-		server.address,
-		"/beamers.display.v1.DisplayService/GetSnapshot",
-		map[string]any{},
-	)
-	if snapshot.err != nil || snapshot.status != http.StatusOK {
-		t.Fatalf("Get Display Snapshot = %d %q, %v", snapshot.status, snapshot.body, snapshot.err)
+	frame, result := requestDisplayFrame(t, displayClient, server.address)
+	if result.err != nil || result.status != http.StatusOK {
+		t.Fatalf("Display frame = %d %q, %v", result.status, displayErrorCode(result), result.err)
 	}
-	for _, want := range []string{
-		`"protocolVersion":"beamers.display.v1"`,
-		fmt.Sprintf(`"assetVersion":%q`, assetMatch[1]),
-	} {
-		if !strings.Contains(snapshot.body, want) {
-			t.Errorf("Display Snapshot missing %s: %s", want, snapshot.body)
-		}
+	if frame.ProtocolVersion != "beamers.display.v1" || frame.AssetVersion != assetMatch[1] ||
+		result.header.Get("X-Beamers-Display-Asset") != assetMatch[1] ||
+		frame.MarkupVersion == "" || result.header.Get("X-Beamers-Display-Markup") != frame.MarkupVersion {
+		t.Errorf("Display frame versions = %q %q %q, want the entry document asset %q",
+			frame.ProtocolVersion, frame.AssetVersion, frame.MarkupVersion, assetMatch[1])
 	}
 	server.stop(t)
 }

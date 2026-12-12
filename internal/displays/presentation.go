@@ -70,24 +70,67 @@ func stageMessageLabel(emphasis string) string {
 	}
 }
 
-// displayRegionAttributes marks a Region with the Stage Timer's emphasis.
+// bindTimeLayout is the time format of every bind attribute. Some engines
+// refuse more than three fraction digits in Date.parse.
+const bindTimeLayout = "2006-01-02T15:04:05.000Z"
+
+// bindTime formats an instant for a bind attribute. It converts to UTC
+// first, because the layout writes a literal Z.
+func bindTime(instant time.Time) string {
+	return instant.UTC().Format(bindTimeLayout)
+}
+
+// frameMainAttributes carries evidence about the frame on main. The client
+// does not bind these attributes. The browser certification test reads them.
+func frameMainAttributes(snapshot Snapshot) templ.Attributes {
+	attributes := templ.Attributes{
+		"data-layout":                  snapshot.Composition.Layout.Key,
+		"data-display-id":              strconv.Itoa(snapshot.Display.ID),
+		"data-program-output-kind":     "",
+		"data-program-output-entry-id": "",
+		"data-program-output-revision": "",
+	}
+	if snapshot.ProgramOutput != nil {
+		attributes["data-program-output-kind"] = snapshot.ProgramOutput.Kind
+		if snapshot.ProgramOutput.EntryID > 0 {
+			attributes["data-program-output-entry-id"] = strconv.Itoa(snapshot.ProgramOutput.EntryID)
+		}
+	}
+	if snapshot.ProgramOutputRevision > 0 {
+		attributes["data-program-output-revision"] = strconv.Itoa(snapshot.ProgramOutputRevision)
+	}
+	return attributes
+}
+
+// displayRegionAttributes adds the Region attributes of a Widget.
 //
-// internal/displays/client.js sets these on the Region, but the entry document
-// used to set them on a wrapper inside it. The emphasis rules match either
-// element, so the outline framed the timer block on first paint and the whole
-// Region after a reconnect. The wrapper is gone and both renderers now mark the
-// Region.
-func displayRegionAttributes(snapshot Snapshot, widget string) templ.Attributes {
-	if widget != displayviews.WidgetStageTimer {
+// A rotation Region names its interval. A Stage Timer Region names the
+// Session and its Live State Revision as evidence for the capacity generator.
+// When the frame is bound, it also carries the emphasis and the overtime
+// state at the bind instant. The client sets these on the Region, so the
+// emphasis rules frame the same element on first paint and after a frame.
+func displayRegionAttributes(snapshot Snapshot, widget string, bindAt time.Time) templ.Attributes {
+	switch widget {
+	case displayviews.WidgetRotation:
+		return templ.Attributes{
+			"data-rotation-seconds": strconv.Itoa(snapshot.Composition.Layout.RotationSeconds),
+		}
+	case displayviews.WidgetStageTimer:
+		timer, ok := displayStageTimer(snapshot, bindAt)
+		if !ok {
+			return nil
+		}
+		attributes := templ.Attributes{
+			"data-session-id":          strconv.Itoa(snapshot.StageTimer.SessionID),
+			"data-live-state-revision": strconv.Itoa(snapshot.StageTimer.LiveStateRevision),
+		}
+		if !bindAt.IsZero() {
+			attributes["data-timer-emphasis"] = timer.Emphasis
+			attributes["data-timer-overtime"] = displayPersistent(timer.Overtime)
+		}
+		return attributes
+	default:
 		return nil
-	}
-	timer, ok := displayStageTimer(snapshot)
-	if !ok {
-		return nil
-	}
-	return templ.Attributes{
-		"data-timer-emphasis": timer.Emphasis,
-		"data-timer-overtime": displayPersistent(timer.Overtime),
 	}
 }
 
@@ -232,6 +275,8 @@ type displayTimelineDay struct {
 	Label     string
 	LaneCount int
 	NowOffset *int
+	DayStart  time.Time
+	DayEnd    time.Time
 	Gridlines []TimelineGridline
 	Sessions  []Session
 }
@@ -243,6 +288,8 @@ func displayTimelineDays(sessions []Session) []displayTimelineDay {
 			days = append(days, displayTimelineDay{
 				Label:     session.Timeline.Day,
 				NowOffset: session.Timeline.NowOffset,
+				DayStart:  session.Timeline.DayStart,
+				DayEnd:    session.Timeline.DayEnd,
 				Gridlines: session.Timeline.Gridlines,
 			})
 		}
@@ -279,21 +326,46 @@ func displayTimelineGridlineStyle(gridline TimelineGridline) templ.SafeCSS {
 	return templ.SafeCSS("--display-offset:" + strconv.Itoa(gridline.Offset))
 }
 
-func displayTimelineNowStyle(day displayTimelineDay) templ.SafeCSS {
-	if day.NowOffset == nil {
-		return ""
+// displayTimelineNowAttributes positions the now-line at the bind instant.
+// An unbound frame leaves the position to the client, which computes it from
+// data-day-start and data-day-end.
+func displayTimelineNowAttributes(day displayTimelineDay, bindAt time.Time) templ.Attributes {
+	if bindAt.IsZero() {
+		return nil
 	}
-	return templ.SafeCSS("--display-offset:" + strconv.Itoa(*day.NowOffset))
+	offset := timelineBasisPoints(bindAt.Sub(day.DayStart), day.DayEnd.Sub(day.DayStart), 0)
+	return templ.Attributes{
+		"style": templ.SafeCSS("--display-offset:" + strconv.Itoa(offset)),
+	}
 }
 
-func displayClockTime(snapshot Snapshot) string {
+func displayTimeZone(snapshot Snapshot) string {
+	if snapshot.EventTimezone == "" {
+		return "UTC"
+	}
+	return snapshot.EventTimezone
+}
+
+func displayClockAttributes(bindAt time.Time) templ.Attributes {
+	if bindAt.IsZero() {
+		return nil
+	}
+	return templ.Attributes{"datetime": bindTime(bindAt)}
+}
+
+// displayClockText is the wall clock at the bind instant in the Event
+// timezone. An unbound frame has no clock text.
+func displayClockText(snapshot Snapshot, bindAt time.Time) string {
+	if bindAt.IsZero() {
+		return ""
+	}
 	zone := time.UTC
 	if snapshot.EventTimezone != "" {
 		if found, err := time.LoadLocation(snapshot.EventTimezone); err == nil {
 			zone = found
 		}
 	}
-	return snapshot.ServerTime.In(zone).Format("15:04")
+	return bindAt.In(zone).Format("15:04")
 }
 
 // displayProgressMeasurable reports whether a span can carry an elapsed bar. An
@@ -312,15 +384,19 @@ func displayProgressFraction(start, end, now time.Time) float64 {
 	return math.Min(1, math.Max(0, elapsed))
 }
 
-func displayProgressStyle(start, end, now time.Time) templ.SafeCSS {
-	return templ.SafeCSS(
-		"--display-progress:" +
-			strconv.FormatFloat(displayProgressFraction(start, end, now), 'f', 4, 64),
-	)
-}
-
-func displayProgressPercent(start, end, now time.Time) string {
-	return strconv.Itoa(int(math.Round(displayProgressFraction(start, end, now) * 100)))
+// displayProgressAttributes fills the elapsed fraction at the bind instant.
+// An unbound frame leaves it to the client.
+func displayProgressAttributes(start, end, bindAt time.Time) templ.Attributes {
+	if bindAt.IsZero() {
+		return nil
+	}
+	fraction := displayProgressFraction(start, end, bindAt)
+	return templ.Attributes{
+		"style": templ.SafeCSS(
+			"--display-progress:" + strconv.FormatFloat(fraction, 'f', 4, 64),
+		),
+		"aria-valuenow": strconv.Itoa(int(math.Round(fraction * 100))),
+	}
 }
 
 // displaySessionKicker labels a Now / Next card the same way client.js does:
@@ -338,6 +414,15 @@ func displaySessionKicker(session Session) string {
 // preserving rotation position across a repaint.
 func displaySessionID(session Session) string {
 	return SessionRotationKey(session)
+}
+
+// displayRotationKeyAttributes gives each rotation page its stable identity,
+// so a client keeps the visible page and its remaining time across frames.
+func displayRotationKeyAttributes(session Session, rotationPage bool) templ.Attributes {
+	if !rotationPage {
+		return nil
+	}
+	return templ.Attributes{"data-rotation-key": SessionRotationKey(session)}
 }
 
 // SessionRotationKey is a Session's identity for the client's
@@ -390,15 +475,18 @@ func displayNowNext(sessions []Session, now time.Time) []Session {
 
 type stageTimerPresentation struct {
 	Title                     string
+	Mode                      stagetimer.Mode
 	Direction                 string
 	Text                      string
 	Emphasis                  string
 	EmphasisLabel             string
 	Anchor                    time.Time
+	Thresholds                []thresholdPresentation
 	ForecastEnd               time.Time
 	DisplayForecastEnd        string
 	AdjustmentNotice          string
 	AdjustmentNoticeExpiresAt time.Time
+	AdjustmentNoticeHidden    bool
 	Overtime                  bool
 	// SpanStart and SpanEnd carry the span projectStageTimerSpan bounded, so
 	// the elapsed bar can report progress.
@@ -406,49 +494,89 @@ type stageTimerPresentation struct {
 	SpanEnd   time.Time
 }
 
-func displayStageTimer(snapshot Snapshot) (stageTimerPresentation, bool) {
+// thresholdPresentation is one countdown threshold as an absolute instant.
+type thresholdPresentation struct {
+	At       time.Time
+	Emphasis string
+}
+
+// displayStageTimer presents the Stage Timer. The values that change with
+// time (text, direction, emphasis, overtime and the expiry of the
+// adjustment notice) are filled only when the frame is bound.
+func displayStageTimer(snapshot Snapshot, bindAt time.Time) (stageTimerPresentation, bool) {
 	if snapshot.StageTimer == nil {
 		return stageTimerPresentation{}, false
 	}
-	frame := stagetimer.FrameAt(stagetimer.Timer{
-		SessionID:  snapshot.StageTimer.SessionID,
-		Mode:       snapshot.StageTimer.Mode,
-		Anchor:     snapshot.StageTimer.Anchor,
-		Thresholds: snapshot.StageTimer.Thresholds,
-	}, snapshot.ServerTime)
-	direction := "Remaining"
-	if snapshot.StageTimer.Mode == stagetimer.Elapsed {
-		direction = "Elapsed"
-	} else if frame.Overtime {
-		direction = "Overtime"
+	timer := snapshot.StageTimer
+	title := timer.Title
+	if title == "" {
+		title = "Live Session"
 	}
-	emphasis := string(frame.Emphasis)
-	label := ""
-	if emphasis != string(stagetimer.Normal) {
-		label = strings.ToUpper(emphasis[:1]) + emphasis[1:]
+	result := stageTimerPresentation{
+		SpanStart: timer.SpanStart, SpanEnd: timer.SpanEnd,
+		Title: title, Mode: timer.Mode, Anchor: timer.Anchor,
+		AdjustmentNotice:          timerAdjustmentNotice(timer.AdjustmentSeconds),
+		AdjustmentNoticeExpiresAt: timer.AdjustmentNoticeExpiresAt,
 	}
-	var forecastEnd time.Time
-	var displayForecastEnd string
-	if snapshot.StageTimer.Mode == stagetimer.Elapsed && !snapshot.StageTimer.ForecastEnd.IsZero() {
-		forecastEnd = snapshot.StageTimer.ForecastEnd
+	if timer.Mode == stagetimer.Countdown {
+		for _, threshold := range timer.Thresholds {
+			result.Thresholds = append(result.Thresholds, thresholdPresentation{
+				At:       timer.Anchor.Add(-threshold.Remaining),
+				Emphasis: string(threshold.Emphasis),
+			})
+		}
+	}
+	if timer.Mode == stagetimer.Elapsed && !timer.ForecastEnd.IsZero() {
+		result.ForecastEnd = timer.ForecastEnd
 		zone := time.UTC
 		if snapshot.EventTimezone != "" {
 			if found, err := time.LoadLocation(snapshot.EventTimezone); err == nil {
 				zone = found
 			}
 		}
-		displayForecastEnd = forecastEnd.In(zone).Format(publictime.TimeLayout)
+		result.DisplayForecastEnd = timer.ForecastEnd.In(zone).Format(publictime.TimeLayout)
 	}
-	return stageTimerPresentation{
-		SpanStart: snapshot.StageTimer.SpanStart, SpanEnd: snapshot.StageTimer.SpanEnd,
-		Title: snapshot.StageTimer.Title, Direction: direction,
-		Text: frame.Text, Emphasis: emphasis, EmphasisLabel: label,
-		Anchor: snapshot.StageTimer.Anchor, ForecastEnd: forecastEnd,
-		DisplayForecastEnd:        displayForecastEnd,
-		AdjustmentNotice:          timerAdjustmentNotice(snapshot.StageTimer.AdjustmentSeconds),
-		AdjustmentNoticeExpiresAt: snapshot.StageTimer.AdjustmentNoticeExpiresAt,
-		Overtime:                  frame.Overtime,
-	}, true
+	if bindAt.IsZero() {
+		return result, true
+	}
+	frame := stagetimer.FrameAt(stagetimer.Timer{
+		SessionID:  timer.SessionID,
+		Mode:       timer.Mode,
+		Anchor:     timer.Anchor,
+		Thresholds: timer.Thresholds,
+	}, bindAt)
+	result.Direction = "Remaining"
+	if timer.Mode == stagetimer.Elapsed {
+		result.Direction = "Elapsed"
+	} else if frame.Overtime {
+		result.Direction = "Overtime"
+	}
+	result.Emphasis = string(frame.Emphasis)
+	if result.Emphasis != string(stagetimer.Normal) {
+		result.EmphasisLabel = strings.ToUpper(result.Emphasis[:1]) + result.Emphasis[1:]
+	}
+	result.Text = frame.Text
+	result.Overtime = frame.Overtime
+	result.AdjustmentNoticeHidden = !bindAt.Before(timer.AdjustmentNoticeExpiresAt)
+	return result, true
+}
+
+// displayProgramOutputTitle names the Program Output, as the client did.
+func displayProgramOutputTitle(item ProgramItem) string {
+	if item.Title == "" {
+		return "Program Output"
+	}
+	return item.Title
+}
+
+// displayProgramOutputKind is the readable Program Output kind, as the
+// client showed it: lower case with a capital first letter.
+func displayProgramOutputKind(item ProgramItem) string {
+	kind := strings.ToLower(item.Kind)
+	if kind == "" {
+		return "Standby"
+	}
+	return strings.ToUpper(kind[:1]) + kind[1:]
 }
 
 func timerAdjustmentNotice(seconds int) string {
@@ -465,13 +593,14 @@ func timerAdjustmentNotice(seconds int) string {
 
 func displayThemeStyle(snapshot Snapshot) templ.SafeCSS {
 	theme := snapshot.Composition.Theme
-	alpha := theme.ScrimOpacity * 255 / 100
+	alpha := int(math.Round(float64(theme.ScrimOpacity) * 255 / 100))
 	// Every interpolated value passed displayviews validation before the
 	// Snapshot was created. Keeping the complete declaration here prevents
 	// Event content from becoming CSS syntax.
 	return templ.SafeCSS(fmt.Sprintf(
 		"--display-foreground:%s;--display-background:%s;--display-surface:%s;"+
 			"--display-signal:%s;--display-live:%s;--display-danger:%s;"+
+			"--display-scrim:%s;--display-scrim-opacity:%s;"+
 			"--display-scrim-layer:%s%02x",
 		theme.ForegroundColor,
 		theme.BackgroundColor,
@@ -479,6 +608,8 @@ func displayThemeStyle(snapshot Snapshot) templ.SafeCSS {
 		theme.SignalColor,
 		theme.LiveColor,
 		theme.DangerColor,
+		theme.ScrimColor,
+		strconv.FormatFloat(float64(theme.ScrimOpacity)/100, 'f', -1, 64),
 		theme.ScrimColor,
 		alpha,
 	))

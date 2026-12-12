@@ -1,0 +1,8 @@
+{
+  "name": "competition-output",
+  "at": "2026-08-21T09:30:00Z",
+  "next_refresh_at": "0001-01-01T00:00:00Z",
+  "digest": "1GjAZAt7iZk6P3IRN5vXeLOHkFQv5xWSuAObzam6-R0",
+  "main": "\u003cmain class=\"display-view display-layout-competition-output display-font-sans display-background-solid display-transition-fade\" style=\"--display-foreground:#ffffff;--display-background:#101828;--display-surface:#1d4ed8;--display-signal:#62ebcb;--display-live:#ff7b72;--display-danger:#ff8fa3;--display-scrim:#000000;--display-scrim-opacity:0.85;--display-scrim-layer:#000000d9;\" data-display-id=\"3\" data-layout=\"competition-output\" data-program-output-entry-id=\"12\" data-program-output-kind=\"Entry\" data-program-output-revision=\"9\"\u003e\u003csection class=\"display-region\" data-region=\"header\" data-widget=\"branding\" data-persistent=\"true\"\u003e\u003ch1\u003eBeamers Conference\u003c/h1\u003e\u003c/section\u003e\u003csection class=\"display-region\" data-region=\"program\" data-widget=\"program-output\" data-persistent=\"true\"\u003e\u003ch2\u003eDemo One\u003c/h2\u003e\u003cp\u003eEntry\u003c/p\u003e\u003c/section\u003e\u003c/main\u003e",
+  "overlays": ""
+}

@@ -15,10 +15,15 @@ import (
 
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/displayviews"
+	"github.com/dotwaffle/beamers/internal/events"
+	"github.com/dotwaffle/beamers/internal/eventthemes"
 	"github.com/dotwaffle/beamers/internal/publictime"
 	"github.com/dotwaffle/beamers/internal/rundown"
 	"github.com/dotwaffle/beamers/internal/store"
 	"github.com/dotwaffle/beamers/internal/systemactor"
+	"github.com/dotwaffle/beamers/internal/themes"
+	"github.com/dotwaffle/beamers/internal/themevalue"
+	"github.com/dotwaffle/beamers/internal/viewer"
 )
 
 func TestDisplaySessionUsesSharedPublicTimePresentation(t *testing.T) {
@@ -588,5 +593,260 @@ func TestStageTimerProjectionFollowsTheLayout(t *testing.T) {
 		displayviews.DefaultConfiguration(),
 	); err != nil || ok {
 		t.Errorf("Event Overview Stage Timer present = %t, error = %v; want absent", ok, err)
+	}
+}
+
+// TestActiveEventThemeNamesTheRevisionPair pins the effective Theme identity of
+// a Display frame. An Installation Theme activation changes the resolved
+// Event Theme as well, so the pair holds both Revision IDs.
+func TestActiveEventThemeNamesTheRevisionPair(t *testing.T) {
+	storage, producer, eventID := openDisplayThemeTest(t)
+	now := time.Date(2026, 7, 28, 2, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	installationThemes, err := themes.New(storage, clock, nil)
+	if err != nil {
+		t.Fatalf("create Installation Theme service: %v", err)
+	}
+	eventThemes, err := eventthemes.New(storage, installationThemes, clock, nil)
+	if err != nil {
+		t.Fatalf("create Event Theme service: %v", err)
+	}
+	service, err := New(storage, Config{
+		Now: clock, Random: bytes.NewReader(nil), EnrollmentTTL: time.Minute,
+		EventThemes: eventThemes,
+	})
+	if err != nil {
+		t.Fatalf("create Display service: %v", err)
+	}
+
+	inherited, err := service.activeEventTheme(t.Context(), eventID, "")
+	if err != nil || inherited.revisions != (ThemeRevisions{}) {
+		t.Fatalf("inherited Theme pair = %+v, %v; want zero", inherited.revisions, err)
+	}
+
+	eventRevision, err := eventThemes.CreateDraft(t.Context(), producer, eventID, eventthemes.CreateDraftInput{
+		Config:    themevalue.EventConfig{Overrides: themevalue.Config{AccentColor: "#ffdf6e"}},
+		CommandID: "create-display-event-theme",
+	})
+	if err != nil {
+		t.Fatalf("create Event Theme: %v", err)
+	}
+	if _, err = eventThemes.Activate(t.Context(), producer, eventID, eventthemes.ActivateInput{
+		RevisionID: eventRevision.ID, CommandID: "activate-display-event-theme",
+	}); err != nil {
+		t.Fatalf("activate Event Theme: %v", err)
+	}
+	service.InvalidateThemeCache()
+	active, err := service.activeEventTheme(t.Context(), eventID, "")
+	if err != nil || active.revisions != (ThemeRevisions{Event: eventRevision.ID}) {
+		t.Fatalf("Event Theme pair = %+v, %v; want Event Revision %d", active.revisions, err, eventRevision.ID)
+	}
+
+	installation := themevalue.DefaultConfig()
+	installation.BackgroundColor = "#112233"
+	installationRevision, err := installationThemes.CreateDraft(
+		t.Context(),
+		producer,
+		themes.CreateDraftInput{Config: installation, CommandID: "create-display-installation-theme"},
+	)
+	if err != nil {
+		t.Fatalf("create Installation Theme: %v", err)
+	}
+	if _, err = installationThemes.Activate(t.Context(), producer, themes.ActivateInput{
+		RevisionID: installationRevision.ID, CommandID: "activate-display-installation-theme",
+	}); err != nil {
+		t.Fatalf("activate Installation Theme: %v", err)
+	}
+	service.InvalidateThemeCache()
+	active, err = service.activeEventTheme(t.Context(), eventID, "")
+	want := ThemeRevisions{Installation: installationRevision.ID, Event: eventRevision.ID}
+	if err != nil || active.revisions != want {
+		t.Fatalf("Theme pair after Installation activation = %+v, %v; want %+v", active.revisions, err, want)
+	}
+	if active.config.BackgroundColor != "#112233" {
+		t.Fatalf("resolved background = %q, want the Installation Theme value", active.config.BackgroundColor)
+	}
+}
+
+func openDisplayThemeTest(t *testing.T) (*store.SQLite, auth.Account, int) {
+	t.Helper()
+
+	dataDir := t.TempDir()
+	maintenance := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
+	if err := store.Initialize(maintenance, dataDir); err != nil {
+		t.Fatalf("initialize storage: %v", err)
+	}
+	storage, err := store.Open(maintenance, dataDir)
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	t.Cleanup(func() {
+		if closeErr := storage.Close(); closeErr != nil {
+			t.Errorf("close storage: %v", closeErr)
+		}
+	})
+	now := time.Date(2026, 7, 28, 0, 0, 0, 0, time.UTC)
+	bootstrapHash := strings.Repeat("b", 64)
+	if err = storage.IssueBootstrap(maintenance, bootstrapHash, now, now.Add(time.Hour)); err != nil {
+		t.Fatalf("issue bootstrap: %v", err)
+	}
+	created, err := storage.BootstrapAdministrator(maintenance, store.BootstrapAdministratorParams{
+		BootstrapHash: bootstrapHash, Name: "Producer", NormalizedName: "producer",
+		PasswordHash: "test-password-hash", SessionHash: strings.Repeat("s", 64),
+		Now: now, SessionExpiry: now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("bootstrap Producer: %v", err)
+	}
+	producer := auth.Account{ID: created.ID, Name: created.Name, Administrator: true}
+	eventService, err := events.New(storage, func() time.Time { return now }, nil, nil)
+	if err != nil {
+		t.Fatalf("create Event service: %v", err)
+	}
+	event, err := eventService.Create(t.Context(), producer, events.CreateInput{
+		Name: "Theme Event", PlannedStartDate: "2026-07-28", PlannedEndDate: "2026-07-29",
+		Timezone: "UTC", EventLocale: "en-GB", EventDayBoundary: "06:00",
+		CommandID: "create-display-theme-event",
+	})
+	if err != nil {
+		t.Fatalf("create Event: %v", err)
+	}
+	producer.EventRoles = map[int]viewer.Role{event.ID: viewer.Producer}
+	return storage, producer, event.ID
+}
+
+func scheduledDisplaySession(id int, title string, start, end time.Time, locationID int) store.DisplaySessionState {
+	return store.DisplaySessionState{
+		ID: id, Title: title, AudienceVisibility: "Public", Lifecycle: "Scheduled",
+		ForecastStart: start, ForecastEnd: end, LocationIDs: []int{locationID},
+		PublicTime: publictime.Facts{
+			Lifecycle: publictime.Scheduled,
+			Forecast:  publictime.Range{Start: start, End: end},
+		},
+	}
+}
+
+// TestProjectSelectsAtTheProjectionInstant pins every time-dependent
+// selection to one projection instant. Two projections of one captured state
+// differ only by that instant, and the server time used for clock
+// synchronization does not select content.
+func TestProjectSelectsAtTheProjectionInstant(t *testing.T) {
+	start := time.Date(2026, 8, 21, 10, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	captured := capturedState{found: store.DisplaySnapshotState{
+		Display:       store.Display{ID: 3, Name: "Hall"},
+		ActiveEventID: 1, EventName: "Event", EventTimezone: "UTC", EventDayBoundary: "06:00",
+		LocationID: 7, LocationName: "Main Hall", ViewKey: displayviews.LocationSignage,
+		Sessions: []store.DisplaySessionState{scheduledDisplaySession(41, "Opening", start, end, 7)},
+	}}
+
+	before, err := project(captured, end.Add(-time.Minute))
+	if err != nil {
+		t.Fatalf("project before Forecast End: %v", err)
+	}
+	if len(before.Sessions) != 1 || !before.At.Equal(end.Add(-time.Minute)) {
+		t.Fatalf("Sessions before Forecast End = %d at %v, want 1", len(before.Sessions), before.At)
+	}
+	after, err := project(captured, end)
+	if err != nil {
+		t.Fatalf("project at Forecast End: %v", err)
+	}
+	if len(after.Sessions) != 0 {
+		t.Fatalf("Sessions at Forecast End = %d, want 0", len(after.Sessions))
+	}
+
+	// The server time can lie after the projection instant, because it is the
+	// midpoint of the request. Now / Next still follows the projection instant.
+	before.ServerTime = end.Add(time.Hour)
+	var rendered strings.Builder
+	if renderErr := DisplayPage(before).Render(t.Context(), &rendered); renderErr != nil {
+		t.Fatalf("render Display: %v", renderErr)
+	}
+	if !strings.Contains(rendered.String(), `data-slot="now"`) {
+		t.Errorf("Now / Next followed the server time, not the projection instant: %s", rendered.String())
+	}
+
+	timeline := captured
+	timeline.found.ViewKey = displayviews.Timeline
+	inside, err := project(timeline, start)
+	if err != nil {
+		t.Fatalf("project Timeline inside its Event day: %v", err)
+	}
+	if len(inside.Sessions) != 1 || inside.Sessions[0].Timeline.NowOffset == nil {
+		t.Fatalf("Timeline inside its Event day = %+v, want a now-line", inside.Sessions)
+	}
+	outside, err := project(timeline, start.AddDate(0, 0, 2))
+	if err != nil {
+		t.Fatalf("project Timeline after its Event day: %v", err)
+	}
+	if len(outside.Sessions) != 1 || outside.Sessions[0].Timeline.NowOffset != nil {
+		t.Fatalf("Timeline after its Event day = %+v, want no now-line", outside.Sessions)
+	}
+}
+
+// fakeEmergencyProjector serves a fixed cached state whatever the load
+// returned, as the Override service does during degraded storage.
+type fakeEmergencyProjector struct {
+	cached store.DisplaySnapshotState
+	err    error
+}
+
+func (projector fakeEmergencyProjector) ProjectDisplaySnapshot(
+	string,
+	store.DisplaySnapshotState,
+	error,
+	time.Time,
+) (store.DisplaySnapshotState, error) {
+	return projector.cached, projector.err
+}
+
+// TestDegradedEmergencyAlertRendersWithoutTheme pins ADR 0042 for a Theme
+// cache miss during a storage failure. The Emergency Alert ignores the Theme,
+// so it renders. Any other frame needs the Theme and stays unavailable.
+func TestDegradedEmergencyAlertRendersWithoutTheme(t *testing.T) {
+	storage, _, eventID := openDisplayThemeTest(t)
+	now := time.Date(2026, 7, 28, 2, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	installationThemes, err := themes.New(storage, clock, nil)
+	if err != nil {
+		t.Fatalf("create Installation Theme service: %v", err)
+	}
+	eventThemes, err := eventthemes.New(storage, installationThemes, clock, nil)
+	if err != nil {
+		t.Fatalf("create Event Theme service: %v", err)
+	}
+	cached := store.DisplaySnapshotState{
+		Display: store.Display{ID: 4, Name: "Hall"}, ActiveEventID: eventID,
+		LocationID: 2, LocationName: "Hall", ViewKey: displayviews.EventOverview,
+	}
+	withAlert := cached
+	withAlert.EmergencyAlert = &store.DisplayOverride{
+		ID: 9, Revision: 1, Kind: store.DisplayOverrideEmergencyAlert,
+		Text: "Evacuate", UntilCleared: true,
+	}
+	newService := func(projector fakeEmergencyProjector) *Service {
+		t.Helper()
+		service, serviceErr := New(storage, Config{
+			Now: clock, Random: bytes.NewReader(nil), EnrollmentTTL: time.Minute,
+			EventThemes: eventThemes, Emergency: projector,
+		})
+		if serviceErr != nil {
+			t.Fatalf("create Display service: %v", serviceErr)
+		}
+		return service
+	}
+	alertService := newService(fakeEmergencyProjector{cached: withAlert})
+	plainService := newService(fakeEmergencyProjector{cached: cached})
+	if closeErr := storage.Close(); closeErr != nil {
+		t.Fatalf("fail Display storage: %v", closeErr)
+	}
+	credential := base64.RawURLEncoding.EncodeToString(make([]byte, displayTokenBytes))
+
+	snapshot, err := alertService.Current(t.Context(), credential)
+	if err != nil || snapshot.EmergencyAlert == nil || snapshot.Theme != (ThemeRevisions{}) {
+		t.Fatalf("degraded Emergency Alert = %+v, %v; want it without a Theme", snapshot.EmergencyAlert, err)
+	}
+	if _, err = plainService.Current(t.Context(), credential); err == nil {
+		t.Fatal("degraded frame without an Emergency Alert rendered without its Theme")
 	}
 }

@@ -87,6 +87,7 @@ type EmergencySnapshotProjector interface {
 		credentialHash string,
 		current store.DisplaySnapshotState,
 		loadErr error,
+		at time.Time,
 	) (store.DisplaySnapshotState, error)
 }
 
@@ -105,7 +106,25 @@ type Service struct {
 	eventThemes    *eventthemes.Service
 	notifyDisplays func()
 	themeMu        sync.RWMutex
-	themeCache     map[eventThemeCacheKey]themevalue.Config
+	themeCache     map[eventThemeCacheKey]resolvedTheme
+	// captureLocks serialize the frame captures of one Display.
+	captureLocks [captureLockSlots]chan struct{}
+	// frameHook is a test seam. It runs at the named points of a frame
+	// capture.
+	frameHook func(ctx context.Context, point string)
+}
+
+// ThemeRevisions names the effective Theme of a Display frame. An
+// Installation Theme activation also changes the resolved Event Theme, so
+// both Revision IDs are needed. A zero pair means that no Theme was resolved.
+type ThemeRevisions struct {
+	Installation int
+	Event        int
+}
+
+type resolvedTheme struct {
+	config    themevalue.Config
+	revisions ThemeRevisions
 }
 
 type eventThemeCacheKey struct {
@@ -130,8 +149,12 @@ type Display struct {
 
 // Snapshot is the current output routing projection for one Display.
 type Snapshot struct {
-	ProtocolVersion       string
-	AssetVersion          string
+	ProtocolVersion string
+	AssetVersion    string
+	// At is the projection instant. It selects Sessions, Now / Next, the
+	// Timeline now-line and Overrides.
+	At time.Time
+	// ServerTime is the server clock for client synchronization only.
 	ServerTime            time.Time
 	Display               Display
 	ActiveEventID         int
@@ -154,6 +177,7 @@ type Snapshot struct {
 	TechnicalDifficulties *DisplayOverride
 	UrgentNotice          *DisplayOverride
 	EmergencyAlert        *DisplayOverride
+	Theme                 ThemeRevisions
 }
 
 // DisplayOverride is one attendee-safe currently presented Override.
@@ -277,6 +301,7 @@ type TimelineGridline struct {
 // StageTimer is one authoritative live Session clock for a Display.
 type StageTimer struct {
 	SessionID                 int
+	LiveStateRevision         int
 	Title                     string
 	Mode                      stagetimer.Mode
 	Anchor                    time.Time
@@ -376,6 +401,7 @@ func New(storage *store.SQLite, config Config) (*Service, error) {
 		storage: storage, now: config.Now, random: config.Random, enrollmentTTL: config.EnrollmentTTL,
 		emergency: config.Emergency, eventThemes: config.EventThemes,
 		notifyDisplays: config.NotifyDisplays,
+		captureLocks:   newCaptureLocks(),
 	}, nil
 }
 
@@ -401,19 +427,75 @@ func (service *Service) Current(ctx context.Context, credential string) (Snapsho
 	}
 	ctx = systemactor.NewContext(ctx, systemactor.Display)
 	now := service.now().UTC()
-	credentialHash := digest(credential)
-	found, err := service.storage.LoadDisplaySnapshot(ctx, credentialHash, now)
-	if service.emergency != nil {
-		found, err = service.emergency.ProjectDisplaySnapshot(credentialHash, found, err)
-	}
-	if errors.Is(err, store.ErrDisplayCredential) {
-		return Snapshot{}, ErrDisplayAuthentication
-	}
+	captured, err := service.capture(ctx, digest(credential), now)
 	if err != nil {
 		return Snapshot{}, err
 	}
+	result, err := project(captured, now)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	completedAt := service.now().UTC()
+	result.ServerTime = now.Add(completedAt.Sub(now) / 2)
+	return result, nil
+}
+
+// capturedState holds the inputs of one Display projection. The store state
+// is one consistent read at the projection instant. The Theme is resolved
+// for that state. Nothing in it changes after the capture.
+type capturedState struct {
+	found store.DisplaySnapshotState
+	theme *resolvedTheme
+}
+
+// capture loads one consistent Display state at the instant at. It passes the
+// state through the degraded Emergency Alert projector and resolves the
+// active Event Theme for it.
+func (service *Service) capture(
+	ctx context.Context,
+	credentialHash string,
+	at time.Time,
+) (capturedState, error) {
+	found, err := service.storage.LoadDisplaySnapshot(ctx, credentialHash, at)
+	if service.emergency != nil {
+		found, err = service.emergency.ProjectDisplaySnapshot(credentialHash, found, err, at)
+	}
+	if errors.Is(err, store.ErrDisplayCredential) {
+		return capturedState{}, ErrDisplayAuthentication
+	}
+	if err != nil {
+		return capturedState{}, err
+	}
+	captured := capturedState{found: found}
+	if service.eventThemes != nil && found.ActiveEventID > 0 {
+		resolved, themeErr := service.activeEventTheme(
+			ctx,
+			found.ActiveEventID,
+			displayThemeVariant(found.ViewKey, found.Standby),
+		)
+		switch {
+		case themeErr == nil:
+			captured.theme = &resolved
+		case found.EmergencyAlert == nil:
+			return capturedState{}, errors.Join(errors.New("load active Event Theme"), themeErr)
+		default:
+			// An Emergency Alert ignores the Theme, so it renders when storage
+			// fails and the Theme cache misses (ADR 0042).
+		}
+	}
+	return captured, nil
+}
+
+// project builds the Snapshot that a captured state shows at the instant at.
+// It reads no store and no clock, so a test can render any instant. The
+// instant drives every time-dependent selection: Sessions, Now / Next, the
+// Timeline now-line and, through the capture, Overrides. ServerTime starts
+// at the same instant, and Current replaces it for clock synchronization.
+func project(captured capturedState, at time.Time) (Snapshot, error) {
+	found := captured.found
 	result := Snapshot{
-		ProtocolVersion: protocolVersion, AssetVersion: AssetVersion(), ServerTime: now,
+		ProtocolVersion: protocolVersion, AssetVersion: AssetVersion(),
+		At: at, ServerTime: at,
 		Display: display(found.Display), ActiveEventID: found.ActiveEventID,
 		EventName: found.EventName, EventTimezone: found.EventTimezone,
 		EventDayBoundary:     found.EventDayBoundary,
@@ -437,16 +519,9 @@ func (service *Service) Current(ctx context.Context, credential string) (Snapsho
 	if err != nil {
 		return Snapshot{}, errors.Join(errors.New("load Display configuration"), err)
 	}
-	if service.eventThemes != nil && found.ActiveEventID > 0 {
-		resolved, themeErr := service.activeEventTheme(
-			ctx,
-			found.ActiveEventID,
-			displayThemeVariant(found.ViewKey, found.Standby),
-		)
-		if themeErr != nil {
-			return Snapshot{}, errors.Join(errors.New("load active Event Theme"), themeErr)
-		}
-		configuration.Theme = eventDisplayTheme(resolved, configuration.Theme.Branding)
+	if captured.theme != nil {
+		configuration.Theme = eventDisplayTheme(captured.theme.config, configuration.Theme.Branding)
+		result.Theme = captured.theme.revisions
 	}
 	if configuration.ReducedEffects {
 		configuration.Theme.Transition = displayviews.TransitionNone
@@ -470,7 +545,7 @@ func (service *Service) Current(ctx context.Context, credential string) (Snapsho
 		}
 	}
 	for _, item := range found.Sessions {
-		selected, ok, presentationErr := displaySession(found, item, now, zone)
+		selected, ok, presentationErr := displaySession(found, item, at, zone)
 		if presentationErr != nil {
 			return Snapshot{}, errors.Join(
 				fmt.Errorf("present Display Session %d", item.ID),
@@ -485,7 +560,7 @@ func (service *Service) Current(ctx context.Context, credential string) (Snapsho
 		return result.Sessions[first].orderAt.Before(result.Sessions[second].orderAt)
 	})
 	if result.ViewKey == displayviews.Timeline {
-		if err := projectTimeline(result.Sessions, now, zone, found.EventDayBoundary); err != nil {
+		if err := projectTimeline(result.Sessions, at, zone, found.EventDayBoundary); err != nil {
 			return Snapshot{}, errors.Join(errors.New("project Timeline"), err)
 		}
 	}
@@ -493,8 +568,6 @@ func (service *Service) Current(ctx context.Context, credential string) (Snapsho
 		result.StageTimer.SpanStart, result.StageTimer.SpanEnd =
 			projectStageTimerSpan(*result.StageTimer, result.Sessions)
 	}
-	completedAt := service.now().UTC()
-	result.ServerTime = now.Add(completedAt.Sub(now) / 2)
 	return result, nil
 }
 
@@ -502,7 +575,7 @@ func (service *Service) activeEventTheme(
 	ctx context.Context,
 	eventID int,
 	variant string,
-) (themevalue.Config, error) {
+) (resolvedTheme, error) {
 	key := eventThemeCacheKey{eventID: eventID, variant: variant}
 	service.themeMu.RLock()
 	cached, ok := service.themeCache[key]
@@ -517,13 +590,20 @@ func (service *Service) activeEventTheme(
 	}
 	active, err := service.eventThemes.Active(ctx, eventID, variant)
 	if err != nil {
-		return themevalue.Config{}, err
+		return resolvedTheme{}, err
 	}
 	if service.themeCache == nil {
-		service.themeCache = make(map[eventThemeCacheKey]themevalue.Config)
+		service.themeCache = make(map[eventThemeCacheKey]resolvedTheme)
 	}
-	service.themeCache[key] = active.Resolved
-	return active.Resolved, nil
+	resolved := resolvedTheme{
+		config: active.Resolved,
+		revisions: ThemeRevisions{
+			Installation: active.InstallationRevisionID,
+			Event:        active.Revision.ID,
+		},
+	}
+	service.themeCache[key] = resolved
+	return resolved, nil
 }
 
 // InvalidateThemeCache makes the next Display Snapshot resolve active Themes.
@@ -600,6 +680,7 @@ func projectStageTimer(
 	}
 	return StageTimer{
 		SessionID:                 timer.SessionID,
+		LiveStateRevision:         selected.LiveStateRevision,
 		Title:                     selected.TimerTitle,
 		Mode:                      timer.Mode,
 		Anchor:                    timer.Anchor,

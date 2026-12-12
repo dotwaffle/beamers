@@ -336,6 +336,8 @@ func (application *application) runRestoreMaintenance(
 	}
 	application.installation = reopened
 	application.handler = handler
+	// No acknowledgment proof issued before the Restore verifies after it.
+	application.config.DisplayStream.RotateProofEpoch()
 	application.maintenance = false
 	application.maintenanceKind = ""
 	application.restoring = false
@@ -911,6 +913,16 @@ func (application *application) buildHandler(
 		application.config.Logger,
 		application.config.ListenerAddress,
 	)
+	if err := registerDisplayFrameRoutes(
+		mux,
+		installation.Displays(),
+		application.config.DisplayStream,
+		application.config.Logger,
+		application.config.ListenerAddress,
+		application.config.MeterProvider,
+	); err != nil {
+		return nil, err
+	}
 	if err := registerDisplayConnectRoutes(
 		mux,
 		installation.Displays(),

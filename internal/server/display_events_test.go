@@ -213,3 +213,38 @@ func BenchmarkDisplayInvalidationFanout(b *testing.B) {
 		}
 	}
 }
+
+// TestCapacityDisplayAcknowledgesItsFrame runs the frame and acknowledgment
+// requests of the capacity soak against a server, so a change to either
+// route breaks this test and not only the soak.
+func TestCapacityDisplayAcknowledgesItsFrame(t *testing.T) {
+	application, sessionToken, installation, _ := newDiagnosticsTestApplication(
+		t,
+		&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
+	)
+	actor, err := installation.Authentication().Authenticate(t.Context(), sessionToken)
+	if err != nil {
+		t.Fatalf("authenticate Administrator: %v", err)
+	}
+	enrollment, err := installation.Displays().EnrollmentForBrowser(t.Context(), "", "")
+	if err != nil {
+		t.Fatalf("issue Display Enrollment: %v", err)
+	}
+	if _, err = installation.Displays().ClaimEnrollment(t.Context(), actor, displays.ClaimInput{
+		Code: enrollment.Code, Name: "capacity", CommandID: "claim-capacity",
+	}); err != nil {
+		t.Fatalf("claim Display: %v", err)
+	}
+	server := httptest.NewServer(application)
+	t.Cleanup(server.Close)
+	client := &http.Client{Timeout: 5 * time.Second}
+	snapshot, clock, err := fetchCapacitySnapshot(t.Context(), client, server.URL, enrollment.Credential)
+	if err != nil {
+		t.Fatalf("fetch capacity Display frame: %v", err)
+	}
+	if err = acknowledgeCapacitySnapshot(
+		t.Context(), client, server.URL, enrollment.Credential, snapshot, clock,
+	); err != nil {
+		t.Fatalf("acknowledge capacity Display frame: %v", err)
+	}
+}
