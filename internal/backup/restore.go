@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -67,10 +68,18 @@ type restoreJournal struct {
 }
 
 // PrepareRestore verifies and stages a Backup, then persists its exact cutover plan.
-func PrepareRestore(
+func PrepareRestore(ctx context.Context, input RestoreInput) (RestorePlan, error) {
+	return prepareRestore(ctx, input, createRestoreJournal)
+}
+
+// prepareRestore is PrepareRestore with the journal creation as a seam.
+func prepareRestore(
 	ctx context.Context,
 	input RestoreInput,
+	createJournal func(string, restoreJournal) (bool, error),
 ) (_ RestorePlan, returnErr error) {
+	// journalPublished disarms every cleanup below: see the journal creation.
+	journalPublished := false
 	if input.InputPath == "" || input.DataDir == "" {
 		return RestorePlan{}, errors.New("Restore input and data directory are required")
 	}
@@ -142,7 +151,7 @@ func PrepareRestore(
 		return RestorePlan{}, fmt.Errorf("create Restore staging directory: %w", stagingErr)
 	}
 	defer func() {
-		if returnErr != nil {
+		if returnErr != nil && !journalPublished {
 			returnErr = errors.Join(returnErr, os.RemoveAll(stagingRoot))
 		}
 	}()
@@ -179,7 +188,7 @@ func PrepareRestore(
 		}
 		stagedAttachments = externalStaging
 		defer func() {
-			if returnErr != nil {
+			if returnErr != nil && !journalPublished {
 				returnErr = errors.Join(returnErr, os.RemoveAll(stagedAttachments))
 			}
 		}()
@@ -260,7 +269,7 @@ func PrepareRestore(
 		}
 		dataQuarantineRoot = reserved
 		defer func() {
-			if returnErr != nil {
+			if returnErr != nil && !journalPublished {
 				returnErr = errors.Join(returnErr, os.RemoveAll(dataQuarantineRoot))
 			}
 		}()
@@ -278,7 +287,7 @@ func PrepareRestore(
 		}
 		attachmentsQuarantineRoot = reserved
 		defer func() {
-			if returnErr != nil {
+			if returnErr != nil && !journalPublished {
 				returnErr = errors.Join(returnErr, os.RemoveAll(attachmentsQuarantineRoot))
 			}
 		}()
@@ -313,7 +322,17 @@ func PrepareRestore(
 		DataQuarantineRoot:        dataQuarantineRoot,
 		AttachmentsQuarantineRoot: attachmentsQuarantineRoot,
 	}
-	if journalErr := createRestoreJournal(journalPath, journal); journalErr != nil {
+	// From the moment the journal has its final name, another process can
+	// take exclusive access and act on it. This function holds no lock, so
+	// it must not remove what the journal names after that moment.
+	published, journalErr := createJournal(journalPath, journal)
+	journalPublished = published
+	if journalErr != nil && published {
+		return RestorePlan{}, fmt.Errorf(
+			"%w: %w", ErrRestorePreparedNotDurable, journalErr,
+		)
+	}
+	if journalErr != nil {
 		return RestorePlan{}, journalErr
 	}
 	returnErr = nil
@@ -364,25 +383,22 @@ func CancelPreparedRestore(
 	journalPath string,
 ) (returnErr error) {
 	ctx = systemactor.NewContext(ctx, systemactor.Backup)
-	journal, err := readRestoreJournal(journalPath)
-	if err != nil {
-		return err
-	}
-	accessRoots := []string{journal.Plan.DataDir}
-	if journal.ExternalAttachments {
-		accessRoots = append(accessRoots, journal.Plan.AttachmentsDir)
-	}
-	releaseAccess, err := store.HoldExclusiveAccess(accessRoots...)
+	return cancelPreparedRestore(ctx, journalPath, restoreJournalHooks{})
+}
+
+func cancelPreparedRestore(
+	ctx context.Context,
+	journalPath string,
+	hooks restoreJournalHooks,
+) (returnErr error) {
+	held, err := holdSeenRestoreJournal(journalPath, hooks)
 	if err != nil {
 		return err
 	}
 	defer func() {
-		returnErr = errors.Join(returnErr, releaseAccess())
+		returnErr = errors.Join(returnErr, held.release())
 	}()
-	journal, err = readRestoreJournal(journalPath)
-	if err != nil {
-		return err
-	}
+	journal := held.journal
 	if stateErr := validatePreparedRestoreState(journal); stateErr != nil {
 		return stateErr
 	}
@@ -531,15 +547,173 @@ func applyRestore(
 	return applyRestoreWithOptions(ctx, journalPath, ApplyOptions{}, afterPhase)
 }
 
+// ErrRestoreJournalChanged reports that another process replaced or advanced
+// the Restore journal while this command waited for exclusive access.
+var ErrRestoreJournalChanged = errors.New(
+	"Restore journal changed while this command waited; inspect the Restore again",
+)
+
+// restoreJournalAttempts limits how often holdRestoreJournal starts again
+// when the journal names other roots after the wait.
+const restoreJournalAttempts = 3
+
+type heldRestoreJournal struct {
+	// journal is the journal as it is under exclusive access.
+	journal restoreJournal
+	// unchanged reports that the journal equals the first one this command read.
+	unchanged bool
+	release   func() error
+}
+
+// restoreJournalHooks are test seams of holdRestoreJournal.
+type restoreJournalHooks struct {
+	// beforeAccess runs after a read that selects roots, before the lock.
+	beforeAccess func()
+	// underAccess runs with the lock held, before the read that counts.
+	underAccess func()
+}
+
+// restoreJournalAbsentError marks that no journal existed when the command
+// started. It keeps the text and the cause of the read error.
+type restoreJournalAbsentError struct{ err error }
+
+func (absent restoreJournalAbsentError) Error() string { return absent.err.Error() }
+func (absent restoreJournalAbsentError) Unwrap() error { return absent.err }
+
+// errRestoreJournalRemoved reports that the journal existed when the command
+// started and that another process removed it during the wait.
+var errRestoreJournalRemoved = errors.New("Restore journal was removed during the wait")
+
+func restoreAccessRoots(journal restoreJournal) []string {
+	roots := []string{journal.Plan.DataDir}
+	if journal.ExternalAttachments {
+		roots = append(roots, journal.Plan.AttachmentsDir)
+	}
+	return roots
+}
+
+// holdRestoreJournal takes exclusive access to the roots that the journal
+// names and then reads the journal again. Only that read is safe to act on:
+// another process can apply, cancel, or replace the plan during the wait.
+// Earlier reads only select the roots. When the journal names other roots
+// under the lock, the helper releases the lock and locks those roots instead.
+// unchanged always compares with the first read, so a retry cannot adopt a
+// plan that the command never saw.
+//
+// Only a journal read reports absence. A lock that cannot be taken is an
+// error, also when its cause is a missing directory.
+func holdRestoreJournal(
+	journalPath string,
+	hooks restoreJournalHooks,
+) (heldRestoreJournal, error) {
+	first, err := readRestoreJournal(journalPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return heldRestoreJournal{}, restoreJournalAbsentError{err: err}
+	}
+	if err != nil {
+		return heldRestoreJournal{}, err
+	}
+	seen := first
+	for range restoreJournalAttempts {
+		if hooks.beforeAccess != nil {
+			hooks.beforeAccess()
+		}
+		release, lockErr := store.HoldExclusiveAccess(restoreAccessRoots(seen)...)
+		if lockErr != nil {
+			return heldRestoreJournal{}, lockErr
+		}
+		if hooks.underAccess != nil {
+			hooks.underAccess()
+		}
+		current, readErr := readRestoreJournal(journalPath)
+		if errors.Is(readErr, os.ErrNotExist) {
+			if releaseErr := release(); releaseErr != nil {
+				return heldRestoreJournal{}, releaseErr
+			}
+			return heldRestoreJournal{}, errRestoreJournalRemoved
+		}
+		if readErr != nil {
+			return heldRestoreJournal{}, errors.Join(readErr, release())
+		}
+		if slices.Equal(restoreAccessRoots(current), restoreAccessRoots(seen)) {
+			return heldRestoreJournal{
+				journal:   current,
+				unchanged: reflect.DeepEqual(current, first),
+				release:   release,
+			}, nil
+		}
+		if releaseErr := release(); releaseErr != nil {
+			return heldRestoreJournal{}, releaseErr
+		}
+		seen = current
+	}
+	return heldRestoreJournal{}, ErrRestoreJournalChanged
+}
+
+// sameRestorePlan compares two plans as the journal stores them. A plan that
+// went through the journal has nil where the prepared plan can have an empty
+// list, so a comparison of the values in memory would refuse the plan of the
+// command itself.
+func sameRestorePlan(first, second RestorePlan) bool {
+	firstContent, firstErr := json.Marshal(first)
+	secondContent, secondErr := json.Marshal(second)
+	return firstErr == nil && secondErr == nil && bytes.Equal(firstContent, secondContent)
+}
+
+// holdSeenRestoreJournal is holdRestoreJournal for a command that acts on one
+// plan: the journal under the lock must be the one that the command first saw.
+func holdSeenRestoreJournal(
+	journalPath string,
+	hooks restoreJournalHooks,
+) (heldRestoreJournal, error) {
+	held, err := holdRestoreJournal(journalPath, hooks)
+	if errors.Is(err, errRestoreJournalRemoved) {
+		return heldRestoreJournal{}, ErrRestoreJournalChanged
+	}
+	if err != nil {
+		return heldRestoreJournal{}, err
+	}
+	if !held.unchanged {
+		return heldRestoreJournal{}, errors.Join(ErrRestoreJournalChanged, held.release())
+	}
+	return held, nil
+}
+
 func applyRestoreWithOptions(
 	ctx context.Context,
 	journalPath string,
 	options ApplyOptions,
 	afterPhase func(restorePhase) error,
+) (Manifest, error) {
+	return applyHeldRestore(ctx, journalPath, heldApply{options: options, afterPhase: afterPhase})
+}
+
+// heldApply holds what applyHeldRestore needs besides the journal path.
+type heldApply struct {
+	options ApplyOptions
+	// expected, when set, is the plan that the caller prepared itself. The
+	// apply stops when the journal under the lock holds another plan.
+	expected   *RestorePlan
+	afterPhase func(restorePhase) error
+	hooks      restoreJournalHooks
+}
+
+func applyHeldRestore(
+	ctx context.Context,
+	journalPath string,
+	input heldApply,
 ) (_ Manifest, returnErr error) {
-	journal, err := readRestoreJournal(journalPath)
+	options, afterPhase := input.options, input.afterPhase
+	held, err := holdSeenRestoreJournal(journalPath, input.hooks)
 	if err != nil {
 		return Manifest{}, err
+	}
+	defer func() {
+		returnErr = errors.Join(returnErr, held.release())
+	}()
+	journal := held.journal
+	if input.expected != nil && !sameRestorePlan(journal.Plan, *input.expected) {
+		return Manifest{}, ErrRestoreJournalChanged
 	}
 	if journal.Phase != restorePrepared {
 		return Manifest{}, errors.New("Restore journal contains an interrupted cutover; recover it first")
@@ -558,17 +732,6 @@ func applyRestoreWithOptions(
 	if preparedErr := validatePreparedRestore(ctx, journal); preparedErr != nil {
 		return Manifest{}, preparedErr
 	}
-	accessRoots := []string{journal.Plan.DataDir}
-	if journal.ExternalAttachments {
-		accessRoots = append(accessRoots, journal.Plan.AttachmentsDir)
-	}
-	releaseAccess, lockErr := store.HoldExclusiveAccess(accessRoots...)
-	if lockErr != nil {
-		return Manifest{}, lockErr
-	}
-	defer func() {
-		returnErr = errors.Join(returnErr, releaseAccess())
-	}()
 	fail := func(cause error) error {
 		return errors.Join(cause, rollbackRestore(journal))
 	}
@@ -752,30 +915,30 @@ func RestoreJournalPath(absoluteDataDir string) string {
 }
 
 // RecoverRestore rolls back an interrupted cutover before an installation opens.
-func RecoverRestore(dataDir string) (returnErr error) {
+func RecoverRestore(dataDir string) error {
 	absoluteDataDir, err := filepath.Abs(dataDir)
 	if err != nil {
 		return fmt.Errorf("resolve Restore recovery path: %w", err)
 	}
-	journalPath := RestoreJournalPath(absoluteDataDir)
-	journal, err := readRestoreJournal(journalPath)
-	if errors.Is(err, os.ErrNotExist) {
+	return recoverRestore(RestoreJournalPath(absoluteDataDir), restoreJournalHooks{})
+}
+
+func recoverRestore(journalPath string, hooks restoreJournalHooks) (returnErr error) {
+	// Recovery acts on the journal as it is under exclusive access. No
+	// journal, or a journal that another process finished and removed during
+	// the wait, needs nothing. A lock failure is never read as absence.
+	held, err := holdRestoreJournal(journalPath, hooks)
+	if _, absent := errors.AsType[restoreJournalAbsentError](err); absent ||
+		errors.Is(err, errRestoreJournalRemoved) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	accessRoots := []string{journal.Plan.DataDir}
-	if journal.ExternalAttachments {
-		accessRoots = append(accessRoots, journal.Plan.AttachmentsDir)
-	}
-	releaseAccess, err := store.HoldExclusiveAccess(accessRoots...)
-	if err != nil {
-		return err
-	}
 	defer func() {
-		returnErr = errors.Join(returnErr, releaseAccess())
+		returnErr = errors.Join(returnErr, held.release())
 	}()
+	journal := held.journal
 	if journal.Phase == restoreCommitted {
 		return cleanupCommittedRestore(journal)
 	}
@@ -963,25 +1126,69 @@ func cleanupRolledBackRestore(journal restoreJournal) error {
 	return removeJournal(journal.Plan.JournalPath)
 }
 
-func createRestoreJournal(path string, journal restoreJournal) (returnErr error) {
-	file, err := os.OpenFile( //nolint:gosec // Host-authorized adjacent journal path.
-		path,
-		os.O_CREATE|os.O_EXCL|os.O_WRONLY,
-		0o600,
-	)
+// ErrRestorePreparedNotDurable reports that the Restore journal is in place
+// and that a later step failed. The plan exists and is not removed, because
+// another process can already act on it. Inspect the Restore, then apply or
+// cancel it.
+var ErrRestorePreparedNotDurable = errors.New(
+	"Restore is prepared, but its journal is not confirmed on disk; inspect it, then apply or cancel it",
+)
+
+// createRestoreJournal publishes a complete, synced journal under its final
+// name and never replaces an existing one. A reader therefore sees no journal
+// or a whole one, and never one that is still being written. The Boolean
+// reports that the journal has its final name, also when a later step failed.
+func createRestoreJournal(path string, journal restoreJournal) (bool, error) {
+	return publishRestoreJournal(path, journal, nil, syncDirectory)
+}
+
+// publishRestoreJournal is createRestoreJournal with its seams: beforePublish
+// runs when the content is complete and the final name does not exist yet.
+func publishRestoreJournal(
+	path string,
+	journal restoreJournal,
+	beforePublish func(),
+	syncParent func(string) error,
+) (published bool, returnErr error) {
+	temporary, err := os.CreateTemp(filepath.Dir(path), ".beamers-restore-journal-*")
 	if err != nil {
-		return fmt.Errorf("create Restore journal: %w", err)
+		return false, fmt.Errorf("create Restore journal: %w", err)
 	}
+	temporaryPath := temporary.Name()
 	defer func() {
-		returnErr = errors.Join(returnErr, file.Close())
+		if published {
+			return
+		}
+		if removeErr := os.Remove(temporaryPath); removeErr != nil {
+			returnErr = errors.Join(returnErr, removeErr)
+		}
 	}()
-	if err = json.NewEncoder(file).Encode(journal); err != nil {
-		return fmt.Errorf("encode Restore journal: %w", err)
+	if err = json.NewEncoder(temporary).Encode(journal); err != nil {
+		_ = temporary.Close()
+		return false, fmt.Errorf("encode Restore journal: %w", err)
 	}
-	if err = file.Sync(); err != nil {
-		return fmt.Errorf("sync Restore journal: %w", err)
+	if err = temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return false, fmt.Errorf("sync Restore journal: %w", err)
 	}
-	return syncDirectory(filepath.Dir(path))
+	if err = temporary.Close(); err != nil {
+		return false, fmt.Errorf("close Restore journal: %w", err)
+	}
+	if beforePublish != nil {
+		beforePublish()
+	}
+	if err = os.Link(temporaryPath, path); err != nil {
+		return false, fmt.Errorf("create Restore journal: %w", err)
+	}
+	// The temporary name goes before the directory sync, so that one sync
+	// makes both the journal and the removal durable.
+	if err = os.Remove(temporaryPath); err != nil {
+		return true, fmt.Errorf("remove Restore journal temporary file: %w", err)
+	}
+	if err = syncParent(filepath.Dir(path)); err != nil {
+		return true, fmt.Errorf("sync Restore journal directory: %w", err)
+	}
+	return true, nil
 }
 
 func updateRestoreJournal(path string, journal restoreJournal) (returnErr error) {

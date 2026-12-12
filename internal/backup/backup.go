@@ -529,9 +529,12 @@ func Restore(ctx context.Context, input RestoreInput) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, err
 	}
-	return ApplyRestoreWithOptions(ctx, plan.JournalPath, ApplyOptions{
-		AcknowledgeUnsupportedRisks:         input.AcknowledgeUnsupportedRisks,
-		AcknowledgeConfigurationDifferences: input.AcknowledgeConfigurationDifferences,
+	return applyHeldRestore(ctx, plan.JournalPath, heldApply{
+		options: ApplyOptions{
+			AcknowledgeUnsupportedRisks:         input.AcknowledgeUnsupportedRisks,
+			AcknowledgeConfigurationDifferences: input.AcknowledgeConfigurationDifferences,
+		},
+		expected: &plan,
 	})
 }
 
