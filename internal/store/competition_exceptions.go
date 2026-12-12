@@ -68,6 +68,53 @@ type CompetitionEndPreflight struct {
 	RequiresConfirmation bool
 }
 
+// CheckDeferCompetitionEntry returns the refusal that DeferCompetitionEntry
+// returns before its first write, and writes nothing. A caller records a
+// refusal of this check. An error of DeferCompetitionEntry after a passed
+// check is a failure of the write itself.
+func (transaction *CommandTx) CheckDeferCompetitionEntry(
+	ctx context.Context,
+	params DeferCompetitionEntryParams,
+) error {
+	if err := requireActor(ctx, "CommandTx.CheckDeferCompetitionEntry"); err != nil {
+		return err
+	}
+	_, _, err := transaction.planDeferCompetitionEntry(ctx, params)
+	return err
+}
+
+// planDeferCompetitionEntry runs every guard of a Defer and writes nothing.
+// It returns the Entry and the position of its item in the channel.
+func (transaction *CommandTx) planDeferCompetitionEntry(
+	ctx context.Context,
+	params DeferCompetitionEntryParams,
+) (*ent.CompetitionEntry, int, error) {
+	state, err := transaction.LoadProgramChannel(ctx, params.EventID, params.SessionID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if state.Revision != params.ExpectedProgramRevision {
+		return nil, 0, ErrProgramRevision
+	}
+	entry, err := transaction.competitionEntry(ctx, params.EventID, params.SessionID, params.EntryID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if entry.Revision != params.ExpectedEntryRevision {
+		return entry, 0, ErrCompetitionEntryRevision
+	}
+	_, index, found := findProgramItem(state.Items, ProgramItem{
+		Kind: ProgramItemEntry, EntryID: params.EntryID,
+	})
+	if !found || index != stateCursor(state)+1 ||
+		entry.Disposition != competitionentry.DispositionIncluded ||
+		entry.PresentationStatus != competitionentry.PresentationStatusScheduled ||
+		!entry.FirstPresentedAt.IsZero() {
+		return entry, 0, ErrCompetitionEntryDefer
+	}
+	return entry, index, nil
+}
+
 // DeferCompetitionEntry advances the canonical cursor and appends one retry occurrence.
 func (transaction *CommandTx) DeferCompetitionEntry(
 	ctx context.Context,
@@ -77,28 +124,12 @@ func (transaction *CommandTx) DeferCompetitionEntry(
 		return CompetitionEntry{}, err
 	}
 
-	state, err := transaction.LoadProgramChannel(ctx, params.EventID, params.SessionID)
+	entry, index, err := transaction.planDeferCompetitionEntry(ctx, params)
 	if err != nil {
+		if entry != nil {
+			return competitionEntry(entry), err
+		}
 		return CompetitionEntry{}, err
-	}
-	if state.Revision != params.ExpectedProgramRevision {
-		return CompetitionEntry{}, ErrProgramRevision
-	}
-	entry, err := transaction.competitionEntry(ctx, params.EventID, params.SessionID, params.EntryID)
-	if err != nil {
-		return CompetitionEntry{}, err
-	}
-	if entry.Revision != params.ExpectedEntryRevision {
-		return competitionEntry(entry), ErrCompetitionEntryRevision
-	}
-	_, index, found := findProgramItem(state.Items, ProgramItem{
-		Kind: ProgramItemEntry, EntryID: params.EntryID,
-	})
-	if !found || index != stateCursor(state)+1 ||
-		entry.Disposition != competitionentry.DispositionIncluded ||
-		entry.PresentationStatus != competitionentry.PresentationStatusScheduled ||
-		!entry.FirstPresentedAt.IsZero() {
-		return competitionEntry(entry), ErrCompetitionEntryDefer
 	}
 	latestDeferred, err := transaction.transaction.CompetitionEntry.Query().
 		Where(

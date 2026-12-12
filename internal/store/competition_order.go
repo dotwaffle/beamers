@@ -153,30 +153,61 @@ func (transaction *CommandTx) TakeCompetitionEntrySlide(
 	ctx context.Context,
 	params TakeEntrySlideParams,
 ) (EntryOrderState, error) {
-	_, found, err := transaction.competitionConfiguration(ctx, params.EventID, params.SessionID)
+	plan, err := transaction.planTakeCompetitionEntrySlide(ctx, params)
 	if err != nil {
 		return EntryOrderState{}, err
 	}
+	return transaction.takeCompetitionEntrySlide(ctx, plan)
+}
+
+// entrySlidePlan is an Entry slide Take that passed every guard.
+type entrySlidePlan struct {
+	params  TakeEntrySlideParams
+	found   *ent.Session
+	entries []*ent.CompetitionEntry
+	preview EntryOrderState
+}
+
+// planTakeCompetitionEntrySlide runs every guard of an Entry slide Take and
+// writes nothing.
+func (transaction *CommandTx) planTakeCompetitionEntrySlide(
+	ctx context.Context,
+	params TakeEntrySlideParams,
+) (entrySlidePlan, error) {
+	_, found, err := transaction.competitionConfiguration(ctx, params.EventID, params.SessionID)
+	if err != nil {
+		return entrySlidePlan{}, err
+	}
 	if found.EntryOrderRevision != params.ExpectedRevision {
-		return EntryOrderState{}, ErrEntryOrderRevision
+		return entrySlidePlan{}, ErrEntryOrderRevision
 	}
 	if found.Lifecycle != session.LifecycleLive {
-		return EntryOrderState{}, ErrEntryOrderLocked
+		return entrySlidePlan{}, ErrEntryOrderLocked
 	}
 	entries, err := transaction.includedCompetitionEntries(ctx, params.SessionID)
 	if err != nil {
-		return EntryOrderState{}, err
+		return entrySlidePlan{}, err
 	}
 	preview, fingerprint, err := competitionEntryOrder(found, entries)
 	if err != nil {
-		return EntryOrderState{}, err
+		return entrySlidePlan{}, err
 	}
 	if fingerprint != params.PreviewFingerprint {
-		return EntryOrderState{}, ErrEntryOrderPreviewStale
+		return entrySlidePlan{}, ErrEntryOrderPreviewStale
 	}
 	if !slices.Contains(preview.EntryIDs, params.EntryID) {
-		return EntryOrderState{}, ErrEntryOrderInvalid
+		return entrySlidePlan{}, ErrEntryOrderInvalid
 	}
+	return entrySlidePlan{params: params, found: found, entries: entries, preview: preview}, nil
+}
+
+// takeCompetitionEntrySlide writes one Entry slide Take that passed its guards.
+func (transaction *CommandTx) takeCompetitionEntrySlide(
+	ctx context.Context,
+	plan entrySlidePlan,
+) (EntryOrderState, error) {
+	params, found, entries, preview := plan.params, plan.found, plan.entries, plan.preview
+	var err error
 	updated := found
 	if found.EntryOrderLockedAt.IsZero() {
 		updated, err = found.Update().
