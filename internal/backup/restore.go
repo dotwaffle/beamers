@@ -68,10 +68,18 @@ type restoreJournal struct {
 }
 
 // PrepareRestore verifies and stages a Backup, then persists its exact cutover plan.
-func PrepareRestore(
+func PrepareRestore(ctx context.Context, input RestoreInput) (RestorePlan, error) {
+	return prepareRestore(ctx, input, createRestoreJournal)
+}
+
+// prepareRestore is PrepareRestore with the journal creation as a seam.
+func prepareRestore(
 	ctx context.Context,
 	input RestoreInput,
+	createJournal func(string, restoreJournal) (bool, error),
 ) (_ RestorePlan, returnErr error) {
+	// journalPublished disarms every cleanup below: see the journal creation.
+	journalPublished := false
 	if input.InputPath == "" || input.DataDir == "" {
 		return RestorePlan{}, errors.New("Restore input and data directory are required")
 	}
@@ -143,7 +151,7 @@ func PrepareRestore(
 		return RestorePlan{}, fmt.Errorf("create Restore staging directory: %w", stagingErr)
 	}
 	defer func() {
-		if returnErr != nil {
+		if returnErr != nil && !journalPublished {
 			returnErr = errors.Join(returnErr, os.RemoveAll(stagingRoot))
 		}
 	}()
@@ -180,7 +188,7 @@ func PrepareRestore(
 		}
 		stagedAttachments = externalStaging
 		defer func() {
-			if returnErr != nil {
+			if returnErr != nil && !journalPublished {
 				returnErr = errors.Join(returnErr, os.RemoveAll(stagedAttachments))
 			}
 		}()
@@ -261,7 +269,7 @@ func PrepareRestore(
 		}
 		dataQuarantineRoot = reserved
 		defer func() {
-			if returnErr != nil {
+			if returnErr != nil && !journalPublished {
 				returnErr = errors.Join(returnErr, os.RemoveAll(dataQuarantineRoot))
 			}
 		}()
@@ -279,7 +287,7 @@ func PrepareRestore(
 		}
 		attachmentsQuarantineRoot = reserved
 		defer func() {
-			if returnErr != nil {
+			if returnErr != nil && !journalPublished {
 				returnErr = errors.Join(returnErr, os.RemoveAll(attachmentsQuarantineRoot))
 			}
 		}()
@@ -314,7 +322,17 @@ func PrepareRestore(
 		DataQuarantineRoot:        dataQuarantineRoot,
 		AttachmentsQuarantineRoot: attachmentsQuarantineRoot,
 	}
-	if journalErr := createRestoreJournal(journalPath, journal); journalErr != nil {
+	// From the moment the journal has its final name, another process can
+	// take exclusive access and act on it. This function holds no lock, so
+	// it must not remove what the journal names after that moment.
+	published, journalErr := createJournal(journalPath, journal)
+	journalPublished = published
+	if journalErr != nil && published {
+		return RestorePlan{}, fmt.Errorf(
+			"%w: %w", ErrRestorePreparedNotDurable, journalErr,
+		)
+	}
+	if journalErr != nil {
 		return RestorePlan{}, journalErr
 	}
 	returnErr = nil
@@ -1108,25 +1126,69 @@ func cleanupRolledBackRestore(journal restoreJournal) error {
 	return removeJournal(journal.Plan.JournalPath)
 }
 
-func createRestoreJournal(path string, journal restoreJournal) (returnErr error) {
-	file, err := os.OpenFile( //nolint:gosec // Host-authorized adjacent journal path.
-		path,
-		os.O_CREATE|os.O_EXCL|os.O_WRONLY,
-		0o600,
-	)
+// ErrRestorePreparedNotDurable reports that the Restore journal is in place
+// and that a later step failed. The plan exists and is not removed, because
+// another process can already act on it. Inspect the Restore, then apply or
+// cancel it.
+var ErrRestorePreparedNotDurable = errors.New(
+	"Restore is prepared, but its journal is not confirmed on disk; inspect it, then apply or cancel it",
+)
+
+// createRestoreJournal publishes a complete, synced journal under its final
+// name and never replaces an existing one. A reader therefore sees no journal
+// or a whole one, and never one that is still being written. The Boolean
+// reports that the journal has its final name, also when a later step failed.
+func createRestoreJournal(path string, journal restoreJournal) (bool, error) {
+	return publishRestoreJournal(path, journal, nil, syncDirectory)
+}
+
+// publishRestoreJournal is createRestoreJournal with its seams: beforePublish
+// runs when the content is complete and the final name does not exist yet.
+func publishRestoreJournal(
+	path string,
+	journal restoreJournal,
+	beforePublish func(),
+	syncParent func(string) error,
+) (published bool, returnErr error) {
+	temporary, err := os.CreateTemp(filepath.Dir(path), ".beamers-restore-journal-*")
 	if err != nil {
-		return fmt.Errorf("create Restore journal: %w", err)
+		return false, fmt.Errorf("create Restore journal: %w", err)
 	}
+	temporaryPath := temporary.Name()
 	defer func() {
-		returnErr = errors.Join(returnErr, file.Close())
+		if published {
+			return
+		}
+		if removeErr := os.Remove(temporaryPath); removeErr != nil {
+			returnErr = errors.Join(returnErr, removeErr)
+		}
 	}()
-	if err = json.NewEncoder(file).Encode(journal); err != nil {
-		return fmt.Errorf("encode Restore journal: %w", err)
+	if err = json.NewEncoder(temporary).Encode(journal); err != nil {
+		_ = temporary.Close()
+		return false, fmt.Errorf("encode Restore journal: %w", err)
 	}
-	if err = file.Sync(); err != nil {
-		return fmt.Errorf("sync Restore journal: %w", err)
+	if err = temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return false, fmt.Errorf("sync Restore journal: %w", err)
 	}
-	return syncDirectory(filepath.Dir(path))
+	if err = temporary.Close(); err != nil {
+		return false, fmt.Errorf("close Restore journal: %w", err)
+	}
+	if beforePublish != nil {
+		beforePublish()
+	}
+	if err = os.Link(temporaryPath, path); err != nil {
+		return false, fmt.Errorf("create Restore journal: %w", err)
+	}
+	// The temporary name goes before the directory sync, so that one sync
+	// makes both the journal and the removal durable.
+	if err = os.Remove(temporaryPath); err != nil {
+		return true, fmt.Errorf("remove Restore journal temporary file: %w", err)
+	}
+	if err = syncParent(filepath.Dir(path)); err != nil {
+		return true, fmt.Errorf("sync Restore journal directory: %w", err)
+	}
+	return true, nil
 }
 
 func updateRestoreJournal(path string, journal restoreJournal) (returnErr error) {

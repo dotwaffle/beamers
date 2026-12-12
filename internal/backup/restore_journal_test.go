@@ -486,3 +486,106 @@ func TestApplyAcceptsItsOwnPlanAsTheJournalStoresIt(t *testing.T) {
 		t.Fatalf("apply the plan of the command itself: %v", err)
 	}
 }
+
+func TestPrepareKeepsWhatAPublishedJournalNames(t *testing.T) {
+	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
+	fixture := newPreparedRestoreFixture(ctx, t)
+	failed := errors.New("directory sync failed")
+	var published restoreJournal
+	_, err := prepareRestore(ctx, fixture.input, func(path string, journal restoreJournal) (bool, error) {
+		published = journal
+		return publishRestoreJournal(path, journal, nil, func(string) error { return failed })
+	})
+	if !errors.Is(err, ErrRestorePreparedNotDurable) || !errors.Is(err, failed) {
+		t.Fatalf("prepare error = %v, want ErrRestorePreparedNotDurable with the cause", err)
+	}
+	// The journal is visible, so another process can already act on it.
+	for _, path := range []string{
+		published.Plan.JournalPath,
+		published.StagingRoot,
+		published.StagedAttachments,
+		published.DataQuarantineRoot,
+		published.AttachmentsQuarantineRoot,
+	} {
+		if _, statErr := os.Stat(path); statErr != nil {
+			t.Fatalf("prepare removed %q of a published journal: %v", path, statErr)
+		}
+	}
+	if err = CancelPreparedRestore(ctx, published.Plan.JournalPath); err != nil {
+		t.Fatalf("cancel the published plan: %v", err)
+	}
+}
+
+func TestPrepareCleansUpWhenTheJournalIsNotPublished(t *testing.T) {
+	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
+	fixture := newPreparedRestoreFixture(ctx, t)
+	failed := errors.New("no journal")
+	var unpublished restoreJournal
+	_, err := prepareRestore(ctx, fixture.input, func(_ string, journal restoreJournal) (bool, error) {
+		unpublished = journal
+		return false, failed
+	})
+	if !errors.Is(err, failed) || errors.Is(err, ErrRestorePreparedNotDurable) {
+		t.Fatalf("prepare error = %v, want the plain cause", err)
+	}
+	for _, path := range []string{
+		unpublished.StagingRoot,
+		unpublished.StagedAttachments,
+		unpublished.DataQuarantineRoot,
+		unpublished.AttachmentsQuarantineRoot,
+	} {
+		if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("prepare left %q without a journal: %v", path, statErr)
+		}
+	}
+}
+
+func TestCreateRestoreJournalPublishesWholeAndNeverReplaces(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "data.beamers-restore.json")
+	first := restoreJournal{Version: restoreJournalVersion, StagingRoot: "first"}
+	sawNoJournal := false
+	published, err := publishRestoreJournal(path, first, func() {
+		// The content is complete here, and no reader can see it yet.
+		_, statErr := os.Stat(path)
+		sawNoJournal = errors.Is(statErr, os.ErrNotExist)
+	}, syncDirectory)
+	if err != nil || !published {
+		t.Fatalf("create journal = %t, %v", published, err)
+	}
+	if !sawNoJournal {
+		t.Fatal("the journal had its final name before its content was complete")
+	}
+	second := first
+	second.StagingRoot = "second"
+	if published, err = createRestoreJournal(path, second); !errors.Is(err, os.ErrExist) || published {
+		t.Fatalf("second create = %t, %v, want an exists error", published, err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(content), `"first"`) {
+		t.Fatalf("journal after refused create = %q, %v", content, err)
+	}
+	entries, err := os.ReadDir(directory)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("directory holds %d entries, %v; want only the journal", len(entries), err)
+	}
+}
+
+func TestAPublishedJournalReportsALaterFailure(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "data.beamers-restore.json")
+	failed := errors.New("directory sync failed")
+	published, err := publishRestoreJournal(
+		path,
+		restoreJournal{Version: restoreJournalVersion},
+		nil,
+		func(string) error { return failed },
+	)
+	if !published || !errors.Is(err, failed) {
+		t.Fatalf("publish = %t, %v, want published with the sync error", published, err)
+	}
+	entries, readErr := os.ReadDir(directory)
+	if readErr != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(path) {
+		t.Fatalf("directory after a failed sync = %v, %v; want only the journal", entries, readErr)
+	}
+}
