@@ -14,6 +14,7 @@ import (
 )
 
 func TestAReceiptOfVersionOneIsStillRead(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	receipt := `{"version":1,"data_dir":"` + dataDir + `","attachments_dir":"` +
 		filepath.Join(dataDir, "attachments") + `","listen_address":"0.0.0.0:8443",` +
@@ -41,6 +42,7 @@ func TestAReceiptOfVersionOneIsStillRead(t *testing.T) {
 }
 
 func TestRecordConfigurationWritesVersionTwo(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	if err := RecordConfiguration(Configuration{
 		DataDir: dataDir, TLSSelfSigned: true, TLSNames: []string{"Beamers.Venue.Test"},
@@ -73,6 +75,7 @@ func TestRecordConfigurationWritesVersionTwo(t *testing.T) {
 }
 
 func TestConfigurationNormalizesTheNewFields(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	normalized, err := normalizeConfiguration(Configuration{
 		DataDir: dataDir,
@@ -109,6 +112,7 @@ func TestConfigurationNormalizesTheNewFields(t *testing.T) {
 // TestEachNewFieldIsHashedAndCompared proves that the hash covers each new
 // field and that a difference in it needs acknowledgment.
 func TestEachNewFieldIsHashedAndCompared(t *testing.T) {
+	t.Parallel()
 	base := Configuration{DataDir: t.TempDir()}
 	tests := []struct {
 		field  string
@@ -132,6 +136,7 @@ func TestEachNewFieldIsHashedAndCompared(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.field, func(t *testing.T) {
+			t.Parallel()
 			changed := base
 			test.change(&changed)
 			hash, hashErr := configurationSHA256(changed)
@@ -152,8 +157,9 @@ func TestEachNewFieldIsHashedAndCompared(t *testing.T) {
 }
 
 func TestVerifyRefusesAConfigurationOfVersionOneInAFormatThreeArchive(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	archivePath, _ := fullFidelityBackupWithAuthority(ctx, t, time.Now())
+	archivePath, _ := fullFidelityBackup(t)
 	entries := editManifest(t, readZIPEntries(t, archivePath), func(keys map[string]json.RawMessage) {
 		var configuration Configuration
 		if err := json.Unmarshal(keys["configuration"], &configuration); err != nil {

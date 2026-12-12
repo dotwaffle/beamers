@@ -21,30 +21,11 @@ type preparedRestoreFixture struct {
 	oldAttachment string
 }
 
-func newPreparedRestoreFixture(ctx context.Context, t *testing.T) preparedRestoreFixture {
+func newPreparedRestoreFixture(t *testing.T) preparedRestoreFixture {
 	t.Helper()
-	sourceDataDir := filepath.Join(t.TempDir(), "source")
-	if err := store.Initialize(ctx, sourceDataDir); err != nil {
-		t.Fatalf("initialize source installation: %v", err)
-	}
-	sourceAttachmentsDir := filepath.Join(t.TempDir(), "source-attachments")
-	if err := os.Mkdir(sourceAttachmentsDir, 0o700); err != nil {
-		t.Fatalf("create source Attachment Store: %v", err)
-	}
-	archivePath := filepath.Join(t.TempDir(), "backup.zip")
-	if _, _, err := Create(ctx, CreateInput{
-		DataDir:        sourceDataDir,
-		AttachmentsDir: sourceAttachmentsDir,
-		OutputPath:     archivePath,
-		Mode:           Sanitized,
-		Configuration:  testConfiguration(t, sourceDataDir, sourceAttachmentsDir),
-	}); err != nil {
-		t.Fatalf("create Backup: %v", err)
-	}
+	archivePath := sanitizedBackup(t)
 	targetDataDir := filepath.Join(t.TempDir(), "target")
-	if err := store.Initialize(ctx, targetDataDir); err != nil {
-		t.Fatalf("initialize target installation: %v", err)
-	}
+	newInstallation(t, targetDataDir)
 	targetAttachmentsDir := filepath.Join(t.TempDir(), "target-attachments")
 	if err := os.Mkdir(targetAttachmentsDir, 0o700); err != nil {
 		t.Fatalf("create target Attachment Store: %v", err)
@@ -150,8 +131,9 @@ func requirePreparedPlan(ctx context.Context, t *testing.T, want RestorePlan) {
 }
 
 func TestRecoveryKeepsARestoreCommittedDuringItsWait(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 
 	// While recovery waits for access, another process applies the plan,
@@ -190,8 +172,9 @@ func TestRecoveryKeepsARestoreCommittedDuringItsWait(t *testing.T) {
 }
 
 func TestRecoveryLeavesAPlanPreparedDuringItsWait(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	var second RestorePlan
 	if err := recoverRestore(plan.JournalPath, restoreJournalHooks{beforeAccess: func() {
@@ -206,8 +189,9 @@ func TestRecoveryLeavesAPlanPreparedDuringItsWait(t *testing.T) {
 }
 
 func TestRecoveryAcceptsAJournalRemovedDuringItsWait(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	if err := recoverRestore(plan.JournalPath, restoreJournalHooks{beforeAccess: func() {
 		if err := CancelPreparedRestore(ctx, plan.JournalPath); err != nil {
@@ -219,8 +203,9 @@ func TestRecoveryAcceptsAJournalRemovedDuringItsWait(t *testing.T) {
 }
 
 func TestCancelRefusesAPlanReplacedDuringItsWait(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	var second RestorePlan
 	err := cancelPreparedRestore(ctx, plan.JournalPath, restoreJournalHooks{beforeAccess: func() {
@@ -233,8 +218,9 @@ func TestCancelRefusesAPlanReplacedDuringItsWait(t *testing.T) {
 }
 
 func TestApplyRefusesAPlanReplacedDuringItsWait(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	var second RestorePlan
 	_, err := applyHeldRestore(ctx, plan.JournalPath, heldApply{
@@ -252,8 +238,9 @@ func TestApplyRefusesAPlanReplacedDuringItsWait(t *testing.T) {
 }
 
 func TestApplyRefusesACutoverStartedDuringItsWait(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	stopped := errors.New("stopped mid cutover")
 	_, err := applyHeldRestore(ctx, plan.JournalPath, heldApply{hooks: restoreJournalHooks{beforeAccess: func() {
@@ -276,6 +263,7 @@ func TestApplyRefusesACutoverStartedDuringItsWait(t *testing.T) {
 }
 
 func TestCommandsRefuseAPlanReplacedWithOtherRootsDuringTheirWait(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	for name, run := range map[string]func(string, restoreJournalHooks) error{
 		"apply": func(journalPath string, hooks restoreJournalHooks) error {
@@ -287,7 +275,8 @@ func TestCommandsRefuseAPlanReplacedWithOtherRootsDuringTheirWait(t *testing.T) 
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			fixture := newPreparedRestoreFixture(ctx, t)
+			t.Parallel()
+			fixture := newPreparedRestoreFixture(t)
 			plan := fixture.prepare(ctx, t)
 			var second RestorePlan
 			err := run(plan.JournalPath, restoreJournalHooks{beforeAccess: once(func() {
@@ -305,8 +294,9 @@ func TestCommandsRefuseAPlanReplacedWithOtherRootsDuringTheirWait(t *testing.T) 
 }
 
 func TestRecoveryLocksTheRootsOfAPlanPreparedDuringItsWait(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	var second RestorePlan
 	var releaseOther func() error
@@ -333,6 +323,7 @@ func TestRecoveryLocksTheRootsOfAPlanPreparedDuringItsWait(t *testing.T) {
 }
 
 func TestCommandsReportAJournalRemovedDuringTheirWait(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	for name, run := range map[string]func(string, restoreJournalHooks) error{
 		"apply": func(journalPath string, hooks restoreJournalHooks) error {
@@ -344,7 +335,8 @@ func TestCommandsReportAJournalRemovedDuringTheirWait(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			fixture := newPreparedRestoreFixture(ctx, t)
+			t.Parallel()
+			fixture := newPreparedRestoreFixture(t)
 			plan := fixture.prepare(ctx, t)
 			err := run(plan.JournalPath, restoreJournalHooks{beforeAccess: func() {
 				if cancelErr := CancelPreparedRestore(ctx, plan.JournalPath); cancelErr != nil {
@@ -365,14 +357,16 @@ func TestCommandsReportAJournalRemovedDuringTheirWait(t *testing.T) {
 }
 
 func TestRecoveryAcceptsAnInstallationWithoutAJournal(t *testing.T) {
+	t.Parallel()
 	if err := RecoverRestore(filepath.Join(t.TempDir(), "data")); err != nil {
 		t.Fatalf("recover without a journal: %v", err)
 	}
 }
 
 func TestRecoveryReportsALockItCannotTake(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	// The lock marker of a root lies beside the root. Without the parent
 	// directory the lock fails with a not-exist error, while the journal is
@@ -391,8 +385,9 @@ func TestRecoveryReportsALockItCannotTake(t *testing.T) {
 }
 
 func TestTheJournalThatCountsIsReadUnderExclusiveAccess(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	// The hook runs with the lock held. It proves the lock, then changes the
 	// journal. The command must see that change, so its read comes later.
@@ -420,8 +415,9 @@ func TestTheJournalThatCountsIsReadUnderExclusiveAccess(t *testing.T) {
 }
 
 func TestApplyRefusesAPlanOtherThanTheOneItsCallerPrepared(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	// The one-shot Restore prepared a plan, and another process replaced it
 	// before the apply read the journal for the first time.
@@ -444,8 +440,9 @@ func TestApplyRefusesAPlanOtherThanTheOneItsCallerPrepared(t *testing.T) {
 }
 
 func TestCancelRefusesAnEqualPlanPreparedAgainDuringItsWait(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	// A Restore onto absent destinations reserves nothing with a random name
 	// in the plan, so two preparations give equal plans. Only the staging
 	// differs, and the command must still see that the journal is another one.
@@ -478,8 +475,9 @@ func TestCancelRefusesAnEqualPlanPreparedAgainDuringItsWait(t *testing.T) {
 }
 
 func TestApplyAcceptsItsOwnPlanAsTheJournalStoresIt(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	// The prepared plan can hold an empty list where the journal reads nil.
 	expected := plan
@@ -490,8 +488,9 @@ func TestApplyAcceptsItsOwnPlanAsTheJournalStoresIt(t *testing.T) {
 }
 
 func TestPrepareKeepsWhatAPublishedJournalNames(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	failed := errors.New("directory sync failed")
 	var published restoreJournal
 	_, err := prepareRestore(ctx, fixture.input, func(path string, journal restoreJournal) (bool, error) {
@@ -519,8 +518,9 @@ func TestPrepareKeepsWhatAPublishedJournalNames(t *testing.T) {
 }
 
 func TestPrepareCleansUpWhenTheJournalIsNotPublished(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	failed := errors.New("no journal")
 	var unpublished restoreJournal
 	_, err := prepareRestore(ctx, fixture.input, func(_ string, journal restoreJournal) (bool, error) {
@@ -543,6 +543,7 @@ func TestPrepareCleansUpWhenTheJournalIsNotPublished(t *testing.T) {
 }
 
 func TestCreateRestoreJournalPublishesWholeAndNeverReplaces(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	path := filepath.Join(directory, "data.beamers-restore.json")
 	first := restoreJournal{Version: restoreJournalVersion, StagingRoot: "first"}
@@ -574,6 +575,7 @@ func TestCreateRestoreJournalPublishesWholeAndNeverReplaces(t *testing.T) {
 }
 
 func TestAPublishedJournalReportsALaterFailure(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	path := filepath.Join(directory, "data.beamers-restore.json")
 	failed := errors.New("directory sync failed")
@@ -646,8 +648,9 @@ func mustJSON(t *testing.T, value any) json.RawMessage {
 }
 
 func TestAJournalOfThePreviousBuildCanBeRecoveredAndCanceledButNotApplied(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	rewriteAsEarlierJournal(t, plan.JournalPath)
 
@@ -681,8 +684,9 @@ func TestAJournalOfThePreviousBuildCanBeRecoveredAndCanceledButNotApplied(t *tes
 }
 
 func TestCancelOfAnEarlierJournalRefusesALinkedStagingRoot(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	rewriteAsEarlierJournal(t, plan.JournalPath)
 	journal, err := readRestoreJournal(plan.JournalPath)
@@ -708,8 +712,9 @@ func TestCancelOfAnEarlierJournalRefusesALinkedStagingRoot(t *testing.T) {
 }
 
 func TestACurrentJournalWithAnUnknownFieldIsRefused(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	content, err := os.ReadFile(plan.JournalPath)
 	if err != nil {
@@ -730,8 +735,9 @@ func TestACurrentJournalWithAnUnknownFieldIsRefused(t *testing.T) {
 // previous build read without one, so a limit in the reader could make a
 // published journal unusable for inspect, apply, cancel, and recovery.
 func TestTheJournalReaderHasNoSizeLimit(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	fixture := newPreparedRestoreFixture(ctx, t)
+	fixture := newPreparedRestoreFixture(t)
 	plan := fixture.prepare(ctx, t)
 	journal, err := readRestoreJournal(plan.JournalPath)
 	if err != nil {
@@ -757,6 +763,7 @@ func TestTheJournalReaderHasNoSizeLimit(t *testing.T) {
 // back an interrupted cutover and finishes a committed one when the journal
 // comes from the previous build.
 func TestRecoveryActsOnAnEarlierJournalInEachPhase(t *testing.T) {
+	t.Parallel()
 	interrupted := errors.New("simulated interruption")
 	tests := []struct {
 		name      string
@@ -767,8 +774,9 @@ func TestRecoveryActsOnAnEarlierJournalInEachPhase(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-			fixture := newPreparedRestoreFixture(ctx, t)
+			fixture := newPreparedRestoreFixture(t)
 			plan := fixture.prepare(ctx, t)
 			// The interruption comes after the new data is in place and
 			// before the journal is committed.
@@ -826,6 +834,7 @@ func TestRecoveryActsOnAnEarlierJournalInEachPhase(t *testing.T) {
 // of an earlier journal works when its staged archive is missing or has the
 // earlier format. This version cannot verify that archive.
 func TestCancelOfAnEarlierJournalDoesNotReadItsArchive(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		damage func(t *testing.T, archive string)
@@ -849,8 +858,9 @@ func TestCancelOfAnEarlierJournalDoesNotReadItsArchive(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-			fixture := newPreparedRestoreFixture(ctx, t)
+			fixture := newPreparedRestoreFixture(t)
 			plan := fixture.prepare(ctx, t)
 			rewriteAsEarlierJournal(t, plan.JournalPath)
 			journal, err := readRestoreJournal(plan.JournalPath)

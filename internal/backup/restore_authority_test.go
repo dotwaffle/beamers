@@ -14,17 +14,14 @@ import (
 	"time"
 
 	"github.com/dotwaffle/beamers/internal/localtls"
-	"github.com/dotwaffle/beamers/internal/store"
 	"github.com/dotwaffle/beamers/internal/systemactor"
 )
 
 // restoreTarget is an installation that a Restore replaces.
-func restoreTarget(ctx context.Context, t *testing.T) string {
+func restoreTarget(t *testing.T) string {
 	t.Helper()
 	dataDir := filepath.Join(t.TempDir(), "target")
-	if err := store.Initialize(ctx, dataDir); err != nil {
-		t.Fatalf("initialize target installation: %v", err)
-	}
+	newInstallation(t, dataDir)
 	return dataDir
 }
 
@@ -69,11 +66,12 @@ func requireInstalledAuthority(t *testing.T, dataDir string, want HostAuthority)
 }
 
 func TestRestoreKeepsTheHostAuthorityAndFillsAGapFromTheArchive(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	archivePath, archived := fullFidelityBackupWithAuthority(ctx, t, time.Now())
+	archivePath, archived := fullFidelityBackup(t)
 
 	// The host has an authority: it wins.
-	hostDataDir := restoreTarget(ctx, t)
+	hostDataDir := restoreTarget(t)
 	host := writeTestAuthority(t, hostDataDir, time.Now())
 	plan, err := prepareRestoreOnto(ctx, t, archivePath, hostDataDir)
 	if err != nil {
@@ -93,7 +91,7 @@ func TestRestoreKeepsTheHostAuthorityAndFillsAGapFromTheArchive(t *testing.T) {
 	requireInstalledAuthority(t, hostDataDir, host)
 
 	// The host has none: the authority of the archive fills the gap.
-	emptyDataDir := restoreTarget(ctx, t)
+	emptyDataDir := restoreTarget(t)
 	plan, err = prepareRestoreOnto(ctx, t, archivePath, emptyDataDir)
 	if err != nil {
 		t.Fatalf("prepare Restore onto a host without an authority: %v", err)
@@ -119,8 +117,9 @@ func TestRestoreKeepsTheHostAuthorityAndFillsAGapFromTheArchive(t *testing.T) {
 }
 
 func TestRestoreWithoutAnyAuthorityInstallsNone(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	sourceDataDir := restoreTarget(ctx, t)
+	sourceDataDir := restoreTarget(t)
 	archivePath := filepath.Join(t.TempDir(), "backup.zip")
 	if _, _, err := Create(ctx, CreateInput{
 		DataDir: sourceDataDir, OutputPath: archivePath, Mode: Sanitized,
@@ -128,7 +127,7 @@ func TestRestoreWithoutAnyAuthorityInstallsNone(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create Backup: %v", err)
 	}
-	targetDataDir := restoreTarget(ctx, t)
+	targetDataDir := restoreTarget(t)
 	plan, err := prepareRestoreOnto(ctx, t, archivePath, targetDataDir)
 	if err != nil {
 		t.Fatalf("prepare Restore: %v", err)
@@ -145,9 +144,10 @@ func TestRestoreWithoutAnyAuthorityInstallsNone(t *testing.T) {
 }
 
 func TestRestorePreviewStopsOnAnUnusableHostAuthority(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	archivePath, _ := fullFidelityBackupWithAuthority(ctx, t, time.Now())
-	targetDataDir := restoreTarget(ctx, t)
+	archivePath, _ := fullFidelityBackup(t)
+	targetDataDir := restoreTarget(t)
 	writeTestAuthority(t, targetDataDir, time.Now())
 	mustRemove(t, filepath.Join(targetDataDir, localtls.DirectoryName, localtls.AuthorityKeyFile))
 	_, err := prepareRestoreOnto(ctx, t, archivePath, targetDataDir)
@@ -165,8 +165,9 @@ func TestRestorePreviewStopsOnAnUnusableHostAuthority(t *testing.T) {
 // compares the host authority with the plan under exclusive access, before
 // the first rename.
 func TestRestoreApplyStopsWhenTheHostAuthorityChanged(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	archivePath, _ := fullFidelityBackupWithAuthority(ctx, t, time.Now())
+	archivePath, _ := fullFidelityBackup(t)
 	tests := []struct {
 		name   string
 		before func(t *testing.T, dataDir string)
@@ -206,7 +207,8 @@ func TestRestoreApplyStopsWhenTheHostAuthorityChanged(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			dataDir := restoreTarget(ctx, t)
+			t.Parallel()
+			dataDir := restoreTarget(t)
 			test.before(t, dataDir)
 			plan, err := prepareRestoreOnto(ctx, t, archivePath, dataDir)
 			if err != nil {
@@ -231,10 +233,11 @@ func TestRestoreApplyStopsWhenTheHostAuthorityChanged(t *testing.T) {
 }
 
 func TestRestoreWarnsAboutAnExpiredAuthority(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	// An authority that lasts ten years and was made eleven years ago.
 	archivePath, _ := fullFidelityBackupWithAuthority(ctx, t, time.Now().AddDate(-11, 0, 0))
-	targetDataDir := restoreTarget(ctx, t)
+	targetDataDir := restoreTarget(t)
 	plan, err := prepareRestoreOnto(ctx, t, archivePath, targetDataDir)
 	if err != nil {
 		t.Fatalf("prepare Restore with an expired authority: %v", err)
@@ -252,6 +255,7 @@ func TestRestoreWarnsAboutAnExpiredAuthority(t *testing.T) {
 }
 
 func TestWriteStagedAuthoritySyncsInEachCase(t *testing.T) {
+	t.Parallel()
 	authority := writeTestAuthority(t, t.TempDir(), time.Now())
 	tests := []struct {
 		name      string
@@ -268,6 +272,7 @@ func TestWriteStagedAuthoritySyncsInEachCase(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			staged := t.TempDir()
 			// A partial copy of an earlier apply is replaced.
 			mustMkdir(t, filepath.Join(staged, localtls.DirectoryName))
@@ -292,6 +297,7 @@ func TestWriteStagedAuthoritySyncsInEachCase(t *testing.T) {
 	for _, test := range tests {
 		for failing := range test.want {
 			t.Run(fmt.Sprintf("%s, sync %d fails", test.name, failing), func(t *testing.T) {
+				t.Parallel()
 				failure := errors.New("sync failed")
 				calls := 0
 				err := writeStagedAuthority(t.TempDir(), test.authority, func(string) error {
@@ -310,6 +316,7 @@ func TestWriteStagedAuthoritySyncsInEachCase(t *testing.T) {
 }
 
 func TestWriteNewFileRefusesAnExistingFile(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
 		t.Fatalf("write file: %v", err)
@@ -326,9 +333,10 @@ func TestWriteNewFileRefusesAnExistingFile(t *testing.T) {
 // TestApplyChecksTheValidityAgain proves that the apply warns about an
 // authority that expired after a preview that found it valid.
 func TestApplyChecksTheValidityAgain(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	archivePath, authority := fullFidelityBackupWithAuthority(ctx, t, time.Now())
-	targetDataDir := restoreTarget(ctx, t)
+	archivePath, authority := fullFidelityBackup(t)
+	targetDataDir := restoreTarget(t)
 	plan, err := prepareRestoreOnto(ctx, t, archivePath, targetDataDir)
 	if err != nil {
 		t.Fatalf("prepare Restore: %v", err)

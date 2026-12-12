@@ -29,9 +29,7 @@ func newPreparedFixture(t *testing.T) preparedFixture {
 	t.Helper()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	dataDir := filepath.Join(t.TempDir(), "installation")
-	if err := store.Initialize(ctx, dataDir); err != nil {
-		t.Fatalf("initialize installation: %v", err)
-	}
+	newInstallation(t, dataDir)
 	attachmentsDir := filepath.Join(dataDir, "attachments")
 	content := []byte("immutable attachment")
 	digest := fmt.Sprintf("%x", sha256.Sum256(content))
@@ -87,6 +85,7 @@ func (fixture preparedFixture) prepare(t *testing.T, mode Mode) *PreparedArchive
 // TestPreparedArchiveWritesAnArchiveThatVerifies proves the split steps:
 // the archive that WriteTo writes passes Check and VerifyReader.
 func TestPreparedArchiveWritesAnArchiveThatVerifies(t *testing.T) {
+	t.Parallel()
 	fixture := newPreparedFixture(t)
 	prepared := fixture.prepare(t, FullFidelity)
 	var output bytes.Buffer
@@ -113,6 +112,7 @@ func TestPreparedArchiveWritesAnArchiveThatVerifies(t *testing.T) {
 // TestPreparedArchiveHashesEachAttachmentWhileItWrites proves that an
 // Attachment that changes after the inventory fails the write.
 func TestPreparedArchiveHashesEachAttachmentWhileItWrites(t *testing.T) {
+	t.Parallel()
 	fixture := newPreparedFixture(t)
 	prepared := fixture.prepare(t, Sanitized)
 	// The same size, other bytes.
@@ -128,6 +128,7 @@ func TestPreparedArchiveHashesEachAttachmentWhileItWrites(t *testing.T) {
 // TestPreparedArchiveCheckRefusesAnotherSnapshot proves that Check ties the
 // archive to the snapshot that the publication check accepted.
 func TestPreparedArchiveCheckRefusesAnotherSnapshot(t *testing.T) {
+	t.Parallel()
 	fixture := newPreparedFixture(t)
 	fullFidelity := fixture.prepare(t, FullFidelity)
 	sanitized := fixture.prepare(t, Sanitized)
@@ -145,6 +146,7 @@ func TestPreparedArchiveCheckRefusesAnotherSnapshot(t *testing.T) {
 // TestPreparedArchiveFormatHidesTheAuthority keeps key material out of each
 // format verb.
 func TestPreparedArchiveFormatHidesTheAuthority(t *testing.T) {
+	t.Parallel()
 	fixture := newPreparedFixture(t)
 	authority := writeTestAuthority(t, fixture.dataDir, time.Now())
 	prepared := fixture.prepare(t, FullFidelity)

@@ -159,9 +159,7 @@ func fullFidelityBackupWithAuthority(
 ) (string, HostAuthority) {
 	t.Helper()
 	dataDir := filepath.Join(t.TempDir(), "source")
-	if err := store.Initialize(ctx, dataDir); err != nil {
-		t.Fatalf("initialize installation: %v", err)
-	}
+	newInstallation(t, dataDir)
 	authority := writeTestAuthority(t, dataDir, authorityTime)
 	archivePath := filepath.Join(t.TempDir(), "full-fidelity.zip")
 	manifest, report, err := Create(ctx, CreateInput{
@@ -178,6 +176,7 @@ func fullFidelityBackupWithAuthority(
 }
 
 func TestInspectAuthorityReportsEachState(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	valid := t.TempDir()
 	writeTestAuthority(t, valid, now)
@@ -258,6 +257,7 @@ func TestInspectAuthorityReportsEachState(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			dataDir := t.TempDir()
 			test.setup(t, dataDir)
 			found := InspectAuthority(dataDir)
@@ -277,6 +277,7 @@ func TestInspectAuthorityReportsEachState(t *testing.T) {
 }
 
 func TestInspectAuthorityReportsAnUnreadableFileAsUnusable(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root reads each file")
 	}
@@ -331,11 +332,10 @@ func copyAuthority(t *testing.T, sourceDataDir, targetDataDir string) {
 }
 
 func TestCreateHoldsTheAuthorityOnlyInAFullFidelityBackup(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	dataDir := filepath.Join(t.TempDir(), "installation")
-	if err := store.Initialize(ctx, dataDir); err != nil {
-		t.Fatalf("initialize installation: %v", err)
-	}
+	newInstallation(t, dataDir)
 	authority := writeTestAuthority(t, dataDir, time.Now())
 	create := func(mode Mode) (Manifest, CreateReport, []zipEntry) {
 		t.Helper()
@@ -397,8 +397,9 @@ func TestCreateHoldsTheAuthorityOnlyInAFullFidelityBackup(t *testing.T) {
 }
 
 func TestVerifyEnforcesTheAuthorityRules(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	archivePath, authority := fullFidelityBackupWithAuthority(ctx, t, time.Now())
+	archivePath, authority := fullFidelityBackup(t)
 	original := readZIPEntries(t, archivePath)
 	bundle := entryContent(t, original, authorityName)
 	if _, err := Verify(ctx, archivePath); err != nil {
@@ -494,6 +495,7 @@ func TestVerifyEnforcesTheAuthorityRules(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			crafted := filepath.Join(t.TempDir(), "crafted.zip")
 			writeZIPEntries(t, crafted, test.entries())
 			_, err := Verify(ctx, crafted)
@@ -508,8 +510,9 @@ func TestVerifyEnforcesTheAuthorityRules(t *testing.T) {
 }
 
 func TestVerifyReportsTheArchiveVersionAsATypedError(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
-	archivePath, _ := fullFidelityBackupWithAuthority(ctx, t, time.Now())
+	archivePath, _ := fullFidelityBackup(t)
 	crafted := filepath.Join(t.TempDir(), "format-2.zip")
 	writeZIPEntries(t, crafted, editManifest(t, readZIPEntries(t, archivePath),
 		func(keys map[string]json.RawMessage) { keys["format_version"] = rawJSON(t, 2) }))
@@ -542,6 +545,7 @@ func TestVerifyReportsTheArchiveVersionAsATypedError(t *testing.T) {
 }
 
 func TestTheAuthorityEntryDoesNotCountAgainstTheAttachmentLimit(t *testing.T) {
+	t.Parallel()
 	file := func(name string) *zip.File {
 		return &zip.File{FileHeader: zip.FileHeader{Name: name, CompressedSize64: 1, UncompressedSize64: 1}}
 	}
@@ -566,11 +570,10 @@ func TestTheAuthorityEntryDoesNotCountAgainstTheAttachmentLimit(t *testing.T) {
 }
 
 func TestBuildRunsTheRestoreChecksOnTheSnapshot(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	dataDir := filepath.Join(t.TempDir(), "installation")
-	if err := store.Initialize(ctx, dataDir); err != nil {
-		t.Fatalf("initialize installation: %v", err)
-	}
+	newInstallation(t, dataDir)
 	installation, err := store.Open(ctx, dataDir)
 	if err != nil {
 		t.Fatalf("open installation: %v", err)
@@ -631,11 +634,10 @@ func TestBuildRunsTheRestoreChecksOnTheSnapshot(t *testing.T) {
 // TestCheckPublishedSnapshotRunsEachRestoreCheck proves each check that the
 // publication check shares with a Restore: each case fails one check only.
 func TestCheckPublishedSnapshotRunsEachRestoreCheck(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	dataDir := filepath.Join(t.TempDir(), "installation")
-	if err := store.Initialize(ctx, dataDir); err != nil {
-		t.Fatalf("initialize installation: %v", err)
-	}
+	newInstallation(t, dataDir)
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte("attachment")))
 	seedBackupState(t, ctx, dataDir, filepath.Join("sha256", digest[:2], digest), digest, 10)
 	installation, err := store.Open(ctx, dataDir)
@@ -694,6 +696,7 @@ func TestCheckPublishedSnapshotRunsEachRestoreCheck(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			checkErr := checkPublishedSnapshot(ctx, snapshot(t, test.edit), test.manifest)
 			if test.want == "" {
 				if checkErr != nil {
@@ -719,6 +722,7 @@ func TestCheckPublishedSnapshotRunsEachRestoreCheck(t *testing.T) {
 }
 
 func TestAuthorityValidityWarning(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	dataDir := t.TempDir()
 	authority := writeTestAuthority(t, dataDir, now)
@@ -734,6 +738,7 @@ func TestAuthorityValidityWarning(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			warning := authorityValidityWarning(certificate, test.at)
 			if test.want == "" && warning != "" ||
 				test.want != "" && (!strings.Contains(warning, test.want) ||
@@ -745,6 +750,7 @@ func TestAuthorityValidityWarning(t *testing.T) {
 }
 
 func TestSameAuthorityComparesTheEntryAndTheBundle(t *testing.T) {
+	t.Parallel()
 	first := writeTestAuthority(t, t.TempDir(), time.Now())
 	second := writeTestAuthority(t, t.TempDir(), time.Now())
 	entry := bundleEntry(first.parts.bundle())
@@ -767,6 +773,7 @@ func TestSameAuthorityComparesTheEntryAndTheBundle(t *testing.T) {
 }
 
 func TestReadZIPEntryRefusesMoreBytesThanTheLimit(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "entries.zip")
 	writeZIPEntries(t, path, []zipEntry{{name: "entry", content: []byte("12345")}})
 	reader, err := zip.OpenReader(path)
@@ -802,6 +809,7 @@ func (ctx *countdownContext) Err() error {
 }
 
 func TestWriteArchiveStopsWhenCanceled(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	snapshotPath := filepath.Join(directory, "snapshot")
 	if err := os.WriteFile(snapshotPath, bytes.Repeat([]byte("d"), 1<<16), 0o600); err != nil {
@@ -852,6 +860,7 @@ func TestWriteArchiveStopsWhenCanceled(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			if err := test.write(zip.NewWriter(io.Discard)); !errors.Is(err, context.Canceled) {
 				t.Fatalf("write with a canceled context error = %v", err)
 			}
@@ -860,6 +869,7 @@ func TestWriteArchiveStopsWhenCanceled(t *testing.T) {
 }
 
 func TestTheAuthorityEntryIsPrivateInTheArchive(t *testing.T) {
+	t.Parallel()
 	authority := writeTestAuthority(t, t.TempDir(), time.Now())
 	var output bytes.Buffer
 	writer := zip.NewWriter(&output)
@@ -882,6 +892,7 @@ func TestTheAuthorityEntryIsPrivateInTheArchive(t *testing.T) {
 // key bytes with each common verb. It looks for a part of the key as text,
 // as hexadecimal, and as decimal bytes, so a numeric dump also fails.
 func TestNoFormatVerbWritesTheAuthorityKey(t *testing.T) {
+	t.Parallel()
 	authority := writeTestAuthority(t, t.TempDir(), time.Now())
 	key := authority.parts.keyPEM[40:72]
 	digits := make([]string, 0, 12)
