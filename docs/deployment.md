@@ -274,6 +274,12 @@ Verification and extraction honor cancellation and deadlines, and a rejected Res
 - `/readyz` proves the installation can accept normal work.
 - Startup is complete only after `/readyz` succeeds.
 - Readiness becomes unavailable immediately when shutdown begins.
+- `/diagnostics`, and `/debug/pprof/` when `--pprof` is set, answer without a sign-in only on a loopback listener, and only to a client on the same host that connects directly.
+
+A reverse proxy on the same host also connects from a loopback address.
+Beamers refuses the unauthenticated diagnostics when the peer is a configured `--trusted-proxy` or when the request carries a forwarding header such as `X-Forwarded-For`.
+Configure the proxy to add that header, or to refuse `/diagnostics` and `/debug/pprof/`.
+An Administrator reads the same details at `/admin/diagnostics` after a sign-in.
 
 A custom service manager must pass its actual graceful-stop budget through `--shutdown-timeout`.
 Do not add a sleeping pre-stop hook: it consumes the platform budget before Beamers receives the signal.

@@ -53,7 +53,7 @@ func guardPprofHandler(handler http.HandlerFunc, guard pprofGuardInput) http.Han
 		if !requestAllowed(response, request, http.MethodGet, loopback) {
 			return
 		}
-		if loopback {
+		if loopback && requestIsLocal(request) {
 			handler(response, request)
 			return
 		}

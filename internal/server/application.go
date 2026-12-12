@@ -602,6 +602,10 @@ func (application *application) buildHandler(
 			if !probeMethodAllowed(response, request) {
 				return
 			}
+			if !requestIsLocal(request) {
+				http.NotFound(response, request)
+				return
+			}
 			detail := strings.ToValidUTF8(startupErr.Error(), "")
 			if len(detail) > 512 {
 				detail = strings.ToValidUTF8(detail[:512], "")

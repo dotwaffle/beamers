@@ -124,7 +124,7 @@ func TestDiagnosticsReportScheduleReadersSeparately(t *testing.T) {
 	response := httptest.NewRecorder()
 	application.ServeHTTP(
 		response,
-		httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/diagnostics", http.NoBody),
+		localRequest(t, "/diagnostics"),
 	)
 	var found normalDiagnosticsResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &found); err != nil {
@@ -223,7 +223,7 @@ func TestDiagnosticsAreAvailableOnLoopback(t *testing.T) {
 	response := httptest.NewRecorder()
 	application.ServeHTTP(
 		response,
-		httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/diagnostics", http.NoBody),
+		localRequest(t, "/diagnostics"),
 	)
 	assertDiagnosticsResponse(t, response)
 }
@@ -237,7 +237,7 @@ func TestDiagnosticsReportDiskSpaceAndStorageSize(t *testing.T) {
 	response := httptest.NewRecorder()
 	application.ServeHTTP(
 		response,
-		httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/diagnostics", http.NoBody),
+		localRequest(t, "/diagnostics"),
 	)
 	var found normalDiagnosticsResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &found); err != nil {
@@ -283,7 +283,7 @@ func TestDiagnosticsReportBackupAgeAfterCompletion(t *testing.T) {
 	response := httptest.NewRecorder()
 	application.ServeHTTP(
 		response,
-		httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/diagnostics", http.NoBody),
+		localRequest(t, "/diagnostics"),
 	)
 	var found normalDiagnosticsResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &found); err != nil {
@@ -421,4 +421,53 @@ func newDiagnosticsTestApplication(
 		}
 	})
 	return found, session.Token, installation, displayStream
+}
+
+// localRequest returns a GET request that a process on this host sends
+// directly, which is what httptest does not model by default.
+func localRequest(t *testing.T, path string) *http.Request {
+	t.Helper()
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody)
+	request.RemoteAddr = "127.0.0.1:49152"
+	return request
+}
+
+// TestLocalDiagnosticsRefuseForwardedRequests proves that a loopback listener
+// serves unauthenticated diagnostics and pprof only to a direct local client.
+// A reverse proxy on the same host connects from a loopback address too.
+func TestLocalDiagnosticsRefuseForwardedRequests(t *testing.T) {
+	application, _, _, _ := newDiagnosticsTestApplication(
+		t,
+		&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
+	)
+	tests := []struct {
+		name       string
+		remoteAddr string
+		header     string
+	}{
+		{name: "remote peer", remoteAddr: "192.0.2.1:49152"},
+		{name: "X-Forwarded-For", remoteAddr: "127.0.0.1:49152", header: "X-Forwarded-For"},
+		{name: "Forwarded", remoteAddr: "127.0.0.1:49152", header: "Forwarded"},
+		{name: "X-Real-Ip", remoteAddr: "[::1]:49152", header: "X-Real-Ip"},
+		{name: "Via", remoteAddr: "127.0.0.1:49152", header: "Via"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			for path, want := range map[string]int{
+				"/diagnostics":  http.StatusNotFound,
+				"/debug/pprof/": http.StatusUnauthorized,
+			} {
+				request := localRequest(t, path)
+				request.RemoteAddr = test.remoteAddr
+				if test.header != "" {
+					request.Header.Set(test.header, "198.51.100.7")
+				}
+				response := httptest.NewRecorder()
+				application.ServeHTTP(response, request)
+				if response.Code != want {
+					t.Errorf("%s status = %d, want %d", path, response.Code, want)
+				}
+			}
+		})
+	}
 }
