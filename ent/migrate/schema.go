@@ -75,6 +75,7 @@ var (
 		{Name: "created_at", Type: field.TypeTime},
 		{Name: "expires_at", Type: field.TypeTime},
 		{Name: "revoked_at", Type: field.TypeTime, Nullable: true},
+		{Name: "crew", Type: field.TypeBool, Default: false},
 		{Name: "account_id", Type: field.TypeInt},
 	}
 	// AccountSessionsTable holds the schema information for the "account_sessions" table.
@@ -85,7 +86,7 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "account_sessions_accounts_sessions",
-				Columns:    []*schema.Column{AccountSessionsColumns[5]},
+				Columns:    []*schema.Column{AccountSessionsColumns[6]},
 				RefColumns: []*schema.Column{AccountsColumns[0]},
 				OnDelete:   schema.NoAction,
 			},

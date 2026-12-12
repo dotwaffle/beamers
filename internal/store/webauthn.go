@@ -174,6 +174,7 @@ func (installation *SQLite) CreateWebAuthnSession(
 	credentialID []byte,
 	credentialJSON []byte,
 	sessionHash string,
+	crew bool,
 	now time.Time,
 	expiresAt time.Time,
 ) (AccountCredential, []string, error) {
@@ -209,6 +210,7 @@ func (installation *SQLite) CreateWebAuthnSession(
 			transaction,
 			accountID,
 			sessionHash,
+			crew,
 			now,
 			expiresAt,
 		)

@@ -19,6 +19,7 @@ func TestBrowserSessionCookieIsSecureOnHTTPS(t *testing.T) {
 	)
 	setSessionCookie(response, request, auth.Session{
 		Token:     "token",
+		Purpose:   auth.CrewSession,
 		ExpiresAt: time.Now().Add(time.Hour),
 	})
 	for _, cookie := range response.Result().Cookies() {

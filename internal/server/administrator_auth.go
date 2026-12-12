@@ -15,7 +15,7 @@ func authenticateAdministrator(
 	logger *slog.Logger,
 	operation string,
 ) (auth.Account, bool) {
-	cookie, err := request.Cookie(sessionCookieName)
+	cookie, err := sessionCookie(request)
 	if err != nil {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
 		return auth.Account{}, false

@@ -67,7 +67,6 @@ func registerFrontendRoutes(
 	formRoute := browserPageRoute()
 	formRoute.maxBodyBytes = maxAuthBodyBytes
 	mux.HandleFunc("/{$}", browserPageRoute(), handlers.root)
-	mux.HandleFunc("/setup", formRoute, handlers.setup)
 	mux.HandleFunc("/register", formRoute, handlers.register)
 	mux.HandleFunc("/sign-in", formRoute, handlers.signIn)
 	mux.HandleFunc("/recover", formRoute, handlers.recover)
@@ -80,8 +79,9 @@ func registerFrontendRoutes(
 	backstageFormRoute := backstagePageRoute()
 	backstageFormRoute.maxBodyBytes = maxAuthBodyBytes
 	mux.HandleFunc("/admin/registration", backstageFormRoute, handlers.registrationPolicy)
-	// A redemption makes an Administrator session, so it follows the
-	// transport rules of the Crew Interface.
+	// The first-run setup and a redemption each make an Administrator
+	// session, so they follow the transport rules of the Crew Interface.
+	mux.HandleFunc("/setup", backstageFormRoute, handlers.setup)
 	mux.HandleFunc("/host-setup", backstageFormRoute, handlers.hostSetup)
 	for _, path := range []string{
 		frontend.StylesheetPath,
@@ -219,7 +219,17 @@ func (handlers frontendHandlers) profile(response http.ResponseWriter, request *
 		if !handlers.validForm(response, request) {
 			return
 		}
-		switch request.Form.Get("action") {
+		action := request.Form.Get("action")
+		if actor.CrewAuthorityWithheld && slices.Contains(
+			[]string{"replace-recovery-codes", "remove-password", "revoke-webauthn"}, action,
+		) {
+			handlers.renderProfileMessage(
+				response, request, actor, csrfToken, http.StatusForbidden,
+				crewSessionRequiredMessage,
+			)
+			return
+		}
+		switch action {
 		case "replace-recovery-codes":
 			codes, replaceErr := handlers.authentication.ReplaceRecoveryCodes(
 				request.Context(),
@@ -551,6 +561,7 @@ func (handlers frontendHandlers) recover(response http.ResponseWriter, request *
 		request.Form.Get("credential"),
 		request.Form.Get("password"),
 		request.Form.Get("command_id"),
+		requestSessionPurpose(request),
 	)
 	switch {
 	case errors.Is(err, auth.ErrAuthenticationBusy):
@@ -654,6 +665,7 @@ func (handlers frontendHandlers) hostSetup(response http.ResponseWriter, request
 		request.Form.Get("token"),
 		request.Form.Get("password"),
 		request.Form.Get("command_id"),
+		requestSessionPurpose(request),
 	)
 	switch {
 	case errors.Is(err, auth.ErrAuthenticationBusy):
@@ -1164,7 +1176,7 @@ func (handlers frontendHandlers) browserAccount(
 	response http.ResponseWriter,
 	request *http.Request,
 ) (auth.Account, bool) {
-	cookie, err := request.Cookie(sessionCookieName)
+	cookie, err := sessionCookie(request)
 	if err != nil {
 		http.Redirect(response, request, "/sign-in", http.StatusSeeOther)
 		return auth.Account{}, false
@@ -1205,7 +1217,7 @@ func (handlers frontendHandlers) shell(
 	request *http.Request,
 ) (frontendShell, bool) {
 	shell := frontendShell{reducedEffects: reducedEffectsCookie(request)}
-	cookie, err := request.Cookie(sessionCookieName)
+	cookie, err := sessionCookie(request)
 	if err != nil {
 		return shell, true
 	}
@@ -1372,6 +1384,7 @@ func (handlers frontendHandlers) setup(response http.ResponseWriter, request *ht
 		request.Form.Get("handle"),
 		request.Form.Get("display_name"),
 		request.Form.Get("password"),
+		requestSessionPurpose(request),
 	)
 	switch {
 	case errors.Is(err, auth.ErrAuthenticationBusy):
@@ -1434,7 +1447,7 @@ func (handlers frontendHandlers) signIn(response http.ResponseWriter, request *h
 		return
 	}
 	if request.Method == http.MethodGet || request.Method == http.MethodHead {
-		if cookie, cookieErr := request.Cookie(sessionCookieName); cookieErr == nil {
+		if cookie, cookieErr := sessionCookie(request); cookieErr == nil {
 			_, authenticateErr := handlers.authentication.Authenticate(
 				request.Context(),
 				cookie.Value,
@@ -1496,6 +1509,7 @@ func (handlers frontendHandlers) signIn(response http.ResponseWriter, request *h
 		request.Context(),
 		handle,
 		request.Form.Get("password"),
+		requestSessionPurpose(request),
 	)
 	switch {
 	case errors.Is(err, auth.ErrAuthenticationBusy):
@@ -1625,7 +1639,7 @@ func (handlers frontendHandlers) effects(response http.ResponseWriter, request *
 		return
 	}
 	enabled := request.Form.Get("reduce_effects") == "true"
-	if cookie, err := request.Cookie(sessionCookieName); err == nil {
+	if cookie, err := sessionCookie(request); err == nil {
 		if err = handlers.authentication.SetReducedEffects(
 			request.Context(),
 			cookie.Value,
@@ -1654,8 +1668,9 @@ func (handlers frontendHandlers) signOut(response http.ResponseWriter, request *
 	if !handlers.validForm(response, request) {
 		return
 	}
-	if cookie, err := request.Cookie(sessionCookieName); err == nil {
-		if err = handlers.authentication.SignOut(request.Context(), cookie.Value); err != nil {
+	// A sign-out ends the Crew session and the public session of the browser.
+	for _, token := range sessionTokens(request) {
+		if err := handlers.authentication.SignOut(request.Context(), token); err != nil {
 			handlers.frontendError(response, request, "sign out Account", err)
 			return
 		}

@@ -76,6 +76,9 @@ var (
 	// ErrStorageDegraded means only previously validated sessions may continue
 	// to the nondurable Emergency Alert path.
 	ErrStorageDegraded = errors.New("storage is degraded")
+	// ErrCrewSessionRequired means a public session tried to change the
+	// credentials of an Account that holds Crew authority.
+	ErrCrewSessionRequired = errors.New("a Crew session is required")
 	// ErrFinalCredential means removal would leave an enabled Account unable to authenticate.
 	ErrFinalCredential = store.ErrFinalCredential
 )
@@ -89,6 +92,11 @@ type Account struct {
 	EventRoles    map[int]viewer.Role
 	EventNames    map[int]string
 	EventScopes   map[int]viewer.EventScope
+	// CrewAuthorityWithheld is true for a public session of an Account that
+	// holds Administrator authority or an Event Grant. Such a session cannot
+	// change the credentials of the Account, because a new credential could
+	// start a Crew session.
+	CrewAuthorityWithheld bool
 }
 
 // Profile is one Account's private settings or public projection.
@@ -127,7 +135,11 @@ type AuditEntry struct {
 type Session struct {
 	Token     string
 	ExpiresAt time.Time
-	Account   Account
+	// Account is the Account as the credential check read it, without its
+	// Event Grants. Authenticate the token for the authority of the session.
+	Account Account
+	// Purpose is fixed when the session is created.
+	Purpose SessionPurpose
 }
 
 // RecoveryToken is a write-only Administrator-assisted Account recovery credential.
@@ -200,6 +212,7 @@ type Service struct {
 type validatedSession struct {
 	account   Account
 	expiresAt time.Time
+	purpose   SessionPurpose
 }
 
 // New creates an authentication Service with explicit dependencies.
@@ -266,10 +279,11 @@ func (service *Service) storageDegraded() bool {
 func cloneAccount(source Account) Account {
 	cloned := Account{
 		ID: source.ID, Handle: source.Handle, Name: source.Name,
-		Administrator: source.Administrator,
-		EventRoles:    make(map[int]viewer.Role, len(source.EventRoles)),
-		EventNames:    make(map[int]string, len(source.EventNames)),
-		EventScopes:   make(map[int]viewer.EventScope, len(source.EventScopes)),
+		Administrator:         source.Administrator,
+		CrewAuthorityWithheld: source.CrewAuthorityWithheld,
+		EventRoles:            make(map[int]viewer.Role, len(source.EventRoles)),
+		EventNames:            make(map[int]string, len(source.EventNames)),
+		EventScopes:           make(map[int]viewer.EventScope, len(source.EventScopes)),
 	}
 	maps.Copy(cloned.EventRoles, source.EventRoles)
 	maps.Copy(cloned.EventNames, source.EventNames)

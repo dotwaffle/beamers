@@ -169,6 +169,7 @@ func seedDemoInstallation(
 		"administrator",
 		"Demo Administrator",
 		demoPassword,
+		auth.CrewSession,
 	)
 	if err != nil {
 		return err

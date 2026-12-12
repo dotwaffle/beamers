@@ -188,8 +188,7 @@ func TestBackupCommandCreatesAndVerifiesSanitizedArchive(t *testing.T) {
 		t.Context(),
 		bootstrapToken,
 		"Administrator",
-		"correct horse battery staple",
-	); err != nil {
+		"correct horse battery staple", auth.CrewSession); err != nil {
 		t.Fatalf("bootstrap Administrator: %v", err)
 	}
 	if err = installation.Close(); err != nil {
@@ -322,8 +321,7 @@ func TestBackupCommandCreatesAndVerifiesSanitizedArchive(t *testing.T) {
 	if _, err = restored.Authentication().SignIn(
 		t.Context(),
 		"Administrator",
-		"correct horse battery staple",
-	); !errors.Is(err, auth.ErrAuthenticationFailed) {
+		"correct horse battery staple", auth.CrewSession); !errors.Is(err, auth.ErrAuthenticationFailed) {
 		t.Fatalf("restored old credential error = %v", err)
 	}
 	restoredBootstrap, err := restored.Authentication().IssueBootstrap(t.Context())
@@ -334,8 +332,7 @@ func TestBackupCommandCreatesAndVerifiesSanitizedArchive(t *testing.T) {
 		t.Context(),
 		restoredBootstrap,
 		"Administrator",
-		"new correct horse battery staple",
-	); err != nil {
+		"new correct horse battery staple", auth.CrewSession); err != nil {
 		t.Fatalf("re-bootstrap restored Administrator: %v", err)
 	}
 	if err = restored.Close(); err != nil {

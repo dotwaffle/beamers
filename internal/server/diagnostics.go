@@ -129,7 +129,7 @@ func registerDiagnosticsRoutes(
 		) {
 			return
 		}
-		cookie, err := request.Cookie(sessionCookieName)
+		cookie, err := sessionCookie(request)
 		if err != nil {
 			http.Error(response, "authentication required", http.StatusUnauthorized)
 			return

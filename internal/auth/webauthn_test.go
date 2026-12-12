@@ -134,8 +134,7 @@ func TestWebAuthnCredentialLifecycleSurvivesRestart(t *testing.T) {
 	if _, signInErr := service.SignIn(
 		t.Context(),
 		account.Handle,
-		"administrator password",
-	); !errors.Is(signInErr, ErrAuthenticationFailed) {
+		"administrator password", CrewSession); !errors.Is(signInErr, ErrAuthenticationFailed) {
 		t.Fatalf("removed password sign-in error = %v", signInErr)
 	}
 
@@ -173,10 +172,13 @@ func TestWebAuthnCredentialLifecycleSurvivesRestart(t *testing.T) {
 		t.Context(),
 		rp,
 		signIn.CeremonyID,
-		[]byte(assertionResponse),
-	)
+		[]byte(assertionResponse), PublicSession)
+
 	if err != nil {
 		t.Fatalf("finish WebAuthn sign-in after restart: %v", err)
+	}
+	if _, crewErr := restarted.Authenticate(RequireCrewSession(t.Context()), session.Token); !errors.Is(crewErr, ErrInvalidSession) {
+		t.Fatalf("public session on a Crew route error = %v, want %v", crewErr, ErrInvalidSession)
 	}
 	if session.Account.ID != account.ID || session.Token == "" {
 		t.Fatalf("WebAuthn Account session = %+v", session)

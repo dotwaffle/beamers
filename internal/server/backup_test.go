@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	_ "github.com/dotwaffle/beamers/ent/runtime"
+	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/backup"
 	"github.com/dotwaffle/beamers/internal/operations"
 )
@@ -38,8 +39,8 @@ func TestAdministratorDownloadsFullFidelityBackupAfterReauthentication(t *testin
 		t.Context(),
 		bootstrapToken,
 		"Administrator",
-		"correct horse battery staple",
-	)
+		"correct horse battery staple", auth.CrewSession)
+
 	if err != nil {
 		t.Fatalf("bootstrap Administrator: %v", err)
 	}
@@ -115,8 +116,7 @@ func TestAdministratorDownloadsFullFidelityBackupAfterReauthentication(t *testin
 	if _, err = restored.Authentication().SignIn(
 		t.Context(),
 		"Administrator",
-		"correct horse battery staple",
-	); err != nil {
+		"correct horse battery staple", auth.CrewSession); err != nil {
 		_ = restored.Close()
 		t.Fatalf("sign in after Full-Fidelity Restore: %v", err)
 	}

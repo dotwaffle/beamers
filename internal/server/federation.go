@@ -125,7 +125,7 @@ func (handlers *federationHandlers) begin(
 			http.Error(response, "invalid federation mode", http.StatusBadRequest)
 			return
 		}
-		cookie, err := request.Cookie(sessionCookieName)
+		cookie, err := sessionCookie(request)
 		if err != nil {
 			http.Error(response, "authentication required", http.StatusUnauthorized)
 			return
@@ -232,6 +232,7 @@ func (handlers *federationHandlers) callback(
 		identity.Subject,
 		identity.DisplayName,
 		handlers.sceneID.Public().AllowAccountCreation,
+		requestSessionPurpose(request),
 	)
 	switch {
 	case errors.Is(err, auth.ErrRegistrationClosed):
@@ -252,7 +253,7 @@ func (handlers *federationHandlers) finishLink(
 	flow federationFlow,
 	identity federation.Identity,
 ) {
-	cookie, err := request.Cookie(sessionCookieName)
+	cookie, err := sessionCookie(request)
 	if err != nil {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
 		return
@@ -274,6 +275,8 @@ func (handlers *federationHandlers) finishLink(
 		"link-sceneid-"+base64.RawURLEncoding.EncodeToString(flow.bindingHash[:]),
 	)
 	switch {
+	case errors.Is(err, auth.ErrCrewSessionRequired):
+		http.Error(response, crewSessionRequiredMessage, http.StatusForbidden)
 	case errors.Is(err, auth.ErrAccountExists):
 		http.Error(response, "SceneID identity is linked to another Account", http.StatusConflict)
 	case err != nil:
@@ -314,7 +317,7 @@ func (handlers *federationHandlers) finishProof(
 	flow federationFlow,
 	identity federation.Identity,
 ) {
-	cookie, err := request.Cookie(sessionCookieName)
+	cookie, err := sessionCookie(request)
 	if err != nil {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
 		return

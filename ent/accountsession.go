@@ -28,6 +28,8 @@ type AccountSession struct {
 	ExpiresAt time.Time `json:"expires_at,omitempty"`
 	// RevokedAt holds the value of the "revoked_at" field.
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+	// Crew holds the value of the "crew" field.
+	Crew bool `json:"crew,omitempty"`
 	// Edges holds the relations/edges for other nodes in the graph.
 	// The values are being populated by the AccountSessionQuery when eager-loading is set.
 	Edges        AccountSessionEdges `json:"edges"`
@@ -59,6 +61,8 @@ func (*AccountSession) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
+		case accountsession.FieldCrew:
+			values[i] = new(sql.NullBool)
 		case accountsession.FieldID, accountsession.FieldAccountID:
 			values[i] = new(sql.NullInt64)
 		case accountsession.FieldTokenHash:
@@ -117,6 +121,12 @@ func (_m *AccountSession) assignValues(columns []string, values []any) error {
 				_m.RevokedAt = new(time.Time)
 				*_m.RevokedAt = value.Time
 			}
+		case accountsession.FieldCrew:
+			if value, ok := values[i].(*sql.NullBool); !ok {
+				return fmt.Errorf("unexpected type %T for field crew", values[i])
+			} else if value.Valid {
+				_m.Crew = value.Bool
+			}
 		default:
 			_m.selectValues.Set(columns[i], values[i])
 		}
@@ -173,6 +183,9 @@ func (_m *AccountSession) String() string {
 		builder.WriteString("revoked_at=")
 		builder.WriteString(v.Format(time.ANSIC))
 	}
+	builder.WriteString(", ")
+	builder.WriteString("crew=")
+	builder.WriteString(fmt.Sprintf("%v", _m.Crew))
 	builder.WriteByte(')')
 	return builder.String()
 }

@@ -166,8 +166,8 @@ func prepareRealisticCapacityFixture(tb testing.TB) capacityFixture {
 		t.Context(),
 		bootstrap,
 		"Realistic Administrator",
-		"correct horse battery staple",
-	)
+		"correct horse battery staple", auth.CrewSession)
+
 	if err != nil {
 		t.Fatalf("bootstrap realistic Administrator: %v", err)
 	}

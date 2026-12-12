@@ -99,8 +99,7 @@ func TestWebAuthnProofIsItsOwnCeremony(t *testing.T) {
 	// A proof ceremony does not finish as a sign-in.
 	begun := begin()
 	if _, err = service.FinishWebAuthnSignIn(
-		t.Context(), rp, begun.CeremonyID, proofTestAssertion(t, authenticator, credential, begun),
-	); !errors.Is(err, ErrAuthenticationFailed) {
+		t.Context(), rp, begun.CeremonyID, proofTestAssertion(t, authenticator, credential, begun), CrewSession); !errors.Is(err, ErrAuthenticationFailed) {
 		t.Fatalf("proof ceremony finished as a sign-in: %v", err)
 	}
 	// A sign-in ceremony does not finish as a proof.

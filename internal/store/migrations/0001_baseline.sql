@@ -48,6 +48,7 @@ CREATE TABLE `account_sessions` (
   `created_at` datetime NOT NULL,
   `expires_at` datetime NOT NULL,
   `revoked_at` datetime NULL,
+  `crew` bool NOT NULL DEFAULT (false),
   CONSTRAINT `account_sessions_accounts_sessions` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION
 );
 -- Create index "account_sessions_token_hash_key" to table: "account_sessions"

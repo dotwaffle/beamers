@@ -109,8 +109,8 @@ func TestSceneIDBrowserFlowNeverMergesMutableProfiles(t *testing.T) {
 		t.Context(),
 		bootstrap,
 		"Ada Admin",
-		"administrator password",
-	)
+		"administrator password", auth.CrewSession)
+
 	if err != nil {
 		t.Fatalf("bootstrap Administrator: %v", err)
 	}
@@ -294,7 +294,7 @@ func TestSceneIDBrowserFlowNeverMergesMutableProfiles(t *testing.T) {
 	providerState.Lock()
 	providerState.subject = "linked-administrator"
 	providerState.Unlock()
-	otherSession, err := authentication.SignIn(t.Context(), "Ada Admin", "administrator password")
+	otherSession, err := authentication.SignIn(t.Context(), "Ada Admin", "administrator password", auth.CrewSession)
 	if err != nil {
 		t.Fatalf("second Administrator session: %v", err)
 	}

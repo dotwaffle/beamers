@@ -212,6 +212,7 @@ func createFederatedSession(
 		transaction,
 		found.ID,
 		params.SessionHash,
+		params.SessionCrew,
 		params.Now,
 		params.SessionExpiry,
 	)
@@ -234,6 +235,7 @@ type FederatedSessionParams struct {
 	WebAuthnUserHandle   []byte
 	AllowAccountCreation bool
 	SessionHash          string
+	SessionCrew          bool
 	Now                  time.Time
 	SessionExpiry        time.Time
 }

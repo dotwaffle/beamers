@@ -756,7 +756,7 @@ func (handlers overrideHandlers) commandContext(
 	request *http.Request,
 	allowDegraded bool,
 ) (auth.Account, int, bool) {
-	cookie, err := request.Cookie(sessionCookieName)
+	cookie, err := sessionCookie(request)
 	if err != nil {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
 		return auth.Account{}, 0, false

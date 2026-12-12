@@ -433,8 +433,8 @@ func testBackupRetainsSecureCreateAccountReceipt(t *testing.T, mode Mode) {
 		ctx,
 		bootstrap,
 		"Ada Admin",
-		"administrator password",
-	)
+		"administrator password", auth.CrewSession)
+
 	if err != nil {
 		t.Fatalf("bootstrap Administrator: %v", err)
 	}

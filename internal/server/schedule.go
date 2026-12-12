@@ -767,7 +767,7 @@ func (handlers scheduleHandlers) account(
 	required bool,
 	returnTo string,
 ) (auth.Account, bool, bool) {
-	cookie, err := request.Cookie(sessionCookieName)
+	cookie, err := sessionCookie(request)
 	if err != nil {
 		if required {
 			http.Redirect(

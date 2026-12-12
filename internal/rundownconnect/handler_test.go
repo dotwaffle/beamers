@@ -165,8 +165,8 @@ func openHandlerTest(t *testing.T) (*store.SQLite, *auth.Service, auth.Session, 
 		t.Fatalf("issue Administrator bootstrap: %v", err)
 	}
 	session, err := authentication.BootstrapAdministrator(
-		t.Context(), bootstrap, "Producer", "correct horse battery staple",
-	)
+		t.Context(), bootstrap, "Producer", "correct horse battery staple", auth.CrewSession)
+
 	if err != nil {
 		t.Fatalf("bootstrap Administrator: %v", err)
 	}

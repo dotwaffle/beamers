@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/frontend"
 )
 
@@ -137,7 +138,11 @@ func (routes *routeMux) contract(request *http.Request) (routeContract, bool) {
 type interfaceRequestContextKey struct{}
 
 type interfaceRequest struct {
-	secure         bool
+	kind   interfaceKind
+	secure bool
+	// crewTransport is true when ADR 0030 permits Crew access over the
+	// transport of this request. Only such a request starts a Crew session.
+	crewTransport  bool
 	clientAddress  string
 	allowPlaintext bool
 	publicOnly     bool
@@ -163,7 +168,7 @@ func protectInterfaces(
 			clientAddress = request.RemoteAddr
 		}
 		if trustedPeer {
-			secure = forwardedSchemeIsHTTPS(request.Header.Get("X-Forwarded-Proto"))
+			secure = forwardedSchemeIsHTTPS(request.Header.Values("X-Forwarded-Proto"))
 			clientAddress = forwardedClientAddress(request.Header.Values("X-Forwarded-For"), peer, policy.trustedProxies)
 		}
 		setBrowserProtectionHeaders(response, secure)
@@ -205,7 +210,9 @@ func protectInterfaces(
 
 		warnings := insecureWarnings(kind, policy)
 		details := interfaceRequest{
-			secure: secure, clientAddress: clientAddress,
+			kind: kind, secure: secure, clientAddress: clientAddress,
+			crewTransport: secure || listenerIsLoopback(policy.listenerAddress) ||
+				policy.allowInsecureCrew && !policy.publicOnly,
 			allowPlaintext: allowPlaintext, publicOnly: policy.publicOnly,
 			trustedPeer: trustedPeer,
 		}
@@ -214,6 +221,10 @@ func protectInterfaces(
 			interfaceRequestContextKey{},
 			details,
 		)
+		if kind == crewInterface {
+			// A Crew route accepts only a Crew session (ADR 0065).
+			requestContext = auth.RequireCrewSession(requestContext)
+		}
 		cancel := func() {}
 		if timeout := contract.requestTimeout(); timeout > 0 {
 			requestContext, cancel = context.WithTimeout(requestContext, timeout)
@@ -581,6 +592,51 @@ func requestIsSecure(request *http.Request) bool {
 	return request.TLS != nil
 }
 
+// requestSessionPurpose returns the purpose of a session that starts with
+// this request. A request without interface details starts a public session.
+func requestSessionPurpose(request *http.Request) auth.SessionPurpose {
+	details, ok := request.Context().Value(interfaceRequestContextKey{}).(interfaceRequest)
+	if ok && details.crewTransport {
+		return auth.CrewSession
+	}
+	return auth.PublicSession
+}
+
+// sessionCookie returns the cookie that carries the session of the request.
+// A Crew route reads only the Crew cookie. Other routes prefer the Crew
+// cookie, because a Crew session also has the authority of an attendee.
+func sessionCookie(request *http.Request) (*http.Cookie, error) {
+	cookie, err := request.Cookie(sessionCookieName)
+	if err == nil {
+		return cookie, nil
+	}
+	details, ok := request.Context().Value(interfaceRequestContextKey{}).(interfaceRequest)
+	if ok && details.kind == crewInterface {
+		return nil, err
+	}
+	return request.Cookie(publicSessionCookieName)
+}
+
+// sessionTokens returns each session token that the request carries.
+func sessionTokens(request *http.Request) []string {
+	// The standard cookie parser returns no cookie at all for a request with
+	// very many cookies, and a sign-out would then revoke nothing. Read the
+	// header here, so each session cookie counts, also two of one name.
+	var tokens []string
+	for _, header := range request.Header.Values("Cookie") {
+		for pair := range strings.SplitSeq(header, ";") {
+			// The standard parser trims the name, so a name with a space
+			// before "=" authenticates. Trim it here too.
+			name, value, found := strings.Cut(pair, "=")
+			name = strings.TrimSpace(name)
+			if found && (name == sessionCookieName || name == publicSessionCookieName) {
+				tokens = append(tokens, strings.Trim(strings.TrimSpace(value), `"`))
+			}
+		}
+	}
+	return tokens
+}
+
 func requestPlaintextAllowed(request *http.Request) bool {
 	details, ok := request.Context().Value(interfaceRequestContextKey{}).(interfaceRequest)
 	return ok && details.allowPlaintext
@@ -622,9 +678,11 @@ func requestClientAddress(request *http.Request) string {
 	return authClientAddressFromRemote(request.RemoteAddr)
 }
 
-func forwardedSchemeIsHTTPS(value string) bool {
-	parts := strings.Split(value, ",")
-	return len(parts) == 1 && strings.EqualFold(strings.TrimSpace(parts[0]), "https")
+// forwardedSchemeIsHTTPS reports whether a trusted proxy forwarded HTTPS. A
+// request with more than one scheme, in one header line or in several, is
+// not HTTPS: the proxy kept a value that the client supplied.
+func forwardedSchemeIsHTTPS(values []string) bool {
+	return len(values) == 1 && strings.EqualFold(strings.TrimSpace(values[0]), "https")
 }
 
 func forwardedClientAddress(values []string, peer netip.Addr, trusted []netip.Prefix) string {

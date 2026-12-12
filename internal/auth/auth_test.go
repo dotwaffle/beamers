@@ -63,8 +63,8 @@ func TestBootstrapFirstAccountRejectsInvalidIdentityFields(t *testing.T) {
 				token,
 				testCase.handle,
 				testCase.displayName,
-				"correct horse battery staple",
-			)
+				"correct horse battery staple", CrewSession)
+
 			if !errors.Is(err, ErrInvalidAccountDetails) {
 				t.Fatalf("BootstrapFirstAccount error = %v, want %v", err, ErrInvalidAccountDetails)
 			}
@@ -150,8 +150,8 @@ func TestOpenRegistrationSeparatesHandleFromDisplayName(t *testing.T) {
 	session, err := service.SignIn(
 		t.Context(),
 		"PAT",
-		"participant correct horse battery staple",
-	)
+		"participant correct horse battery staple", CrewSession)
+
 	if err != nil || session.Account.ID != registered.ID {
 		t.Fatalf("case-insensitive sign-in = %+v, %v", session.Account, err)
 	}
@@ -176,8 +176,7 @@ func TestOpenRegistrationSeparatesHandleFromDisplayName(t *testing.T) {
 	if _, err = service.SignIn(
 		t.Context(),
 		"pat",
-		"participant correct horse battery staple",
-	); err != nil {
+		"participant correct horse battery staple", CrewSession); err != nil {
 		t.Fatalf("existing sign-in while registration closed: %v", err)
 	}
 }
@@ -203,8 +202,8 @@ func TestPublicProfileIsPrivateByDefaultAndDetachedOnDisable(t *testing.T) {
 	session, err := service.SignIn(
 		t.Context(),
 		"profile-owner",
-		"profile correct horse battery staple",
-	)
+		"profile correct horse battery staple", CrewSession)
+
 	if err != nil {
 		t.Fatalf("sign in profile owner: %v", err)
 	}
@@ -271,8 +270,8 @@ func TestUpdateProfileReplayDoesNotRegressSessionCache(t *testing.T) {
 	session, err := service.SignIn(
 		t.Context(),
 		"replay-owner",
-		"replay correct horse battery staple",
-	)
+		"replay correct horse battery staple", CrewSession)
+
 	if err != nil {
 		t.Fatalf("sign in replay owner: %v", err)
 	}
@@ -405,8 +404,8 @@ func TestAuthenticateUsesOnlyUnexpiredPreviouslyValidatedSessionDuringStorageFai
 		t.Context(),
 		bootstrap,
 		"Ada Admin",
-		"correct horse battery staple",
-	)
+		"correct horse battery staple", CrewSession)
+
 	if err != nil {
 		t.Fatalf("bootstrap Administrator: %v", err)
 	}
@@ -453,8 +452,8 @@ func TestAuthenticateUsesOnlyUnexpiredPreviouslyValidatedSessionDuringStorageFai
 	_, signInErr := service.SignIn(
 		t.Context(),
 		"Ada Admin",
-		"correct horse battery staple",
-	)
+		"correct horse battery staple", CrewSession)
+
 	if !errors.Is(signInErr, ErrStorageDegraded) {
 		t.Fatalf("new sign-in during undetected failure error = %v", signInErr)
 	}
@@ -486,8 +485,8 @@ func TestAuthenticateUsesOnlyUnexpiredPreviouslyValidatedSessionDuringStorageFai
 	_, signInErr = service.SignIn(
 		t.Context(),
 		"Ada Admin",
-		"correct horse battery staple",
-	)
+		"correct horse battery staple", CrewSession)
+
 	if !errors.Is(signInErr, ErrStorageDegraded) {
 		t.Fatalf("new sign-in while degraded error = %v", signInErr)
 	}
@@ -520,8 +519,7 @@ func TestAuthenticateUsesOnlyUnexpiredPreviouslyValidatedSessionDuringStorageFai
 	if _, signInErr = service.SignIn(
 		t.Context(),
 		"Ada Admin",
-		"correct horse battery staple",
-	); signInErr == nil {
+		"correct horse battery staple", CrewSession); signInErr == nil {
 		t.Fatal("new sign-in succeeded without storage")
 	}
 }
@@ -562,8 +560,8 @@ func TestSignInBoundsSessionsAndPrunesExpiryWithoutTokenReuse(t *testing.T) {
 		t.Context(),
 		bootstrap,
 		"Ada Admin",
-		"correct horse battery staple",
-	)
+		"correct horse battery staple", CrewSession)
+
 	if err != nil {
 		t.Fatalf("bootstrap Administrator: %v", err)
 	}
@@ -572,8 +570,8 @@ func TestSignInBoundsSessionsAndPrunesExpiryWithoutTokenReuse(t *testing.T) {
 		session, signInErr := service.SignIn(
 			t.Context(),
 			"Ada Admin",
-			"correct horse battery staple",
-		)
+			"correct horse battery staple", CrewSession)
+
 		if signInErr != nil {
 			t.Fatalf("sign in: %v", signInErr)
 		}
@@ -605,8 +603,8 @@ func TestSignInBoundsSessionsAndPrunesExpiryWithoutTokenReuse(t *testing.T) {
 	replacement, err := service.SignIn(
 		t.Context(),
 		"Ada Admin",
-		"correct horse battery staple",
-	)
+		"correct horse battery staple", CrewSession)
+
 	if err != nil {
 		t.Fatalf("sign in after expiry: %v", err)
 	}
@@ -646,8 +644,8 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 	oldSession, err := service.SignIn(
 		t.Context(),
 		participant.Handle,
-		"participant correct horse battery staple",
-	)
+		"participant correct horse battery staple", CrewSession)
+
 	if err != nil {
 		t.Fatalf("sign in participant: %v", err)
 	}
@@ -687,8 +685,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 		participant.Handle,
 		oldCodes[0],
 		"replacement correct horse battery staple",
-		"recover-with-replaced-code",
-	); !errors.Is(err, ErrAuthenticationFailed) {
+		"recover-with-replaced-code", CrewSession); !errors.Is(err, ErrAuthenticationFailed) {
 		t.Fatalf("replaced Recovery Code error = %v, want %v", err, ErrAuthenticationFailed)
 	}
 
@@ -707,13 +704,16 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 		participant.Handle,
 		codes[0],
 		"replacement correct horse battery staple",
-		"recover-with-current-code",
-	)
+		"recover-with-current-code", PublicSession)
+
 	if err != nil {
 		t.Fatalf("recover with Account code after restart: %v", err)
 	}
 	if recovered.Account.ID != participant.ID {
 		t.Fatalf("recovered Account = %+v, want %d", recovered.Account, participant.ID)
+	}
+	if _, crewErr := restarted.Authenticate(RequireCrewSession(t.Context()), recovered.Token); !errors.Is(crewErr, ErrInvalidSession) {
+		t.Fatalf("public session on a Crew route error = %v, want %v", crewErr, ErrInvalidSession)
 	}
 	if _, err = restarted.Authenticate(t.Context(), oldSession.Token); !errors.Is(
 		err,
@@ -726,8 +726,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 		participant.Handle,
 		codes[0],
 		"replacement correct horse battery staple",
-		"recover-with-current-code",
-	); !errors.Is(err, ErrRecoveryAlreadyCompleted) {
+		"recover-with-current-code", CrewSession); !errors.Is(err, ErrRecoveryAlreadyCompleted) {
 		t.Fatalf("retried Recovery command error = %v, want %v", err, ErrRecoveryAlreadyCompleted)
 	}
 	if _, err = restarted.Recover(
@@ -735,8 +734,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 		participant.Handle,
 		codes[0],
 		"another replacement horse battery staple",
-		"reuse-current-code",
-	); !errors.Is(err, ErrAuthenticationFailed) {
+		"reuse-current-code", CrewSession); !errors.Is(err, ErrAuthenticationFailed) {
 		t.Fatalf("reused Recovery Code error = %v, want %v", err, ErrAuthenticationFailed)
 	}
 
@@ -765,8 +763,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 		participant.Handle,
 		token.Token,
 		"expired token horse battery staple",
-		"recover-with-expired-token",
-	); !errors.Is(err, ErrAuthenticationFailed) {
+		"recover-with-expired-token", CrewSession); !errors.Is(err, ErrAuthenticationFailed) {
 		t.Fatalf("expired Administrator Recovery Token error = %v, want %v", err, ErrAuthenticationFailed)
 	}
 	validToken, err := restarted.IssueRecoveryToken(
@@ -784,22 +781,19 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 		participant.Handle,
 		validToken.Token,
 		"administrator recovered horse battery staple",
-		"recover-with-administrator-token",
-	); err != nil {
+		"recover-with-administrator-token", CrewSession); err != nil {
 		t.Fatalf("consume Administrator Recovery Token: %v", err)
 	}
 	if _, err = restarted.SignIn(
 		t.Context(),
 		participant.Handle,
-		"administrator recovered horse battery staple",
-	); err != nil {
+		"administrator recovered horse battery staple", CrewSession); err != nil {
 		t.Fatalf("sign in with recovered Credential: %v", err)
 	}
 	if _, err = restarted.SignIn(
 		t.Context(),
 		participant.Handle,
-		"replacement correct horse battery staple",
-	); !errors.Is(err, ErrAuthenticationFailed) {
+		"replacement correct horse battery staple", CrewSession); !errors.Is(err, ErrAuthenticationFailed) {
 		t.Fatalf("replaced Credential error = %v, want %v", err, ErrAuthenticationFailed)
 	}
 	if _, err = restarted.Recover(
@@ -807,8 +801,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 		participant.Handle,
 		validToken.Token,
 		"reused administrator horse battery staple",
-		"reuse-administrator-token",
-	); !errors.Is(err, ErrAuthenticationFailed) {
+		"reuse-administrator-token", CrewSession); !errors.Is(err, ErrAuthenticationFailed) {
 		t.Fatalf("reused Administrator Recovery Token error = %v, want %v", err, ErrAuthenticationFailed)
 	}
 	if _, err = restarted.IssueRecoveryToken(
@@ -833,8 +826,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 		administrator.Handle,
 		administratorCodes[0],
 		"administrator host recovery required",
-		"recover-last-administrator-with-code",
-	); !errors.Is(err, ErrAuthenticationFailed) {
+		"recover-last-administrator-with-code", CrewSession); !errors.Is(err, ErrAuthenticationFailed) {
 		t.Fatalf(
 			"last Administrator Recovery Code error = %v, want %v",
 			err,
@@ -908,8 +900,8 @@ func openAccountTestService(t *testing.T) (*Service, Account) {
 		t.Context(),
 		bootstrap,
 		"Ada Admin",
-		"administrator password",
-	)
+		"administrator password", CrewSession)
+
 	if err != nil {
 		t.Fatalf("bootstrap Administrator: %v", err)
 	}
