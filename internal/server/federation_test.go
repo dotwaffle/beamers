@@ -10,6 +10,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -234,6 +235,79 @@ func TestSceneIDBrowserFlowNeverMergesMutableProfiles(t *testing.T) {
 	linkedAccount := authenticatedFederationAccount(t, installation, linkedSignIn, beamers.URL)
 	if linkedAccount.ID != administrator.Account.ID {
 		t.Fatalf("linked SceneID Account = %+v, want Administrator", linkedAccount)
+	}
+
+	// A proof flow records a fresh proof for the session, the change and the
+	// target Account. It signs nobody in.
+	authentication := installation.Authentication()
+	target := firstAccount.ID
+	beginProof := func(change string) string {
+		t.Helper()
+		response := doFederationRequest(
+			t, linkClient, http.MethodPost, beamers.URL+"/auth/federation/sceneid/begin",
+			url.Values{
+				"mode": {"proof"}, "csrf_token": {csrf},
+				"change": {change}, "account_id": {strconv.Itoa(target)},
+			}.Encode(),
+		)
+		defer func() { _ = response.Body.Close() }()
+		location, parseErr := url.Parse(response.Header.Get("Location"))
+		if response.StatusCode != http.StatusSeeOther || parseErr != nil {
+			t.Fatalf("begin SceneID proof = %d, %v", response.StatusCode, parseErr)
+		}
+		return location.Query().Get("state")
+	}
+	proven := finishSceneID(t, linkClient, beamers.URL, beginProof("grant"))
+	_ = proven.Body.Close()
+	wantReturn := "/backstage/administration/authority?change=grant&account_id=" + strconv.Itoa(target)
+	if proven.StatusCode != http.StatusSeeOther || proven.Header.Get("Location") != wantReturn {
+		t.Fatalf("SceneID proof callback = %d to %q, want a redirect to %q",
+			proven.StatusCode, proven.Header.Get("Location"), wantReturn)
+	}
+	for _, cookie := range proven.Cookies() {
+		if cookie.Name == sessionCookieName {
+			t.Fatal("the SceneID proof callback set a session")
+		}
+	}
+	if !authentication.HasFreshProof(administrator.Token, auth.AuthorityGrant, target) ||
+		authentication.HasFreshProof(administrator.Token, auth.AuthorityRevoke, target) {
+		t.Fatal("the SceneID proof flow did not record exactly the proof that it was started for")
+	}
+	if err = authentication.GrantAdministrator(
+		t.Context(), administrator.Account, administrator.Token, target, "grant-with-sceneid-proof",
+	); err != nil {
+		t.Fatalf("grant with a SceneID proof: %v", err)
+	}
+
+	// A subject that is linked to another Account proves nothing.
+	providerState.Lock()
+	providerState.subject = "scene-subject-two"
+	providerState.Unlock()
+	stranger := finishSceneID(t, linkClient, beamers.URL, beginProof("revoke"))
+	_ = stranger.Body.Close()
+	if stranger.StatusCode != http.StatusUnauthorized ||
+		authentication.HasFreshProof(administrator.Token, auth.AuthorityRevoke, target) {
+		t.Fatalf("SceneID proof with the identity of another Account = %d", stranger.StatusCode)
+	}
+
+	// The callback must carry the session that started the flow.
+	providerState.Lock()
+	providerState.subject = "linked-administrator"
+	providerState.Unlock()
+	otherSession, err := authentication.SignIn(t.Context(), "Ada Admin", "administrator password")
+	if err != nil {
+		t.Fatalf("second Administrator session: %v", err)
+	}
+	state := beginProof("revoke")
+	linkClient.Jar.SetCookies(beamersURL, []*http.Cookie{{
+		Name: sessionCookieName, Value: otherSession.Token, Path: "/",
+	}})
+	swapped := finishSceneID(t, linkClient, beamers.URL, state)
+	_ = swapped.Body.Close()
+	if swapped.StatusCode != http.StatusUnauthorized ||
+		authentication.HasFreshProof(administrator.Token, auth.AuthorityRevoke, target) ||
+		authentication.HasFreshProof(otherSession.Token, auth.AuthorityRevoke, target) {
+		t.Fatalf("SceneID proof callback from another session = %d", swapped.StatusCode)
 	}
 }
 

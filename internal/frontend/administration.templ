@@ -577,6 +577,8 @@ type AdministrationAuthorityPage struct {
 	PasswordActive bool
 	// SecurityKey reports whether the Administrator has a WebAuthn Credential.
 	SecurityKey bool
+	// SceneID reports whether the Administrator has a linked SceneID identity.
+	SceneID bool
 	// Proven reports whether a fresh proof waits for this change.
 	Proven bool
 	Errors FormErrors
@@ -649,6 +651,19 @@ templ AdministrationAuthority(page AdministrationAuthorityPage) {
 							<h2 id="authority-security-key">Use a passkey or security key</h2>
 							<p data-webauthn-status role="status">Checking WebAuthn availability…</p>
 							<button type="button" data-webauthn-proof data-change={ page.change() } data-account-id={ strconv.Itoa(page.Target.ID) } hidden>Authenticate with passkey or security key</button>
+						</section>
+					}
+					if !page.Proven && page.SceneID {
+						<section class="stack" aria-labelledby="authority-sceneid">
+							<h2 id="authority-sceneid">Use SceneID</h2>
+							<p>SceneID confirms your identity and returns you to this page.</p>
+							<form method="post" action="/auth/federation/sceneid/begin">
+								<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
+								<input type="hidden" name="mode" value="proof"/>
+								<input type="hidden" name="change" value={ page.change() }/>
+								<input type="hidden" name="account_id" value={ strconv.Itoa(page.Target.ID) }/>
+								<button type="submit">Authenticate with SceneID</button>
+							</form>
 						</section>
 					}
 					<p><a href="/backstage/administration">Cancel</a></p>

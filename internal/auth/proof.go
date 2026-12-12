@@ -87,3 +87,40 @@ func (service *Service) ProveWithPassword(
 	service.recordProof(newProofKey(sessionToken, change, accountID))
 	return nil
 }
+
+// ProveWithFederatedIdentity records a fresh proof for one change of
+// Administrator authority after a provider confirmed a subject. The subject
+// must already be an active Federated Identity of the Administrator. It
+// creates no session, no Account and no link.
+//
+// The provider gives no time of authentication, so this proves that the
+// browser has a live session at the provider, and not that the person entered
+// a credential again. ADR 0066 states this limit.
+func (service *Service) ProveWithFederatedIdentity(
+	ctx context.Context,
+	actor Account,
+	sessionToken string,
+	change AuthorityChange,
+	accountID int,
+	provider string,
+	subject string,
+) error {
+	if !actor.Administrator {
+		return ErrAdministratorRequired
+	}
+	provider, subject, err := validateFederatedIdentity(provider, subject)
+	if err != nil {
+		return ErrAuthenticationFailed
+	}
+	identities, err := service.ListFederatedIdentities(ctx, actor)
+	if err != nil {
+		return err
+	}
+	for _, identity := range identities {
+		if !identity.Revoked && identity.Provider == provider && identity.Subject == subject {
+			service.recordProof(newProofKey(sessionToken, change, accountID))
+			return nil
+		}
+	}
+	return ErrAuthenticationFailed
+}

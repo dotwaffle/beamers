@@ -235,6 +235,14 @@ func (handlers administrationHandlers) renderAuthority(
 	securityKey := slices.ContainsFunc(credentials, func(credential auth.WebAuthnCredential) bool {
 		return !credential.Revoked
 	})
+	identities, err := authentication.ListFederatedIdentities(request.Context(), actor)
+	if err != nil {
+		handlers.browser.frontendError(response, request, "list Federated Identities", err)
+		return
+	}
+	sceneID := slices.ContainsFunc(identities, func(identity auth.FederatedIdentity) bool {
+		return !identity.Revoked && identity.Provider == "sceneid"
+	})
 	proven := false
 	if cookie, cookieErr := request.Cookie(sessionCookieName); cookieErr == nil {
 		proven = authentication.HasFreshProof(cookie.Value, target.change, target.account.ID)
@@ -253,6 +261,7 @@ func (handlers administrationHandlers) renderAuthority(
 			CommandID:      commandID,
 			PasswordActive: passwordActive,
 			SecurityKey:    securityKey,
+			SceneID:        sceneID,
 			Proven:         proven,
 			Errors:         formErrors,
 		}),
