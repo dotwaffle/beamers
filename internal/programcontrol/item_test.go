@@ -73,6 +73,10 @@ func TestStateFallsBackToTheCanonicalNextItem(t *testing.T) {
 	t.Parallel()
 	service := &Service{}
 	channel := store.ProgramChannelState{
+		Items: []store.ProgramItem{
+			{Kind: store.ProgramItemUpcoming, Title: "Final upcoming"},
+			{Kind: store.ProgramItemEntry, EntryID: 6, Title: "Aurora"},
+		},
 		Next: store.ProgramItem{Kind: store.ProgramItemEntry, EntryID: 6},
 	}
 	unselected := service.state(channel, controlState{})
@@ -88,13 +92,34 @@ func TestStateFallsBackToTheCanonicalNextItem(t *testing.T) {
 		hasOwner:   true,
 		requester:  Owner{AccountID: 2, Name: "Grace"},
 		hasRequest: true,
-		preview:    store.ProgramItem{Kind: store.ProgramItemUpcoming},
+		preview:    store.ProgramItem{Kind: store.ProgramItemUpcoming, Title: "Old upcoming"},
 	})
-	if selected.Preview.Kind != ItemUpcoming || selected.ControlRevision != 2 {
-		t.Fatalf("selected Preview = %+v", selected)
+	if selected.Preview.Kind != ItemUpcoming || selected.Preview.Title != "Final upcoming" ||
+		selected.PreviewUnavailable || selected.ControlRevision != 2 {
+		t.Fatalf("selected Preview = %+v, want the channel item with its current title", selected)
 	}
 	if selected.Owner == nil || selected.Owner.Name != "Ada" ||
 		selected.HandoverRequester == nil || selected.HandoverRequester.Name != "Grace" {
 		t.Fatalf("owned Channel state = %+v", selected)
+	}
+}
+
+func TestStateMarksAPreviewThatLeftTheChannel(t *testing.T) {
+	t.Parallel()
+	service := &Service{}
+	channel := store.ProgramChannelState{
+		Items: []store.ProgramItem{{Kind: store.ProgramItemEntry, EntryID: 6, Title: "Aurora"}},
+		Next:  store.ProgramItem{Kind: store.ProgramItemEntry, EntryID: 6, Title: "Aurora"},
+	}
+	for name, preview := range map[string]store.ProgramItem{
+		"removed Entry": {Kind: store.ProgramItemEntry, EntryID: 9, Title: "Gone"},
+		"retry of a scheduled Entry": {
+			Kind: store.ProgramItemEntry, EntryID: 6, Retry: true, Title: "Aurora",
+		},
+	} {
+		state := service.state(channel, controlState{preview: preview})
+		if !state.PreviewUnavailable || state.Preview != (Item{}) {
+			t.Fatalf("%s: state = %+v, want an unavailable Preview and no fallback", name, state)
+		}
 	}
 }

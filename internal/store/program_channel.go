@@ -171,6 +171,46 @@ func (installation *SQLite) LoadProgramChannel(
 	)
 }
 
+// ProgramControlSnapshot is one Program Channel together with the guard
+// values of its Competition, all read in one read transaction.
+type ProgramControlSnapshot struct {
+	Channel ProgramChannelState
+	// EntryOrder is set only for a Competition channel.
+	EntryOrder *ProgramEntryOrder
+	// EntryRevisions maps each Included Entry to its revision.
+	EntryRevisions map[int]int
+}
+
+// ProgramEntryOrder holds the Entry Order guard values that an Entry Take
+// names.
+type ProgramEntryOrder struct {
+	Revision    int
+	Fingerprint string
+}
+
+// LoadProgramControlSnapshot returns the Program Channel, the Entry Order
+// revision and fingerprint, and the Entry revisions from one read
+// transaction. Titles, revisions and the fingerprint therefore describe the
+// same Entry rows.
+func (installation *SQLite) LoadProgramControlSnapshot(
+	ctx context.Context,
+	eventID, sessionID int,
+	observedAt time.Time,
+) (ProgramControlSnapshot, error) {
+	if err := requireActor(ctx, "SQLite.LoadProgramControlSnapshot"); err != nil {
+		return ProgramControlSnapshot{}, err
+	}
+
+	return withReadTx(
+		ctx, installation.readClient(), "load Program control snapshot",
+		func(transaction *ent.Tx) (ProgramControlSnapshot, error) {
+			return loadProgramSnapshot(
+				ctx, transaction.Client(), eventID, sessionID, observedAt,
+			)
+		},
+	)
+}
+
 // LoadProgramChannelAt includes Result completion derived from server time.
 func (installation *SQLite) LoadProgramChannelAt(
 	ctx context.Context,
@@ -516,30 +556,41 @@ func loadProgramChannel(
 	eventID, sessionID int,
 	observedAt time.Time,
 ) (ProgramChannelState, error) {
+	snapshot, err := loadProgramSnapshot(ctx, client, eventID, sessionID, observedAt)
+	return snapshot.Channel, err
+}
+
+func loadProgramSnapshot(
+	ctx context.Context,
+	client *ent.Client,
+	eventID, sessionID int,
+	observedAt time.Time,
+) (ProgramControlSnapshot, error) {
 	found, err := client.Session.Query().
 		Where(session.IDEQ(sessionID), session.EventIDEQ(eventID)).
 		Only(ctx)
 	if ent.IsNotFound(err) {
-		return ProgramChannelState{}, ErrProgramItem
+		return ProgramControlSnapshot{}, ErrProgramItem
 	}
 	if err != nil {
-		return ProgramChannelState{}, opaqueError("load Program Channel Session", err)
+		return ProgramControlSnapshot{}, opaqueError("load Program Channel Session", err)
 	}
 	version, err := found.QueryPublishedVersions().
 		Order(ent.Desc(sessionpublishedversion.FieldPublishedRevision)).
 		First(ctx)
 	if err != nil {
-		return ProgramChannelState{}, opaqueError("load Program Channel Session version", err)
+		return ProgramControlSnapshot{}, opaqueError("load Program Channel Session version", err)
 	}
 	switch version.Type {
 	case sessionpublishedversion.TypeCompetition:
 		return loadCompetitionProgramChannel(ctx, client, found, version)
 	case sessionpublishedversion.TypeCeremony:
-		return loadPrizegivingProgramChannel(
+		channel, err := loadPrizegivingProgramChannel(
 			ctx, client, found, version, observedAt,
 		)
+		return ProgramControlSnapshot{Channel: channel}, err
 	default:
-		return ProgramChannelState{}, ErrProgramItem
+		return ProgramControlSnapshot{}, ErrProgramItem
 	}
 }
 
@@ -548,7 +599,9 @@ func loadCompetitionProgramChannel(
 	client *ent.Client,
 	found *ent.Session,
 	version *ent.SessionPublishedVersion,
-) (ProgramChannelState, error) {
+) (ProgramControlSnapshot, error) {
+	// The Entry query and competitionEntryOrder are the ones that the Take
+	// guard uses, so the fingerprint here is the one that a Take accepts.
 	entries, err := client.CompetitionEntry.Query().
 		Where(
 			competitionentry.CompetitionSessionIDEQ(found.ID),
@@ -557,16 +610,16 @@ func loadCompetitionProgramChannel(
 		Order(ent.Asc(competitionentry.FieldCreatedAt), ent.Asc(competitionentry.FieldID)).
 		All(ctx)
 	if err != nil {
-		return ProgramChannelState{}, opaqueError("load Program Channel Entries", err)
+		return ProgramControlSnapshot{}, opaqueError("load Program Channel Entries", err)
 	}
-	order, _, err := competitionEntryOrder(found, entries)
+	order, fingerprint, err := competitionEntryOrder(found, entries)
 	if err != nil {
-		return ProgramChannelState{}, err
+		return ProgramControlSnapshot{}, err
 	}
 	items := competitionProgramItems(version.Title, order.EntryIDs, entries)
 	locationIDs, err := version.QueryLocations().IDs(ctx)
 	if err != nil {
-		return ProgramChannelState{}, opaqueError("load Program Channel Locations", err)
+		return ProgramControlSnapshot{}, opaqueError("load Program Channel Locations", err)
 	}
 	state := ProgramChannelState{
 		EventID: found.EventID, SessionID: found.ID, Name: version.Title,
@@ -579,7 +632,17 @@ func loadCompetitionProgramChannel(
 	}
 	state.Output.Title = programItemTitle(state.Output, version.Title, entries)
 	setProgramContext(&state, found.ProgramCursor)
-	return state, nil
+	revisions := make(map[int]int, len(entries))
+	for _, entry := range entries {
+		revisions[entry.ID] = entry.Revision
+	}
+	return ProgramControlSnapshot{
+		Channel: state,
+		EntryOrder: &ProgramEntryOrder{
+			Revision: found.EntryOrderRevision, Fingerprint: fingerprint,
+		},
+		EntryRevisions: revisions,
+	}, nil
 }
 
 func loadPrizegivingProgramChannel(

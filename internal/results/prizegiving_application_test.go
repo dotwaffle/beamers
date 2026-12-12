@@ -1493,7 +1493,8 @@ func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 		t.Fatalf("Publication before elapsed Reveal = %+v, %v", beforeElapsed, err)
 	}
 	nowValue = nowValue.Add(3 * time.Second)
-	revealed, err := programService.ReconcileAndCurrent(
+	// The control View of the channel read publishes the elapsed Reveal.
+	revealedView, err := programService.ControlView(
 		t.Context(),
 		actor,
 		eventID,
@@ -1502,6 +1503,7 @@ func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restore elapsed Result Reveal: %v", err)
 	}
+	revealed := revealedView.State
 	if revealed.Channel.Output.Result.Status != "Revealed" ||
 		revealed.Channel.Output.Result.Release != "Ready" ||
 		revealed.Channel.Output.Result.CompetitionResults.ID != draft.ID {

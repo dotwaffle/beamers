@@ -99,11 +99,34 @@ type State struct {
 	ControlRevision   int
 	Owner             *Owner
 	HandoverRequester *Owner
-	Preview           Item
+	// Preview is the selected item as the channel shows it now. It is the
+	// zero Item when PreviewUnavailable is true.
+	Preview Item
+	// PreviewUnavailable means the selected Preview is no longer an item of
+	// the channel, for example because its Entry left the Entry Order.
+	PreviewUnavailable bool
 	// Unavailable means the command has its outcome, but the Program Channel
 	// could not be loaded afterwards to project it. The other fields are
 	// empty.
 	Unavailable bool
+}
+
+// View is the control View of one Program Channel: a State built from one
+// store snapshot, with the guard values that its commands name.
+type View struct {
+	State
+	// Generation names the ownership state that State shows.
+	Generation string
+	// EntryOrder is set only when the channel has an Entry item.
+	EntryOrder *EntryOrder
+	// EntryRevisions maps each Entry item to its Entry revision.
+	EntryRevisions map[int]int
+}
+
+// EntryOrder holds the Entry Order guard values that an Entry Take names.
+type EntryOrder struct {
+	Revision    int
+	Fingerprint string
 }
 
 // ControlInput changes volatile Program Channel ownership.
@@ -567,6 +590,57 @@ func (service *Service) ReconcileAndCurrent(
 		return State{}, err
 	}
 	return service.currentAt(ctx, actor, eventID, sessionID, now)
+}
+
+// ControlView commits elapsed publication, then returns the control View
+// from one store snapshot. The titles, the Entry revisions and the Entry
+// Order fingerprint therefore describe the same Entry rows, and a command
+// that names them is refused when an Entry changed since.
+func (service *Service) ControlView(
+	ctx context.Context,
+	actor auth.Account,
+	eventID, sessionID int,
+) (View, error) {
+	if !authz.Holds(actor.Identity(), eventID, authz.OperateProgramChannel) {
+		return View{}, ErrOperatorRequired
+	}
+	now := service.now().UTC()
+	if err := service.reconcileProgressivePublication(
+		ctx, actor, eventID, sessionID, now,
+	); err != nil {
+		return View{}, err
+	}
+	owned := service.controlFor(sessionID)
+	owned.mu.Lock()
+	defer owned.mu.Unlock()
+	snapshot, err := service.storage.LoadProgramControlSnapshot(
+		actor.Context(ctx), eventID, sessionID, now,
+	)
+	if err != nil {
+		return View{}, err
+	}
+	view := View{
+		State:      service.state(snapshot.Channel, owned.state),
+		Generation: service.generation,
+	}
+	if snapshot.EntryOrder == nil || !hasEntryItem(snapshot.Channel.Items) {
+		return view, nil
+	}
+	view.EntryOrder = &EntryOrder{
+		Revision:    snapshot.EntryOrder.Revision,
+		Fingerprint: snapshot.EntryOrder.Fingerprint,
+	}
+	view.EntryRevisions = snapshot.EntryRevisions
+	return view, nil
+}
+
+func hasEntryItem(items []store.ProgramItem) bool {
+	for _, item := range items {
+		if item.Kind == store.ProgramItemEntry {
+			return true
+		}
+	}
+	return false
 }
 
 func (service *Service) currentAt(
@@ -1748,10 +1822,18 @@ func (service *Service) state(channel store.ProgramChannelState, control control
 	result := State{
 		Channel:         exposedChannel(channel),
 		ControlRevision: control.revision,
-		Preview:         exposedItem(control.preview),
 	}
-	if result.Preview.Kind == "" {
+	// The stored Preview keeps the title and Result state of its selection.
+	// The channel item of the same identity shows them as they are now.
+	switch control.preview.Kind {
+	case "":
 		result.Preview = result.Channel.Next
+	default:
+		if current, found := selectItem(channel.Items, control.preview); found {
+			result.Preview = exposedItem(current)
+		} else {
+			result.PreviewUnavailable = true
+		}
 	}
 	if control.hasOwner {
 		copied := control.owner
