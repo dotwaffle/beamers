@@ -673,11 +673,33 @@ func rollbackUpgrade(path string, journal upgradeJournal, cause error) error {
 			return errors.Join(cause, err)
 		}
 	}
-	cleanupErr := errors.Join(os.RemoveAll(journal.StagingRoot), os.Remove(path))
+	cleanupErr := errors.Join(
+		os.RemoveAll(journal.StagingRoot),
+		removeEmptyUpgradeQuarantine(journal),
+		os.Remove(path),
+	)
 	if syncErr := syncUpgradeDirectory(filepath.Dir(path)); syncErr != nil {
 		cleanupErr = errors.Join(cleanupErr, syncErr)
 	}
 	return errors.Join(cause, cleanupErr)
+}
+
+// removeEmptyUpgradeQuarantine removes the quarantine root after a rollback
+// that put the original database back and kept no failed database. A root
+// that keeps the failed database stays. The root is removed only when it is
+// empty, so this function never removes a database.
+func removeEmptyUpgradeQuarantine(journal upgradeJournal) error {
+	if journal.QuarantineRoot == "" {
+		return nil
+	}
+	failedExists, err := upgradePathExists(journal.FailedDatabase)
+	if err != nil || failedExists {
+		return err
+	}
+	if err = os.Remove(journal.QuarantineRoot); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove upgrade quarantine: %w", err)
+	}
+	return nil
 }
 
 func cleanupCommittedUpgrade(path string, journal upgradeJournal) error {

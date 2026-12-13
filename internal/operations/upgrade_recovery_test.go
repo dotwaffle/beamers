@@ -121,8 +121,8 @@ func requireAbsent(t *testing.T, path, description string) {
 
 // TestOpenInstallationRecoversAnInterruptedUpgrade guards that the open of
 // an installation rolls back a cutover that did not commit, keeps the
-// failed database for inspection, and finishes the cleanup of a committed
-// cutover.
+// failed database for inspection, removes an empty quarantine root, and
+// finishes the cleanup of a committed cutover.
 func TestOpenInstallationRecoversAnInterruptedUpgrade(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -146,7 +146,9 @@ func TestOpenInstallationRecoversAnInterruptedUpgrade(t *testing.T) {
 			requireAbsent(t, stopped.journal.OriginalDatabase, "quarantined original database")
 			switch test.phase {
 			case upgradePrepared, upgradeOriginalQuarantined:
-				// No database was installed, so no failed database is kept.
+				// No database was installed, so no failed database is kept,
+				// and the empty quarantine root is removed.
+				requireAbsent(t, stopped.journal.QuarantineRoot, "quarantine root")
 			case upgradeInstalled:
 				if got := countEvents(t, stopped.journal.FailedDatabase); got != 1 {
 					t.Errorf("Events of the kept failed database = %d, want 1", got)
