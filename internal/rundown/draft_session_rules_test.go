@@ -219,6 +219,17 @@ func TestImportRefusesASessionThatItCannotMakeValid(t *testing.T) {
 		t.Errorf("Draft after the refused import = revision %d speaker %q, want revision %d speaker Ada",
 			after.DraftRevision, after.Sessions[0].Speaker, draft.DraftRevision)
 	}
+	// The recorded refusal replays with the same Session and field, also
+	// after the Session is fixed, so the replay cannot be a second check.
+	if err = storetest.SetSessionDraftMinimumDuration(t.Context(), filepath.Join(dataDir, "beamers.db"), sessionID, 0); err != nil {
+		t.Fatalf("fix the imported Session: %v", err)
+	}
+	_, err = importCSV("speaker", header+"talk-1,,Grace,,,\n")
+	var replayed *rundown.ValidationError
+	if !errors.As(err, &replayed) || replayed.Field != invalid.Field || replayed.SessionID != sessionID ||
+		replayed.Message != invalid.Message {
+		t.Fatalf("replayed import refusal = %v, want %v", err, invalid)
+	}
 }
 
 // TestICalendarImportRefusesASessionThatItCannotMakeValid runs the
