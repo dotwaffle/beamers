@@ -19,8 +19,9 @@ See `docs/agents/domain.md`.
 
 ### Workflow
 
-Before each commit, build, vet, and race-test the changed packages.
-Run `mise run check` once at the tip of each pull request, prove each guard test by mutation, and get one independent review per pull request.
+Before each commit, build and vet the module.
+Run `mise run check` once at the tip of each pull request, and prove each guard test by mutation.
+Get one independent review of each pull request that changes a contract, concurrency, or security behavior.
 Read the "Traps" section before you change a command, generated code, a text limit, or a JavaScript test.
 See `docs/agents/workflow.md`.
 

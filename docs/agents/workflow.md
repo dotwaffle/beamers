@@ -4,11 +4,12 @@ This document tells an agent how to check, prove, and review a change in this re
 
 ## The gate
 
-Before each commit, run `go build ./...`, `go vet ./...`, and `go test -race` for the packages that the commit changes.
-Also test the packages that import them when that is cheap.
-Each commit must build and pass these tests on its own, so that the history stays bisectable.
+Before each commit, run `go build ./...` and `go vet ./...`.
+Each commit must build on its own, so that the history stays bisectable.
+Make a few large logical commits, not many small ones.
 
 Run `mise run check` once at the tip of a pull request, before you push.
+Also run `go test -race -count=1 ./acceptance` at the tip.
 It runs the browser tests, the linters, the migration check, the race tests, the vulnerability check, and the build.
 CI runs the full gate again on each push.
 
@@ -58,8 +59,11 @@ These mistakes passed a local test run in past changes.
 ## Review
 
 A stage of planned work gets one independent review of its design before code, when the stage changes a contract, a protocol, concurrency, or security behavior.
-Each pull request gets one independent review of the finished change before it merges.
+A pull request that changes a contract, a protocol, concurrency, or security behavior gets one independent review of the finished change before it merges.
+A mechanical pull request, such as a deletion or a docs change, needs no review.
 Check each finding against the code before you act on it.
+Fix each finding that causes real harm in the same pull request.
+File a finding that holds only under a stricter reading as an issue.
 
 A design states its guarantee, what it does not promise, and its accepted limits.
 Ask the maintainer where a contract line is drawn.
