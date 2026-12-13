@@ -17,12 +17,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"connectrpc.com/connect"
-	"google.golang.org/protobuf/proto"
-
-	sessionv1 "github.com/dotwaffle/beamers/gen/beamers/session/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/session/v1/sessionv1connect"
 )
 
 func TestUnenrolledDisplayPresentsEnrollmentCodeAndQR(t *testing.T) {
@@ -481,13 +475,7 @@ func TestDisplaySSEStreamsRevisionedInvalidationsAfterSnapshot(t *testing.T) {
 		}
 	}
 
-	sessionClient := connectClient(sessionv1connect.NewSessionControlServiceClient, administrator, server.address)
-	if _, err := sessionClient.StartSession(t.Context(), connect.NewRequest(&sessionv1.StartSessionRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "start-streaming-session",
-		ExpectedLiveStateRevision: proto.Int64(0),
-	})); err != nil {
-		t.Fatalf("Start Session while Display subscribed: %v", err)
-	}
+	startSessionThroughOperations(t, administrator, server.address, sessionID, "start-streaming-session")
 	var liveEvent strings.Builder
 	for {
 		line, readErr := reader.ReadString('\n')

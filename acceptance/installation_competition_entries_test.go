@@ -14,7 +14,6 @@ import (
 
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/durationpb"
 
 	competitionv1 "github.com/dotwaffle/beamers/gen/beamers/competition/v1"
 	"github.com/dotwaffle/beamers/gen/beamers/competition/v1/competitionv1connect"
@@ -23,8 +22,6 @@ import (
 	resultsv1 "github.com/dotwaffle/beamers/gen/beamers/results/v1"
 	"github.com/dotwaffle/beamers/gen/beamers/results/v1/resultsv1connect"
 	rundownv1 "github.com/dotwaffle/beamers/gen/beamers/rundown/v1"
-	sessionv1 "github.com/dotwaffle/beamers/gen/beamers/session/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/session/v1/sessionv1connect"
 )
 
 func TestProducerCreatesIncludedCompetitionEntry(t *testing.T) {
@@ -149,16 +146,7 @@ func TestProducerCreatesIncludedCompetitionEntry(t *testing.T) {
 	)); err != nil {
 		t.Fatalf("disable file delivery for disposition test: %v", err)
 	}
-	sessionClient := connectClient(sessionv1connect.NewSessionControlServiceClient, administrator, server.address)
-	started, err := sessionClient.StartSession(t.Context(), connect.NewRequest(
-		&sessionv1.StartSessionRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "start-competition",
-			ExpectedLiveStateRevision: new(int64(0)),
-		},
-	))
-	if err != nil {
-		t.Fatalf("start Competition: %v", err)
-	}
+	startSessionThroughOperations(t, administrator, server.address, competitionID, "start-competition")
 	_, err = client.ChangeEntryDisposition(t.Context(), connect.NewRequest(
 		&competitionv1.ChangeEntryDispositionRequest{
 			EventId: 1, SessionId: competitionID, EntryId: entry.GetId(),
@@ -184,31 +172,11 @@ func TestProducerCreatesIncludedCompetitionEntry(t *testing.T) {
 	if body := scheduleBody(); strings.Contains(body, "Project Aurora Revised") {
 		t.Fatalf("Rejected Entry remained public = %q", body)
 	}
-	preview, err := sessionClient.PreviewAdjustTarget(t.Context(), connect.NewRequest(
-		&sessionv1.PreviewAdjustTargetRequest{
-			EventId: 1, SessionId: competitionID,
-			Adjustment: &sessionv1.PreviewAdjustTargetRequest_Custom{
-				Custom: durationpb.New(5 * time.Minute),
-			},
-		},
-	))
-	if err != nil {
-		t.Fatalf("preview Competition reschedule: %v", err)
-	}
-	_, err = sessionClient.AdjustTarget(t.Context(), connect.NewRequest(
-		&sessionv1.AdjustTargetRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "reschedule-competition",
-			ExpectedLiveStateRevision: new(started.Msg.GetState().GetLiveStateRevision()),
-			Adjustment: &sessionv1.AdjustTargetRequest_Custom{
-				Custom: durationpb.New(5 * time.Minute),
-			},
-			PreviewFingerprint: preview.Msg.GetPreviewFingerprint(),
-			Confirmed:          true, HardBoundaryConfirmed: true,
-		},
-	))
-	if err != nil {
-		t.Fatalf("reschedule Competition: %v", err)
-	}
+	preview := previewAdjustTargetThroughOperations(t, administrator, server.address, competitionID, "5m", false)
+	reschedule := timingConfirmation(t, preview, "adjust-target", "reschedule-competition")
+	reschedule.Set("confirmed", "true")
+	reschedule.Set("hard_boundary_confirmed", "true")
+	postFrontendCommand(t, administrator, server.address, sessionOperationsPath, "reschedule Competition", reschedule)
 	afterReschedule, err := client.GetCompetition(t.Context(), connect.NewRequest(
 		&competitionv1.GetCompetitionRequest{EventId: 1, SessionId: competitionID},
 	))
@@ -392,14 +360,17 @@ func TestCompetitionStartPreflightRequiresFinalPrimaryDelivery(t *testing.T) {
 		preflight.Msg.GetBlockers()[0].GetEntryId() != created.Msg.GetEntry().GetId() {
 		t.Fatalf("default Competition Preflight = %+v", preflight.Msg)
 	}
-	sessionClient := connectClient(sessionv1connect.NewSessionControlServiceClient, administrator, server.address)
-	_, err = sessionClient.StartSession(t.Context(), connect.NewRequest(&sessionv1.StartSessionRequest{
-		EventId: 1, SessionId: competitionID, CommandId: "start-unready-competition",
-		ExpectedLiveStateRevision: proto.Int64(0),
-	}))
-	if connect.CodeOf(err) != connect.CodeFailedPrecondition ||
-		!strings.Contains(err.Error(), "missing_file_delivery") {
-		t.Fatalf("unready Competition Start error = %v", err)
+	// The form names no blocker code; the Session service test of an
+	// unready Competition Start holds it.
+	unready := sessionOperationForm(t, administrator, server.address, competitionID, operationAction("start-session"))
+	unready.Set("command_id", "start-unready-competition")
+	refused := postSessionOperation(t, administrator, server.address, sessionOperationsPath, unready)
+	if refused.status != http.StatusConflict ||
+		!frontendAlertsContain(refused.body, "Competition readiness blocks Session start.") {
+		t.Fatalf("unready Competition Start = %d %q", refused.status, frontendAlerts(refused.body))
+	}
+	if revision := sessionLiveRevision(t, administrator, server.address, competitionID); revision != 0 {
+		t.Fatalf("refused Competition Start moved the Session to revision %d", revision)
 	}
 	uploaded := decodeAttachmentVersion(t, requestMultipart(
 		t.Context(), administrator, server.address, "/crew/events/1/attachments",
@@ -438,12 +409,7 @@ func TestCompetitionStartPreflightRequiresFinalPrimaryDelivery(t *testing.T) {
 	if connect.CodeOf(previewRevisionErr) != connect.CodeAborted {
 		t.Fatalf("persisted Competition Preflight revision error = %v, want Aborted", previewRevisionErr)
 	}
-	if _, err = sessionClient.StartSession(t.Context(), connect.NewRequest(&sessionv1.StartSessionRequest{
-		EventId: 1, SessionId: competitionID, CommandId: "start-ready-competition",
-		ExpectedLiveStateRevision: proto.Int64(0),
-	})); err != nil {
-		t.Fatalf("start ready Competition: %v", err)
-	}
+	startSessionThroughOperations(t, administrator, server.address, competitionID, "start-ready-competition")
 	_, staleAfterStartErr := competitionClient.SetEntryAttachmentReadiness(
 		t.Context(),
 		connect.NewRequest(&competitionv1.SetEntryAttachmentReadinessRequest{
@@ -860,15 +826,7 @@ func TestCrewConfiguresCompetitionEntryOrder(t *testing.T) {
 	)); err != nil {
 		t.Fatalf("disable file delivery for Entry Order test: %v", err)
 	}
-	sessionClient := connectClient(sessionv1connect.NewSessionControlServiceClient, administrator, server.address)
-	if _, err = sessionClient.StartSession(t.Context(), connect.NewRequest(
-		&sessionv1.StartSessionRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "start-ordered-competition",
-			ExpectedLiveStateRevision: proto.Int64(0),
-		},
-	)); err != nil {
-		t.Fatalf("start ordered Competition: %v", err)
-	}
+	startSessionThroughOperations(t, administrator, server.address, competitionID, "start-ordered-competition")
 	_, liveConfigureErr := client.ConfigureEntryOrder(t.Context(), connect.NewRequest(
 		&competitionv1.ConfigureEntryOrderRequest{
 			EventId: 1, SessionId: competitionID, CommandId: "rewrite-live-order",
@@ -928,15 +886,7 @@ func TestControlOwnerTakesCompetitionEntryToDurableProgramOutput(t *testing.T) {
 	)); err != nil {
 		t.Fatalf("disable Program Competition file delivery: %v", err)
 	}
-	sessionClient := connectClient(sessionv1connect.NewSessionControlServiceClient, administrator, server.address)
-	if _, err = sessionClient.StartSession(t.Context(), connect.NewRequest(
-		&sessionv1.StartSessionRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "start-program-competition",
-			ExpectedLiveStateRevision: proto.Int64(0),
-		},
-	)); err != nil {
-		t.Fatalf("start Program Competition: %v", err)
-	}
+	startSessionThroughOperations(t, administrator, server.address, competitionID, "start-program-competition")
 	order, err := competitionClient.PreviewEntryOrder(t.Context(), connect.NewRequest(
 		&competitionv1.PreviewEntryOrderRequest{EventId: 1, SessionId: competitionID},
 	))
@@ -1341,15 +1291,7 @@ func TestControlOwnerDefersCompetitionEntry(t *testing.T) {
 	)); err != nil {
 		t.Fatalf("disable defer Competition file delivery: %v", err)
 	}
-	sessionClient := connectClient(sessionv1connect.NewSessionControlServiceClient, administrator, server.address)
-	if _, err := sessionClient.StartSession(t.Context(), connect.NewRequest(
-		&sessionv1.StartSessionRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "start-defer-competition",
-			ExpectedLiveStateRevision: proto.Int64(0),
-		},
-	)); err != nil {
-		t.Fatalf("start defer Competition: %v", err)
-	}
+	startSessionThroughOperations(t, administrator, server.address, competitionID, "start-defer-competition")
 	order, err := competitionClient.PreviewEntryOrder(t.Context(), connect.NewRequest(
 		&competitionv1.PreviewEntryOrderRequest{EventId: 1, SessionId: competitionID},
 	))

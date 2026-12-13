@@ -13,12 +13,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"connectrpc.com/connect"
-	"google.golang.org/protobuf/proto"
-
-	sessionv1 "github.com/dotwaffle/beamers/gen/beamers/session/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/session/v1/sessionv1connect"
 )
 
 func readDisplayHTML(t *testing.T, client *http.Client, address string) string {
@@ -486,21 +480,22 @@ func TestPublicScheduleEncodesFiltersAndLocalTimeInURL(t *testing.T) {
 
 func TestPublicScheduleNormalizesActualStartWithoutChangingCrewHistory(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
+	// The Run history shows the Actual Start to the second, so the start
+	// must not fall in the first second of the minute.
+	if time.Now().Second() == 0 {
+		time.Sleep(time.Second)
+	}
 	// The Planning form takes whole minutes. The minute that holds the
 	// start keeps the exact start inside the two-minute normalization
 	// window and distinct from it.
 	communicatedStart := time.Now().UTC().Truncate(time.Minute)
 	sessionID := prepareCommunicatedTimeSchedule(t, administrator, server, communicatedStart)
 	operator := provisionOperator(t, administrator, server)
-	client := connectClient(sessionv1connect.NewSessionControlServiceClient, operator, server.address)
-	started, err := client.StartSession(t.Context(), connect.NewRequest(&sessionv1.StartSessionRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "start-with-communicated-time",
-		ExpectedLiveStateRevision: proto.Int64(0),
-	}))
-	if err != nil {
-		t.Fatalf("start Session for communicated-time presentation: %v", err)
+	startSessionThroughOperations(t, operator, server.address, sessionID, "start-with-communicated-time")
+	exactActualStart, started := runHistoryTime(t, sessionRunHistory(t, operator, server.address, sessionID), "Actual Start")
+	if !started {
+		t.Fatal("crew Run history has no Actual Start")
 	}
-	exactActualStart := started.Msg.GetState().GetActualStart().AsTime()
 	if exactActualStart.Equal(communicatedStart) {
 		t.Fatal("test setup did not produce distinct exact and Communicated Times")
 	}
@@ -524,18 +519,22 @@ func TestPublicScheduleNormalizesActualStartWithoutChangingCrewHistory(t *testin
 			public.StatusCode, body, exactActualStart,
 		)
 	}
-	history, err := client.GetSessionHistory(t.Context(), connect.NewRequest(
-		&sessionv1.GetSessionHistoryRequest{EventId: 1, SessionId: sessionID},
-	))
-	if err != nil || len(history.Msg.GetRuns()) != 1 ||
-		!history.Msg.GetRuns()[0].GetActualStart().AsTime().Equal(exactActualStart) {
-		t.Errorf("crew Run history changed exact Actual Start: %+v, %v", history, err)
+	history := sessionRunHistory(t, operator, server.address, sessionID)
+	if actualStart, _ := runHistoryTime(t, history, "Actual Start"); len(runHistoryIDs(t, history)) != 1 ||
+		!actualStart.Equal(exactActualStart) {
+		t.Errorf("crew Run history changed exact Actual Start: %q", history)
 	}
 	server.stop(t)
 }
 
 func TestPublicScheduleNormalizesActualEndWithoutChangingCrewHistory(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
+	// The Run history shows the Actual End to the second, so the End must
+	// not fall in the first second of the next minute. The setup takes
+	// less than 15 seconds.
+	if untilMinute := time.Until(time.Now().Truncate(time.Minute).Add(time.Minute)); untilMinute < 15*time.Second {
+		time.Sleep(untilMinute + time.Second)
+	}
 	// The Planning form takes whole minutes, so the communicated End is
 	// the next whole minute, inside the two-minute normalization window.
 	communicatedEnd := time.Now().UTC().Add(time.Minute).Truncate(time.Minute)
@@ -543,21 +542,12 @@ func TestPublicScheduleNormalizesActualEndWithoutChangingCrewHistory(t *testing.
 		t, administrator, server, communicatedEnd.Add(-30*time.Minute),
 	)
 	operator := provisionOperator(t, administrator, server)
-	client := connectClient(sessionv1connect.NewSessionControlServiceClient, operator, server.address)
-	if _, err := client.StartSession(t.Context(), connect.NewRequest(&sessionv1.StartSessionRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "start-before-communicated-end",
-		ExpectedLiveStateRevision: proto.Int64(0),
-	})); err != nil {
-		t.Fatalf("start Session before communicated End: %v", err)
+	startSessionThroughOperations(t, operator, server.address, sessionID, "start-before-communicated-end")
+	endSessionThroughOperations(t, operator, server.address, sessionID, "end-with-communicated-time")
+	exactActualEnd, ended := runHistoryTime(t, sessionRunHistory(t, operator, server.address, sessionID), "Actual End")
+	if !ended {
+		t.Fatal("crew Run history has no Actual End")
 	}
-	ended, err := client.EndSession(t.Context(), connect.NewRequest(&sessionv1.EndSessionRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "end-with-communicated-time",
-		ExpectedLiveStateRevision: proto.Int64(1),
-	}))
-	if err != nil {
-		t.Fatalf("end Session for communicated-time presentation: %v", err)
-	}
-	exactActualEnd := ended.Msg.GetState().GetActualEnd().AsTime()
 	if exactActualEnd.Equal(communicatedEnd) {
 		t.Fatal("test setup did not produce distinct exact End and Communicated Times")
 	}
@@ -586,12 +576,10 @@ func TestPublicScheduleNormalizesActualEndWithoutChangingCrewHistory(t *testing.
 			public.StatusCode, body, exactActualEnd,
 		)
 	}
-	history, err := client.GetSessionHistory(t.Context(), connect.NewRequest(
-		&sessionv1.GetSessionHistoryRequest{EventId: 1, SessionId: sessionID},
-	))
-	if err != nil || len(history.Msg.GetRuns()) != 1 ||
-		!history.Msg.GetRuns()[0].GetActualEnd().AsTime().Equal(exactActualEnd) {
-		t.Errorf("crew Run history changed exact Actual End: %+v, %v", history, err)
+	history := sessionRunHistory(t, operator, server.address, sessionID)
+	if actualEnd, _ := runHistoryTime(t, history, "Actual End"); len(runHistoryIDs(t, history)) != 1 ||
+		!actualEnd.Equal(exactActualEnd) {
+		t.Errorf("crew Run history changed exact Actual End: %q", history)
 	}
 	server.stop(t)
 }

@@ -21,12 +21,9 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"google.golang.org/protobuf/proto"
 
 	competitionv1 "github.com/dotwaffle/beamers/gen/beamers/competition/v1"
 	"github.com/dotwaffle/beamers/gen/beamers/competition/v1/competitionv1connect"
-	sessionv1 "github.com/dotwaffle/beamers/gen/beamers/session/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/session/v1/sessionv1connect"
 )
 
 type programJSONRef struct {
@@ -203,15 +200,7 @@ func TestCrewControlsProgramThroughJSON(t *testing.T) {
 	)); err != nil {
 		t.Fatalf("disable JSON Competition file delivery: %v", err)
 	}
-	sessionClient := connectClient(sessionv1connect.NewSessionControlServiceClient, administrator, server.address)
-	if _, err := sessionClient.StartSession(t.Context(), connect.NewRequest(
-		&sessionv1.StartSessionRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "start-json-competition",
-			ExpectedLiveStateRevision: proto.Int64(0),
-		},
-	)); err != nil {
-		t.Fatalf("start JSON Competition: %v", err)
-	}
+	startSessionThroughOperations(t, administrator, server.address, competitionID, "start-json-competition")
 
 	program := programJSONClient{t: t, client: administrator, address: server.address, sessionID: competitionID}
 	// A read without the build header is refused before it reconciles,

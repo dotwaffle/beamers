@@ -18,12 +18,9 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"google.golang.org/protobuf/proto"
 
 	competitionv1 "github.com/dotwaffle/beamers/gen/beamers/competition/v1"
 	"github.com/dotwaffle/beamers/gen/beamers/competition/v1/competitionv1connect"
-	sessionv1 "github.com/dotwaffle/beamers/gen/beamers/session/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/session/v1/sessionv1connect"
 )
 
 func TestAnonymousUploadLinkRoutesAreRemoved(t *testing.T) {
@@ -67,7 +64,6 @@ func TestFinalAttachmentsReleaseByPolicyAndSurviveRestart(t *testing.T) {
 	competitionID, entryID := fixture.competitionID, fixture.entryID
 	competitionClient := fixture.competitionClient
 	publicVersion := fixture.publicVersion
-	sessionClient := connectClient(sessionv1connect.NewSessionControlServiceClient, administrator, server.address)
 
 	override := requestJSONMethod(
 		t.Context(), http.MethodPatch, administrator, server.address,
@@ -139,12 +135,7 @@ func TestFinalAttachmentsReleaseByPolicyAndSurviveRestart(t *testing.T) {
 	if bound.status != http.StatusOK {
 		t.Fatalf("bind Attachment Release Cue = %d: %s", bound.status, bound.body)
 	}
-	if _, err := sessionClient.StartSession(t.Context(), connect.NewRequest(&sessionv1.StartSessionRequest{
-		EventId: 1, SessionId: cueSessionID, CommandId: "start-attachment-release-cue",
-		ExpectedLiveStateRevision: proto.Int64(0),
-	})); err != nil {
-		t.Fatalf("start bound Attachment Release Cue Session: %v", err)
-	}
+	startSessionThroughOperations(t, administrator, server.address, cueSessionID, "start-attachment-release-cue")
 	assertReleasedAttachmentsOnListeners(t, server, publicVersion.ID)
 	cuePreview := requestJSONMethod(
 		t.Context(), http.MethodGet, administrator, server.address,
@@ -550,13 +541,7 @@ func prepareReleasedEntryAttachments(t *testing.T) releasedEntryAttachments {
 		t.Fatalf("configure Attachment Release Policy = %d: %s", configured.status, configured.body)
 	}
 	assertReleasedAttachmentsOnListeners(t, server)
-	sessionClient := connectClient(sessionv1connect.NewSessionControlServiceClient, administrator, server.address)
-	if _, err = sessionClient.StartSession(t.Context(), connect.NewRequest(&sessionv1.StartSessionRequest{
-		EventId: 1, SessionId: competitionID, CommandId: "start-release-competition",
-		ExpectedLiveStateRevision: proto.Int64(0),
-	})); err != nil {
-		t.Fatalf("start Competition for Attachment release: %v", err)
-	}
+	startSessionThroughOperations(t, administrator, server.address, competitionID, "start-release-competition")
 	assertReleasedAttachmentsOnListeners(t, server, publicVersion.ID)
 	assertPublicAttachmentOnListeners(
 		t, server, publicVersion.ID, http.StatusOK, "public release",

@@ -15,11 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
-	"google.golang.org/protobuf/proto"
-
-	sessionv1 "github.com/dotwaffle/beamers/gen/beamers/session/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/session/v1/sessionv1connect"
 	"github.com/dotwaffle/beamers/internal/store/storetest"
 )
 
@@ -96,16 +91,7 @@ func TestStageMessagesAndTechnicalDifficultiesOverrideCurrentDisplayView(t *test
 	displayClient := enrollAndAssignDisplay(
 		t, administrator, server, "Stage Display", "stage-timer",
 	)
-	sessionClient := connectClient(sessionv1connect.NewSessionControlServiceClient, administrator, server.address)
-	started, err := sessionClient.StartSession(t.Context(), connect.NewRequest(
-		&sessionv1.StartSessionRequest{
-			EventId: 1, SessionId: sessionID, CommandId: "start-override-session",
-			ExpectedLiveStateRevision: proto.Int64(0),
-		},
-	))
-	if err != nil {
-		t.Fatalf("start Session beneath Overrides: %v", err)
-	}
+	startSessionThroughOperations(t, administrator, server.address, sessionID, "start-override-session")
 	configured := requestJSONMethod(
 		t.Context(), http.MethodPatch, administrator, server.address,
 		"/crew/events/1/stage-message-configuration",
@@ -154,7 +140,7 @@ func TestStageMessagesAndTechnicalDifficultiesOverrideCurrentDisplayView(t *test
 		ID       int `json:"id"`
 		Revision int `json:"revision"`
 	}
-	if err = json.Unmarshal([]byte(preset.body), &presetOverride); err != nil ||
+	if err := json.Unmarshal([]byte(preset.body), &presetOverride); err != nil ||
 		preset.status != http.StatusOK || presetOverride.ID <= 0 {
 		t.Fatalf("send preset Stage Message = %d: %s (%v)", preset.status, preset.body, err)
 	}
@@ -177,7 +163,7 @@ func TestStageMessagesAndTechnicalDifficultiesOverrideCurrentDisplayView(t *test
 		ID       int `json:"id"`
 		Revision int `json:"revision"`
 	}
-	if err = json.Unmarshal([]byte(replacement.body), &replacementOverride); err != nil ||
+	if err := json.Unmarshal([]byte(replacement.body), &replacementOverride); err != nil ||
 		replacement.status != http.StatusOK || replacementOverride.ID <= presetOverride.ID {
 		t.Fatalf("replace Stage Message = %d: %s (%v)", replacement.status, replacement.body, err)
 	}
@@ -246,7 +232,7 @@ func TestStageMessagesAndTechnicalDifficultiesOverrideCurrentDisplayView(t *test
 		ID       int `json:"id"`
 		Revision int `json:"revision"`
 	}
-	if err = json.Unmarshal([]byte(technical.body), &technicalOverride); err != nil ||
+	if err := json.Unmarshal([]byte(technical.body), &technicalOverride); err != nil ||
 		technical.status != http.StatusOK || technicalOverride.ID <= 0 {
 		t.Fatalf("activate Technical Difficulties = %d: %s (%v)", technical.status, technical.body, err)
 	}
@@ -275,7 +261,6 @@ func TestStageMessagesAndTechnicalDifficultiesOverrideCurrentDisplayView(t *test
 	dataDir, bin := server.dataDir, server.bin
 	server.stop(t)
 	server = startBeamers(t, bin, dataDir)
-	sessionClient = connectClient(sessionv1connect.NewSessionControlServiceClient, administrator, server.address)
 	page = readDisplayHTML(t, displayClient, server.address)
 	if !strings.Contains(page, "Technical Difficulties") || !strings.Contains(page, "Stop now") {
 		t.Fatalf("Overrides did not survive restart: %s", page)
@@ -326,7 +311,7 @@ func TestStageMessagesAndTechnicalDifficultiesOverrideCurrentDisplayView(t *test
 	var expiringOverride struct {
 		ID int `json:"id"`
 	}
-	if err = json.Unmarshal([]byte(expiring.body), &expiringOverride); err != nil ||
+	if err := json.Unmarshal([]byte(expiring.body), &expiringOverride); err != nil ||
 		expiringOverride.ID <= 0 {
 		t.Fatalf("decode expiring Stage Message = %s: %v", expiring.body, err)
 	}
@@ -356,14 +341,14 @@ func TestStageMessagesAndTechnicalDifficultiesOverrideCurrentDisplayView(t *test
 	if page = readDisplayHTML(t, displayClient, server.address); strings.Contains(page, "One second") {
 		t.Fatalf("expired Stage Message remained visible: %s", page)
 	}
-	ended, err := sessionClient.EndSession(t.Context(), connect.NewRequest(
-		&sessionv1.EndSessionRequest{
-			EventId: 1, SessionId: sessionID, CommandId: "end-session-after-overrides",
-			ExpectedLiveStateRevision: new(started.Msg.GetState().GetLiveStateRevision()),
-		},
-	))
-	if err != nil || ended.Msg.GetState().GetLiveStateRevision() != 2 {
-		t.Fatalf("Overrides mutated Session live state = %+v, %v", ended, err)
+	// A started Session has revision 1. The Overrides must leave it there,
+	// so End at that revision succeeds and moves it to 2.
+	if revision := sessionLiveRevision(t, administrator, server.address, sessionID); revision != 1 {
+		t.Fatalf("Overrides mutated Session live state to revision %d, want 1", revision)
+	}
+	endSessionThroughOperations(t, administrator, server.address, sessionID, "end-session-after-overrides")
+	if revision := sessionLiveRevision(t, administrator, server.address, sessionID); revision != 2 {
+		t.Fatalf("ended Session revision = %d, want 2", revision)
 	}
 	server.stop(t)
 }

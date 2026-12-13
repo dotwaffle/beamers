@@ -13,12 +13,9 @@ import (
 	"testing"
 
 	"connectrpc.com/connect"
-	"google.golang.org/protobuf/proto"
 
 	competitionv1 "github.com/dotwaffle/beamers/gen/beamers/competition/v1"
 	"github.com/dotwaffle/beamers/gen/beamers/competition/v1/competitionv1connect"
-	sessionv1 "github.com/dotwaffle/beamers/gen/beamers/session/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/session/v1/sessionv1connect"
 	"github.com/dotwaffle/beamers/internal/store/storetest"
 )
 
@@ -574,18 +571,7 @@ func TestBrowserFollowsCanonicalPublicEventJourney(t *testing.T) {
 	); configured.status != http.StatusOK {
 		t.Fatalf("configure Event Attachment release = %d %q", configured.status, configured.body)
 	}
-	sessionClient := connectClient(sessionv1connect.NewSessionControlServiceClient, administrator, server.address)
-	startedPresentation, err := sessionClient.StartSession(
-		t.Context(),
-		connect.NewRequest(&sessionv1.StartSessionRequest{
-			EventId: 1, SessionId: presentationID,
-			CommandId:                 "start-presentation-page-release",
-			ExpectedLiveStateRevision: proto.Int64(0),
-		}),
-	)
-	if err != nil {
-		t.Fatalf("start Presentation for Attachment release: %v", err)
-	}
+	startSessionThroughOperations(t, administrator, server.address, presentationID, "start-presentation-page-release")
 	sessionPage = getFrontendPage(t, publicClient, server.publicAddress, sessionPath)
 	for _, want := range []string{
 		"Keynote slides (slides.txt)",
@@ -645,18 +631,7 @@ func TestBrowserFollowsCanonicalPublicEventJourney(t *testing.T) {
 			unknown.body,
 		)
 	}
-	if _, err = sessionClient.EndSession(
-		t.Context(),
-		connect.NewRequest(&sessionv1.EndSessionRequest{
-			EventId: 1, SessionId: presentationID,
-			CommandId: "end-presentation-page-release",
-			ExpectedLiveStateRevision: new(
-				startedPresentation.Msg.GetState().GetLiveStateRevision(),
-			),
-		}),
-	); err != nil {
-		t.Fatalf("end Presentation after Attachment release: %v", err)
-	}
+	endSessionThroughOperations(t, administrator, server.address, presentationID, "end-presentation-page-release")
 
 	competitions := getFrontendPage(
 		t,
@@ -767,7 +742,7 @@ func TestBrowserFollowsCanonicalPublicEventJourney(t *testing.T) {
 	}
 	competitionClient := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
 	for _, version := range []attachmentVersionResponse{publicVersion, crewVersion} {
-		if _, err = competitionClient.SetEntryAttachmentReadiness(
+		if _, err := competitionClient.SetEntryAttachmentReadiness(
 			t.Context(),
 			connect.NewRequest(&competitionv1.SetEntryAttachmentReadinessRequest{
 				EventId: 1, SessionId: competitionID, EntryId: entryID,
@@ -781,16 +756,7 @@ func TestBrowserFollowsCanonicalPublicEventJourney(t *testing.T) {
 			t.Fatalf("finalize Competition Attachment %d: %v", version.ID, err)
 		}
 	}
-	if _, err = sessionClient.StartSession(
-		t.Context(),
-		connect.NewRequest(&sessionv1.StartSessionRequest{
-			EventId: 1, SessionId: competitionID,
-			CommandId:                 "start-competition-page-release",
-			ExpectedLiveStateRevision: proto.Int64(0),
-		}),
-	); err != nil {
-		t.Fatalf("start Competition for Attachment release: %v", err)
-	}
+	startSessionThroughOperations(t, administrator, server.address, competitionID, "start-competition-page-release")
 	competition = getFrontendPage(
 		t,
 		publicClient,

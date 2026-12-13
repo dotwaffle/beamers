@@ -5,12 +5,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-
-	"connectrpc.com/connect"
-	"google.golang.org/protobuf/proto"
-
-	sessionv1 "github.com/dotwaffle/beamers/gen/beamers/session/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/session/v1/sessionv1connect"
 )
 
 func TestEventCreationRejectsInvalidTimezoneAndLocale(t *testing.T) {
@@ -126,13 +120,28 @@ func TestUnscopedOperatorCannotStartSession(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
 	sessionID := prepareActiveSchedule(t, administrator, server)
 	operator := provisionOperatorWithLanes(t, administrator, server, nil)
-	client := connectClient(sessionv1connect.NewSessionControlServiceClient, operator, server.address)
-	_, err := client.StartSession(t.Context(), connect.NewRequest(&sessionv1.StartSessionRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "unscoped-operator-start",
-		ExpectedLiveStateRevision: proto.Int64(0),
-	}))
-	if connect.CodeOf(err) != connect.CodePermissionDenied {
-		t.Errorf("unscoped Operator Start error = %v, want PermissionDenied", err)
+	// An Operator of the Event passes the Operations page gate. The page
+	// offers no Start form for a Session outside the Lane scope, so the
+	// test posts the form of the administrator's row with the Operator's
+	// CSRF token. The Session service refuses it and records the refusal;
+	// the gate would record nothing.
+	page := getFrontendPage(t, operator, server.address, sessionOperationsPath)
+	if page.status != http.StatusOK || strings.Contains(page.body, operationAction("start-session")) {
+		t.Fatalf("unscoped Operator Operations page = %d, or it offers a Start form", page.status)
+	}
+	values := sessionOperationForm(t, administrator, server.address, sessionID, operationAction("start-session"))
+	values.Set("csrf_token", requireFrontendCSRF(t, page))
+	values.Set("command_id", "unscoped-operator-start")
+	refused := postSessionOperation(t, operator, server.address, sessionOperationsPath, values)
+	if refused.status != http.StatusForbidden {
+		t.Errorf("unscoped Operator Start = %d %q, want 403", refused.status, refused.body)
+	}
+	if audits := sessionAudits(t, administrator, server.address, "StartSession", sessionID); !maps.Equal(audits,
+		map[string]int{"Rejected:session_scope_required": 1}) {
+		t.Errorf("unscoped Operator Start Audit Entries = %v, want one session_scope_required refusal", audits)
+	}
+	if revision := sessionLiveRevision(t, administrator, server.address, sessionID); revision != 0 {
+		t.Errorf("refused Start moved the Session to revision %d", revision)
 	}
 	server.stop(t)
 }

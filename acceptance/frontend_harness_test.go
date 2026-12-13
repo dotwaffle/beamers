@@ -1030,3 +1030,302 @@ func planningPublishedSessions(t *testing.T, body string) map[int64]string {
 	}
 	return titles
 }
+
+// sessionOperationsPath is the Operations page of Event 1. Each Session
+// command form of the page posts to it, except the Live Detail Correction.
+const sessionOperationsPath = "/backstage/events/1/operations"
+
+// sessionLiveDetailsPath is the route of the Live Detail Correction form.
+const sessionLiveDetailsPath = sessionOperationsPath + "/live-details"
+
+// operationAction marks the form of one Operations action.
+func operationAction(action string) string {
+	return `name="action" value="` + action + `"`
+}
+
+// sessionOperationForm returns what a browser submits for the first form
+// in the row of the Session on the Operations page that contains every
+// marker. The row gives the CSRF token and the live state revision.
+func sessionOperationForm(t *testing.T, client *http.Client, address string, sessionID int64, markers ...string) url.Values {
+	t.Helper()
+	page := getFrontendPage(t, client, address, sessionOperationsPath)
+	if page.status != http.StatusOK {
+		t.Fatalf("Operations page = %d %q", page.status, page.body)
+	}
+	return frontendFormFields(frontendForm(t, frontendSessionArticle(t, page.body, sessionID), markers...))
+}
+
+// postSessionOperation posts an Operations form and returns the answer
+// without following a redirect.
+func postSessionOperation(t *testing.T, client *http.Client, address, path string, values url.Values) frontendResponse {
+	t.Helper()
+	return postFrontendForm(t, withoutRedirects(client), address, path, values)
+}
+
+// startSessionThroughOperations starts a Scheduled Session with the Start
+// form of its Operations row. It returns the posted values, so a caller
+// can post them again as an exact retry.
+func startSessionThroughOperations(t *testing.T, client *http.Client, address string, sessionID int64, commandID string) url.Values {
+	t.Helper()
+	values := sessionOperationForm(t, client, address, sessionID, operationAction("start-session"))
+	values.Set("command_id", commandID)
+	postFrontendCommand(t, client, address, sessionOperationsPath, "Start Session "+commandID, values)
+	requireSessionRowState(t, client, address, sessionID, "live")
+	return values
+}
+
+// endSessionThroughOperations ends a Live Session with the End form of its
+// Operations row, at the live state revision that the row shows.
+func endSessionThroughOperations(t *testing.T, client *http.Client, address string, sessionID int64, commandID string) {
+	t.Helper()
+	values := sessionOperationForm(t, client, address, sessionID, operationAction("end-session"))
+	values.Set("command_id", commandID)
+	postFrontendCommand(t, client, address, sessionOperationsPath, "End Session "+commandID, values)
+	requireSessionRowState(t, client, address, sessionID, "ended")
+}
+
+// cancelSessionThroughOperations confirms the Cancel form of the Session
+// row with the public message and the Crew notes. It returns the posted
+// values, so a caller can post them again as an exact retry.
+func cancelSessionThroughOperations(
+	t *testing.T, client *http.Client, address string, sessionID int64, commandID, message, notes string,
+) url.Values {
+	t.Helper()
+	values := sessionOperationForm(t, client, address, sessionID, operationAction("cancel-session"))
+	values.Set("command_id", commandID)
+	values.Set("public_cancellation_message", message)
+	values.Set("crew_notes", notes)
+	values.Set("confirmed", "true")
+	postFrontendCommand(t, client, address, sessionOperationsPath, "Cancel Session "+commandID, values)
+	requireSessionRowState(t, client, address, sessionID, "canceled")
+	return values
+}
+
+// requireSessionRowState fails the test unless the row of the Session on
+// the Operations page shows the lifecycle state.
+func requireSessionRowState(t *testing.T, client *http.Client, address string, sessionID int64, state string) {
+	t.Helper()
+	page := getFrontendPage(t, client, address, sessionOperationsPath)
+	if article := frontendSessionArticle(t, page.body, sessionID); !strings.Contains(article, `data-row-state="`+state+`"`) {
+		t.Fatalf("Operations row of Session #%d = %q, want state %s", sessionID, article, state)
+	}
+}
+
+// correctLiveDetailsThroughOperations confirms the Live Detail Correction
+// form of the Session row with the corrected fields. It returns the posted
+// values, so a caller can post them again as an exact retry.
+func correctLiveDetailsThroughOperations(
+	t *testing.T, client *http.Client, address string, sessionID int64, commandID string, fields url.Values,
+) url.Values {
+	t.Helper()
+	values := sessionOperationForm(t, client, address, sessionID, operationAction("correct-live-details"))
+	values.Set("command_id", commandID)
+	values.Set("confirmed", "true")
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
+		values.Set(name, fields.Get(name))
+		values.Add("update_fields", name)
+	}
+	postFrontendCommand(t, client, address, sessionLiveDetailsPath, "Correct live details "+commandID, values)
+	return values
+}
+
+// previewAdjustTargetThroughOperations posts the Adjust Target preview of
+// a Live Session: the preset button of the adjustment, or the custom form
+// with the adjustment.
+func previewAdjustTargetThroughOperations(
+	t *testing.T, client *http.Client, address string, sessionID int64, adjustment string, preset bool,
+) frontendResponse {
+	t.Helper()
+	if preset {
+		values := sessionOperationForm(t, client, address, sessionID,
+			operationAction("preview-adjust-target"), `name="adjustment" value="`+adjustment+`"`, `name="preset" value="true"`)
+		return postSessionOperation(t, client, address, sessionOperationsPath, values)
+	}
+	values := sessionOperationForm(t, client, address, sessionID,
+		operationAction("preview-adjust-target"), "Preview Adjust Target</button>")
+	values.Set("adjustment", adjustment)
+	return postSessionOperation(t, client, address, sessionOperationsPath, values)
+}
+
+// previewPullForwardThroughOperations posts the Pull Forward preview of an
+// Ended Session.
+func previewPullForwardThroughOperations(t *testing.T, client *http.Client, address string, sessionID int64) frontendResponse {
+	t.Helper()
+	values := sessionOperationForm(t, client, address, sessionID, operationAction("preview-pull-forward"))
+	return postSessionOperation(t, client, address, sessionOperationsPath, values)
+}
+
+// previewReinstateThroughOperations posts the Reinstate preview of a
+// Canceled Session for a new Forecast Start and placement. The form takes
+// the Forecast Start as an Event-local minute.
+func previewReinstateThroughOperations(
+	t *testing.T, client *http.Client, address string, sessionID int64,
+	forecastStart time.Time, laneIDs, locationIDs []int64,
+) frontendResponse {
+	t.Helper()
+	values := sessionOperationForm(t, client, address, sessionID, operationAction("preview-reinstate"))
+	values.Set("forecast_start", eventLocalMinute(t, forecastStart, "Europe/Berlin"))
+	values.Del("lane_ids")
+	for _, id := range laneIDs {
+		values.Add("lane_ids", strconv.FormatInt(id, 10))
+	}
+	values.Del("location_ids")
+	for _, id := range locationIDs {
+		values.Add("location_ids", strconv.FormatInt(id, 10))
+	}
+	return postSessionOperation(t, client, address, sessionOperationsPath, values)
+}
+
+// timingConfirmation returns what the confirmation form of a timing
+// preview submits, with the Command ID set. Its confirmation boxes stay
+// unchecked.
+func timingConfirmation(t *testing.T, preview frontendResponse, action, commandID string) url.Values {
+	t.Helper()
+	if preview.status != http.StatusOK {
+		t.Fatalf("%s preview = %d %q", action, preview.status, frontendAlerts(preview.body))
+	}
+	values := frontendFormFields(frontendForm(t, preview.body, operationAction(action)))
+	values.Set("command_id", commandID)
+	return values
+}
+
+var (
+	frontendTimingEffect = regexp.MustCompile(`(?s)<li>\s*Session #(\d+):(.*?)</li>`)
+	frontendLiveRevision = regexp.MustCompile(`revision <code>(\d+)</code>`)
+	frontendRunID        = regexp.MustCompile(`data-run-id="(\d+)"`)
+)
+
+// timingEffect is one Session that a timing preview moves, with its
+// current and proposed Forecast Start and End as RFC 3339 instants.
+type timingEffect struct {
+	sessionID int64
+	times     []string
+}
+
+// timingEffects returns the timing effects that a preview page lists.
+func timingEffects(t *testing.T, body string) []timingEffect {
+	t.Helper()
+	var effects []timingEffect
+	for _, match := range frontendTimingEffect.FindAllStringSubmatch(body, -1) {
+		id, err := strconv.ParseInt(match[1], 10, 64)
+		if err != nil {
+			t.Fatalf("parse timing effect Session %q: %v", match[1], err)
+		}
+		effect := timingEffect{sessionID: id}
+		for _, instant := range frontendDateTime.FindAllStringSubmatch(match[2], -1) {
+			effect.times = append(effect.times, instant[1])
+		}
+		if len(effect.times) != 4 {
+			t.Fatalf("timing effect of Session #%d has %d times: %q", id, len(effect.times), match[2])
+		}
+		effects = append(effects, effect)
+	}
+	return effects
+}
+
+// sessionLiveRevision returns the live state revision that the row of the
+// Session on the Operations page shows.
+func sessionLiveRevision(t *testing.T, client *http.Client, address string, sessionID int64) int {
+	t.Helper()
+	page := getFrontendPage(t, client, address, sessionOperationsPath)
+	match := frontendLiveRevision.FindStringSubmatch(frontendSessionArticle(t, page.body, sessionID))
+	if len(match) != 2 {
+		t.Fatalf("Operations row of Session #%d shows no revision", sessionID)
+	}
+	revision, err := strconv.Atoi(match[1])
+	if err != nil {
+		t.Fatalf("parse revision of Session #%d: %v", sessionID, err)
+	}
+	return revision
+}
+
+// sessionRunHistory returns the Run history panel of the Session on the
+// Sessions page.
+func sessionRunHistory(t *testing.T, client *http.Client, address string, sessionID int64) string {
+	t.Helper()
+	page := getFrontendPage(t, client, address,
+		"/backstage/events/1/sessions?history="+strconv.FormatInt(sessionID, 10))
+	if page.status != http.StatusOK {
+		t.Fatalf("Run history of Session #%d = %d", sessionID, page.status)
+	}
+	return sessionHistoryPanel(t, page.body, sessionID)
+}
+
+// runHistoryIDs returns the Run IDs of a Run history panel.
+func runHistoryIDs(t *testing.T, panel string) []int64 {
+	t.Helper()
+	var ids []int64
+	for _, match := range frontendRunID.FindAllStringSubmatch(panel, -1) {
+		id, err := strconv.ParseInt(match[1], 10, 64)
+		if err != nil {
+			t.Fatalf("parse Run ID %q: %v", match[1], err)
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// runHistoryTime returns the instant of a labeled time row of the first
+// Run in a Run history panel, such as Actual Start, and false when the row
+// shows no time.
+func runHistoryTime(t *testing.T, panel, label string) (time.Time, bool) {
+	t.Helper()
+	row := regexp.MustCompile(`(?s)<dt>` + regexp.QuoteMeta(label) + `</dt>\s*<dd>(.*?)</dd>`).FindStringSubmatch(panel)
+	if len(row) != 2 {
+		t.Fatalf("Run history panel has no %s row: %q", label, panel)
+	}
+	match := frontendDateTime.FindStringSubmatch(row[1])
+	if len(match) != 2 {
+		return time.Time{}, false
+	}
+	instant, err := time.Parse(time.RFC3339, match[1])
+	if err != nil {
+		t.Fatalf("parse %s %q: %v", label, match[1], err)
+	}
+	return instant, true
+}
+
+// sessionAudits counts the Audit Entries of one Session command for the
+// Session. A Succeeded entry counts under "Succeeded", and a Rejected
+// entry under "Rejected:" and its reason.
+func sessionAudits(t *testing.T, administrator *http.Client, address, action string, sessionID int64) map[string]int {
+	t.Helper()
+	entries, _ := readAuditHistory(t, administrator, address)
+	counts := make(map[string]int)
+	for _, entry := range entries {
+		if entry.Action != action || entry.TargetType != "Session" || entry.TargetID != strconv.FormatInt(sessionID, 10) {
+			continue
+		}
+		key := entry.Outcome
+		if entry.Outcome == "Rejected" {
+			key += ":" + entry.Reason
+		}
+		counts[key]++
+	}
+	return counts
+}
+
+// frontendAlertsContain reports whether an alert of the page contains the
+// text.
+func frontendAlertsContain(body, text string) bool {
+	return slices.ContainsFunc(frontendAlerts(body), func(alert string) bool { return strings.Contains(alert, text) })
+}
+
+var frontendTargetPreview = regexp.MustCompile(
+	`(?s)Current target </span>\s*<time\b[^>]*\bdatetime="([^"]+)".*?proposed target </span>\s*<time\b[^>]*\bdatetime="([^"]+)"`)
+
+// targetPreviewTimes returns the current and the proposed target of an
+// Adjust Target preview page.
+func targetPreviewTimes(t *testing.T, preview frontendResponse) (current, proposed time.Time) {
+	t.Helper()
+	match := frontendTargetPreview.FindStringSubmatch(preview.body)
+	if len(match) != 3 {
+		t.Fatalf("Adjust Target preview = %d %q, want the current and the proposed target", preview.status, frontendAlerts(preview.body))
+	}
+	current, currentErr := time.Parse(time.RFC3339, match[1])
+	proposed, proposedErr := time.Parse(time.RFC3339, match[2])
+	if err := errors.Join(currentErr, proposedErr); err != nil {
+		t.Fatalf("parse Adjust Target preview targets: %v", err)
+	}
+	return current, proposed
+}

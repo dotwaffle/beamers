@@ -30,8 +30,6 @@ import (
 	"github.com/dotwaffle/beamers/gen/beamers/program/v1/programv1connect"
 	resultsv1 "github.com/dotwaffle/beamers/gen/beamers/results/v1"
 	"github.com/dotwaffle/beamers/gen/beamers/results/v1/resultsv1connect"
-	sessionv1 "github.com/dotwaffle/beamers/gen/beamers/session/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/session/v1/sessionv1connect"
 )
 
 //go:embed browser_audit.js
@@ -1700,18 +1698,7 @@ func prepareBrowserPrizegiving(
 	); err != nil {
 		t.Fatalf("lock browser Prizegiving plan: %v", err)
 	}
-	sessionClient := connectClient(sessionv1connect.NewSessionControlServiceClient, client, server.address)
-	expectedLiveStateRevision := int64(0)
-	if _, err = sessionClient.StartSession(
-		t.Context(),
-		connect.NewRequest(&sessionv1.StartSessionRequest{
-			EventId: 1, SessionId: ceremonyID,
-			CommandId:                 "start-browser-prizegiving",
-			ExpectedLiveStateRevision: &expectedLiveStateRevision,
-		}),
-	); err != nil {
-		t.Fatalf("start browser Prizegiving: %v", err)
-	}
+	startSessionThroughOperations(t, client, server.address, ceremonyID, "start-browser-prizegiving")
 	return ceremonyID
 }
 

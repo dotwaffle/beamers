@@ -11,12 +11,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"connectrpc.com/connect"
-	"google.golang.org/protobuf/proto"
-
-	sessionv1 "github.com/dotwaffle/beamers/gen/beamers/session/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/session/v1/sessionv1connect"
 )
 
 func TestBrowserConfiguresEventDisplays(t *testing.T) {
@@ -83,16 +77,7 @@ func TestBrowserConfiguresEventDisplays(t *testing.T) {
 		)
 	}
 
-	sessionClient := connectClient(sessionv1connect.NewSessionControlServiceClient, administrator, server.address)
-	if _, err := sessionClient.StartSession(t.Context(), connect.NewRequest(
-		&sessionv1.StartSessionRequest{
-			EventId: 1, SessionId: sessionID,
-			CommandId:                 "start-browser-configured-timer",
-			ExpectedLiveStateRevision: proto.Int64(0),
-		},
-	)); err != nil {
-		t.Fatalf("start browser-configured Session: %v", err)
-	}
+	startSessionThroughOperations(t, administrator, server.address, sessionID, "start-browser-configured-timer")
 	// The Session threshold of 45 seconds wins over the Session type and
 	// Event thresholds, so the frame holds one threshold, 45 s before the
 	// countdown anchor. A Stage Timer Layout has no rotation Region.
