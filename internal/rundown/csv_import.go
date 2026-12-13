@@ -200,9 +200,11 @@ func (commands *Commands) ImportCSV(
 }
 
 // importRuleAdvice tells the operator to fix an existing Session on the
-// Planning page. An import changes only descriptive facts of an existing
-// Session, and its own values pass the single-field rules, so a rule that
-// such a Session breaks reads facts that the import cannot change.
+// Planning page. An import can apply only a title, speaker, public details
+// or audience visibility update to an existing Session. The preview marks
+// a change of any other field as a conflict that the import cannot apply.
+// Each applied value passes its single-field rule. So a rule that such a
+// Session breaks reads facts that the import cannot change.
 func importRuleAdvice(ruleErr *store.SessionRuleError) string {
 	if ruleErr.SessionID <= 0 {
 		return ""
