@@ -387,6 +387,10 @@ Control takeover is explicit and audited.
 
 The Program control page reads the Program Channel and sends its commands through JSON routes under `/crew/program/{sessionID}` (ADR 0062).
 Each command names the Account of the channel read that the page shows, and the server refuses a command that names a different Account.
+Once a read, a stream event, or a command answer shows that another Account is signed in, the page hides the pending commands of the earlier Account and never sends them.
+The page learns of a sign-in in another tab only from its next read or stream event.
+A command sent before then names the earlier Account, the server refuses it before the command runs, and that refusal suspends the page.
+The page promises nothing beyond that.
 Each event of the Program stream (`GET /crew/program/{sessionID}/events`) names the Account that the stream is bound to.
 The page closes a stream of a different Account and reads the channel again.
 A channel read by a signed-in console publishes a timed Result that is already due.

@@ -1162,7 +1162,6 @@ test("a burst of stream events during a read applies it and sends one trailing r
   env.readAnswers.push(slow.answer);
   const reads = env.reads().length;
   for (let index = 0; index < 10; index++) env.streams[0].emit("invalidate");
-  env.visibility();
   await flush();
   assert.equal(env.reads().length, reads + 1);
   const trailing = held();
@@ -1219,6 +1218,110 @@ test("an Account refusal during an outstanding read supersedes it", async () => 
   await click(staleRetry);
   assert.equal(env.posts().length, posts);
   assert.equal(env.reads().length, reads + 1);
+});
+
+// Review schedule: Account 1 has an uncertain Take, and a read that a
+// stream event started is slow. Account 2 signs in in another tab and
+// makes the page visible. The visible page reads at once, and its answer
+// hides the command of Account 1 before the slow read answers.
+test("a page that becomes visible reads at once and hides the commands of an earlier Account", async () => {
+  const {env} = await started();
+  env.commandAnswers.push(new Error("timeout"));
+  await click(env.node("#take"));
+  const staleRetry = env.pendingButton("Retry exact Take");
+  const slow = held();
+  env.readAnswers.push(slow.answer);
+  env.streams[0].emit("invalidate");
+  await flush();
+  const reads = env.reads().length;
+  const posts = env.posts().length;
+  env.channel = channel({viewer_account_id: 2});
+  env.visibility();
+  await flush();
+  // The visible page reads at once; its answer suspends the page, which
+  // reads again and resumes for Account 2.
+  assert.equal(env.reads().length, reads + 2);
+  assert.equal(env.pendingText(), "");
+  await click(staleRetry);
+  assert.equal(env.posts().length, posts);
+  slow.release(answer(200, {channel: channel({viewer_account_id: 1})}));
+  await flush();
+  assert.equal(env.pendingText(), "");
+  await click(staleRetry);
+  assert.equal(env.posts().length, posts);
+  await click(env.node("#take"));
+  assert.equal(env.posts().length, posts + 1);
+  assert.equal(JSON.parse(env.posts().at(-1).init.body).expected_account_id, 2);
+});
+
+// Review schedule: a late reload_required answer of a command of Account
+// 1 arrives after Account 2 got a notice. It neither reloads the page of
+// Account 2 nor replaces its notice, whether the browser keeps the reload
+// flag or denies storage.
+test("a late reload_required answer of an earlier epoch neither reloads nor changes the notice", async () => {
+  const storages = {
+    "storage available": (env) => env.sessionStorage,
+    "storage denied": () => ({
+      getItem() {
+        throw new Error("storage denied");
+      },
+      setItem() {
+        throw new Error("storage denied");
+      },
+    }),
+  };
+  for (const [name, storage] of Object.entries(storages)) {
+    const env = fakeEnvironment();
+    env.sessionStorage = storage(env);
+    await started(env);
+    const command = held();
+    env.commandAnswers.push(command.answer);
+    await click(env.node("#take"));
+    env.channel = channel({viewer_account_id: 2});
+    env.streams[0].emit("invalidate");
+    await flush();
+    env.commandAnswers.push(refusal(403, "permission_denied", "Current Account not permitted"));
+    await click(env.node("#take"));
+    const notice = env.node("#program-notice").textContent;
+    assert.match(notice, /Current Account not permitted/, name);
+    command.release(answer(409, {code: "reload_required", message: "Reload", request_id: "R"}, "build-b"));
+    await flush();
+    assert.equal(env.reloads, 0, name);
+    assert.equal(env.node("#program-notice").textContent, notice, name);
+  }
+});
+
+// Review schedule: the Take of Account 1 is slow. The page is suspended
+// and resumes for Account 1. The read of the stream connect fails and
+// schedules a retry. Before the retry, a visible page starts a read. The
+// lost answer of the Take arrives, and then that read succeeds and
+// cancels the retry. A trailing read makes the entry dismissible.
+test("a late lost answer during an outstanding read gets a trailing read despite a retry timer", async () => {
+  const {env} = await started();
+  const command = held();
+  env.commandAnswers.push(command.answer);
+  await click(env.node("#take"));
+  env.readAnswers.push(refusal(401, "unauthenticated", "Sign in"));
+  env.visibility();
+  await flush();
+  assert.equal(env.openStreams().length, 1);
+  env.readAnswers.push(answer(503, ""));
+  env.openStreams()[0].emit("invalidate");
+  await flush();
+  assert.equal(env.due().map((timer) => timer.delay).join(","), "1000");
+  const visible = held();
+  env.readAnswers.push(visible.answer);
+  env.visibility();
+  await flush();
+  command.release(answer(504, "gateway timeout"));
+  await flush();
+  assert.equal(env.pendingButton("Dismiss"), undefined);
+  const reads = env.reads().length;
+  visible.release(answer(200, {channel: env.channel}));
+  await flush();
+  assert.equal(env.reads().length, reads + 1);
+  assert.equal(env.due().length, 0);
+  assert.ok(env.pendingButton("Dismiss"));
 });
 
 // The server binds a stream to the cookie when the stream connects. Here
