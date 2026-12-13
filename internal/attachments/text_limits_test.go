@@ -158,3 +158,48 @@ func TestReopenReasonCountsCharacters(t *testing.T) {
 		t.Errorf("stored Reopen Window reason has %d characters, want %d", count, MaxReopenReasonCharacters)
 	}
 }
+
+// TestUploadLimitsMediaType proves that an upload keeps a media type of 255
+// bytes, and that both upload callers refuse one byte more as an invalid
+// media type, not as an internal error.
+func TestUploadLimitsMediaType(t *testing.T) {
+	storage, producer, eventID := openAttachmentAuthorizationTest(t)
+	now := time.Date(2026, time.August, 21, 10, 0, 0, 0, time.UTC)
+	sessionID := publishUploadTarget(t, storage, producer, eventID, now)
+	service, err := New(t.Context(), storage, t.TempDir(), func() time.Time { return now }, nil)
+	if err != nil {
+		t.Fatalf("create Attachment service: %v", err)
+	}
+	mediaType := func(length int) string {
+		return "application/" + strings.Repeat("x", length-len("application/"))
+	}
+	crewUpload := func(commandID, value string) (Version, error) {
+		return service.UploadForCrew(t.Context(), producer, CrewUploadInput{
+			EventID: eventID, TargetID: sessionID, TargetType: TargetPresentation,
+			CommandID: commandID, Name: "Slides", OriginalFilename: "slides.bin",
+			MediaType: value, Body: strings.NewReader("payload"),
+		})
+	}
+	if _, err = crewUpload("refuse-long-media-type", mediaType(maxMediaTypeBytes+1)); !errors.Is(err, ErrInvalidMediaType) ||
+		!errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("Crew upload with a media type one byte over the limit: error = %v, want %v", err, ErrInvalidMediaType)
+	}
+	holder := producer
+	holder.Administrator = false
+	holder.EventRoles = nil
+	holder.EventScopes = nil
+	if _, err = service.UploadForAccount(t.Context(), holder, AccountUploadInput{
+		EventID: eventID, TargetID: sessionID, TargetType: TargetPresentation,
+		CommandID: "refuse-long-account-media-type", Name: "Slides", OriginalFilename: "slides.bin",
+		MediaType: mediaType(maxMediaTypeBytes + 1), Body: strings.NewReader("payload"),
+	}); !errors.Is(err, ErrInvalidMediaType) {
+		t.Fatalf("Account upload with a media type one byte over the limit: error = %v, want %v", err, ErrInvalidMediaType)
+	}
+	created, err := crewUpload("upload-at-media-type-limit", mediaType(maxMediaTypeBytes))
+	if err != nil {
+		t.Fatalf("upload with a media type at the limit: %v", err)
+	}
+	if len(created.MediaType) != maxMediaTypeBytes {
+		t.Errorf("stored media type has %d bytes, want %d", len(created.MediaType), maxMediaTypeBytes)
+	}
+}
