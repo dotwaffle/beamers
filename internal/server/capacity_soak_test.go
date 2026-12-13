@@ -497,10 +497,7 @@ func newCapacityApplication(
 	backupLoad *capacityBackupLoad,
 ) (*application, *displaystream.Hub) {
 	t.Helper()
-	displayStream, err := displaystream.NewProcess(displaySubscriberQueueCapacity)
-	if err != nil {
-		t.Fatalf("create Display stream: %v", err)
-	}
+	displayStream := fixture.displayStream
 	programStream, err := displaystream.NewProcess(displaySubscriberQueueCapacity)
 	if err != nil {
 		t.Fatalf("create Program Output stream: %v", err)
@@ -517,8 +514,9 @@ func newCapacityApplication(
 		ListenerAddress: &net.TCPAddr{
 			IP: net.ParseIP("127.0.0.1"), Port: 8080,
 		},
-		DisplayStream: displayStream,
-		ProgramStream: programStream,
+		DisplayStream:  displayStream,
+		ProgramStream:  programStream,
+		ScheduleStream: fixture.scheduleStream,
 	}
 	backupLoad.configure(t, &config)
 	application, err := newApplication(t.Context(), config)
@@ -1332,7 +1330,26 @@ func prepareCapacityFixture(tb testing.TB, envelope capacityEnvelope) capacityFi
 		locationID,
 		envelope,
 	)
-	installation, err = operations.OpenInstallation(t.Context(), dataDir)
+	// The commands notify the Displays and the public Schedule through
+	// the installation, so the reopened installation owns the streams that
+	// the capacity application serves.
+	scheduleStream, err := displaystream.NewProcess(displaySubscriberQueueCapacity)
+	if err != nil {
+		t.Fatalf("create capacity Schedule stream: %v", err)
+	}
+	displayStream, err := displaystream.NewProcess(displaySubscriberQueueCapacity)
+	if err != nil {
+		t.Fatalf("create capacity Display stream: %v", err)
+	}
+	installation, err = operations.OpenInstallationWithConfig(t.Context(), operations.OpenConfig{
+		DataDir:          dataDir,
+		NotifyDisplays:   displayStream.Notify,
+		NotifySchedule:   scheduleStream.Notify,
+		SchedulePosition: func() uint64 { return scheduleStream.Cursor().Position },
+		RundownPosition: func() uint64 {
+			return displayStream.Cursor().Position + scheduleStream.Cursor().Position
+		},
+	})
 	if err != nil {
 		t.Fatalf("reopen capacity installation: %v", err)
 	}
@@ -1377,6 +1394,8 @@ func prepareCapacityFixture(tb testing.TB, envelope capacityEnvelope) capacityFi
 	}
 	return capacityFixture{
 		dataDir:            dataDir,
+		scheduleStream:     scheduleStream,
+		displayStream:      displayStream,
 		installation:       installation,
 		actor:              actor,
 		sessionToken:       session.Token,
