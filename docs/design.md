@@ -269,7 +269,7 @@ Creating the first Event offers an explicit, checked-by-default action to grant 
 
 The normal root lists public Events, features the public Active Event, and exposes sign-in or Account controls.
 CLI commands remain limited to host lifecycle, bootstrap, recovery, and service operation.
-Browser users never need Connect, Protocol Buffers, direct SQLite access, or `curl`.
+Browser users never need direct SQLite access or `curl`.
 
 ### Planning and publishing
 
@@ -425,7 +425,7 @@ One Go process owns domain rules, rendering, transport Interfaces, live distribu
 ```text
 Public browsers   Crew consoles   Displays   Offline CLI
        |                |             |           |
-       +------ HTML / Connect / SSE / commands ---+
+       +------ HTML / JSON / SSE / commands ------+
                             |
                     Transport adapters
                             |
@@ -444,7 +444,7 @@ Public browsers   Crew consoles   Displays   Offline CLI
 
 | Module | Responsibility and Interface |
 | --- | --- |
-| Transport adapters | Translate HTTP, ConnectRPC, SSE, and CLI inputs and outputs without owning domain transitions. |
+| Transport adapters | Translate HTTP, SSE, and CLI inputs and outputs without owning domain transitions. |
 | Command module | Provide the deep write Interface: establish identity, verify revisions and idempotency, apply rules, transact state and evidence, then notify. |
 | Domain transitions | Compute deterministic timing, ripple, Competition, Results, and Override decisions from explicit state, command values, and time without I/O. |
 | Query modules | Produce purpose-specific public Schedule, Crew, control, Results, and Display projections instead of generic CRUD data. |
@@ -466,12 +466,11 @@ Small JavaScript modules handle clocks, Display rendering, presentation effects,
 Public browsing, sign-in, submission, and Backstage forms remain usable without JavaScript where live behavior is not essential.
 Voting and Displays may require JavaScript for live state.
 
-Programmatic commands and queries use versioned Protocol Buffer contracts over ConnectRPC, normally using Connect's JSON encoding in browsers.
-Server-rendered handlers call application modules directly rather than making loopback RPCs.
-Version one begins with unary RPCs.
+Browser modules that need a programmatic interface call JSON routes over HTTP (ADR 0062).
+Server-rendered handlers call application modules directly.
 
 SSE carries scoped, revisioned change notifications and heartbeats to public browsers, signed-in Accounts, Displays, and Crew consoles.
-Connect provides complete snapshots and commands.
+Server-rendered pages and forms, and the JSON routes of the browser modules, provide complete snapshots and commands.
 A Display gets its server-rendered frame from `GET /display/frame` and acknowledges it with `POST /display/acknowledgment`, both as JSON over HTTP with the Display cookie (ADR 0064).
 The Program control page uses JSON routes with the Account cookie (ADR 0062).
 An error on these routes has a fixed code and message, and never the text of an internal error.
@@ -634,7 +633,7 @@ One structured `slog.Logger` writes authoritatively to standard error.
 When configured, `otelslog` also exports the same records over OTLP so logs correlate with OpenTelemetry traces and metrics.
 Telemetry is optional, bounded, and never blocks live control.
 
-Connect instrumentation uses `otelconnect` with conservative attribute and remote-context handling.
+One `otelhttp` handler on each listener instruments every inbound HTTP request.
 Database instrumentation uses `otelsql` with query text, bind values, DSNs, credentials, and low-value spans disabled.
 Telemetry excludes secrets, Attachment contents, and unbounded-cardinality attributes.
 

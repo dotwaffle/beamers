@@ -63,7 +63,7 @@ The frame identity holds a stream, a sequence, a digest of the markup, and the I
 The time of the next refresh is the earliest of an Override expiry, a Forecast End of a Session that a Widget shows, and the Event day boundary of a Timeline.
 
 The snapshot and acknowledgment RPCs of the Display are removed from the server, and their paths return 404.
-The Protocol Buffer source and the generated code of the Display service remain.
+Issue #261 removed the Protocol Buffer source and the generated code of the Display service.
 
 Theme Preview renders each Display variant at `GET /backstage/events/{eventID}/theme/display-preview`, with fixed sample content and no script.
 The previewed Theme replaces the built-in Theme after composition, so a Draft with contrast findings still previews.

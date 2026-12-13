@@ -1,6 +1,6 @@
 # Serve programmatic interfaces as plain JSON
 
-Status: accepted, not yet implemented.
+Status: accepted, implemented.
 Supersedes ADR-0037.
 Amends ADR-0035 and ADR-0038.
 
@@ -45,3 +45,25 @@ A future external consumer needs a new decision.
 The tests and the capacity generator that call RPCs must move to the HTML and JSON interfaces.
 The Display RPCs go only after ADR 0064 lands, so no JSON snapshot handler is written and then replaced.
 The contracts, the generated code, and the Connect dependencies are deleted last.
+
+## Implementation status
+
+Issue #260 recorded a disposition for each of the 70 RPCs in `docs/research/connect-rpc-disposition.md`.
+Issue #261 moved the tests and the capacity generator to the HTML and JSON interfaces.
+Then it removed the Connect handlers, the Connect route layer, the Protocol Buffer source, the generated code, and buf.
+It also removed the Connect dependencies `connectrpc.com/connect` and `connectrpc.com/otelconnect`, and the protoc plugins.
+
+No route serves an old procedure path.
+The path answers 404, and a browser gets the HTML recovery page.
+
+One `otelhttp` handler on each listener traces every request.
+The `rpc.server.*` metrics and the span names of the procedures stopped.
+A form route reports under the `http.server.*` metrics and the span name of its listener.
+
+The read gates are narrower than the RPC gates were:
+
+- Observers, and Administrators without an Event role, cannot read the Competition, its Start Preflight, or its Entry Order preview.
+  The Entries page needs a Producer, or an Operator whose scope covers the Session.
+- Crew members who are not Producers cannot read the Publish Preview, the import previews, or the Planning view of the Crew Rundown.
+  The Planning page is for Producers only.
+  The Sessions page still gives them a reduced Crew Rundown.
