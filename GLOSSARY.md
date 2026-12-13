@@ -146,7 +146,8 @@ _Avoid_: Schedule, timetable, track
 
 **Lane**: An independently progressing sequence of Sessions within a Rundown, bound to exactly one Location.
 That binding may change through Publish without replacing the Lane's identity.
-Parallel programs use distinct Lanes, in one Location or in different Locations.
+Parallel programs use distinct Lanes in distinct Locations.
+Lanes in one Location share its occupancy, so their Sessions take turns in the room.
 _Avoid_: Rundown, track
 
 **Track**: An optional thematic grouping of Sessions that has no effect on live timing or progression.
