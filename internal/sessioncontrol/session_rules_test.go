@@ -90,3 +90,89 @@ func TestLiveDetailCorrectionChecksTheSessionDraftBeforeItWrites(t *testing.T) {
 		t.Fatalf("correction after the repair = %+v, %v, want the next Live State Revision", corrected, err)
 	}
 }
+
+// TestPublishChecksTheCorrectedDetails pins that a Publish checks a
+// Session with its effective Published details: a Live Detail Correction
+// that the selection does not clear replaces the Published title. The
+// Published title here breaks the title rule, as data from before the
+// rule can, and the corrected title is valid, so a Publish of an
+// unrelated change succeeds and keeps the correction.
+func TestPublishChecksTheCorrectedDetails(t *testing.T) {
+	storage, producer, eventID, dataDir := openSessionControlTestIn(t)
+	primary := publishSessionControlRundown(t, storage, producer, eventID)["primary"]
+	commands, err := rundown.NewCommands(storage, time.Now, nil, nil)
+	if err != nil {
+		t.Fatalf("create Rundown commands: %v", err)
+	}
+	queries, err := rundown.NewQueries(storage, nil)
+	if err != nil {
+		t.Fatalf("create Rundown queries: %v", err)
+	}
+	activateSessionControlEvent(t, storage, producer, eventID)
+	service := newSessionControlService(t, storage)
+	started, err := service.Start(t.Context(), producer, sessioncontrol.StartInput{
+		EventID: eventID, SessionID: primary, CommandID: "start-primary",
+	})
+	if err != nil {
+		t.Fatalf("start the primary Session: %v", err)
+	}
+	corrected, err := service.CorrectLiveDetails(t.Context(), producer, sessioncontrol.CorrectLiveDetailsInput{
+		EventID: eventID, SessionID: primary, CommandID: "correct-primary-title",
+		ExpectedLiveStateRevision: started.LiveStateRevision, Confirmed: true,
+		Title: "Corrected Title", UpdateFields: []string{"title"},
+	})
+	if err != nil {
+		t.Fatalf("correct the Live title: %v", err)
+	}
+	if _, err = service.End(t.Context(), producer, sessioncontrol.EndInput{
+		EventID: eventID, SessionID: primary, CommandID: "end-primary",
+		ExpectedLiveStateRevision: corrected.State.LiveStateRevision,
+	}); err != nil {
+		t.Fatalf("end the primary Session: %v", err)
+	}
+	if err = storetest.SetLatestPublishedSessionFact(t.Context(), filepath.Join(dataDir, "beamers.db"),
+		primary, "title", "Broken\x07Title"); err != nil {
+		t.Fatalf("break the Published title: %v", err)
+	}
+	draft, err := queries.DraftRundown(t.Context(), producer, eventID)
+	if err != nil {
+		t.Fatalf("read Draft: %v", err)
+	}
+	var plannedEnd time.Time
+	for _, session := range draft.Sessions {
+		if session.ID == primary {
+			plannedEnd = session.PlannedEnd
+		}
+	}
+	if _, err = commands.EditDraft(t.Context(), producer, rundown.EditDraftInput{
+		EventID: eventID, CommandID: "extend-primary", ExpectedDraftRevision: draft.DraftRevision,
+		Sessions: []rundown.SessionDraftInput{{ID: primary, PlannedEnd: plannedEnd.Add(10 * time.Minute), UpdateFields: []string{"planned_end"}}},
+	}); err != nil {
+		t.Fatalf("extend the primary Session: %v", err)
+	}
+	preview, err := queries.PublishPreview(t.Context(), producer, rundown.PublishPreviewInput{EventID: eventID})
+	if err != nil {
+		t.Fatalf("preview the Publish: %v", err)
+	}
+	if len(preview.ValidationFailures) != 0 {
+		t.Fatalf("Publish preview failures = %q, want none", preview.ValidationFailures)
+	}
+	if _, err = commands.Publish(t.Context(), producer, rundown.PublishInput{
+		EventID: eventID, CommandID: "publish-extension",
+		Confirmation: rundown.PublishConfirmation{
+			DraftRevision: preview.DraftRevision, PublishedRevision: preview.PublishedRevision,
+			ChangeIDs: preview.ChangeIDs, Fingerprint: preview.Fingerprint,
+		},
+	}); err != nil {
+		t.Fatalf("publish the extension: %v", err)
+	}
+	crew, err := queries.CrewRundown(t.Context(), producer, eventID)
+	if err != nil {
+		t.Fatalf("read the Published Rundown: %v", err)
+	}
+	for _, session := range crew.Sessions {
+		if session.ID == primary && session.Title != "Corrected Title" {
+			t.Errorf("Published title = %q, want the kept correction", session.Title)
+		}
+	}
+}

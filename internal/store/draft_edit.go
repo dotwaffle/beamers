@@ -560,44 +560,6 @@ func (prospect *sessionDraftProspect) apply(input SessionDraftCreate) error {
 	return nil
 }
 
-// sessionDraftConfiguration holds the Session Draft facts that the Session
-// type constrains.
-type sessionDraftConfiguration struct {
-	sessionType                        string
-	uploadDeadline, submissionDeadline time.Time
-	entryDefaultDisposition            string
-}
-
-// validate refuses a configuration that the Session type does not allow:
-// only a Presentation has an upload deadline, and only a Competition has a
-// submission deadline, which it requires, and an Entry default.
-func (configuration sessionDraftConfiguration) validate() error {
-	deadline, entryDefault := configuration.submissionDeadline, configuration.entryDefaultDisposition
-	if configuration.sessionType == "Presentation" {
-		if !deadline.IsZero() || entryDefault != "" {
-			return ErrDraftReference
-		}
-	} else if !configuration.uploadDeadline.IsZero() {
-		return ErrDraftReference
-	}
-	if configuration.sessionType == "Competition" {
-		if deadline.IsZero() || (entryDefault != "" && entryDefault != "Pending" && entryDefault != "Included") {
-			return ErrDraftReference
-		}
-	} else if configuration.sessionType != "Presentation" && (!deadline.IsZero() || entryDefault != "") {
-		return ErrDraftReference
-	}
-	return nil
-}
-
-// requireSessionDraftLane refuses a Session Draft without a Lane.
-func requireSessionDraftLane(laneCount int) error {
-	if laneCount == 0 {
-		return ErrDraftReference
-	}
-	return nil
-}
-
 func (transaction *CommandTx) validateDraftReferences(ctx context.Context, params EditDraftParams) error {
 	locationIDs := make(map[int]struct{})
 	laneIDs := make(map[int]struct{})
