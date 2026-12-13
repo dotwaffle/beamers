@@ -51,7 +51,7 @@ func TestPublishPreviewNamesAffectedLanesAndDisplays(t *testing.T) {
 		Sessions: []store.PublishedSession{{
 			ID: 9, LaneIDs: []int{2}, LocationIDs: []int{3},
 		}},
-	}, store.DraftRundownState{}, []store.PublishImpactDisplay{{
+	}, []store.PublishImpactDisplay{{
 		ID: 5, Name: "Stage Left", LocationID: 3,
 	}})
 	if err != nil {
@@ -75,17 +75,9 @@ func TestPublishImpactIgnoresUnselectedDraftPlacement(t *testing.T) {
 		},
 	}
 	err := addPublishImpact(&preview, store.CrewRundownState{
-		Lanes: []store.PublishedLane{{ID: 1, LocationID: 10}},
+		Lanes: []store.PublishedLane{{ID: 1, LocationID: 10}, {ID: 2, LocationID: 20}},
 		Sessions: []store.PublishedSession{{
 			ID: 9, LaneIDs: []int{1}, LocationIDs: []int{10},
-		}},
-	}, store.DraftRundownState{
-		Lanes: []store.PublishedLane{
-			{ID: 1, LocationID: 10},
-			{ID: 2, LocationID: 20},
-		},
-		Sessions: []store.PublishedSession{{
-			ID: 9, LaneIDs: []int{2}, LocationIDs: []int{20},
 		}},
 	}, []store.PublishImpactDisplay{
 		{ID: 1, Name: "Published route", LocationID: 10},
@@ -112,10 +104,8 @@ func TestPublishImpactIncludesPreviousAndNextSelectedPlacement(t *testing.T) {
 		},
 	}
 	err := addPublishImpact(&preview, store.CrewRundownState{
-		Lanes:    []store.PublishedLane{{ID: 1, LocationID: 10}},
+		Lanes:    []store.PublishedLane{{ID: 1, LocationID: 10}, {ID: 2, LocationID: 20}},
 		Sessions: []store.PublishedSession{{ID: 9, LaneIDs: []int{1}, LocationIDs: []int{10}}},
-	}, store.DraftRundownState{
-		Lanes: []store.PublishedLane{{ID: 1, LocationID: 10}, {ID: 2, LocationID: 20}},
 	}, []store.PublishImpactDisplay{
 		{ID: 1, Name: "Old", LocationID: 10},
 		{ID: 2, Name: "New", LocationID: 20},
@@ -142,7 +132,7 @@ func TestPublishImpactNamesEachLaneOfAnAffectedLocation(t *testing.T) {
 			Lanes: []store.PublishedLane{
 				{ID: 1, LocationID: 10}, {ID: 2, LocationID: 10}, {ID: 3, LocationID: 20},
 			},
-		}, store.DraftRundownState{}, []store.PublishImpactDisplay{
+		}, []store.PublishImpactDisplay{
 			{ID: 1, Name: "Shared", LocationID: 10},
 			{ID: 2, Name: "Other", LocationID: 20},
 		})
@@ -193,7 +183,7 @@ func TestPublishImpactCountsLegacyWholeLists(t *testing.T) {
 			for _, change := range changes {
 				preview.ChangeIDs = append(preview.ChangeIDs, change.ID)
 			}
-			if err := addPublishImpact(&preview, published, store.DraftRundownState{}, displays); err != nil {
+			if err := addPublishImpact(&preview, published, displays); err != nil {
 				t.Fatalf("form legacy list impact: %v", err)
 			}
 			if !slices.Equal(preview.AffectedLanes, []string{"Lane #1", "Lane #2"}) ||
@@ -218,7 +208,7 @@ func TestPublishImpactKeepsThePublishedLocationOfAMovedLane(t *testing.T) {
 	}
 	err := addPublishImpact(&preview, store.CrewRundownState{
 		Lanes: []store.PublishedLane{{ID: 1, LocationID: 10}, {ID: 2, LocationID: 10}},
-	}, store.DraftRundownState{}, []store.PublishImpactDisplay{
+	}, []store.PublishImpactDisplay{
 		{ID: 1, Name: "A", LocationID: 10},
 		{ID: 2, Name: "B", LocationID: 20},
 		{ID: 3, Name: "C", LocationID: 30},
@@ -229,5 +219,33 @@ func TestPublishImpactKeepsThePublishedLocationOfAMovedLane(t *testing.T) {
 	if !slices.Equal(preview.AffectedLanes, []string{"Lane #1", "Lane #2"}) ||
 		!slices.Equal(preview.AffectedDisplays, []string{"Display #1 A", "Display #2 B", "Display #3 C"}) {
 		t.Fatalf("repeated move impact = %+v", preview)
+	}
+}
+
+// TestPublishImpactLeavesOutAnUnselectedLaneCreation pins that a Draft
+// Lane whose creation the selection leaves out is not affected, also when
+// it is in the Location of a selected Lane. A selected creation joins.
+func TestPublishImpactLeavesOutAnUnselectedLaneCreation(t *testing.T) {
+	changes := []DraftChange{
+		{ID: 4, TargetType: "Lane", TargetID: 1, FactKey: "name"},
+		{ID: 5, TargetType: "Lane", TargetID: 2, FactKey: "entity", CurrentValueJSON: `{"Location":{"ID":10}}`},
+	}
+	for _, test := range []struct {
+		selected []int
+		want     []string
+	}{
+		{[]int{4}, []string{"Lane #1"}},
+		{[]int{4, 5}, []string{"Lane #1", "Lane #2"}},
+	} {
+		preview := PublishPreview{ChangeIDs: test.selected, Changes: changes}
+		err := addPublishImpact(&preview, store.CrewRundownState{
+			Lanes: []store.PublishedLane{{ID: 1, LocationID: 10}},
+		}, nil)
+		if err != nil {
+			t.Fatalf("form Lane creation impact: %v", err)
+		}
+		if !slices.Equal(preview.AffectedLanes, test.want) {
+			t.Errorf("impact of %v = %v, want %v", test.selected, preview.AffectedLanes, test.want)
+		}
 	}
 }

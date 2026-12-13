@@ -150,10 +150,6 @@ func (queries *Queries) PublishPreview(
 	if len(preview.ChangeIDs) == 0 {
 		return preview, nil
 	}
-	draft, err := queries.storage.Rundown().LoadDraftRundown(actor.Context(ctx), input.EventID)
-	if err != nil {
-		return PublishPreview{}, err
-	}
 	published, err := queries.storage.LoadCrewRundown(actor.Context(ctx), input.EventID)
 	if err != nil {
 		return PublishPreview{}, err
@@ -162,7 +158,7 @@ func (queries *Queries) PublishPreview(
 	if err != nil {
 		return PublishPreview{}, err
 	}
-	if err := addPublishImpact(&preview, published, draft, displays); err != nil {
+	if err := addPublishImpact(&preview, published, displays); err != nil {
 		return PublishPreview{}, err
 	}
 	return preview, nil
@@ -425,7 +421,6 @@ type publishImpactTarget struct {
 func addPublishImpact(
 	preview *PublishPreview,
 	published store.CrewRundownState,
-	draft store.DraftRundownState,
 	displays []store.PublishImpactDisplay,
 ) error {
 	type sessionCreation struct {
@@ -519,11 +514,8 @@ func addPublishImpact(
 		laneLocations[lane.ID] = lane.LocationID
 		publishedLaneLocations[lane.ID] = lane.LocationID
 	}
-	for _, lane := range draft.Lanes {
-		if _, exists := laneLocations[lane.ID]; !exists {
-			laneLocations[lane.ID] = lane.LocationID
-		}
-	}
+	// A Draft Lane joins only through its selected creation: a Lane that
+	// the Publish does not create stays out of the impact.
 	for _, change := range preview.Changes {
 		if _, ok := selected[change.ID]; !ok || change.TargetType != "Lane" {
 			continue
