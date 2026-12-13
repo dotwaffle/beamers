@@ -130,7 +130,7 @@ type AppendResultsPublicationParams struct {
 }
 
 // AppendResultsPublication appends one monotonic manifest revision.
-func (transaction *CommandTx) AppendResultsPublication(
+func (view ResultsTx) AppendResultsPublication(
 	ctx context.Context,
 	params AppendResultsPublicationParams,
 ) (ResultsPublication, error) {
@@ -140,7 +140,7 @@ func (transaction *CommandTx) AppendResultsPublication(
 
 	current, found, err := loadResultsPublication(
 		ctx,
-		transaction.transaction.Client(),
+		view.tx.transaction.Client(),
 		params.EventID,
 		params.Scope,
 		params.ScopeSessionID,
@@ -154,7 +154,7 @@ func (transaction *CommandTx) AppendResultsPublication(
 	if found && !validResultsPublicationAppend(current, params) {
 		return current, ErrResultsPublicationTransition
 	}
-	create := transaction.transaction.ResultsPublication.Create().
+	create := view.tx.transaction.ResultsPublication.Create().
 		SetEventID(params.EventID).
 		SetScope(resultspublication.Scope(params.Scope)).
 		SetScopeSessionID(params.ScopeSessionID).
@@ -183,7 +183,7 @@ func (transaction *CommandTx) AppendResultsPublication(
 	}
 	if err := upsertReleasedProfileEntries(
 		ctx,
-		transaction.transaction.Client(),
+		view.tx.transaction.Client(),
 		params.RenderedJSON,
 	); err != nil {
 		return ResultsPublication{}, err
@@ -257,7 +257,7 @@ func decodeReleasedProfileEntries(renderedJSON string) (map[int]ProfileEntry, er
 }
 
 // LoadResultsPublicationRenderSource resolves one lock inside the release transaction.
-func (transaction *CommandTx) LoadResultsPublicationRenderSource(
+func (view ResultsTx) LoadResultsPublicationRenderSource(
 	ctx context.Context,
 	eventID int,
 	lock PrizegivingPreflightLock,
@@ -268,7 +268,7 @@ func (transaction *CommandTx) LoadResultsPublicationRenderSource(
 
 	return loadResultsPublicationRenderSource(
 		ctx,
-		transaction.transaction.Client(),
+		view.tx.transaction.Client(),
 		eventID,
 		lock,
 	)
@@ -515,7 +515,7 @@ func (installation *SQLite) ListResultsPublicationHistory(
 }
 
 // LoadResultsPublication returns the latest manifest inside a command transaction.
-func (transaction *CommandTx) LoadResultsPublication(
+func (view ResultsTx) LoadResultsPublication(
 	ctx context.Context,
 	eventID int,
 	scope ResultsPublicationScope,
@@ -527,7 +527,7 @@ func (transaction *CommandTx) LoadResultsPublication(
 
 	found, _, err := loadResultsPublication(
 		ctx,
-		transaction.transaction.Client(),
+		view.tx.transaction.Client(),
 		eventID,
 		scope,
 		scopeSessionID,
@@ -536,7 +536,7 @@ func (transaction *CommandTx) LoadResultsPublication(
 }
 
 // LoadEventResultsAggregateState loads current Event order and scoped releases.
-func (transaction *CommandTx) LoadEventResultsAggregateState(
+func (view ResultsTx) LoadEventResultsAggregateState(
 	ctx context.Context,
 	eventID int,
 ) (EventResultsAggregateState, error) {
@@ -544,7 +544,7 @@ func (transaction *CommandTx) LoadEventResultsAggregateState(
 		return EventResultsAggregateState{}, err
 	}
 
-	client := transaction.transaction.Client()
+	client := view.tx.transaction.Client()
 	sessions, err := client.Session.Query().
 		Where(session.EventIDEQ(eventID)).
 		All(ctx)
@@ -571,7 +571,7 @@ func (transaction *CommandTx) LoadEventResultsAggregateState(
 		if version.Type != sessionpublishedversion.TypeCompetition {
 			continue
 		}
-		draft, draftErr := transaction.LoadCompetitionResultsDraft(
+		draft, draftErr := view.tx.LoadCompetitionResultsDraft(
 			ctx,
 			eventID,
 			found.ID,
@@ -586,7 +586,7 @@ func (transaction *CommandTx) LoadEventResultsAggregateState(
 			},
 		)
 	}
-	awards, err := transaction.LoadEventAwardsDraft(ctx, eventID)
+	awards, err := view.LoadEventAwardsDraft(ctx, eventID)
 	if err != nil {
 		return EventResultsAggregateState{}, err
 	}

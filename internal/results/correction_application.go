@@ -232,7 +232,7 @@ func (service *Service) SaveCorrection(
 		Apply: auditResultsRejections(func(
 			transaction *store.CommandTx,
 		) (command.Execution[Correction], error) {
-			current, loadErr := transaction.LoadResultsCorrection(
+			current, loadErr := transaction.Results().LoadResultsCorrection(
 				actor.Context(ctx),
 				input.EventID,
 				store.ResultsPublicationScope(input.Scope),
@@ -272,7 +272,7 @@ func (service *Service) SaveCorrection(
 			if paramsErr != nil {
 				return command.Execution[Correction]{}, paramsErr
 			}
-			stored, appendErr := transaction.AppendResultsCorrection(
+			stored, appendErr := transaction.Results().AppendResultsCorrection(
 				actor.Context(ctx),
 				params,
 			)
@@ -335,7 +335,7 @@ func (service *Service) PublishCorrection(
 		Apply: auditResultsRejections(func(
 			transaction *store.CommandTx,
 		) (command.Execution[PublishCorrectionResult], error) {
-			current, loadErr := transaction.LoadResultsCorrection(
+			current, loadErr := transaction.Results().LoadResultsCorrection(
 				actor.Context(ctx),
 				input.EventID,
 				store.ResultsPublicationScope(input.Scope),
@@ -408,7 +408,7 @@ func (service *Service) PublishCorrection(
 			if paramsErr != nil {
 				return command.Execution[PublishCorrectionResult]{}, paramsErr
 			}
-			stored, appendErr := transaction.AppendResultsCorrection(
+			stored, appendErr := transaction.Results().AppendResultsCorrection(
 				actor.Context(ctx),
 				params,
 			)
@@ -468,7 +468,7 @@ func (service *Service) advanceCorrectionReview(
 		Apply: auditResultsRejections(func(
 			transaction *store.CommandTx,
 		) (command.Execution[Correction], error) {
-			current, loadErr := transaction.LoadResultsCorrection(
+			current, loadErr := transaction.Results().LoadResultsCorrection(
 				actor.Context(ctx),
 				input.EventID,
 				store.ResultsPublicationScope(input.Scope),
@@ -514,7 +514,7 @@ func (service *Service) advanceCorrectionReview(
 			if paramsErr != nil {
 				return command.Execution[Correction]{}, paramsErr
 			}
-			stored, appendErr := transaction.AppendResultsCorrection(
+			stored, appendErr := transaction.Results().AppendResultsCorrection(
 				actor.Context(ctx),
 				params,
 			)
@@ -539,7 +539,7 @@ func validateCorrectionProposal(
 	proposal CorrectionProposal,
 	now time.Time,
 ) (store.ResultsPublication, error) {
-	base, err := transaction.LoadResultsPublication(
+	base, err := transaction.Results().LoadResultsPublication(
 		ctx,
 		eventID,
 		store.ResultsPublicationScope(scope),
@@ -558,7 +558,7 @@ func validateCorrectionProposal(
 		return store.ResultsPublication{}, ErrCorrectionBase
 	}
 	if missingPublicResultsEventIdentity(currentModel.Event) {
-		source, sourceErr := transaction.LoadResultsPublicationRenderSource(
+		source, sourceErr := transaction.Results().LoadResultsPublicationRenderSource(
 			ctx,
 			eventID,
 			base.Lock,

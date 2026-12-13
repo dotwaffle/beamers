@@ -35,7 +35,7 @@ func TestResultsPublicationAppendIsImmutableAndRevisionChecked(t *testing.T) {
 		}},
 	}
 	transaction := beginCommand(t, installation, ctx)
-	first, err := transaction.AppendResultsPublication(
+	first, err := transaction.Results().AppendResultsPublication(
 		ctx,
 		AppendResultsPublicationParams{
 			EventID: event.ID, Scope: ResultsPublicationPrizegiving,
@@ -72,7 +72,7 @@ func TestResultsPublicationAppendIsImmutableAndRevisionChecked(t *testing.T) {
 	enrichedLock := lock
 	enrichedLock.RenderSource = []byte(`{"event_name":"frozen"}`)
 	continuation := beginCommand(t, installation, ctx)
-	second, err := continuation.AppendResultsPublication(
+	second, err := continuation.Results().AppendResultsPublication(
 		ctx,
 		AppendResultsPublicationParams{
 			EventID: event.ID, Scope: ResultsPublicationPrizegiving,
@@ -94,7 +94,7 @@ func TestResultsPublicationAppendIsImmutableAndRevisionChecked(t *testing.T) {
 	}
 
 	correction := beginCommand(t, installation, ctx)
-	corrected, err := correction.AppendResultsPublication(
+	corrected, err := correction.Results().AppendResultsPublication(
 		ctx,
 		AppendResultsPublicationParams{
 			EventID: event.ID, Scope: ResultsPublicationPrizegiving,
@@ -119,7 +119,7 @@ func TestResultsPublicationAppendIsImmutableAndRevisionChecked(t *testing.T) {
 	}
 
 	stale := beginCommand(t, installation, ctx)
-	_, err = stale.AppendResultsPublication(
+	_, err = stale.Results().AppendResultsPublication(
 		ctx,
 		AppendResultsPublicationParams{
 			EventID: event.ID, Scope: ResultsPublicationPrizegiving,
@@ -162,7 +162,7 @@ func TestEventResultsPublicationRejectsNonMonotonicAppend(t *testing.T) {
 		Now: now,
 	}
 	transaction := beginCommand(t, installation, ctx)
-	if _, err := transaction.AppendResultsPublication(ctx, base); err != nil {
+	if _, err := transaction.Results().AppendResultsPublication(ctx, base); err != nil {
 		t.Fatalf("append Event Results Publication: %v", err)
 	}
 	if err := transaction.Commit(); err != nil {
@@ -201,7 +201,7 @@ func TestEventResultsPublicationRejectsNonMonotonicAppend(t *testing.T) {
 			params.Now = now.Add(time.Second)
 			test.change(&params)
 			rejected := beginCommand(t, installation, ctx)
-			if _, err := rejected.AppendResultsPublication(
+			if _, err := rejected.Results().AppendResultsPublication(
 				ctx,
 				params,
 			); !errors.Is(err, ErrResultsPublicationTransition) {
@@ -294,7 +294,7 @@ func TestPartialResultsCorrectionPreservesLockedUnreleasedItems(t *testing.T) {
 		RenderSource: []byte(`{"event_name":"frozen"}`),
 	}
 	firstTransaction := beginCommand(t, installation, ctx)
-	first, err := firstTransaction.AppendResultsPublication(
+	first, err := firstTransaction.Results().AppendResultsPublication(
 		ctx,
 		AppendResultsPublicationParams{
 			EventID: event.ID, Scope: ResultsPublicationPrizegiving,
@@ -312,7 +312,7 @@ func TestPartialResultsCorrectionPreservesLockedUnreleasedItems(t *testing.T) {
 		t.Fatalf("commit Partial Results Publication: %v", err)
 	}
 	correctionTransaction := beginCommand(t, installation, ctx)
-	corrected, err := correctionTransaction.AppendResultsPublication(
+	corrected, err := correctionTransaction.Results().AppendResultsPublication(
 		ctx,
 		AppendResultsPublicationParams{
 			EventID: event.ID, Scope: ResultsPublicationPrizegiving,
@@ -338,7 +338,7 @@ func TestPartialResultsCorrectionPreservesLockedUnreleasedItems(t *testing.T) {
 		t.Fatalf("corrected Partial Results Publication = %+v", corrected)
 	}
 	continuationTransaction := beginCommand(t, installation, ctx)
-	continued, err := continuationTransaction.AppendResultsPublication(
+	continued, err := continuationTransaction.Results().AppendResultsPublication(
 		ctx,
 		AppendResultsPublicationParams{
 			EventID: event.ID, Scope: ResultsPublicationPrizegiving,
@@ -397,7 +397,7 @@ func TestProgressiveResultsAppendMatchesRetainedItemsByIdentity(t *testing.T) {
 		Lock:   lock, CreatedByAccountID: 7, Now: now,
 	}
 	transaction := beginCommand(t, installation, ctx)
-	if _, err := transaction.AppendResultsPublication(ctx, base); err != nil {
+	if _, err := transaction.Results().AppendResultsPublication(ctx, base); err != nil {
 		t.Fatalf("append Partial Results Publication: %v", err)
 	}
 	if err := transaction.Commit(); err != nil {
@@ -410,7 +410,7 @@ func TestProgressiveResultsAppendMatchesRetainedItemsByIdentity(t *testing.T) {
 	retraction := next
 	retraction.Items = []PrizegivingResultItemRef{first}
 	rejected := beginCommand(t, installation, ctx)
-	if _, err := rejected.AppendResultsPublication(
+	if _, err := rejected.Results().AppendResultsPublication(
 		ctx,
 		retraction,
 	); !errors.Is(err, ErrResultsPublicationTransition) {
@@ -422,7 +422,7 @@ func TestProgressiveResultsAppendMatchesRetainedItemsByIdentity(t *testing.T) {
 
 	next.Items = []PrizegivingResultItemRef{first, second}
 	continuation := beginCommand(t, installation, ctx)
-	continued, err := continuation.AppendResultsPublication(ctx, next)
+	continued, err := continuation.Results().AppendResultsPublication(ctx, next)
 	if err != nil {
 		t.Fatalf("continue Results Publication at locked positions: %v", err)
 	}
@@ -456,7 +456,7 @@ func TestStandaloneResultsReleaseStateIncludesRequiredEntryResolution(t *testing
 		SetResolutionRequired(true).
 		SaveX(ctx)
 	transaction := beginCommand(t, installation, ctx)
-	state, err := transaction.LoadStandaloneResultsReleaseState(
+	state, err := transaction.Results().LoadStandaloneResultsReleaseState(
 		ctx,
 		event.ID,
 		competition.ID,

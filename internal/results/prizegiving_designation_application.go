@@ -68,7 +68,7 @@ func (service *Service) DesignatePrizegiving(
 			return prizegiving(stored), nil
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[Prizegiving], error) {
-			stored, designateErr := transaction.DesignatePrizegiving(
+			stored, designateErr := transaction.Results().DesignatePrizegiving(
 				actor.Context(ctx),
 				store.DesignatePrizegivingParams{
 					EventID: input.EventID, CeremonySessionID: input.CeremonySessionID,

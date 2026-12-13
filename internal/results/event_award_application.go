@@ -105,7 +105,7 @@ func (service *Service) SaveEventAwards(
 			return eventAwardsDraft(stored), nil
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[EventAwardsDraft], error) {
-			stored, saveErr := transaction.SaveEventAwardsDraft(
+			stored, saveErr := transaction.Results().SaveEventAwardsDraft(
 				actor.Context(ctx), store.SaveEventAwardsDraftParams{
 					EventID: input.EventID, ExpectedRevision: input.ExpectedRevision,
 					CreatedByAccountID: actor.ID, Now: identity.Now,
@@ -160,7 +160,7 @@ func (service *Service) MarkEventAwardsReady(
 			return eventAwardsDraft(stored), nil
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[EventAwardsDraft], error) {
-			stored, markErr := transaction.MarkEventAwardsReady(
+			stored, markErr := transaction.Results().MarkEventAwardsReady(
 				actor.Context(ctx), store.MarkEventAwardsReadyParams{
 					EventID: input.EventID, ExpectedRevision: input.ExpectedRevision,
 					ReleasePath:          awardReleasePathInput(input.ReleasePath),

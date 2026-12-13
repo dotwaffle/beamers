@@ -421,7 +421,7 @@ func (fixture *timedRevealFixture) settle(t *testing.T, at time.Time, refs ...pr
 	for _, ref := range refs {
 		items = append(items, prizegivingItemRef(ref))
 	}
-	err := transaction.SettleTimedReveals(fixture.host(t), SettleTimedRevealsParams{
+	err := transaction.Results().SettleTimedReveals(fixture.host(t), SettleTimedRevealsParams{
 		EventID: fixture.eventID, SessionID: fixture.ceremonyID, Items: items, ObservedAt: at,
 	})
 	if err != nil {
@@ -527,7 +527,7 @@ func TestTimedRevealEntrypointsAdmitOnlyHostMaintenance(t *testing.T) {
 			// The transaction begins as the host. Only the settlement runs as
 			// the refused actor.
 			transaction := beginCommand(t, fixture.installation, fixture.host(t)) //nolint:contextcheck // The refused actor is ctx, not the transaction.
-			err := transaction.SettleTimedReveals(ctx, SettleTimedRevealsParams{
+			err := transaction.Results().SettleTimedReveals(ctx, SettleTimedRevealsParams{
 				EventID: fixture.eventID, SessionID: fixture.ceremonyID, ObservedAt: fixture.started,
 			})
 			_ = transaction.Rollback()

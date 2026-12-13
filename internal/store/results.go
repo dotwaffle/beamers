@@ -297,7 +297,7 @@ func (transaction *CommandTx) LoadCompetitionResultsDraft(
 }
 
 // LoadEventAwardsDraft returns the current Event Awards revision in a command.
-func (transaction *CommandTx) LoadEventAwardsDraft(
+func (view ResultsTx) LoadEventAwardsDraft(
 	ctx context.Context,
 	eventID int,
 ) (EventAwardsDraft, error) {
@@ -305,7 +305,7 @@ func (transaction *CommandTx) LoadEventAwardsDraft(
 		return EventAwardsDraft{}, err
 	}
 
-	found, err := transaction.transaction.Client().EventAwardsDraft.Query().
+	found, err := view.tx.transaction.Client().EventAwardsDraft.Query().
 		Where(eventawardsdraft.EventIDEQ(eventID)).
 		Order(ent.Desc(eventawardsdraft.FieldRevision)).
 		First(ctx)
@@ -319,7 +319,7 @@ func (transaction *CommandTx) LoadEventAwardsDraft(
 }
 
 // DesignatePrizegiving records one Ceremony Session as a Results release path.
-func (transaction *CommandTx) DesignatePrizegiving(
+func (view ResultsTx) DesignatePrizegiving(
 	ctx context.Context,
 	params DesignatePrizegivingParams,
 ) (Prizegiving, error) {
@@ -327,7 +327,7 @@ func (transaction *CommandTx) DesignatePrizegiving(
 		return Prizegiving{}, err
 	}
 
-	client := transaction.transaction.Client()
+	client := view.tx.transaction.Client()
 	ceremony, err := client.Session.Query().
 		Where(
 			session.IDEQ(params.CeremonySessionID),
@@ -368,7 +368,7 @@ func (transaction *CommandTx) DesignatePrizegiving(
 }
 
 // SaveEventAwardsDraft appends one whole Event Awards revision.
-func (transaction *CommandTx) SaveEventAwardsDraft(
+func (view ResultsTx) SaveEventAwardsDraft(
 	ctx context.Context,
 	params SaveEventAwardsDraftParams,
 ) (EventAwardsDraft, error) {
@@ -376,7 +376,7 @@ func (transaction *CommandTx) SaveEventAwardsDraft(
 		return EventAwardsDraft{}, err
 	}
 
-	client := transaction.transaction.Client()
+	client := view.tx.transaction.Client()
 	if _, err := client.Event.Query().
 		Where(event.IDEQ(params.EventID)).
 		Only(ctx); ent.IsNotFound(err) {
@@ -384,7 +384,7 @@ func (transaction *CommandTx) SaveEventAwardsDraft(
 	} else if err != nil {
 		return EventAwardsDraft{}, opaqueError("load Event for Awards", err)
 	}
-	current, err := transaction.LoadEventAwardsDraft(ctx, params.EventID)
+	current, err := view.LoadEventAwardsDraft(ctx, params.EventID)
 	if err != nil {
 		return EventAwardsDraft{}, err
 	}
@@ -431,7 +431,7 @@ func (transaction *CommandTx) SaveEventAwardsDraft(
 }
 
 // MarkEventAwardsReady records Producer review of one exact path revision.
-func (transaction *CommandTx) MarkEventAwardsReady(
+func (view ResultsTx) MarkEventAwardsReady(
 	ctx context.Context,
 	params MarkEventAwardsReadyParams,
 ) (EventAwardsDraft, error) {
@@ -439,7 +439,7 @@ func (transaction *CommandTx) MarkEventAwardsReady(
 		return EventAwardsDraft{}, err
 	}
 
-	current, err := transaction.LoadEventAwardsDraft(ctx, params.EventID)
+	current, err := view.LoadEventAwardsDraft(ctx, params.EventID)
 	if err != nil {
 		return EventAwardsDraft{}, err
 	}
@@ -463,7 +463,7 @@ func (transaction *CommandTx) MarkEventAwardsReady(
 	if !found {
 		return EventAwardsDraft{}, ErrEventAwardPath
 	}
-	updated, err := transaction.transaction.Client().EventAwardsDraft.
+	updated, err := view.tx.transaction.Client().EventAwardsDraft.
 		UpdateOneID(current.ID).
 		SetPathStates(eventAwardPathStateValues(current.PathStates)).
 		Save(ctx)
@@ -603,7 +603,7 @@ func (transaction *CommandTx) SaveCompetitionResultsDraft(
 }
 
 // MarkCompetitionResultsReady marks one exact current revision as reviewed.
-func (transaction *CommandTx) MarkCompetitionResultsReady(
+func (view ResultsTx) MarkCompetitionResultsReady(
 	ctx context.Context,
 	params MarkCompetitionResultsReadyParams,
 ) (CompetitionResultsDraft, error) {
@@ -611,7 +611,7 @@ func (transaction *CommandTx) MarkCompetitionResultsReady(
 		return CompetitionResultsDraft{}, err
 	}
 
-	client := transaction.transaction.Client()
+	client := view.tx.transaction.Client()
 	current, err := client.CompetitionResultsDraft.Query().
 		Where(
 			competitionresultsdraft.EventIDEQ(params.EventID),
@@ -637,7 +637,7 @@ func (transaction *CommandTx) MarkCompetitionResultsReady(
 
 // LoadCompetitionResultsReviewState returns the current Draft and the exact
 // eligible Entry set from the same command transaction.
-func (transaction *CommandTx) LoadCompetitionResultsReviewState(
+func (view ResultsTx) LoadCompetitionResultsReviewState(
 	ctx context.Context,
 	eventID, sessionID int,
 ) (CompetitionResultsDraft, []CompetitionResultsEligibleEntry, error) {
@@ -645,7 +645,7 @@ func (transaction *CommandTx) LoadCompetitionResultsReviewState(
 		return CompetitionResultsDraft{}, []CompetitionResultsEligibleEntry(nil), err
 	}
 
-	client := transaction.transaction.Client()
+	client := view.tx.transaction.Client()
 	current, err := client.CompetitionResultsDraft.Query().
 		Where(
 			competitionresultsdraft.EventIDEQ(eventID),
@@ -663,13 +663,13 @@ func (transaction *CommandTx) LoadCompetitionResultsReviewState(
 	if err != nil {
 		return CompetitionResultsDraft{}, nil, err
 	}
-	_, competition, err := transaction.competitionConfiguration(
+	_, competition, err := view.tx.competitionConfiguration(
 		ctx, eventID, sessionID,
 	)
 	if err != nil {
 		return CompetitionResultsDraft{}, nil, err
 	}
-	included, err := transaction.includedCompetitionEntries(ctx, sessionID)
+	included, err := view.tx.includedCompetitionEntries(ctx, sessionID)
 	if err != nil {
 		return CompetitionResultsDraft{}, nil, err
 	}

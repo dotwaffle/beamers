@@ -225,14 +225,14 @@ type SettleTimedRevealsParams struct {
 // keeps its stored ref. It changes no revision, because the derived state at
 // ObservedAt does not change. Each named item must then be stored as
 // Revealed, otherwise it returns ErrTimedRevealFloor.
-func (transaction *CommandTx) SettleTimedReveals(
+func (view ResultsTx) SettleTimedReveals(
 	ctx context.Context,
 	params SettleTimedRevealsParams,
 ) error {
 	if err := requireActor(ctx, "CommandTx.SettleTimedReveals"); err != nil {
 		return err
 	}
-	client := transaction.transaction.Client()
+	client := view.tx.transaction.Client()
 	plan, err := client.Prizegiving.Query().
 		Where(
 			prizegiving.EventIDEQ(params.EventID),

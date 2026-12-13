@@ -59,3 +59,9 @@ type ProgramTx struct{ tx *CommandTx }
 
 // Program returns the Program view of the command transaction.
 func (transaction *CommandTx) Program() ProgramTx { return ProgramTx{tx: transaction} }
+
+// ResultsTx groups the commands that write Results, awards, and Prizegiving.
+type ResultsTx struct{ tx *CommandTx }
+
+// Results returns the Results view of the command transaction.
+func (transaction *CommandTx) Results() ResultsTx { return ResultsTx{tx: transaction} }

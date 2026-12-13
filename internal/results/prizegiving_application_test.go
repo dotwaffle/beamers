@@ -935,7 +935,7 @@ func TestStandaloneResultsReleaseRequiresReadyUnassignedCompetition(t *testing.T
 	if err != nil {
 		t.Fatalf("begin legacy Results Publication: %v", err)
 	}
-	legacyPublication, err := transaction.AppendResultsPublication(
+	legacyPublication, err := transaction.Results().AppendResultsPublication(
 		actor.Context(t.Context()),
 		store.AppendResultsPublicationParams{
 			EventID: eventID, Scope: store.ResultsPublicationPrizegiving,

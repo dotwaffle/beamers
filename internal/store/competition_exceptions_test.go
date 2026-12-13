@@ -153,7 +153,7 @@ func TestCompetitionEntryReplayDeferAndResolution(t *testing.T) {
 	); err != nil {
 		t.Fatalf("save Ready Results fixture: %v", err)
 	}
-	if _, err = draftTransaction.MarkCompetitionResultsReady(
+	if _, err = draftTransaction.Results().MarkCompetitionResultsReady(
 		producerContext,
 		MarkCompetitionResultsReadyParams{
 			EventID: event.ID, SessionID: competition.ID, ExpectedRevision: 1,

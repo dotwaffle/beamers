@@ -68,7 +68,7 @@ func (service *Service) TimedRevealsDue(
 		}
 		return nil, err
 	}
-	plan, err := transaction.LoadPrizegivingPlan(ctx, eventID, sessionID)
+	plan, err := transaction.Results().LoadPrizegivingPlan(ctx, eventID, sessionID)
 	if errors.Is(err, store.ErrPrizegivingSession) {
 		return nil, nil
 	}
@@ -78,7 +78,7 @@ func (service *Service) TimedRevealsDue(
 	if !plan.Locked || plan.ReleasePolicy != ResultsProgressiveOnReveal {
 		return nil, nil
 	}
-	current, err := transaction.LoadResultsPublication(
+	current, err := transaction.Results().LoadResultsPublication(
 		ctx, eventID, store.ResultsPublicationPrizegiving, sessionID,
 	)
 	if err != nil {

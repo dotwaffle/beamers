@@ -402,7 +402,7 @@ func (installation *SQLite) LoadVotingTally(
 }
 
 // LoadVotingTally returns aggregate evidence inside a command transaction.
-func (transaction *CommandTx) LoadVotingTally(
+func (view ResultsTx) LoadVotingTally(
 	ctx context.Context,
 	eventID, sessionID int,
 ) (VotingTally, error) {
@@ -410,7 +410,7 @@ func (transaction *CommandTx) LoadVotingTally(
 		return VotingTally{}, err
 	}
 
-	found, err := transaction.transaction.VotingTally.Query().Where(
+	found, err := view.tx.transaction.VotingTally.Query().Where(
 		votingtally.EventIDEQ(eventID),
 		votingtally.CompetitionSessionIDEQ(sessionID),
 	).Only(ctx)
