@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"io"
 	"log/slog"
 	"maps"
 	"net"
@@ -367,6 +368,54 @@ func TestResultsCorrectionFormFitsCharacterLimits(t *testing.T) {
 			len(correction.Proposal.Items))
 	}
 	fixture.publishSecondFullSizeCorrection(t)
+}
+
+// TestResultsCorrectionBodyFitsTheMaximumBudget proves that the Results
+// route reads a Results Correction with every fixed text at its limit: a
+// Crew Reason and a public note of 10,000 four-byte letters, and two
+// public explanations of 10,000 letters. That body is larger than the
+// limit of a Results Draft with its allowance, so the route must derive its
+// limit from the Correction. The two items do not match the publication, so
+// the Correction is refused as a validation error after the form is read.
+func TestResultsCorrectionBodyFitsTheMaximumBudget(t *testing.T) {
+	t.Parallel()
+	fixture := openBackstageFormFixture(t)
+	publication, model := fixture.releaseStandaloneResults(t)
+	model.Items[0].NoPublicResults.Explanation = fourByteText(10000)
+	model.Items = append(model.Items, model.Items[0])
+	corrected, err := json.Marshal(model)
+	if err != nil {
+		t.Fatalf("encode the corrected Results: %v", err)
+	}
+	values := url.Values{
+		"csrf_token":                   {fixture.csrf},
+		"action":                       {"save-results-correction"},
+		"command_id":                   {"form-limit-save-budget-correction"},
+		"correction_scope":             {string(results.PublicationScopeStandalone)},
+		"correction_scope_session_id":  {strconv.Itoa(fixture.competitionID)},
+		"expected_correction_revision": {"0"},
+		"base_publication_revision":    {strconv.Itoa(publication.Revision)},
+		"corrected_results_json":       {string(corrected)},
+		"crew_reason":                  {fourByteText(10000)},
+		"public_note":                  {fourByteText(10000)},
+	}
+	response := submissionForm(
+		t, fixture.client,
+		fmt.Sprintf("%s/backstage/events/%d/results", fixture.baseURL, fixture.eventID), values,
+	)
+	body, readErr := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if readErr != nil {
+		t.Fatalf("read the Results response: %v", readErr)
+	}
+	bodyBytes := len(values.Encode())
+	if bodyBytes <= maxEncodedCharacterBytes*(10_000+10_000+1_000+100)+resultsBodyAllowanceBytes {
+		t.Fatalf("Results Correction form of %d bytes does not exceed the limit of a Results Draft", bodyBytes)
+	}
+	if strings.Contains(string(body), "invalid form submission") {
+		t.Fatalf("Results Correction form of %d bytes: status = %d, body %q, want a form that the route reads",
+			bodyBytes, response.StatusCode, body)
+	}
 }
 
 // publishSecondFullSizeCorrection publishes the saved Results Correction.
