@@ -104,3 +104,31 @@ func TestAccountTextCountsCharacters(t *testing.T) {
 			utf8.RuneCountInString(credential.Name))
 	}
 }
+
+// TestRecoveryReasonCountsCharacters proves that an Administrator Recovery
+// Token accepts an offline verification reason of 1000 four-byte
+// characters, and refuses one character more as a missing reason, not as
+// an internal error.
+func TestRecoveryReasonCountsCharacters(t *testing.T) {
+	service, administrator := openAccountTestService(t)
+	participant, err := service.Register(
+		t.Context(), "recovery-participant", "Recovery Participant", "recovery correct horse battery staple",
+	)
+	if err != nil {
+		t.Fatalf("register the recovery participant: %v", err)
+	}
+	if _, err = service.IssueRecoveryToken(
+		t.Context(), administrator, participant.ID, fourByteText(1001), "refuse-long-recovery-reason",
+	); !errors.Is(err, ErrRecoveryReasonRequired) {
+		t.Fatalf("recovery reason of 1001 characters: error = %v, want %v", err, ErrRecoveryReasonRequired)
+	}
+	token, err := service.IssueRecoveryToken(
+		t.Context(), administrator, participant.ID, fourByteText(1000), "issue-recovery-at-reason-limit",
+	)
+	if err != nil {
+		t.Fatalf("recovery reason of 1000 characters: %v", err)
+	}
+	if token.Token == "" {
+		t.Error("Recovery Token at the reason limit is empty")
+	}
+}
