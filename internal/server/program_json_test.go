@@ -219,6 +219,30 @@ func TestProgramJSONItemRefsRoundTrip(t *testing.T) {
 	}
 }
 
+// TestProgramJSONCompetitionAwardRefNamesItsResult pins that a command
+// reference to a Competition Award maps each member to the stored Result
+// Item reference. The channel fixture has no Competition Award.
+func TestProgramJSONCompetitionAwardRefNamesItsResult(t *testing.T) {
+	t.Parallel()
+	encoded := `{"kind":"Result","result":{"kind":"CompetitionAward",` +
+		`"competition_session_id":17,"award_key":"jury","display_order":2}}`
+	var ref programJSONItemRef
+	if err := json.Unmarshal([]byte(encoded), &ref, json.RejectUnknownMembers(true)); err != nil {
+		t.Fatalf("strict decode of %s: %v", encoded, err)
+	}
+	if failure := validateProgramJSONItemRef("item", &ref); failure != nil {
+		t.Fatalf("validate %s: %+v", encoded, failure.body)
+	}
+	item := programItemFromJSON(&ref)
+	want := store.PrizegivingResultItemRef{
+		Kind: prizegivingvalue.ItemCompetitionAward, CompetitionSessionID: 17,
+		AwardKey: "jury", DisplayOrder: 2,
+	}
+	if item.Kind != programcontrol.ItemResult || item.Result == nil || item.Result.Ref != want {
+		t.Fatalf("Competition Award ref names %+v, want a Result with %+v", item, want)
+	}
+}
+
 // testProgramJSONChannel projects a View that the test knows to be valid,
 // for the viewer Account 1.
 func testProgramJSONChannel(
