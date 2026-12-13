@@ -24,14 +24,14 @@ func TestVotingKeyRedemptionIsSingleUseAndEventScoped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Voting Key issuance: %v", err)
 	}
-	created, err := issue.CreateVotingKey(ctx, VotingKeyParams{
+	created, err := issue.Voting().CreateVotingKey(ctx, VotingKeyParams{
 		EventID: event.ID, TokenHash: strings.Repeat("a", 64),
 		CreatedAt: now, ExpiresAt: now.Add(time.Hour),
 	})
 	if err != nil {
 		t.Fatalf("create Voting Key: %v", err)
 	}
-	expired, err := issue.CreateVotingKey(ctx, VotingKeyParams{
+	expired, err := issue.Voting().CreateVotingKey(ctx, VotingKeyParams{
 		EventID: event.ID, TokenHash: strings.Repeat("b", 64),
 		CreatedAt: now.Add(-time.Hour), ExpiresAt: now,
 	})
@@ -46,7 +46,7 @@ func TestVotingKeyRedemptionIsSingleUseAndEventScoped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin wrong-Event redemption: %v", err)
 	}
-	if _, err = wrongEvent.RedeemVotingKey(
+	if _, err = wrongEvent.Voting().RedeemVotingKey(
 		ctx, created.TokenHash, otherEvent.ID, first.ID, now,
 	); !errors.Is(err, ErrVotingKeyUnavailable) {
 		t.Fatalf("wrong-Event redemption error = %v", err)
@@ -57,7 +57,7 @@ func TestVotingKeyRedemptionIsSingleUseAndEventScoped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin expired redemption: %v", err)
 	}
-	if _, err = expiredRedemption.RedeemVotingKey(
+	if _, err = expiredRedemption.Voting().RedeemVotingKey(
 		ctx, expired.TokenHash, event.ID, first.ID, now,
 	); !errors.Is(err, ErrVotingKeyUnavailable) {
 		t.Fatalf("expired Voting Key error = %v", err)
@@ -68,7 +68,7 @@ func TestVotingKeyRedemptionIsSingleUseAndEventScoped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Voting Key redemption: %v", err)
 	}
-	if _, err = redeem.RedeemVotingKey(
+	if _, err = redeem.Voting().RedeemVotingKey(
 		ctx, created.TokenHash, event.ID, first.ID, now,
 	); err != nil {
 		t.Fatalf("redeem Voting Key: %v", err)
@@ -87,7 +87,7 @@ func TestVotingKeyRedemptionIsSingleUseAndEventScoped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin reused Voting Key redemption: %v", err)
 	}
-	if _, err = reuse.RedeemVotingKey(
+	if _, err = reuse.Voting().RedeemVotingKey(
 		ctx, created.TokenHash, event.ID, second.ID, now,
 	); !errors.Is(err, ErrVotingKeyUnavailable) {
 		t.Fatalf("reused Voting Key error = %v", err)

@@ -159,7 +159,7 @@ func (installation *SQLite) LoadVotingWindow(
 }
 
 // ConfigureVoting changes Competition overrides before the first open.
-func (transaction *CommandTx) ConfigureVoting(
+func (view VotingTx) ConfigureVoting(
 	ctx context.Context,
 	params ConfigureVotingParams,
 ) (VotingWindow, error) {
@@ -168,7 +168,7 @@ func (transaction *CommandTx) ConfigureVoting(
 	}
 
 	found, foundEvent, version, err := votingCompetition(
-		ctx, transaction.transaction.Session.Query(), params.EventID, params.SessionID,
+		ctx, view.tx.transaction.Session.Query(), params.EventID, params.SessionID,
 	)
 	if err != nil {
 		return VotingWindow{}, err
@@ -198,7 +198,7 @@ func (transaction *CommandTx) ConfigureVoting(
 }
 
 // OpenVotingWindow freezes the effective method and Self-Vote Policy.
-func (transaction *CommandTx) OpenVotingWindow(
+func (view VotingTx) OpenVotingWindow(
 	ctx context.Context,
 	params VotingWindowParams,
 ) (VotingWindow, error) {
@@ -206,11 +206,11 @@ func (transaction *CommandTx) OpenVotingWindow(
 		return VotingWindow{}, err
 	}
 
-	if err := transaction.requireActiveEvent(ctx, params.EventID); err != nil {
+	if err := view.tx.requireActiveEvent(ctx, params.EventID); err != nil {
 		return VotingWindow{}, err
 	}
 	found, foundEvent, version, err := votingCompetition(
-		ctx, transaction.transaction.Session.Query(), params.EventID, params.SessionID,
+		ctx, view.tx.transaction.Session.Query(), params.EventID, params.SessionID,
 	)
 	if err != nil {
 		return VotingWindow{}, err
@@ -237,7 +237,7 @@ func (transaction *CommandTx) OpenVotingWindow(
 }
 
 // CloseVotingWindow freezes Ballot mutation, tallies once, and seeds Results review.
-func (transaction *CommandTx) CloseVotingWindow(
+func (view VotingTx) CloseVotingWindow(
 	ctx context.Context,
 	params VotingWindowParams,
 ) (VotingWindow, error) {
@@ -246,7 +246,7 @@ func (transaction *CommandTx) CloseVotingWindow(
 	}
 
 	found, foundEvent, version, err := votingCompetition(
-		ctx, transaction.transaction.Session.Query(), params.EventID, params.SessionID,
+		ctx, view.tx.transaction.Session.Query(), params.EventID, params.SessionID,
 	)
 	if err != nil {
 		return VotingWindow{}, err
@@ -265,7 +265,7 @@ func (transaction *CommandTx) CloseVotingWindow(
 	if err != nil {
 		return VotingWindow{}, opaqueError("close Competition Voting Window", err)
 	}
-	if tallyErr := transaction.createVotingTally(
+	if tallyErr := view.tx.createVotingTally(
 		ctx,
 		updated,
 		votingWindow(updated, foundEvent, version.Title),
@@ -442,7 +442,7 @@ func votingEligible(ctx context.Context, client *ent.Client, eventID, accountID 
 }
 
 // CastVote replaces one private score while the Ballot snapshot remains current.
-func (transaction *CommandTx) CastVote(
+func (view VotingTx) CastVote(
 	ctx context.Context,
 	params CastVoteParams,
 ) (Ballot, error) {
@@ -451,7 +451,7 @@ func (transaction *CommandTx) CastVote(
 	}
 
 	found, _, _, err := votingCompetition(
-		ctx, transaction.transaction.Session.Query(), params.EventID, params.SessionID,
+		ctx, view.tx.transaction.Session.Query(), params.EventID, params.SessionID,
 	)
 	if err != nil {
 		return Ballot{}, err
@@ -462,7 +462,7 @@ func (transaction *CommandTx) CastVote(
 	if found.VotingRevision != params.ExpectedRevision {
 		return Ballot{}, ErrVotingRevision
 	}
-	eligible, err := transaction.transaction.VotingEligibility.Query().Where(
+	eligible, err := view.tx.transaction.VotingEligibility.Query().Where(
 		votingeligibility.EventIDEQ(params.EventID),
 		votingeligibility.AccountIDEQ(params.AccountID),
 	).Exist(ctx)
@@ -472,7 +472,7 @@ func (transaction *CommandTx) CastVote(
 	if !eligible {
 		return Ballot{}, ErrVotingIneligible
 	}
-	entry, err := transaction.transaction.CompetitionEntry.Query().Where(
+	entry, err := view.tx.transaction.CompetitionEntry.Query().Where(
 		competitionentry.IDEQ(params.EntryID),
 		competitionentry.EventIDEQ(params.EventID),
 		competitionentry.CompetitionSessionIDEQ(params.SessionID),
@@ -490,14 +490,14 @@ func (transaction *CommandTx) CastVote(
 		entry.SubmitterAccountID != nil && *entry.SubmitterAccountID == params.AccountID {
 		return Ballot{}, ErrVoteUnavailable
 	}
-	stored, err := transaction.transaction.Vote.Query().Where(
+	stored, err := view.tx.transaction.Vote.Query().Where(
 		vote.CompetitionSessionIDEQ(params.SessionID),
 		vote.AccountIDEQ(params.AccountID),
 		vote.EntryIDEQ(params.EntryID),
 	).Only(ctx)
 	switch {
 	case ent.IsNotFound(err):
-		_, err = transaction.transaction.Vote.Create().
+		_, err = view.tx.transaction.Vote.Create().
 			SetEventID(params.EventID).
 			SetCompetitionSessionID(params.SessionID).
 			SetAccountID(params.AccountID).
@@ -512,7 +512,7 @@ func (transaction *CommandTx) CastVote(
 	if err != nil {
 		return Ballot{}, opaqueError("save Competition Vote", err)
 	}
-	return transaction.loadBallot(ctx, params.EventID, params.SessionID, params.AccountID)
+	return view.tx.loadBallot(ctx, params.EventID, params.SessionID, params.AccountID)
 }
 
 func ballotEntries(

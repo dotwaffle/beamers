@@ -49,7 +49,7 @@ func TestStageMessageTargetsCrewAndReplacesCurrentMessage(t *testing.T) {
 		AccountID: 1, EventRoles: map[int]viewer.Role{event.ID: viewer.Producer},
 	})
 	configure := beginCommand(t, installationStore, producerContext)
-	if _, err := configure.ConfigureStageMessages(
+	if _, err := configure.Displays().ConfigureStageMessages(
 		producerContext,
 		ConfigureStageMessagesParams{
 			EventID: event.ID, ExpectedRevision: 0, DefaultDurationSeconds: 10,
@@ -75,7 +75,7 @@ func TestStageMessageTargetsCrewAndReplacesCurrentMessage(t *testing.T) {
 		t.Fatalf("Stage Message preview = %+v, %v", preview, err)
 	}
 	firstTx := beginCommand(t, installationStore, producerContext)
-	first, err := firstTx.ActivateStageMessage(
+	first, err := firstTx.Displays().ActivateStageMessage(
 		producerContext,
 		ActivateStageMessageParams{
 			EventID: event.ID, PresetKey: "wrap", UntilCleared: true, Now: now,
@@ -93,7 +93,7 @@ func TestStageMessageTargetsCrewAndReplacesCurrentMessage(t *testing.T) {
 		t.Fatalf("Stage Message states = %+v", states)
 	}
 	secondTx := beginCommand(t, installationStore, producerContext)
-	second, err := secondTx.ActivateStageMessage(
+	second, err := secondTx.Displays().ActivateStageMessage(
 		producerContext,
 		ActivateStageMessageParams{
 			EventID: event.ID, Text: "Stop now", TargetGroupKey: "stage-b",
@@ -119,7 +119,7 @@ func TestStageMessageTargetsCrewAndReplacesCurrentMessage(t *testing.T) {
 		SetDisplayGroupKeys([]string{"stage-a"}).
 		SaveX(internalContext)
 	thirdTx := beginCommand(t, installationStore, producerContext)
-	third, err := thirdTx.ActivateStageMessage(
+	third, err := thirdTx.Displays().ActivateStageMessage(
 		producerContext,
 		ActivateStageMessageParams{
 			EventID: event.ID, Text: "New backstage message", TargetGroupKey: "stage-b",
@@ -139,7 +139,7 @@ func TestStageMessageTargetsCrewAndReplacesCurrentMessage(t *testing.T) {
 		t.Fatalf("out-of-group replacement erased Stage Message floor: %+v", state)
 	}
 	clearTx := beginCommand(t, installationStore, producerContext)
-	if _, err = clearTx.ClearDisplayOverride(
+	if _, err = clearTx.Displays().ClearDisplayOverride(
 		producerContext, event.ID, third.ID, third.Revision, now.Add(3*time.Second), false,
 	); err != nil {
 		t.Fatalf("clear replacement Stage Message: %v", err)
@@ -186,7 +186,7 @@ func TestStageMessageConfigurationReportsCorruptPresetJSON(t *testing.T) {
 		AccountID: 1, EventRoles: map[int]viewer.Role{event.ID: viewer.Producer},
 	})
 	transaction := beginCommand(t, installationStore, producerContext)
-	_, err := transaction.ConfigureStageMessages(
+	_, err := transaction.Displays().ConfigureStageMessages(
 		producerContext,
 		ConfigureStageMessagesParams{
 			EventID: event.ID, ExpectedRevision: 0, DefaultDurationSeconds: 10,
@@ -223,7 +223,7 @@ func TestTechnicalDifficultiesCanTargetPublicAndCrewDisplays(t *testing.T) {
 		AccountID: 1, EventRoles: map[int]viewer.Role{event.ID: viewer.Producer},
 	})
 	transaction := beginCommand(t, installationStore, producerContext)
-	activated, err := transaction.ActivateTechnicalDifficulties(
+	activated, err := transaction.Displays().ActivateTechnicalDifficulties(
 		producerContext,
 		ActivateTechnicalDifficultiesParams{
 			EventID: event.ID, TargetGroupKey: "venue",
@@ -243,7 +243,7 @@ func TestTechnicalDifficultiesCanTargetPublicAndCrewDisplays(t *testing.T) {
 		t.Fatalf("Technical Difficulties states = %d, want 2", count)
 	}
 	replacementTx := beginCommand(t, installationStore, producerContext)
-	replacement, err := replacementTx.ActivateTechnicalDifficulties(
+	replacement, err := replacementTx.Displays().ActivateTechnicalDifficulties(
 		producerContext,
 		ActivateTechnicalDifficultiesParams{
 			EventID: event.ID, TargetGroupKey: "venue", Text: "New message",
@@ -257,7 +257,7 @@ func TestTechnicalDifficultiesCanTargetPublicAndCrewDisplays(t *testing.T) {
 		t.Fatalf("commit replacement Technical Difficulties: %v", err)
 	}
 	clearTx := beginCommand(t, installationStore, producerContext)
-	if _, err = clearTx.ClearDisplayOverride(
+	if _, err = clearTx.Displays().ClearDisplayOverride(
 		producerContext, event.ID, replacement.ID, replacement.Revision, now.Add(2*time.Second), false,
 	); err != nil {
 		t.Fatalf("clear replacement Technical Difficulties: %v", err)
@@ -355,7 +355,7 @@ func TestPersistDegradedEmergencyAlertKeepsProcessIdentityAndClearOrder(t *testi
 		Nondurable:         true,
 	}
 	activateTx := beginCommand(t, installationStore, internalContext)
-	persisted, err := activateTx.PersistDegradedEmergencyAlert(
+	persisted, err := activateTx.Displays().PersistDegradedEmergencyAlert(
 		internalContext,
 		activated,
 	)
@@ -374,7 +374,7 @@ func TestPersistDegradedEmergencyAlertKeepsProcessIdentityAndClearOrder(t *testi
 	cleared.Revision = 2
 	cleared.ClearedAt = now.Add(time.Minute)
 	clearTx := beginCommand(t, installationStore, internalContext)
-	persisted, err = clearTx.PersistDegradedEmergencyAlert(
+	persisted, err = clearTx.Displays().PersistDegradedEmergencyAlert(
 		internalContext,
 		cleared,
 	)
@@ -446,7 +446,7 @@ func TestPriorityOverridesResolveTargetsAndRequireEmergencyConfirmation(t *testi
 		}
 	}
 	urgentTx := beginCommand(t, installationStore, producerContext)
-	urgent, err := urgentTx.ActivatePriorityOverride(
+	urgent, err := urgentTx.Displays().ActivatePriorityOverride(
 		producerContext,
 		ActivatePriorityOverrideParams{
 			EventID: event.ID, Target: DisplayOverrideTarget{Type: DisplayOverrideTargetEvent},
@@ -483,7 +483,7 @@ func TestPriorityOverridesResolveTargetsAndRequireEmergencyConfirmation(t *testi
 		SetViewKey("event-overview").
 		SaveX(internalContext)
 	staleTx := beginCommand(t, installationStore, producerContext)
-	if _, err = staleTx.ActivatePriorityOverride(
+	if _, err = staleTx.Displays().ActivatePriorityOverride(
 		producerContext, emergencyParams,
 	); !errors.Is(err, ErrDisplayOverrideRevision) {
 		t.Fatalf("stale Emergency target confirmation error = %v", err)
@@ -497,7 +497,7 @@ func TestPriorityOverridesResolveTargetsAndRequireEmergencyConfirmation(t *testi
 	}
 	emergencyParams.ConfirmationFingerprint = mustPreviewFingerprint(t, emergencyPreview)
 	emergencyTx := beginCommand(t, installationStore, producerContext)
-	emergency, err := emergencyTx.ActivatePriorityOverride(
+	emergency, err := emergencyTx.Displays().ActivatePriorityOverride(
 		producerContext,
 		emergencyParams,
 	)
@@ -525,7 +525,7 @@ func TestPriorityOverridesResolveTargetsAndRequireEmergencyConfirmation(t *testi
 		t.Fatalf("priority Override stack = %+v", snapshot)
 	}
 	unconfirmed := beginCommand(t, installationStore, producerContext)
-	if _, err = unconfirmed.ClearDisplayOverride(
+	if _, err = unconfirmed.Displays().ClearDisplayOverride(
 		producerContext, event.ID, emergency.ID, emergency.Revision,
 		now.Add(3*time.Second), false,
 	); !errors.Is(err, ErrDisplayOverrideInput) {
@@ -533,7 +533,7 @@ func TestPriorityOverridesResolveTargetsAndRequireEmergencyConfirmation(t *testi
 	}
 	_ = unconfirmed.Rollback()
 	confirmed := beginCommand(t, installationStore, producerContext)
-	if _, err = confirmed.ClearDisplayOverride(
+	if _, err = confirmed.Displays().ClearDisplayOverride(
 		producerContext, event.ID, emergency.ID, emergency.Revision,
 		now.Add(3*time.Second), true,
 	); err != nil {

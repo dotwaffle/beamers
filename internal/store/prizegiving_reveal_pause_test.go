@@ -130,7 +130,7 @@ func TestReplaceOverridePausesOnlyFullProgramChannelCoverage(t *testing.T) {
 	assertRevealPause(t, client, ceremony.ID, startedAt.Add(3*time.Second), 0)
 
 	clearCommand := beginCommand(t, installation, producerContext)
-	if _, err := clearCommand.ClearDisplayOverride(
+	if _, err := clearCommand.Displays().ClearDisplayOverride(
 		producerContext,
 		event.ID,
 		full.ID,
@@ -185,7 +185,7 @@ func activatePriorityOverride(
 ) DisplayOverride {
 	t.Helper()
 	transaction := beginCommand(t, installation, ctx)
-	activated, err := transaction.ActivatePriorityOverride(ctx, params)
+	activated, err := transaction.Displays().ActivatePriorityOverride(ctx, params)
 	if err != nil {
 		t.Fatalf("activate %s Override: %v", params.Presentation, err)
 	}

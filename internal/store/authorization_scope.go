@@ -247,7 +247,7 @@ func unionLaneIDs(a, b []int) []int {
 // StageMessageScope resolves the Display Group key a Stage Message will
 // activate against, which the Event's presets can supply when the command does
 // not name one.
-func (transaction *CommandTx) StageMessageScope(
+func (view DisplaysTx) StageMessageScope(
 	ctx context.Context,
 	params ActivateStageMessageParams,
 ) (authz.Facts, error) {
@@ -255,10 +255,10 @@ func (transaction *CommandTx) StageMessageScope(
 		return authz.Facts{}, err
 	}
 
-	if err := transaction.requireActiveEvent(ctx, params.EventID); err != nil {
+	if err := view.tx.requireActiveEvent(ctx, params.EventID); err != nil {
 		return authz.Facts{}, err
 	}
-	foundEvent, err := transaction.transaction.Event.Get(ctx, params.EventID)
+	foundEvent, err := view.tx.transaction.Event.Get(ctx, params.EventID)
 	if ent.IsNotFound(err) {
 		return authz.Facts{}, ErrDisplayOverrideNotFound
 	}
@@ -274,7 +274,7 @@ func (transaction *CommandTx) StageMessageScope(
 
 // TechnicalDifficultiesScope resolves the Display Group key a Technical
 // Difficulties Override will activate against.
-func (transaction *CommandTx) TechnicalDifficultiesScope(
+func (view DisplaysTx) TechnicalDifficultiesScope(
 	ctx context.Context,
 	params ActivateTechnicalDifficultiesParams,
 ) (authz.Facts, error) {
@@ -282,7 +282,7 @@ func (transaction *CommandTx) TechnicalDifficultiesScope(
 		return authz.Facts{}, err
 	}
 
-	if err := transaction.requireActiveEvent(ctx, params.EventID); err != nil {
+	if err := view.tx.requireActiveEvent(ctx, params.EventID); err != nil {
 		return authz.Facts{}, err
 	}
 	normalized, err := normalizeTechnicalDifficulties(params)
@@ -294,7 +294,7 @@ func (transaction *CommandTx) TechnicalDifficultiesScope(
 
 // PriorityOverrideScope resolves the scope facts an Urgent Notice or Emergency
 // Alert is judged against.
-func (transaction *CommandTx) PriorityOverrideScope(
+func (view DisplaysTx) PriorityOverrideScope(
 	ctx context.Context,
 	params ActivatePriorityOverrideParams,
 ) (authz.Facts, error) {
@@ -302,7 +302,7 @@ func (transaction *CommandTx) PriorityOverrideScope(
 		return authz.Facts{}, err
 	}
 
-	if err := transaction.requireActiveEvent(ctx, params.EventID); err != nil {
+	if err := view.tx.requireActiveEvent(ctx, params.EventID); err != nil {
 		return authz.Facts{}, err
 	}
 	normalized, err := normalizePriorityOverride(params)
@@ -310,14 +310,14 @@ func (transaction *CommandTx) PriorityOverrideScope(
 		return authz.Facts{}, err
 	}
 	return DisplayOverrideTargetScope(
-		ctx, transaction.transaction.Client(), params.EventID, normalized.Target,
+		ctx, view.tx.transaction.Client(), params.EventID, normalized.Target,
 	)
 }
 
 // ClearDisplayOverrideScope resolves the target of the Override being cleared,
 // and demands the EmergencyAlert Capability when that Override is an Emergency
 // Alert.
-func (transaction *CommandTx) ClearDisplayOverrideScope(
+func (view DisplaysTx) ClearDisplayOverrideScope(
 	ctx context.Context,
 	eventID, overrideID int,
 ) (authz.Facts, error) {
@@ -325,7 +325,7 @@ func (transaction *CommandTx) ClearDisplayOverrideScope(
 		return authz.Facts{}, err
 	}
 
-	found, err := transaction.transaction.DisplayOverride.Query().
+	found, err := view.tx.transaction.DisplayOverride.Query().
 		Where(
 			displayoverride.IDEQ(overrideID),
 			displayoverride.EventIDEQ(eventID),
@@ -339,7 +339,7 @@ func (transaction *CommandTx) ClearDisplayOverrideScope(
 	}
 	projected := displayOverride(found)
 	facts, err := DisplayOverrideTargetScope(
-		ctx, transaction.transaction.Client(), eventID, projected.Target,
+		ctx, view.tx.transaction.Client(), eventID, projected.Target,
 	)
 	if err != nil {
 		return authz.Facts{}, err

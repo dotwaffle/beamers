@@ -238,7 +238,7 @@ func (service *Service) persistDegradedCommand(
 						overrideRejectionError(pending.rejection.Code),
 					), nil
 				}
-				if _, persistErr := transaction.PersistDegradedEmergencyAlert(
+				if _, persistErr := transaction.Displays().PersistDegradedEmergencyAlert(
 					pending.actor.Context(ctx),
 					pending.outcome,
 				); persistErr != nil {

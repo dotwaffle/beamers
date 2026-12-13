@@ -804,7 +804,7 @@ func (service *Service) Assign(
 				!ValidDisplayGroupKeys(input.DisplayGroupKeys) {
 				return assignmentRejection(ErrInvalidDisplay), nil
 			}
-			stored, storeErr := transaction.AssignDisplay(actor.Context(ctx), store.DisplayAssignment{
+			stored, storeErr := transaction.Displays().AssignDisplay(actor.Context(ctx), store.DisplayAssignment{
 				DisplayID: input.DisplayID, EventID: input.EventID,
 				LocationID: input.LocationID, ViewKey: input.ViewKey,
 				DisplayGroupKeys: input.DisplayGroupKeys,
@@ -864,7 +864,7 @@ func (service *Service) ClaimEnrollment(
 				input.DisplayID == 0 && !ValidDisplayName(name) {
 				return displayRejection(ErrInvalidDisplay), nil
 			}
-			created, createErr := transaction.ClaimDisplayEnrollment(
+			created, createErr := transaction.Displays().ClaimDisplayEnrollment(
 				actor.Context(ctx), digest(code), name, input.DisplayID, identity.Now,
 			)
 			switch {

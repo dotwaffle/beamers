@@ -26,7 +26,7 @@ type UpdateDisplayConfigurationParams struct {
 }
 
 // UpdateDisplayConfiguration replaces one Event's presentation atomically.
-func (transaction *CommandTx) UpdateDisplayConfiguration(
+func (view EventsTx) UpdateDisplayConfiguration(
 	ctx context.Context,
 	params UpdateDisplayConfigurationParams,
 ) (DisplayConfigurationState, error) {
@@ -34,7 +34,7 @@ func (transaction *CommandTx) UpdateDisplayConfiguration(
 		return DisplayConfigurationState{}, err
 	}
 
-	updated, err := transaction.transaction.Event.UpdateOneID(params.EventID).
+	updated, err := view.tx.transaction.Event.UpdateOneID(params.EventID).
 		Where(event.RevisionEQ(params.ExpectedEventRevision)).
 		SetDisplayConfiguration(params.Configuration).
 		AddRevision(1).

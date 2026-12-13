@@ -61,7 +61,7 @@ func (installation *SQLite) ListVotingKeys(
 }
 
 // CreateVotingKey stores one protected Event-scoped key.
-func (transaction *CommandTx) CreateVotingKey(
+func (view VotingTx) CreateVotingKey(
 	ctx context.Context,
 	params VotingKeyParams,
 ) (VotingKey, error) {
@@ -69,7 +69,7 @@ func (transaction *CommandTx) CreateVotingKey(
 		return VotingKey{}, err
 	}
 
-	created, err := transaction.transaction.VotingKey.Create().
+	created, err := view.tx.transaction.VotingKey.Create().
 		SetEventID(params.EventID).
 		SetTokenHash(params.TokenHash).
 		SetCreatedAt(params.CreatedAt).
@@ -85,7 +85,7 @@ func (transaction *CommandTx) CreateVotingKey(
 }
 
 // RedeemVotingKey consumes one valid key and creates durable eligibility.
-func (transaction *CommandTx) RedeemVotingKey(
+func (view VotingTx) RedeemVotingKey(
 	ctx context.Context,
 	tokenHash string,
 	eventID, accountID int,
@@ -95,7 +95,7 @@ func (transaction *CommandTx) RedeemVotingKey(
 		return VotingKey{}, err
 	}
 
-	key, err := transaction.transaction.VotingKey.Query().Where(
+	key, err := view.tx.transaction.VotingKey.Query().Where(
 		votingkey.TokenHashEQ(tokenHash),
 		votingkey.EventIDEQ(eventID),
 		votingkey.RevokedAtIsNil(),
@@ -108,7 +108,7 @@ func (transaction *CommandTx) RedeemVotingKey(
 	if err != nil {
 		return VotingKey{}, opaqueError("load Voting Key", err)
 	}
-	enabled, err := transaction.transaction.Account.Query().Where(
+	enabled, err := view.tx.transaction.Account.Query().Where(
 		account.IDEQ(accountID),
 		account.DisabledAtIsNil(),
 	).Exist(ctx)
@@ -118,7 +118,7 @@ func (transaction *CommandTx) RedeemVotingKey(
 	if !enabled {
 		return VotingKey{}, ErrVotingKeyUnavailable
 	}
-	eligible, err := transaction.transaction.VotingEligibility.Query().Where(
+	eligible, err := view.tx.transaction.VotingEligibility.Query().Where(
 		votingeligibility.EventIDEQ(eventID),
 		votingeligibility.AccountIDEQ(accountID),
 	).Exist(ctx)
@@ -128,14 +128,14 @@ func (transaction *CommandTx) RedeemVotingKey(
 	if eligible {
 		return VotingKey{}, ErrVotingAlreadyEligible
 	}
-	if _, err = transaction.transaction.VotingEligibility.Create().
+	if _, err = view.tx.transaction.VotingEligibility.Create().
 		SetEventID(eventID).
 		SetAccountID(accountID).
 		SetCreatedAt(now).
 		Save(ctx); err != nil {
 		return VotingKey{}, opaqueError("create Voting Eligibility", err)
 	}
-	updated, err := transaction.transaction.VotingKey.Update().Where(
+	updated, err := view.tx.transaction.VotingKey.Update().Where(
 		votingkey.IDEQ(key.ID),
 		votingkey.RevokedAtIsNil(),
 		votingkey.RedeemedAtIsNil(),
@@ -154,7 +154,7 @@ func (transaction *CommandTx) RedeemVotingKey(
 }
 
 // RevokeVotingKey prevents one unconsumed key from being redeemed.
-func (transaction *CommandTx) RevokeVotingKey(
+func (view VotingTx) RevokeVotingKey(
 	ctx context.Context,
 	eventID, keyID int,
 	now time.Time,
@@ -163,7 +163,7 @@ func (transaction *CommandTx) RevokeVotingKey(
 		return VotingKey{}, err
 	}
 
-	found, err := transaction.transaction.VotingKey.Query().Where(
+	found, err := view.tx.transaction.VotingKey.Query().Where(
 		votingkey.IDEQ(keyID),
 		votingkey.EventIDEQ(eventID),
 		votingkey.RevokedAtIsNil(),
@@ -175,7 +175,7 @@ func (transaction *CommandTx) RevokeVotingKey(
 	if err != nil {
 		return VotingKey{}, opaqueError("load Voting Key for revocation", err)
 	}
-	updated, err := transaction.transaction.VotingKey.Update().Where(
+	updated, err := view.tx.transaction.VotingKey.Update().Where(
 		votingkey.IDEQ(found.ID),
 		votingkey.RevokedAtIsNil(),
 		votingkey.RedeemedAtIsNil(),

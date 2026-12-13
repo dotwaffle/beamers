@@ -237,7 +237,7 @@ func (service *Service) Create(
 			if validationErr != nil {
 				return eventRejection[Event](validationErr), nil
 			}
-			created, createErr := transaction.CreateEvent(actor.Context(ctx), store.CreateEventParams{
+			created, createErr := transaction.Events().CreateEvent(actor.Context(ctx), store.CreateEventParams{
 				ActorAccountID: actor.ID, Name: normalized.Name,
 				PlannedStartDate: normalized.PlannedStartDate, PlannedEndDate: normalized.PlannedEndDate,
 				Timezone: normalized.Timezone, EventLocale: normalized.EventLocale,
@@ -361,7 +361,7 @@ func (service *Service) PruneEventSlugAlias(
 					ErrEventSlugPruneConfirmationRequired,
 				), nil
 			}
-			pruned, pruneErr := transaction.PruneEventSlugAlias(actor.Context(ctx), aliasID)
+			pruned, pruneErr := transaction.Events().PruneEventSlugAlias(actor.Context(ctx), aliasID)
 			if errors.Is(pruneErr, ErrEventSlugAliasNotFound) {
 				return eventRejection[EventSlugAlias](pruneErr), nil
 			}
@@ -442,7 +442,7 @@ func (service *Service) GrantScopedEventAccess(
 			if validationErr != nil {
 				return eventRejection[Grant](validationErr), nil
 			}
-			created, createErr := transaction.GrantEventAccess(actor.Context(ctx), store.GrantEventAccessParams{
+			created, createErr := transaction.Events().GrantEventAccess(actor.Context(ctx), store.GrantEventAccessParams{
 				ActorAccountID:   actor.ID,
 				EventID:          eventID,
 				AccountID:        normalized.AccountID,
@@ -539,7 +539,7 @@ func (service *Service) Update(
 				validation := invalid("expected_revision", "must be a positive Event revision")
 				return eventRejection[Event](validation), nil
 			}
-			updated, updateErr := transaction.UpdateEvent(actor.Context(ctx), store.UpdateEventParams{
+			updated, updateErr := transaction.Events().UpdateEvent(actor.Context(ctx), store.UpdateEventParams{
 				ActorAccountID: actor.ID, EventID: eventID, Name: normalized.Name,
 				Public:           normalized.Public,
 				PublicSlug:       normalized.PublicSlug,
@@ -636,7 +636,7 @@ func (service *Service) ConfigureDisplays(
 			Facts: authz.Event(eventID), Refusals: eventRejections,
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[DisplayConfiguration], error) {
-			updated, updateErr := transaction.UpdateDisplayConfiguration(
+			updated, updateErr := transaction.Events().UpdateDisplayConfiguration(
 				actor.Context(ctx),
 				store.UpdateDisplayConfigurationParams{
 					EventID:               eventID,

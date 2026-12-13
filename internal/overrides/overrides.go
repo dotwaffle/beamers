@@ -232,7 +232,7 @@ func (service *Service) ConfigureStageMessages(
 			if validationErr != nil {
 				return StageMessageConfiguration{}, validationErr
 			}
-			return transaction.ConfigureStageMessages(
+			return transaction.Displays().ConfigureStageMessages(
 				actor.Context(ctx),
 				store.ConfigureStageMessagesParams{
 					EventID: input.EventID, ExpectedRevision: input.ExpectedRevision,
@@ -272,7 +272,7 @@ func (service *Service) SendStageMessage(
 				if validationErr != nil {
 					return authz.Facts{}, validationErr
 				}
-				return transaction.StageMessageScope(ctx, params)
+				return transaction.Displays().StageMessageScope(ctx, params)
 			},
 			func(transaction *store.CommandTx, now time.Time) (Override, error) {
 				if validationErr != nil {
@@ -280,7 +280,7 @@ func (service *Service) SendStageMessage(
 				}
 				activation := params
 				activation.Now = now
-				return transaction.ActivateStageMessage(actor.Context(ctx), activation)
+				return transaction.Displays().ActivateStageMessage(actor.Context(ctx), activation)
 			},
 		)
 	})
@@ -313,7 +313,7 @@ func (service *Service) ActivateTechnicalDifficulties(
 				if validationErr != nil {
 					return authz.Facts{}, validationErr
 				}
-				return transaction.TechnicalDifficultiesScope(ctx, params)
+				return transaction.Displays().TechnicalDifficultiesScope(ctx, params)
 			},
 			func(transaction *store.CommandTx, now time.Time) (Override, error) {
 				if validationErr != nil {
@@ -321,7 +321,7 @@ func (service *Service) ActivateTechnicalDifficulties(
 				}
 				activation := params
 				activation.Now = now
-				return transaction.ActivateTechnicalDifficulties(actor.Context(ctx), activation)
+				return transaction.Displays().ActivateTechnicalDifficulties(actor.Context(ctx), activation)
 			},
 		)
 	})
@@ -405,7 +405,7 @@ func (service *Service) activatePriority(
 				if validationErr != nil {
 					return authz.Facts{}, validationErr
 				}
-				return transaction.PriorityOverrideScope(
+				return transaction.Displays().PriorityOverrideScope(
 					ctx, priorityParams(input, kind, time.Time{}),
 				)
 			},
@@ -413,7 +413,7 @@ func (service *Service) activatePriority(
 				if validationErr != nil {
 					return Override{}, validationErr
 				}
-				return transaction.ActivatePriorityOverride(
+				return transaction.Displays().ActivatePriorityOverride(
 					actor.Context(ctx), priorityParams(input, kind, now),
 				)
 			},
@@ -471,13 +471,13 @@ func (service *Service) Clear(
 			if validationErr != nil {
 				return authz.Facts{}, validationErr
 			}
-			return transaction.ClearDisplayOverrideScope(ctx, input.EventID, input.OverrideID)
+			return transaction.Displays().ClearDisplayOverrideScope(ctx, input.EventID, input.OverrideID)
 		},
 		func(transaction *store.CommandTx, now time.Time) (Override, error) {
 			if validationErr != nil {
 				return Override{}, validationErr
 			}
-			return transaction.ClearDisplayOverride(
+			return transaction.Displays().ClearDisplayOverride(
 				actor.Context(ctx), input.EventID, input.OverrideID,
 				input.ExpectedRevision, now,
 				input.Confirmed && validEmergencyConfirmation(input.ConfirmationMethod),

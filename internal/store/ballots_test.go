@@ -64,7 +64,7 @@ func TestCompetitionBallotPresentationPrivacyEditsAndFreeze(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Voting configuration: %v", err)
 	}
-	configured, err := configure.ConfigureVoting(ctx, ConfigureVotingParams{
+	configured, err := configure.Voting().ConfigureVoting(ctx, ConfigureVotingParams{
 		EventID: foundEvent.ID, SessionID: competition.ID,
 		ExpectedRevision: 0, SelfVoteOverride: "Allowed",
 	})
@@ -78,7 +78,7 @@ func TestCompetitionBallotPresentationPrivacyEditsAndFreeze(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Voting open: %v", err)
 	}
-	window, err := open.OpenVotingWindow(ctx, VotingWindowParams{
+	window, err := open.Voting().OpenVotingWindow(ctx, VotingWindowParams{
 		EventID: foundEvent.ID, SessionID: competition.ID,
 		ExpectedRevision: configured.Revision, Now: now,
 	})
@@ -112,7 +112,7 @@ func TestCompetitionBallotPresentationPrivacyEditsAndFreeze(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Vote: %v", err)
 	}
-	aliceBallot, err = cast.CastVote(ctx, CastVoteParams{
+	aliceBallot, err = cast.Voting().CastVote(ctx, CastVoteParams{
 		EventID: foundEvent.ID, SessionID: competition.ID,
 		AccountID: alice.ID, EntryID: first.ID, Value: 5,
 		ExpectedRevision: aliceBallot.Window.Revision, Now: now.Add(time.Minute),
@@ -134,7 +134,7 @@ func TestCompetitionBallotPresentationPrivacyEditsAndFreeze(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Bob Vote: %v", err)
 	}
-	if _, err = bobVote.CastVote(ctx, CastVoteParams{
+	if _, err = bobVote.Voting().CastVote(ctx, CastVoteParams{
 		EventID: foundEvent.ID, SessionID: competition.ID,
 		AccountID: bob.ID, EntryID: first.ID, Value: 4,
 		ExpectedRevision: bobRevision, Now: now.Add(90 * time.Second),
@@ -155,7 +155,7 @@ func TestCompetitionBallotPresentationPrivacyEditsAndFreeze(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Vote edit: %v", err)
 	}
-	aliceBallot, err = edit.CastVote(ctx, CastVoteParams{
+	aliceBallot, err = edit.Voting().CastVote(ctx, CastVoteParams{
 		EventID: foundEvent.ID, SessionID: competition.ID,
 		AccountID: alice.ID, EntryID: first.ID, Value: 2,
 		ExpectedRevision: aliceBallot.Window.Revision, Now: now.Add(3 * time.Minute),
@@ -183,7 +183,7 @@ func TestCompetitionBallotPresentationPrivacyEditsAndFreeze(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Voting close: %v", err)
 	}
-	closed, err := closeWindow.CloseVotingWindow(ctx, VotingWindowParams{
+	closed, err := closeWindow.Voting().CloseVotingWindow(ctx, VotingWindowParams{
 		EventID: foundEvent.ID, SessionID: competition.ID,
 		ExpectedRevision: aliceBallot.Window.Revision, CreatedByAccountID: alice.ID,
 		Now: now.Add(4 * time.Minute),
@@ -198,7 +198,7 @@ func TestCompetitionBallotPresentationPrivacyEditsAndFreeze(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin post-close Vote: %v", err)
 	}
-	if _, err = afterClose.CastVote(ctx, CastVoteParams{
+	if _, err = afterClose.Voting().CastVote(ctx, CastVoteParams{
 		EventID: foundEvent.ID, SessionID: competition.ID,
 		AccountID: alice.ID, EntryID: second.ID, Value: 3,
 		ExpectedRevision: closed.Revision, Now: now.Add(5 * time.Minute),
@@ -236,7 +236,7 @@ func TestCompetitionBallotPresentationPrivacyEditsAndFreeze(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin neutral Voting open: %v", err)
 	}
-	neutralWindow, err := openNeutral.OpenVotingWindow(ctx, VotingWindowParams{
+	neutralWindow, err := openNeutral.Voting().OpenVotingWindow(ctx, VotingWindowParams{
 		EventID: foundEvent.ID, SessionID: neutralCompetition.ID, Now: now,
 	})
 	if err != nil {
@@ -252,7 +252,7 @@ func TestCompetitionBallotPresentationPrivacyEditsAndFreeze(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin neutral self-Vote: %v", err)
 	}
-	if _, err = selfVote.CastVote(ctx, CastVoteParams{
+	if _, err = selfVote.Voting().CastVote(ctx, CastVoteParams{
 		EventID: foundEvent.ID, SessionID: neutralCompetition.ID,
 		AccountID: alice.ID, EntryID: selfEntry.ID, Value: 5,
 		ExpectedRevision: neutralWindow.Revision, Now: now,
@@ -324,7 +324,7 @@ func TestCloseVotingWindowCreatesAggregateTallyAndResultsDraft(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Voting open: %v", err)
 	}
-	window, err := open.OpenVotingWindow(ctx, VotingWindowParams{
+	window, err := open.Voting().OpenVotingWindow(ctx, VotingWindowParams{
 		EventID: foundEvent.ID, SessionID: competition.ID, Now: now,
 	})
 	if err != nil {
@@ -354,7 +354,7 @@ func TestCloseVotingWindowCreatesAggregateTallyAndResultsDraft(t *testing.T) {
 		if beginErr != nil {
 			t.Fatalf("begin Vote: %v", beginErr)
 		}
-		if _, castErr := transaction.CastVote(ctx, cast); castErr != nil {
+		if _, castErr := transaction.Voting().CastVote(ctx, cast); castErr != nil {
 			t.Fatalf("cast Vote: %v", castErr)
 		}
 		if commitErr := transaction.Commit(); commitErr != nil {
@@ -366,7 +366,7 @@ func TestCloseVotingWindowCreatesAggregateTallyAndResultsDraft(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Voting close: %v", err)
 	}
-	closed, err := closeWindow.CloseVotingWindow(ctx, VotingWindowParams{
+	closed, err := closeWindow.Voting().CloseVotingWindow(ctx, VotingWindowParams{
 		EventID: foundEvent.ID, SessionID: competition.ID,
 		ExpectedRevision: window.Revision, CreatedByAccountID: alice.ID,
 		Now: now.Add(2 * time.Minute),

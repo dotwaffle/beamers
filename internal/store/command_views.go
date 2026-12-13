@@ -17,3 +17,21 @@ type PresentationTx struct{ tx *CommandTx }
 
 // Presentation returns the Presentation view of the command transaction.
 func (transaction *CommandTx) Presentation() PresentationTx { return PresentationTx{tx: transaction} }
+
+// DisplaysTx groups the commands that write Displays and Display overrides.
+type DisplaysTx struct{ tx *CommandTx }
+
+// Displays returns the Displays view of the command transaction.
+func (transaction *CommandTx) Displays() DisplaysTx { return DisplaysTx{tx: transaction} }
+
+// EventsTx groups the commands that write Events, Event Grants, and activation.
+type EventsTx struct{ tx *CommandTx }
+
+// Events returns the Events view of the command transaction.
+func (transaction *CommandTx) Events() EventsTx { return EventsTx{tx: transaction} }
+
+// VotingTx groups the commands that write Voting configuration, keys, and ballots.
+type VotingTx struct{ tx *CommandTx }
+
+// Voting returns the Voting view of the command transaction.
+func (transaction *CommandTx) Voting() VotingTx { return VotingTx{tx: transaction} }

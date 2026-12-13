@@ -148,7 +148,7 @@ func (service *Service) Export(
 			Facts: authz.Event(input.EventID), Refusals: interchangeAuthorizationRejections,
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[Artifact], error) {
-			state, err := transaction.LoadEventInterchange(actor.Context(ctx), input.EventID)
+			state, err := transaction.Events().LoadEventInterchange(actor.Context(ctx), input.EventID)
 			if err != nil {
 				return command.Execution[Artifact]{}, err
 			}
@@ -237,7 +237,7 @@ func (service *Service) Import(
 			if input.ReviewFingerprint != fingerprint(input.Document) {
 				return rejectImport("review_mismatch", ErrReviewMismatch)
 			}
-			created, err := transaction.CreateEvent(actor.Context(ctx), store.CreateEventParams{
+			created, err := transaction.Events().CreateEvent(actor.Context(ctx), store.CreateEventParams{
 				ActorAccountID:                 actor.ID,
 				Name:                           plan.event.Name,
 				PlannedStartDate:               plan.event.PlannedStartDate,
@@ -256,7 +256,7 @@ func (service *Service) Import(
 			if err != nil {
 				return command.Execution[ImportResult]{}, err
 			}
-			if _, err = transaction.GrantEventAccess(actor.Context(ctx), store.GrantEventAccessParams{
+			if _, err = transaction.Events().GrantEventAccess(actor.Context(ctx), store.GrantEventAccessParams{
 				ActorAccountID: actor.ID,
 				EventID:        created.ID,
 				AccountID:      actor.ID,
