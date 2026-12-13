@@ -10,6 +10,7 @@ import (
 )
 
 func TestVotingKeyRedemptionIsSingleUseAndEventScoped(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installation := &SQLite{client: client}
 	ctx := hostMaintenanceContext(t.Context())

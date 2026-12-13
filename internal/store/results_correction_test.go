@@ -9,6 +9,7 @@ import (
 )
 
 func TestResultsCorrectionLifecycleIsAppendOnlyAndReviewBound(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installation := &SQLite{client: client}
 	event := createSchemaTestEvent(t, client)
@@ -107,6 +108,7 @@ func TestResultsCorrectionLifecycleIsAppendOnlyAndReviewBound(t *testing.T) {
 // Crew Reason and a public note of 10,000 four-byte characters each, and
 // refuses one character more.
 func TestResultsCorrectionTextCountsCharacters(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installation := &SQLite{client: client}
 	event := createSchemaTestEvent(t, client)

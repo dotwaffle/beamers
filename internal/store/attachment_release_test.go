@@ -17,6 +17,7 @@ import (
 )
 
 func TestAttachmentReleasePolicyEligibilityHoldAndCue(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installationStore := &SQLite{client: client}
 	fixtureContext := hostMaintenanceContext(t.Context())

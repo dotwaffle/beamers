@@ -8,6 +8,7 @@ import (
 )
 
 func TestBuildPublicResultsModelAppliesVisibilityAndPublicationOrder(t *testing.T) {
+	t.Parallel()
 	model, err := BuildPublicResultsModel(PublicResultsSource{
 		EventID:         41,
 		EventSlug:       "demo",
@@ -83,6 +84,7 @@ func TestBuildPublicResultsModelAppliesVisibilityAndPublicationOrder(t *testing.
 }
 
 func TestBuildPublicResultsModelFormatsPublicScoresAndIndependentAwards(t *testing.T) {
+	t.Parallel()
 	duration := 90*time.Second + 250*time.Millisecond
 	model, err := BuildPublicResultsModel(PublicResultsSource{
 		EventID: 41, EventSlug: "demo",
@@ -129,6 +131,7 @@ func TestBuildPublicResultsModelFormatsPublicScoresAndIndependentAwards(t *testi
 }
 
 func TestBuildPublicResultsModelRequiresIncreasingPositions(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		orders  []int
@@ -141,6 +144,7 @@ func TestBuildPublicResultsModelRequiresIncreasingPositions(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			source := PublicResultsSource{
 				EventID: 41, EventSlug: "demo", EventName: "Demo",
 				Revision: 1, Status: ResultsPublicationPartial,

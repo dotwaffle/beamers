@@ -15,6 +15,7 @@ import (
 // refusal names the field of the Session that it refuses, also when the
 // form posts only change IDs, as Discard and Revert do.
 func TestPlanningFormErrorsTargetTheRefusedSession(t *testing.T) {
+	t.Parallel()
 	_, formErrors := planningFormErrors(&rundown.ValidationError{
 		Field: "sessions.planned_end", Message: "must be after planned_start", SessionID: 42, Rule: "planned_time",
 	}, url.Values{"change_id": {"7"}})
@@ -27,6 +28,7 @@ func TestPlanningFormErrorsTargetTheRefusedSession(t *testing.T) {
 // TestPlanningShowsEverySessionRuleOnAField pins that each field that a
 // Session rule refusal can name has a Planning field.
 func TestPlanningShowsEverySessionRuleOnAField(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2026, 8, 21, 10, 0, 0, 0, time.UTC)
 	long := strings.Repeat("x", 10001)
 	broken := []sessionrules.Session{
@@ -62,6 +64,7 @@ func TestPlanningShowsEverySessionRuleOnAField(t *testing.T) {
 // Correction refused by a Session rule tells the operator the rule and
 // where to fix it.
 func TestOperationsShowALiveCorrectionRuleRefusal(t *testing.T) {
+	t.Parallel()
 	formErrors := operationFormErrors(&sessioncontrol.LiveDetailRuleError{
 		SessionID: 7, Rule: "minimum_duration", Facts: []string{"minimum_duration"}, Message: "must fit within Planned Time",
 	}, "correct-live-details", 7, url.Values{}, "Check the Session operation details and try again.")

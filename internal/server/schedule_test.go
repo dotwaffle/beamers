@@ -11,6 +11,7 @@ import (
 )
 
 func TestScheduleStreamPositionResumesLastDeliveredEvent(t *testing.T) {
+	t.Parallel()
 	request := httptest.NewRequestWithContext(
 		t.Context(),
 		http.MethodGet,
@@ -30,6 +31,7 @@ func TestScheduleStreamPositionResumesLastDeliveredEvent(t *testing.T) {
 }
 
 func TestScheduleSnapshotCursorPrecedesSnapshotRead(t *testing.T) {
+	t.Parallel()
 	stream, err := displaystream.New("schedule-test", 1)
 	if err != nil {
 		t.Fatalf("create Schedule stream: %v", err)

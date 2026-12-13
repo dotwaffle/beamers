@@ -136,6 +136,7 @@ func TestRefusedResultsCommandsLeaveEvidence(t *testing.T) {
 // one) is admitted where previously only a Producer was. A Producer keeps
 // access through role expansion, which the fixture's own setup exercises.
 func TestManageResultsGrantSufficesWithoutProducerRole(t *testing.T) {
+	t.Parallel()
 	storage, producer, eventID, _ := openPrizegivingApplicationTest(t)
 	now := func() time.Time {
 		return time.Date(2026, 8, 21, 9, 0, 0, 0, time.UTC)

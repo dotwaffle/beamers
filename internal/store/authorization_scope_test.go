@@ -88,6 +88,7 @@ func evaluateActivateUrgentNotice(t *testing.T, identity viewer.Identity, facts 
 // Display Groups of the Displays the channel actually feeds, rather than a
 // synthetic key nobody can be granted.
 func TestDisplayGroupGrantCoversProgramChannelFeedingItsDisplays(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	ctx := hostMaintenanceContext(t.Context())
 	eventID, target, _ := programChannelOverrideFixture(t, client, "left")
@@ -115,6 +116,7 @@ func TestDisplayGroupGrantCoversProgramChannelFeedingItsDisplays(t *testing.T) {
 // consuming Displays changes who may override it. No synthetic key is
 // grandfathered across the repoint.
 func TestProgramChannelOverrideGrantDoesNotSurviveRepointing(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	ctx := hostMaintenanceContext(t.Context())
 	eventID, target, repoint := programChannelOverrideFixture(t, client, "left")

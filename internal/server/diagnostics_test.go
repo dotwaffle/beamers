@@ -24,6 +24,7 @@ import (
 )
 
 func TestDiagnosticsAreLocalOrAdministratorOnly(t *testing.T) {
+	t.Parallel()
 	application, session, _, _ := newDiagnosticsTestApplication(
 		t,
 		&net.TCPAddr{IP: net.ParseIP("192.0.2.1"), Port: 8080},
@@ -71,6 +72,7 @@ func TestDiagnosticsAreLocalOrAdministratorOnly(t *testing.T) {
 }
 
 func TestDiagnosticsRetainIndependentComponentsWhenStorageFails(t *testing.T) {
+	t.Parallel()
 	found := normalDiagnostics(
 		nil,
 		errors.New("storage failed"),
@@ -103,6 +105,7 @@ func TestDiagnosticsRetainIndependentComponentsWhenStorageFails(t *testing.T) {
 }
 
 func TestDiagnosticsReportScheduleReadersSeparately(t *testing.T) {
+	t.Parallel()
 	application, _, _, displayStream := newDiagnosticsTestApplication(
 		t,
 		&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
@@ -136,6 +139,7 @@ func TestDiagnosticsReportScheduleReadersSeparately(t *testing.T) {
 }
 
 func TestDiagnosticsWarnBeyondTestedCapacityWithoutRefusal(t *testing.T) {
+	t.Parallel()
 	found := normalDiagnostics(
 		nil,
 		nil,
@@ -197,6 +201,7 @@ func TestDiagnosticsWarnBeyondTestedCapacityWithoutRefusal(t *testing.T) {
 }
 
 func TestCapacityWarningsUseConnectedDisplayIdentities(t *testing.T) {
+	t.Parallel()
 	if warnings := capacityWarnings(operations.Capacity{Displays: 1_000}, 250); slices.ContainsFunc(
 		warnings,
 		func(warning capacityWarning) bool { return warning.Code == "displays" },
@@ -212,6 +217,7 @@ func TestCapacityWarningsUseConnectedDisplayIdentities(t *testing.T) {
 }
 
 func TestDiagnosticsAreAvailableOnLoopback(t *testing.T) {
+	t.Parallel()
 	application, _, _, _ := newDiagnosticsTestApplication(
 		t,
 		&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
@@ -226,6 +232,7 @@ func TestDiagnosticsAreAvailableOnLoopback(t *testing.T) {
 }
 
 func TestDiagnosticsReportDiskSpaceAndStorageSize(t *testing.T) {
+	t.Parallel()
 	application, _, _, _ := newDiagnosticsTestApplication(
 		t,
 		&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
@@ -258,6 +265,7 @@ func TestDiagnosticsReportDiskSpaceAndStorageSize(t *testing.T) {
 }
 
 func TestDiagnosticsReportBackupAgeAfterCompletion(t *testing.T) {
+	t.Parallel()
 	application, _, installation, _ := newDiagnosticsTestApplication(
 		t,
 		&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},

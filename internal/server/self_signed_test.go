@@ -30,6 +30,7 @@ import (
 // needs no certificate file: a client that trusts the authority in the data
 // directory reaches a Crew route over HTTPS.
 func TestRunServesHTTPSWithItsOwnAuthority(t *testing.T) {
+	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), "installation")
 	if err := operations.Initialize(t.Context(), dataDir); err != nil {
 		t.Fatalf("initialize installation: %v", err)
@@ -109,6 +110,7 @@ func TestRunServesHTTPSWithItsOwnAuthority(t *testing.T) {
 }
 
 func TestRunRefusesConflictingTLSConfiguration(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		config Config
 		want   string
@@ -132,6 +134,7 @@ func TestRunRefusesConflictingTLSConfiguration(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			dataDir := filepath.Join(t.TempDir(), "installation")
 			test.config.DataDir = dataDir
 			if test.config.AttachmentsDir != "" {
@@ -161,6 +164,7 @@ func TestRunRefusesConflictingTLSConfiguration(t *testing.T) {
 }
 
 func TestSelfSignedDiagnosticsReportExpiryAndRenewalFailure(t *testing.T) {
+	t.Parallel()
 	if got := selfSignedDiagnostics(nil); got != nil {
 		t.Fatalf("diagnostics without the self-signed mode = %+v, want none", got)
 	}
@@ -209,6 +213,7 @@ func TestSelfSignedDiagnosticsReportExpiryAndRenewalFailure(t *testing.T) {
 // TestDiagnosticsReportTheSelfSignedCertificates proves that the diagnostics
 // of an Administrator carry the TLS block.
 func TestDiagnosticsReportTheSelfSignedCertificates(t *testing.T) {
+	t.Parallel()
 	application, session, _, _ := newDiagnosticsTestApplication(
 		t, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
 	)
@@ -249,6 +254,7 @@ func TestDiagnosticsReportTheSelfSignedCertificates(t *testing.T) {
 // TestRunRefusesAnIncompleteAuthority proves that the service stops, and
 // makes no second authority, when one of the two authority files is missing.
 func TestRunRefusesAnIncompleteAuthority(t *testing.T) {
+	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), "installation")
 	if err := operations.Initialize(t.Context(), dataDir); err != nil {
 		t.Fatalf("initialize installation: %v", err)
@@ -295,6 +301,7 @@ func TestRunRefusesAnIncompleteAuthority(t *testing.T) {
 // with no installation leaves the data directory as it was, so a later init
 // still works.
 func TestSelfSignedModeWritesNothingInLocalRecoveryMode(t *testing.T) {
+	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), "installation")
 	address := reserveTCPAddress(t)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -351,6 +358,7 @@ func TestSelfSignedModeWritesNothingInLocalRecoveryMode(t *testing.T) {
 // --tls-name records the names that the server certificate holds, so a
 // Restore onto another host shows the difference.
 func TestTheReceiptRecordsTheDefaultTLSNames(t *testing.T) {
+	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), "installation")
 	if err := operations.Initialize(t.Context(), dataDir); err != nil {
 		t.Fatalf("initialize installation: %v", err)
@@ -395,6 +403,7 @@ func TestTheReceiptRecordsTheDefaultTLSNames(t *testing.T) {
 }
 
 func TestWithEffectiveTLSNamesUsesTheNamesOfTheCertificate(t *testing.T) {
+	t.Parallel()
 	manager, err := localtls.Open(t.TempDir(), []string{"Beamers.Test", "0:0:0:0:0:0:0:1"}, time.Now)
 	if err != nil {
 		t.Fatalf("open local authority: %v", err)

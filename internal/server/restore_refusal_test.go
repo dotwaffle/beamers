@@ -197,6 +197,7 @@ func asFormatTwo(t *testing.T, archive []byte) []byte {
 // TestBothRestorePreviewsShowTheArchiveVersion proves that an Administrator
 // sees the found and the supported format versions on both routes.
 func TestBothRestorePreviewsShowTheArchiveVersion(t *testing.T) {
+	t.Parallel()
 	fixture := newRestoreRefusalFixture(t)
 	formatTwo := asFormatTwo(t, fixture.archive)
 	want := "backup archive format version 2 is not supported: this executable reads only format version 3"
@@ -221,6 +222,7 @@ func TestBothRestorePreviewsShowTheArchiveVersion(t *testing.T) {
 // Administrator sees the reason and the repair step on both routes, and
 // never the content of a file.
 func TestBothRestorePreviewsShowAnUnusableHostAuthority(t *testing.T) {
+	t.Parallel()
 	fixture := newRestoreRefusalFixture(t)
 	authorityDir := filepath.Join(fixture.dataDir, localtls.DirectoryName)
 	if err := os.Mkdir(authorityDir, 0o700); err != nil {
@@ -250,6 +252,7 @@ func TestBothRestorePreviewsShowAnUnusableHostAuthority(t *testing.T) {
 }
 
 func TestOtherRestoreErrorsStayPrivate(t *testing.T) {
+	t.Parallel()
 	fixture := newRestoreRefusalFixture(t)
 	response := fixture.previewAPI(t, []byte("not a ZIP archive"))
 	if response.Code != http.StatusInternalServerError ||

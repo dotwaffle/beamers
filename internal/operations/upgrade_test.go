@@ -12,6 +12,7 @@ import (
 )
 
 func TestPreflightUpgradeDiskSpaceRefusesWhenInsufficient(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dataDir := filepath.Join(t.TempDir(), "installation")
 	if err := Initialize(ctx, dataDir); err != nil {
@@ -28,6 +29,7 @@ func TestPreflightUpgradeDiskSpaceRefusesWhenInsufficient(t *testing.T) {
 }
 
 func TestPreflightUpgradeDiskSpaceAllowsSufficientCapacity(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dataDir := filepath.Join(t.TempDir(), "installation")
 	if err := Initialize(ctx, dataDir); err != nil {
@@ -57,6 +59,7 @@ func TestPreflightUpgradeDiskSpaceAllowsSufficientCapacity(t *testing.T) {
 // that requires approval. Each refused approval is complete apart from the
 // field under test, so that each refusal is tested alone.
 func TestUpgradeApprovalRefusals(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name   string
 		change func(*UpgradePlan, *UpgradeApproval)
@@ -127,6 +130,7 @@ func TestUpgradeApprovalRefusals(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			plan := UpgradePlan{
 				LiveBlockers:     []string{"Live Session"},
 				RequiresApproval: true,
@@ -184,6 +188,7 @@ func requireInstallationOpens(t *testing.T, dataDir string) {
 }
 
 func TestPrepareUpgradeRequiresADataDirectory(t *testing.T) {
+	t.Parallel()
 	upgrade, err := PrepareUpgrade(t.Context(), OpenConfig{})
 	if err == nil || !strings.Contains(err.Error(), "upgrade data directory is required") {
 		_ = upgrade.Close()
@@ -192,6 +197,7 @@ func TestPrepareUpgradeRequiresADataDirectory(t *testing.T) {
 }
 
 func TestPrepareUpgradeRefusesAnUninitializedDirectory(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	upgrade, err := PrepareUpgrade(t.Context(), OpenConfig{DataDir: dataDir})
 	if !errors.Is(err, ErrUninitialized) {
@@ -204,6 +210,7 @@ func TestPrepareUpgradeRefusesAnUninitializedDirectory(t *testing.T) {
 // refuses an installation that needs no migration, and that the refusal
 // releases exclusive access.
 func TestPrepareUpgradeRefusesTheCurrentSchema(t *testing.T) {
+	t.Parallel()
 	dataDir := initializeUpgradeInstallation(t)
 	upgrade, err := PrepareUpgrade(t.Context(), OpenConfig{DataDir: dataDir})
 	if !errors.Is(err, ErrNoUpgrade) {
@@ -216,6 +223,7 @@ func TestPrepareUpgradeRefusesTheCurrentSchema(t *testing.T) {
 // TestPrepareUpgradeRefusesAnInstallationInUse guards that the upgrade
 // takes exclusive access to the configured roots before it opens storage.
 func TestPrepareUpgradeRefusesAnInstallationInUse(t *testing.T) {
+	t.Parallel()
 	dataDir := initializeUpgradeInstallation(t)
 	release, err := store.HoldExclusiveAccess(dataDir)
 	if err != nil {

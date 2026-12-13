@@ -14,6 +14,7 @@ import (
 )
 
 func TestRoutePolicyMatchesRegisteredRoutesAndFailsClosed(t *testing.T) {
+	t.Parallel()
 	routes := newRouteMux()
 	routes.HandleFunc(
 		"/results/{eventID}",
@@ -53,6 +54,7 @@ func TestRoutePolicyMatchesRegisteredRoutesAndFailsClosed(t *testing.T) {
 }
 
 func TestInterfacePolicyKeepsInsecureCrewAndDisplaySeparate(t *testing.T) {
+	t.Parallel()
 	listener := &net.TCPAddr{IP: net.IPv4zero, Port: 8080}
 	handler := protectTestRoutes(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
 		response.WriteHeader(http.StatusNoContent)
@@ -97,6 +99,7 @@ func TestInterfacePolicyKeepsInsecureCrewAndDisplaySeparate(t *testing.T) {
 }
 
 func TestInterfacePolicyTrustsForwardingOnlyFromConfiguredProxy(t *testing.T) {
+	t.Parallel()
 	listener := &net.TCPAddr{IP: net.IPv4zero, Port: 8080}
 	trusted := netip.MustParsePrefix("192.0.2.0/24")
 	handler := protectTestRoutes(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
@@ -147,6 +150,7 @@ func TestInterfacePolicyTrustsForwardingOnlyFromConfiguredProxy(t *testing.T) {
 }
 
 func TestPublicListenerOnlyServesAllowlistedRoutes(t *testing.T) {
+	t.Parallel()
 	publicRoutes := make(map[string]routeContract)
 	for _, path := range []string{
 		"/schedule",
@@ -198,6 +202,7 @@ func TestPublicListenerOnlyServesAllowlistedRoutes(t *testing.T) {
 }
 
 func TestInterfacePolicyBoundsOrdinaryRequestsAndSetsBrowserHeaders(t *testing.T) {
+	t.Parallel()
 	handler := protectTestRoutes(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		if _, ok := request.Context().Deadline(); !ok {
 			t.Error("ordinary request has no deadline")
@@ -234,6 +239,7 @@ func TestInterfacePolicyBoundsOrdinaryRequestsAndSetsBrowserHeaders(t *testing.T
 }
 
 func TestRecoveryEntryPointsHaveBuiltInRateLimits(t *testing.T) {
+	t.Parallel()
 	fail := false
 	handler := protectTestRoutes(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
 		if fail {
@@ -303,6 +309,7 @@ func TestRecoveryEntryPointsHaveBuiltInRateLimits(t *testing.T) {
 }
 
 func TestInsecureModesRenderCrewHTMLWarning(t *testing.T) {
+	t.Parallel()
 	handler := protectTestRoutes(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
 		response.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = response.Write([]byte("<!doctype html><html><body><main>Control</main></body></html>"))
@@ -333,6 +340,7 @@ func TestInsecureModesRenderCrewHTMLWarning(t *testing.T) {
 }
 
 func TestDemoWarningDoesNotBufferPersistentStreams(t *testing.T) {
+	t.Parallel()
 	handler := protectTestRoutes(http.HandlerFunc(func(
 		response http.ResponseWriter,
 		request *http.Request,
@@ -410,6 +418,7 @@ func testRouteMux(
 }
 
 func TestUnsafeMethodsRequireSameOrigin(t *testing.T) {
+	t.Parallel()
 	request := httptest.NewRequestWithContext(
 		t.Context(),
 		http.MethodPatch,

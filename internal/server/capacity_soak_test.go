@@ -147,12 +147,14 @@ func capacityCertificationError(profile capacityProfile, role string) error {
 }
 
 func TestCapacityProfileRejectsUnknown(t *testing.T) {
+	t.Parallel()
 	if _, err := capacityProfileNamed("unknown"); err == nil {
 		t.Fatal("unknown capacity profile accepted")
 	}
 }
 
 func TestCapacityProfiles(t *testing.T) {
+	t.Parallel()
 	tests := map[string]capacityEnvelope{
 		"small-conference": {
 			Locations: 6, Lanes: 3, SessionsAndEntries: 75,
@@ -183,6 +185,7 @@ func TestCapacityProfiles(t *testing.T) {
 }
 
 func TestCapacityWorkflowProfiles(t *testing.T) {
+	t.Parallel()
 	workflow, err := os.ReadFile(
 		filepath.Join("..", "..", ".github", "workflows", "capacity.yml"),
 	)
@@ -214,6 +217,7 @@ func TestCapacityWorkflowProfiles(t *testing.T) {
 }
 
 func TestCapacitySnapshotReadsTheStageTimerFrame(t *testing.T) {
+	t.Parallel()
 	fixture, err := os.ReadFile(filepath.Join("..", "displays", "testdata", "frames", "stage-timer.json"))
 	if err != nil {
 		t.Fatalf("read Stage Timer frame fixture: %v", err)
@@ -242,6 +246,7 @@ func TestCapacitySnapshotReadsTheStageTimerFrame(t *testing.T) {
 }
 
 func TestCapacityLoadArrivalsRemainOrderedWithJitter(t *testing.T) {
+	t.Parallel()
 	started := time.Unix(0, 0)
 	previous := started.Add(-time.Second)
 	for arrival := range 200 {
@@ -260,6 +265,7 @@ func TestCapacityLoadArrivalsRemainOrderedWithJitter(t *testing.T) {
 }
 
 func TestCapacityCertificationDurationCollectsRequiredCommands(t *testing.T) {
+	t.Parallel()
 	started := time.Unix(0, 0)
 	deadline := started.Add(capacityCertificationDuration)
 	samples := 0
@@ -272,6 +278,7 @@ func TestCapacityCertificationDurationCollectsRequiredCommands(t *testing.T) {
 }
 
 func TestCapacityFreshnessStopsWhenCanceled(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	target := make(chan capacityFreshnessResult)
 	done := make(chan struct{})
@@ -288,6 +295,7 @@ func TestCapacityFreshnessStopsWhenCanceled(t *testing.T) {
 }
 
 func TestCapacityBackgroundCancellationDoesNotReportError(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	for range 1_000 {
@@ -302,6 +310,7 @@ func TestCapacityBackgroundCancellationDoesNotReportError(t *testing.T) {
 }
 
 func TestCapacityScheduleCacheCoalescesRevalidation(t *testing.T) {
+	t.Parallel()
 	cache := capacityScheduleCache{
 		expires:     time.Now().Add(publicPollingInterval),
 		revalidated: "42",
@@ -315,6 +324,7 @@ func TestCapacityScheduleCacheCoalescesRevalidation(t *testing.T) {
 }
 
 func TestCapacityFixtureServesCanonicalPublicSchedule(t *testing.T) {
+	t.Parallel()
 	fixture := prepareCapacityFixture(t, capacityEnvelope{
 		Locations: 2, Lanes: 2, SessionsAndEntries: 2,
 		Displays: 1, CrewConsoles: 1, PublicReaders: 1,
@@ -336,6 +346,7 @@ func TestCapacityFixtureServesCanonicalPublicSchedule(t *testing.T) {
 }
 
 func TestCapacityFanoutSummarizesEachCommandFirst(t *testing.T) {
+	t.Parallel()
 	found := summarizeCapacityFanout([][]time.Duration{
 		{10 * time.Millisecond, 20 * time.Millisecond, 30 * time.Millisecond},
 		{100 * time.Millisecond, 200 * time.Millisecond, 300 * time.Millisecond},
@@ -351,6 +362,7 @@ func TestCapacityFanoutSummarizesEachCommandFirst(t *testing.T) {
 }
 
 func TestCapacityDisplayObjectivesUseCrossCommandSummaries(t *testing.T) {
+	t.Parallel()
 	commands := make([][]time.Duration, 100)
 	for index := range commands {
 		commands[index] = []time.Duration{200 * time.Millisecond}
@@ -392,6 +404,7 @@ func TestCapacityCertificationAcceptsHostedCombinedTopology(t *testing.T) {
 }
 
 func TestCapacityEvidenceRejectsIncompleteProvenanceAndUnboundedStress(t *testing.T) {
+	t.Parallel()
 	hardware := capacityHardware{
 		GOOS: "linux", GOARCH: "amd64", CPUs: 4, CPUModel: "test",
 		MemoryBytes: 8 << 30, StorageSource: "/dev/root", Filesystem: "ext4",
@@ -425,6 +438,7 @@ func TestCapacityEvidenceRejectsIncompleteProvenanceAndUnboundedStress(t *testin
 }
 
 func TestCapacityEnvelope(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("BEAMERS_CAPACITY_SOAK") != "1" {
 		t.Skip("set BEAMERS_CAPACITY_SOAK=1 to run the reference capacity soak")
 	}

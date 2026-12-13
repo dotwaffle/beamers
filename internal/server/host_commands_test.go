@@ -26,6 +26,7 @@ import (
 // that ADR 0066 decides for a running service. The offline path is refused
 // because the service holds the lock, and the socket executes the command.
 func TestRunAcceptsHostCommandsWhileItHoldsTheInstallationLock(t *testing.T) {
+	t.Parallel()
 	// A Unix-domain socket address has a short length limit, which the path
 	// of t.TempDir can exceed.
 	root, err := os.MkdirTemp("", "hc") //nolint:usetesting // See the comment above.
@@ -124,6 +125,7 @@ func TestRunAcceptsHostCommandsWhileItHoldsTheInstallationLock(t *testing.T) {
 // TestHostCommandsRefuseWhileAuthorityCannotChange proves the limit of ADR
 // 0066: no change of authority in Maintenance Mode or during a shutdown.
 func TestHostCommandsRefuseWhileAuthorityCannotChange(t *testing.T) {
+	t.Parallel()
 	application, _, installation, _ := newDiagnosticsTestApplication(
 		t, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
 	)
@@ -152,6 +154,7 @@ func TestHostCommandsRefuseWhileAuthorityCannotChange(t *testing.T) {
 // tracked request: a Restore cancels it and waits for it before it closes
 // storage, and admits no new host command.
 func TestRestoreWaitsForARunningHostCommand(t *testing.T) {
+	t.Parallel()
 	application, _, _, _ := newDiagnosticsTestApplication(
 		t, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
 	)
@@ -194,6 +197,7 @@ func TestRestoreWaitsForARunningHostCommand(t *testing.T) {
 // drain, as after a serve failure, cancels a running host command and waits
 // for it before it closes storage.
 func TestCloseWaitsForARunningHostCommand(t *testing.T) {
+	t.Parallel()
 	application, _, _, _ := newDiagnosticsTestApplication(
 		t, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
 	)
@@ -229,6 +233,7 @@ func TestCloseWaitsForARunningHostCommand(t *testing.T) {
 // state is permanent: a Restore that completes later does not open the
 // installation for requests or host commands.
 func TestRestoreThatFinishesAfterAShutdownAdmitsNothing(t *testing.T) {
+	t.Parallel()
 	application, _, _, _ := newDiagnosticsTestApplication(
 		t, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
 	)
@@ -251,6 +256,7 @@ func TestRestoreThatFinishesAfterAShutdownAdmitsNothing(t *testing.T) {
 // TestRestoreThatTimesOutAfterAShutdownAdmitsNothing proves that a Restore
 // which gives up its wait for running requests keeps the shutdown state.
 func TestRestoreThatTimesOutAfterAShutdownAdmitsNothing(t *testing.T) {
+	t.Parallel()
 	application, _, _, _ := newDiagnosticsTestApplication(
 		t, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
 	)
@@ -296,6 +302,7 @@ func TestRestoreThatTimesOutAfterAShutdownAdmitsNothing(t *testing.T) {
 // themselves: with every other lifecycle flag cleared, a request, a host
 // command, a Restore and an upgrade are all refused once a shutdown started.
 func TestNothingIsAdmittedAfterAShutdownStarts(t *testing.T) {
+	t.Parallel()
 	application, _, _, _ := newDiagnosticsTestApplication(
 		t, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
 	)
@@ -328,6 +335,7 @@ func TestNothingIsAdmittedAfterAShutdownStarts(t *testing.T) {
 // an earlier Restore delayed does not run while a later Restore holds the
 // installation. That Restore stopped the socket to release the lock.
 func TestHostSocketDoesNotStartDuringARestore(t *testing.T) {
+	t.Parallel()
 	if !hostsocket.Supported() {
 		t.Skip("this platform cannot verify the user of a peer")
 	}

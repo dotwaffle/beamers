@@ -10,6 +10,7 @@ import (
 )
 
 func TestLocationDraftAndPublishedStatesAreIndependent(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	ctx := hostMaintenanceContext(t.Context())
 	event := createSchemaTestEvent(t, client)
@@ -48,6 +49,7 @@ func TestLocationDraftAndPublishedStatesAreIndependent(t *testing.T) {
 }
 
 func TestEventHasAtMostOneRundown(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	ctx := hostMaintenanceContext(t.Context())
 	event := createSchemaTestEvent(t, client)
@@ -60,6 +62,7 @@ func TestEventHasAtMostOneRundown(t *testing.T) {
 }
 
 func TestLaneDraftAndPublishedStatesAreIndependent(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	ctx := hostMaintenanceContext(t.Context())
 	event := createSchemaTestEvent(t, client)
@@ -93,6 +96,7 @@ func TestLaneDraftAndPublishedStatesAreIndependent(t *testing.T) {
 }
 
 func TestRetiredDraftLaneReleasesItsLocation(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	ctx := hostMaintenanceContext(t.Context())
 	event := createSchemaTestEvent(t, client)
@@ -124,6 +128,7 @@ func TestRetiredDraftLaneReleasesItsLocation(t *testing.T) {
 }
 
 func TestLaneDraftRejectsCrossEventLocation(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	ctx := hostMaintenanceContext(t.Context())
 	laneEvent := createSchemaTestEvent(t, client)
@@ -151,6 +156,7 @@ func TestLaneDraftRejectsCrossEventLocation(t *testing.T) {
 }
 
 func TestCommittedMigrationRejectsCrossEventLanePlacement(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	if err := Initialize(hostMaintenanceContext(t.Context()), dataDir); err != nil {
 		t.Fatalf("initialize installation: %v", err)
@@ -187,6 +193,7 @@ func TestCommittedMigrationRejectsCrossEventLanePlacement(t *testing.T) {
 }
 
 func TestTrackDraftAndPublishedStatesAreIndependent(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	ctx := hostMaintenanceContext(t.Context())
 	event := createSchemaTestEvent(t, client)
@@ -213,6 +220,7 @@ func TestTrackDraftAndPublishedStatesAreIndependent(t *testing.T) {
 }
 
 func TestSessionDraftAndPublishedStatesAreIndependent(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	ctx := hostMaintenanceContext(t.Context())
 	event := createSchemaTestEvent(t, client)
@@ -279,6 +287,7 @@ func TestSessionDraftAndPublishedStatesAreIndependent(t *testing.T) {
 }
 
 func TestSessionDraftSupportsEveryVersionOneType(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	ctx := hostMaintenanceContext(t.Context())
 	event := createSchemaTestEvent(t, client)
@@ -313,6 +322,7 @@ func TestSessionDraftSupportsEveryVersionOneType(t *testing.T) {
 }
 
 func TestSessionStateRejectsCrossEventMemberships(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	ctx := hostMaintenanceContext(t.Context())
 	sessionEvent := createSchemaTestEvent(t, client)
@@ -343,6 +353,7 @@ func TestSessionStateRejectsCrossEventMemberships(t *testing.T) {
 }
 
 func TestCommittedMigrationRejectsCrossEventSessionMembership(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	if err := Initialize(hostMaintenanceContext(t.Context()), dataDir); err != nil {
 		t.Fatalf("initialize installation: %v", err)

@@ -15,6 +15,7 @@ import (
 // path makes no change of authority while a Restore or an upgrade can still
 // replace or roll back the database.
 func TestOfflineHostCommandRefusesAnUnfinishedCutover(t *testing.T) {
+	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), "installation")
 	if err := Initialize(t.Context(), dataDir); err != nil {
 		t.Fatalf("initialize installation: %v", err)

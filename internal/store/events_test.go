@@ -19,6 +19,7 @@ import (
 )
 
 func TestEventAndGrantChangesCreateAuditEntries(t *testing.T) {
+	t.Parallel()
 	installation := openEventTestInstallation(t)
 	now := time.Date(2026, time.July, 22, 12, 0, 0, 0, time.UTC)
 	administrator := bootstrapEventTestAdministrator(t, installation, now)
@@ -86,6 +87,7 @@ func TestEventAndGrantChangesCreateAuditEntries(t *testing.T) {
 }
 
 func TestEventCreationAssignsUniqueHumanReadableSlugs(t *testing.T) {
+	t.Parallel()
 	installation := openEventTestInstallation(t)
 	now := time.Date(2026, time.July, 22, 12, 0, 0, 0, time.UTC)
 	administrator := bootstrapEventTestAdministrator(t, installation, now)
@@ -126,6 +128,7 @@ func TestEventCreationAssignsUniqueHumanReadableSlugs(t *testing.T) {
 }
 
 func TestFirstPublicationAssignsSlugToMigratedEvent(t *testing.T) {
+	t.Parallel()
 	installation := openEventTestInstallation(t)
 	legacy, err := installation.client.Event.Create().
 		SetName("Imported Showcase").
@@ -161,6 +164,7 @@ func TestFirstPublicationAssignsSlugToMigratedEvent(t *testing.T) {
 }
 
 func TestEventSlugAliasesShareNamespaceAndPermitWarnedReuse(t *testing.T) {
+	t.Parallel()
 	installation := openEventTestInstallation(t)
 	now := time.Date(2026, time.July, 22, 12, 0, 0, 0, time.UTC)
 	administrator := bootstrapEventTestAdministrator(t, installation, now)
@@ -247,6 +251,7 @@ func TestEventSlugAliasesShareNamespaceAndPermitWarnedReuse(t *testing.T) {
 }
 
 func TestEventCommandRetryReturnsOriginalOutcomeAndConflictIsAudited(t *testing.T) {
+	t.Parallel()
 	installation := openEventTestInstallation(t)
 	now := time.Date(2026, time.July, 22, 12, 0, 0, 0, time.UTC)
 	administrator := bootstrapEventTestAdministrator(t, installation, now)
@@ -297,6 +302,7 @@ func TestEventCommandRetryReturnsOriginalOutcomeAndConflictIsAudited(t *testing.
 }
 
 func TestRejectedCommandRetryKeepsOneAuditWithDomainTarget(t *testing.T) {
+	t.Parallel()
 	installation := openEventTestInstallation(t)
 	now := time.Date(2026, time.July, 22, 12, 0, 0, 0, time.UTC)
 	administrator := bootstrapEventTestAdministrator(t, installation, now)
@@ -503,6 +509,10 @@ func openEventTestInstallation(t *testing.T) *SQLite {
 	installation, err := Open(hostMaintenanceContext(t.Context()), dataDir)
 	if err != nil {
 		t.Fatalf("open Event database: %v", err)
+	}
+	if startupErr := installation.StartupError(); startupErr != nil {
+		_ = installation.Close()
+		t.Fatalf("open Event database in recovery mode: %v", startupErr)
 	}
 	t.Cleanup(func() {
 		if err := installation.Close(); err != nil {

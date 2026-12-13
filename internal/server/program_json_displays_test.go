@@ -15,6 +15,7 @@ import (
 // Account has no Crew role in the Active Event, so it sees no Display
 // summaries, and the read still answers the channel.
 func TestProgramJSONChannelWithoutActiveEventCrew(t *testing.T) {
+	t.Parallel()
 	_, token, installation, displayStream := newDiagnosticsTestApplication(
 		t, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
 	)

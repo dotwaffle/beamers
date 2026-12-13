@@ -571,6 +571,7 @@ func bulkLoadRealisticDisplays(
 }
 
 func TestRealisticCapacityFixtureBuildsMixedLifecycleSessions(t *testing.T) {
+	t.Parallel()
 	fixture := prepareRealisticCapacityFixture(t)
 	crewRundown, err := fixture.installation.RundownQueries().CrewRundown(
 		t.Context(),

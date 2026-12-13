@@ -14,6 +14,7 @@ import (
 )
 
 func TestCompetitionResultsDraftRevisionsClearReady(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installation := &SQLite{client: client}
 	fixtureContext := hostMaintenanceContext(t.Context())
@@ -280,6 +281,7 @@ func TestCompetitionResultsDraftRevisionsClearReady(t *testing.T) {
 }
 
 func TestEventAwardsDraftKeepsReadinessPerReleasePath(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installation := &SQLite{client: client}
 	event := createSchemaTestEvent(t, client)

@@ -12,6 +12,7 @@ import (
 )
 
 func TestBeginCommandPreservesCancellationDuringDriverBegin(t *testing.T) {
+	t.Parallel()
 	driver := &blockingBeginDriver{entered: make(chan struct{})}
 	installation := &SQLite{client: ent.NewClient(ent.Driver(driver))}
 	ctx, cancel := context.WithCancel(hostMaintenanceContext(t.Context()))

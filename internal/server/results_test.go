@@ -191,6 +191,7 @@ func (stub *publicResultsReaderStub) PublicArtifact(
 }
 
 func TestPublicEventAwardsRoutesServeMachineFormats(t *testing.T) {
+	t.Parallel()
 	stub := &publicResultsReaderStub{}
 	mux := newRouteMux()
 	registerPublicResultsRoutes(
@@ -242,6 +243,7 @@ func TestPublicEventAwardsRoutesServeMachineFormats(t *testing.T) {
 }
 
 func TestPublicEventResultsRoutesServeMachineFormats(t *testing.T) {
+	t.Parallel()
 	stub := &publicResultsReaderStub{}
 	mux := newRouteMux()
 	registerPublicResultsRoutes(mux, stub, slog.New(slog.DiscardHandler))

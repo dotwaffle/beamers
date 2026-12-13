@@ -8,6 +8,7 @@ import (
 )
 
 func TestCrewBrowserMutationWithoutBuildRequiresReload(t *testing.T) {
+	t.Parallel()
 	called := false
 	handler := requireCompatibleClientBuild("current-build", http.HandlerFunc(
 		func(http.ResponseWriter, *http.Request) {
@@ -42,6 +43,7 @@ func TestCrewBrowserMutationWithoutBuildRequiresReload(t *testing.T) {
 }
 
 func TestProgrammaticAndCurrentCrewClientsRemainCompatible(t *testing.T) {
+	t.Parallel()
 	for _, testCase := range []struct {
 		name         string
 		build        string
@@ -51,6 +53,7 @@ func TestProgrammaticAndCurrentCrewClientsRemainCompatible(t *testing.T) {
 		{name: "current browser", build: "current-build", secFetchSite: "same-origin"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
 			called := false
 			handler := requireCompatibleClientBuild("current-build", http.HandlerFunc(
 				func(response http.ResponseWriter, _ *http.Request) {

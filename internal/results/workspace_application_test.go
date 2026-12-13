@@ -17,6 +17,7 @@ import (
 )
 
 func TestWorkspaceLoadsOrdinaryResultsState(t *testing.T) {
+	t.Parallel()
 	storage, actor, eventID, _ := openPrizegivingApplicationTest(t)
 	now := func() time.Time {
 		return time.Date(2026, 8, 21, 8, 0, 0, 0, time.UTC)

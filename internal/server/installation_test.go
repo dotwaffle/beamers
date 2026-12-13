@@ -11,6 +11,7 @@ import (
 )
 
 func TestTheInstallationPageShowsTheAuthorityOfAPreparedRestore(t *testing.T) {
+	t.Parallel()
 	plan := backup.RestorePlan{
 		AuthoritySource:  backup.AuthorityFromArchive,
 		AuthorityWarning: "the local certificate authority has expired",
@@ -34,6 +35,7 @@ func TestTheInstallationPageShowsTheAuthorityOfAPreparedRestore(t *testing.T) {
 }
 
 func TestTheInstallationPageShowsAPlanOfAnEarlierVersionWithTheCancelForm(t *testing.T) {
+	t.Parallel()
 	prepared, err := preparedRestoreView(
 		backup.RestorePlan{}, true, backup.ErrRestorePreparedByEarlierVersion,
 	)

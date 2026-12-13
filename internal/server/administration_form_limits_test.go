@@ -16,6 +16,7 @@ import (
 // service, which URL encoding makes 12,000 bytes, and that one character
 // more is marked as an error of the reason field.
 func TestRecoveryTokenFormFitsReasonLimit(t *testing.T) {
+	t.Parallel()
 	fixture := openBackstageFormFixture(t)
 	participant, err := fixture.installation.Authentication().Register(
 		t.Context(), "recovery-form-participant", "Recovery Form Participant",

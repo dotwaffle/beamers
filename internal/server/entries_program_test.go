@@ -33,6 +33,7 @@ const (
 // When the receipt fails to persist or to commit, the outcome is unknown,
 // and the page answers a failure to try again.
 func TestEntriesProgramFormsMapOnlyRecordedRefusals(t *testing.T) {
+	t.Parallel()
 	handlers, observer, dataDir := entriesProgramTestHandlers(t)
 	var logs bytes.Buffer
 	handlers.browser.logger = slog.New(slog.NewTextHandler(&logs, nil))

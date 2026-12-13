@@ -12,6 +12,7 @@ import (
 // evidence. The fact list comes from the update vocabulary, so a new
 // field without a creationValue case fails here.
 func TestCreationValueCoversEveryCreationFact(t *testing.T) {
+	t.Parallel()
 	facts := rundownDraftFacts{transaction: &CommandTx{}}
 	for _, target := range []string{draftTargetLocation, draftTargetLane, draftTargetTrack, draftTargetSession} {
 		keys := make([]string, 0)

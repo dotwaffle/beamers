@@ -558,6 +558,7 @@ func TestJSONRouteCountsRefusalsOfTheListener(t *testing.T) {
 // cookie answers 401 through the real authentication service, because
 // protectInterfaces requires a Crew session on the route.
 func TestJSONRouteRefusesAPublicSession(t *testing.T) {
+	t.Parallel()
 	app, crewToken, installation, _ := newDiagnosticsTestApplication(
 		t, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
 	)

@@ -19,6 +19,7 @@ import (
 // warning when a network peer can read the request. Other pages, JSON
 // responses and encrypted requests carry none.
 func TestAccountPagesWarnOverPlainHTTP(t *testing.T) {
+	t.Parallel()
 	everyAddress := &net.TCPAddr{IP: net.IPv4zero, Port: 8080}
 	loopback := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8080}
 	proxy := []netip.Prefix{netip.MustParsePrefix("192.0.2.10/32")}
@@ -69,6 +70,7 @@ func TestAccountPagesWarnOverPlainHTTP(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			handler := protectTestRoutes(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
 				if test.json {
 					response.Header().Set("Content-Type", "application/json")
@@ -113,6 +115,7 @@ func TestAccountPagesWarnOverPlainHTTP(t *testing.T) {
 // TestAccountErrorPagesWarnOverPlainHTTP proves that the page which replaces
 // a refused request on an Account route also carries the warning.
 func TestAccountErrorPagesWarnOverPlainHTTP(t *testing.T) {
+	t.Parallel()
 	handler := protectTestRoutes(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
 		http.Error(response, "forbidden", http.StatusForbidden)
 	}), map[string]routeContract{"/sign-in": accountPageRoute()}, interfacePolicy{
@@ -151,6 +154,7 @@ func (response *countingResponse) Write(content []byte) (int, error) {
 // TestAPanicSendsNoBufferedWarningPage proves that a handler which panics
 // under the warning wrapper sends nothing, so the server aborts the request.
 func TestAPanicSendsNoBufferedWarningPage(t *testing.T) {
+	t.Parallel()
 	handler := protectTestRoutes(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
 		response.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = response.Write([]byte("<html><body>partial"))
@@ -179,6 +183,7 @@ func TestAPanicSendsNoBufferedWarningPage(t *testing.T) {
 // sign-in, registration, recovery, the Profile, Voting and uploads are the
 // ones that warn, and that a stream does not.
 func TestAccountRoutesCarryThePlainHTTPWarning(t *testing.T) {
+	t.Parallel()
 	routes := newRouteMux()
 	logger := slog.New(slog.DiscardHandler)
 	if err := registerFrontendRoutes(routes, nil, nil, nil, nil, logger, nil); err != nil {
@@ -220,6 +225,7 @@ func TestAccountRoutesCarryThePlainHTTPWarning(t *testing.T) {
 // routes over plain HTTP, and none with TLS, on loopback, or with a trusted
 // proxy.
 func TestStartupWarnsForEachPlainHTTPListener(t *testing.T) {
+	t.Parallel()
 	everyAddress := &net.TCPAddr{IP: net.IPv4zero, Port: 8080}
 	loopback := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8080}
 	proxy := []netip.Prefix{netip.MustParsePrefix("192.0.2.10/32")}
@@ -236,6 +242,7 @@ func TestStartupWarnsForEachPlainHTTPListener(t *testing.T) {
 		{"trusted proxy", everyAddress, false, proxy, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			var output bytes.Buffer
 			logger := slog.New(slog.NewTextHandler(&output, nil))
 			warnPlaintextAccountRoutes(logger, test.address, test.tls, test.proxies)

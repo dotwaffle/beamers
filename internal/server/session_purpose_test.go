@@ -189,6 +189,7 @@ func TestPlainHTTPSignInNeverCarriesCrewAuthority(t *testing.T) {
 // TestSessionPurposeFollowsTheCrewTransportRules proves which transports
 // start a Crew session.
 func TestSessionPurposeFollowsTheCrewTransportRules(t *testing.T) {
+	t.Parallel()
 	everyAddress := &net.TCPAddr{IP: net.IPv4zero, Port: 8080}
 	loopback := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8080}
 	proxy := netip.MustParsePrefix("192.0.2.10/32")
@@ -241,6 +242,7 @@ func TestSessionPurposeFollowsTheCrewTransportRules(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			handler := purposeTestRoutes(t, test.policy)
 			request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, test.target, http.NoBody)
 			request.RemoteAddr = "192.0.2.10:1234"
@@ -271,6 +273,7 @@ func TestSessionPurposeFollowsTheCrewTransportRules(t *testing.T) {
 // TestSignOutSeesEachSessionCookie proves that a sign-out finds each session
 // token of a request, also when the request carries two cookies of one name.
 func TestSignOutSeesEachSessionCookie(t *testing.T) {
+	t.Parallel()
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/sign-out", http.NoBody)
 	for _, cookie := range []*http.Cookie{
 		{Name: sessionCookieName, Value: "crew-one"},

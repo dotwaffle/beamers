@@ -15,6 +15,7 @@ import (
 // marks a reason of more than 1000 characters as an error of the reason
 // field, and accepts a reason of 1000 four-byte characters.
 func TestReopenWindowFormMarksLongReason(t *testing.T) {
+	t.Parallel()
 	reasonField := frontend.WorkflowFieldID("create-reopen-window", 7, 0, 0, "reason")
 	for _, test := range []struct {
 		count     int
@@ -41,6 +42,7 @@ func TestReopenWindowFormMarksLongReason(t *testing.T) {
 // route admits a reason of 1000 four-byte characters, escaped as JSON
 // surrogate pairs.
 func TestReopenWindowRouteFitsReasonLimit(t *testing.T) {
+	t.Parallel()
 	fixture := openBackstageFormFixture(t)
 	status, bodyBytes := fixture.sendEscapedJSON(t, http.MethodPost,
 		"/crew/events/"+strconv.Itoa(fixture.eventID)+"/reopen-windows",

@@ -12,6 +12,7 @@ import (
 )
 
 func TestRegistrationLimiterBoundsEachHandleAndClient(t *testing.T) {
+	t.Parallel()
 	limiter := newAuthFailureLimiter(time.Now, nil)
 	request := httptest.NewRequestWithContext(t.Context(), "POST", "/register", http.NoBody)
 	request.RemoteAddr = "192.0.2.1:1234"
@@ -28,6 +29,7 @@ func TestRegistrationLimiterBoundsEachHandleAndClient(t *testing.T) {
 }
 
 func TestRecoveryLimiterBoundsEachHandleAndClient(t *testing.T) {
+	t.Parallel()
 	limiter := newAuthFailureLimiter(time.Now, nil)
 	request := httptest.NewRequestWithContext(t.Context(), "POST", "/recover", http.NoBody)
 	request.RemoteAddr = "192.0.2.1:1234"
@@ -145,6 +147,7 @@ func TestLimiterSaturationWarningIsRateLimited(t *testing.T) {
 }
 
 func TestLimiterReservationIsAtomicAndReleasable(t *testing.T) {
+	t.Parallel()
 	limiter := newAuthFailureLimiter(time.Now, nil)
 	key := authFailureKey{value: "enrollment|client", limit: 1}
 	if _, blocked := limiter.reserve(key); blocked {

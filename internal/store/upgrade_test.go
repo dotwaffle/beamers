@@ -47,6 +47,7 @@ func initializeUpgradeFixture(t *testing.T) string {
 // before version one: the baseline database plans no step, and its plan
 // keeps the data-preserving classification and the current schema range.
 func TestPlanMigrationsOnCurrentSchemaHasNoSteps(t *testing.T) {
+	t.Parallel()
 	dataDir := initializeUpgradeFixture(t)
 	plan, err := PlanMigrations(
 		hostMaintenanceContext(t.Context()),
@@ -72,6 +73,7 @@ func TestPlanMigrationsOnCurrentSchemaHasNoSteps(t *testing.T) {
 // source refuses a database that needs no migration, and that the refusal
 // releases the installation lock.
 func TestOpenMigrationSourceRefusesCurrentSchema(t *testing.T) {
+	t.Parallel()
 	ctx := hostMaintenanceContext(t.Context())
 	dataDir := initializeUpgradeFixture(t)
 	source, _, err := OpenMigrationSource(ctx, dataDir)
@@ -93,6 +95,7 @@ func TestOpenMigrationSourceRefusesCurrentSchema(t *testing.T) {
 // TestPlanMigrationsRefusesUnmanagedSchemas guards each refusal of the
 // migration plan for a database that this binary cannot upgrade.
 func TestPlanMigrationsRefusesUnmanagedSchemas(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name       string
 		statements []string
@@ -142,6 +145,7 @@ func TestPlanMigrationsRefusesUnmanagedSchemas(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			dataDir := initializeUpgradeFixture(t)
 			rewriteUpgradeFixture(t, dataDir, test.statements...)
 			_, err := PlanMigrations(
@@ -160,6 +164,7 @@ func TestPlanMigrationsRefusesUnmanagedSchemas(t *testing.T) {
 // migration applies only the plan that the Administrator previewed, and
 // that the empty plan of the current schema changes nothing.
 func TestMigrateSnapshotRequiresTheExactPreview(t *testing.T) {
+	t.Parallel()
 	ctx := hostMaintenanceContext(t.Context())
 	dataDir := initializeUpgradeFixture(t)
 	databasePath := filepath.Join(dataDir, databaseFilename)
@@ -193,6 +198,7 @@ func TestMigrateSnapshotRequiresTheExactPreview(t *testing.T) {
 // that blocks a migration by default (ADR 0047), and the Emergency Alert
 // states that do not.
 func TestUpgradeBlockersReportEachLiveState(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, time.December, 13, 12, 0, 0, 0, time.UTC)
 	for _, test := range []struct {
 		name string
@@ -283,6 +289,7 @@ func TestUpgradeBlockersReportEachLiveState(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			installation := openEventTestInstallation(t)
 			ctx := hostMaintenanceContext(t.Context())
 			if test.insert != "" {
@@ -312,6 +319,7 @@ const emergencyAlertFixture = "INSERT INTO display_overrides " +
 // TestUpgradeAuditRequiresAnActor guards that the storage upgrade Audit
 // Entry names an Account or host authority.
 func TestUpgradeAuditRequiresAnActor(t *testing.T) {
+	t.Parallel()
 	installation := openEventTestInstallation(t)
 	err := installation.RecordUpgradeAudit(hostMaintenanceContext(t.Context()), UpgradeAudit{
 		FromVersion: 1, ToVersion: 2, BackupPath: "/backups/backup.zip",

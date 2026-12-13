@@ -12,6 +12,7 @@ import (
 )
 
 func TestPrizegivingPlanAssignmentIsUniqueAndLockIsImmutable(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installation := &SQLite{client: client}
 	event := createSchemaTestEvent(t, client)
@@ -197,6 +198,7 @@ func TestPrizegivingPlanAssignmentIsUniqueAndLockIsImmutable(t *testing.T) {
 }
 
 func TestPrizegivingDefaultsOrderAndPreviewUsesLockedSources(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installation := &SQLite{client: client}
 	event := createSchemaTestEvent(t, client)

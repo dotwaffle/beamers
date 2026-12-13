@@ -87,6 +87,7 @@ func TestTelemetryShutdownTimeoutIsReportedAfterLiveWorkStops(t *testing.T) {
 }
 
 func TestShutdownFinalizersRunSynchronizationBeforeStorage(t *testing.T) {
+	t.Parallel()
 	telemetryErr := errors.New("telemetry failed")
 	storageErr := errors.New("storage failed")
 	var mu sync.Mutex
@@ -275,6 +276,7 @@ func TestShutdownDrainStopsWithTheShutdownBudget(t *testing.T) {
 }
 
 func TestServerRejectsNonpositiveShutdownBudget(t *testing.T) {
+	t.Parallel()
 	err := Run(t.Context(), Config{BuildVersion: "test"})
 	if err == nil || !strings.Contains(err.Error(), "shutdown timeout") {
 		t.Fatalf("Run error = %v, want shutdown timeout validation", err)
@@ -317,6 +319,7 @@ func TestTrafficDrainUsesOnlyLongProfileWithActiveWork(t *testing.T) {
 }
 
 func TestInFlightDrainCancelsStreamsButPreservesActiveWork(t *testing.T) {
+	t.Parallel()
 	streamContext, cancelStream := context.WithCancelCause(t.Context())
 	defer cancelStream(nil)
 	workContext, cancelWork := context.WithCancelCause(t.Context())

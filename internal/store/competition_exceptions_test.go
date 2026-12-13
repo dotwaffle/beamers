@@ -13,6 +13,7 @@ import (
 )
 
 func TestCompetitionEntryReplayDeferAndResolution(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installation := &SQLite{client: client}
 	fixtureContext := hostMaintenanceContext(t.Context())

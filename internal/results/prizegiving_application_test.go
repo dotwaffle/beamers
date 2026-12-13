@@ -29,6 +29,7 @@ import (
 )
 
 func TestPrizegivingPublicCommandsPreflightAndPreview(t *testing.T) {
+	t.Parallel()
 	storage, actor, eventID, _ := openPrizegivingApplicationTest(t)
 	now := func() time.Time {
 		return time.Date(2026, 8, 21, 14, 0, 0, 0, time.UTC)
@@ -232,6 +233,7 @@ func TestPrizegivingPublicCommandsPreflightAndPreview(t *testing.T) {
 }
 
 func TestPrizegivingReleaseBlocksOnTemplateRenderFailure(t *testing.T) {
+	t.Parallel()
 	storage, actor, eventID, _ := openPrizegivingApplicationTest(t)
 	now := func() time.Time {
 		return time.Date(2026, 8, 21, 14, 0, 0, 0, time.UTC)
@@ -328,6 +330,7 @@ func TestPrizegivingReleaseBlocksOnTemplateRenderFailure(t *testing.T) {
 }
 
 func TestStandaloneEventAwardsPreflightIsSideEffectFree(t *testing.T) {
+	t.Parallel()
 	fixture := newStandaloneEventAwardsFixture(t)
 	auditsBefore, err := fixture.storage.ListAuditEntries(
 		fixture.actor.Context(t.Context()),
@@ -367,6 +370,7 @@ func TestStandaloneEventAwardsPreflightIsSideEffectFree(t *testing.T) {
 }
 
 func TestStandaloneEventAwardsReleaseCommandSemantics(t *testing.T) {
+	t.Parallel()
 	fixture := newStandaloneEventAwardsFixture(t)
 	preflight := fixture.markReady(t)
 	revoked := fixture.actor
@@ -441,6 +445,7 @@ func TestStandaloneEventAwardsReleaseCommandSemantics(t *testing.T) {
 }
 
 func TestStandaloneEventAwardsPublicFormatsSurviveRestart(t *testing.T) {
+	t.Parallel()
 	fixture := newStandaloneEventAwardsFixture(t)
 	preflight := fixture.markReady(t)
 	released, err := fixture.service.ReleaseStandaloneEventAwards(
@@ -607,6 +612,7 @@ func (fixture *standaloneEventAwardsFixture) markReady(
 }
 
 func TestStandaloneResultsReleaseRequiresReadyUnassignedCompetition(t *testing.T) {
+	t.Parallel()
 	storage, actor, eventID, _ := openPrizegivingApplicationTest(t)
 	now := func() time.Time {
 		return time.Date(2026, 8, 21, 14, 0, 0, 0, time.UTC)
@@ -979,6 +985,7 @@ func TestStandaloneResultsReleaseRequiresReadyUnassignedCompetition(t *testing.T
 }
 
 func TestStandaloneNoPublicResultsReleaseDoesNotRequireReadyReview(t *testing.T) {
+	t.Parallel()
 	storage, actor, eventID, _ := openPrizegivingApplicationTest(t)
 	now := func() time.Time {
 		return time.Date(2026, 8, 21, 14, 0, 0, 0, time.UTC)
@@ -1032,6 +1039,7 @@ func TestStandaloneNoPublicResultsReleaseDoesNotRequireReadyReview(t *testing.T)
 }
 
 func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
+	t.Parallel()
 	storage, actor, eventID, control := openPrizegivingApplicationTest(t)
 	nowValue := time.Date(2026, 8, 21, 14, 0, 0, 0, time.UTC)
 	now := func() time.Time { return nowValue }

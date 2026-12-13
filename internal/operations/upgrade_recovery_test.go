@@ -124,6 +124,7 @@ func requireAbsent(t *testing.T, path, description string) {
 // failed database for inspection, and finishes the cleanup of a committed
 // cutover.
 func TestOpenInstallationRecoversAnInterruptedUpgrade(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		phase      upgradePhase
 		wantEvents int
@@ -134,6 +135,7 @@ func TestOpenInstallationRecoversAnInterruptedUpgrade(t *testing.T) {
 		{phase: upgradeCommitted, wantEvents: 1},
 	} {
 		t.Run(string(test.phase), func(t *testing.T) {
+			t.Parallel()
 			stopped := stopUpgradeCutover(t, test.phase)
 			requireInstallationOpens(t, stopped.dataDir)
 			if got := countEvents(t, filepath.Join(stopped.dataDir, "beamers.db")); got != test.wantEvents {
@@ -160,6 +162,7 @@ func TestOpenInstallationRecoversAnInterruptedUpgrade(t *testing.T) {
 // upgrade rolls back an interrupted cutover before it plans, so that it
 // does not plan from the staged database.
 func TestPrepareUpgradeRecoversAnInterruptedUpgradeFirst(t *testing.T) {
+	t.Parallel()
 	stopped := stopUpgradeCutover(t, upgradeInstalled)
 	upgrade, err := PrepareUpgrade(t.Context(), OpenConfig{DataDir: stopped.dataDir})
 	if !errors.Is(err, ErrNoUpgrade) {
@@ -176,6 +179,7 @@ func TestPrepareUpgradeRecoversAnInterruptedUpgradeFirst(t *testing.T) {
 // cannot be decoded, or that names another installation, stops the normal
 // open and the upgrade, and that the journal stays for the operator.
 func TestUpgradeRecoveryRefusesAnUnusableJournal(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name  string
 		write func(t *testing.T, stopped interruptedUpgrade)
@@ -205,6 +209,7 @@ func TestUpgradeRecoveryRefusesAnUnusableJournal(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			stopped := stopUpgradeCutover(t, upgradeInstalled)
 			test.write(t, stopped)
 

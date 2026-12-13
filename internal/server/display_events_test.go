@@ -24,6 +24,7 @@ import (
 )
 
 func TestDisplayInvalidationReauthenticatesEachStream(t *testing.T) {
+	t.Parallel()
 	application, sessionToken, installation, stream := newDiagnosticsTestApplication(
 		t,
 		&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
@@ -148,6 +149,7 @@ func (response *deadlineTrackingResponse) FlushError() error {
 }
 
 func TestDisplaySSEClearsWriteDeadline(t *testing.T) {
+	t.Parallel()
 	response := &deadlineTrackingResponse{ResponseRecorder: httptest.NewRecorder()}
 
 	if err := writeDisplaySSE(response, ": heartbeat\n\n"); err != nil {
@@ -165,6 +167,7 @@ func TestDisplaySSEClearsWriteDeadline(t *testing.T) {
 }
 
 func TestDisplayInvalidationProjectionIsShared(t *testing.T) {
+	t.Parallel()
 	cache := &displayInvalidationCache{}
 	cursor := displaystream.Cursor{StreamID: "test", Position: 1}
 	var loads atomic.Int32
@@ -218,6 +221,7 @@ func BenchmarkDisplayInvalidationFanout(b *testing.B) {
 // requests of the capacity soak against a server, so a change to either
 // route breaks this test and not only the soak.
 func TestCapacityDisplayAcknowledgesItsFrame(t *testing.T) {
+	t.Parallel()
 	application, sessionToken, installation, _ := newDiagnosticsTestApplication(
 		t,
 		&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},

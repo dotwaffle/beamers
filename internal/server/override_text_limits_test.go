@@ -133,6 +133,7 @@ func TestDisplayOverrideRoutesFitCharacterLimits(t *testing.T) {
 // confirmation page accepts a message of 2,000 four-byte characters, and
 // marks one character more as an error of the message field.
 func TestEmergencyQueryCountsTextCharacters(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		count     int
 		wantField string
@@ -158,6 +159,7 @@ func TestEmergencyQueryCountsTextCharacters(t *testing.T) {
 // not fit the Event field, so the service refuses them as invalid input
 // after the route reads the whole request.
 func TestStageMessageConfigurationRouteFitsMostPresets(t *testing.T) {
+	t.Parallel()
 	fixture := openBackstageFormFixture(t)
 	presets := make([]map[string]any, store.MaxStageMessagePresets)
 	for index := range presets {
@@ -189,6 +191,7 @@ func TestStageMessageConfigurationRouteFitsMostPresets(t *testing.T) {
 // from a preset with a key of 100 characters records its command. Its
 // target is "preset:" and the key, 107 characters.
 func TestStageMessageFromLongestPresetKey(t *testing.T) {
+	t.Parallel()
 	fixture := openBackstageFormFixture(t)
 	preflight, err := fixture.installation.Activation().Preflight(
 		t.Context(), fixture.administrator, fixture.eventID,

@@ -27,6 +27,7 @@ import (
 )
 
 func TestRestoreMaintenanceCancelsAndDrainsActiveReads(t *testing.T) {
+	t.Parallel()
 	started := make(chan struct{})
 	canceled := make(chan struct{})
 	releaseRead := make(chan struct{})
@@ -146,6 +147,7 @@ func TestRestoreMaintenanceCancelsAndDrainsActiveReads(t *testing.T) {
 }
 
 func TestHealthyAdministratorPreparesAndCancelsRestoreWithoutCutover(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dataDir := filepath.Join(t.TempDir(), "installation")
 	if err := operations.Initialize(ctx, dataDir); err != nil {

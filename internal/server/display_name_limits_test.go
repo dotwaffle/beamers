@@ -21,6 +21,7 @@ import (
 // operation, and that one character more is refused as a form validation
 // error, not as an internal error.
 func TestEnrollDisplayCountsNameCharacters(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	systemContext := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	if err := store.Initialize(systemContext, dataDir); err != nil {
