@@ -14,7 +14,7 @@ import (
 func (view SessionsService) SessionCounts(ctx context.Context) (SessionCounts, error) {
 	ctx = systemactor.NewContext(ctx, systemactor.HostMaintenance)
 	now := view.s.now().UTC()
-	durable, err := view.s.storage.CountAccountSessions(ctx, now)
+	durable, err := view.s.storage.Access().CountAccountSessions(ctx, now)
 	if err != nil {
 		return SessionCounts{}, err
 	}
@@ -63,7 +63,7 @@ func (view SessionsService) AuthenticatePreviouslyValidated(
 	// Read the revocation count before storage. A revocation that completes
 	// after this point must win over the result of this lookup.
 	revocations := view.s.sessionRevocationCount()
-	found, err := view.s.storage.FindAccountSession(ctx, tokenHash, now)
+	found, err := view.s.storage.Access().FindAccountSession(ctx, tokenHash, now)
 	if errors.Is(err, store.ErrInvalidSession) {
 		view.s.dropSession(tokenHash)
 		return Account{}, ErrInvalidSession
@@ -121,7 +121,7 @@ func (service *Service) authenticate(ctx context.Context, token string) (Account
 	// Read the revocation count before storage. A revocation that completes
 	// after this point must win over the result of this lookup.
 	revocations := service.sessionRevocationCount()
-	found, err := service.storage.FindAccountSession(ctx, tokenHash, now)
+	found, err := service.storage.Access().FindAccountSession(ctx, tokenHash, now)
 	if errors.Is(err, store.ErrInvalidSession) {
 		service.dropSession(tokenHash)
 		return Account{}, ErrInvalidSession
@@ -154,7 +154,7 @@ func (view SessionsService) SignOut(ctx context.Context, token string) error {
 		return ErrStorageDegraded
 	}
 	tokenHash := tokenDigest(token)
-	revoked, err := view.s.storage.RevokeAccountSession(ctx, tokenHash, view.s.now().UTC())
+	revoked, err := view.s.storage.Access().RevokeAccountSession(ctx, tokenHash, view.s.now().UTC())
 	if err != nil {
 		return err
 	}

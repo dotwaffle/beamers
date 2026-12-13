@@ -193,7 +193,7 @@ func TestRecoveryCountsOnlyAUsableAdministrator(t *testing.T) {
 func TestSignInCannotOutliveARedemption(t *testing.T) {
 	service, administrator := openHostTestService(t)
 	ctx := systemactor.NewContext(t.Context(), systemactor.PublicVisitor)
-	before, found, err := service.storage.FindAccountCredential(ctx, administrator.Handle)
+	before, found, err := service.storage.Access().FindAccountCredential(ctx, administrator.Handle)
 	if err != nil || !found {
 		t.Fatalf("read the credential before redemption: found %t, %v", found, err)
 	}
@@ -207,7 +207,7 @@ func TestSignInCannotOutliveARedemption(t *testing.T) {
 		t.Fatalf("redeem: %v", err)
 	}
 	now := service.now().UTC()
-	if _, err = service.storage.CreateAccountSession(
+	if _, err = service.storage.Access().CreateAccountSession(
 		ctx, before.ID, before.PasswordHash, tokenDigest("late-session"), false, now, now.Add(time.Hour),
 	); !errors.Is(err, store.ErrInvalidSession) {
 		t.Fatalf("session for the replaced password error = %v, want %v", err, store.ErrInvalidSession)
@@ -452,7 +452,7 @@ func TestRedemptionGivesOneSessionExpiry(t *testing.T) {
 		t.Fatalf("redeem: %v", err)
 	}
 	ctx := systemactor.NewContext(t.Context(), systemactor.PublicVisitor)
-	stored, err := service.storage.FindAccountSession(ctx, tokenDigest(session.Token), session.ExpiresAt.Add(-time.Minute))
+	stored, err := service.storage.Access().FindAccountSession(ctx, tokenDigest(session.Token), session.ExpiresAt.Add(-time.Minute))
 	if err != nil {
 		t.Fatalf("find stored session: %v", err)
 	}

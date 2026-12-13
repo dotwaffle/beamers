@@ -98,7 +98,7 @@ func (view ThemesTx) ActivateInstallationThemeRevision(
 }
 
 // LoadInstallationThemeRevision returns one immutable Draft.
-func (installationStore *SQLite) LoadInstallationThemeRevision(
+func (view ThemesReader) LoadInstallationThemeRevision(
 	ctx context.Context,
 	revisionID int,
 ) (InstallationThemeRevision, error) {
@@ -106,7 +106,7 @@ func (installationStore *SQLite) LoadInstallationThemeRevision(
 		return InstallationThemeRevision{}, err
 	}
 
-	return loadInstallationThemeRevision(ctx, installationStore.client, revisionID)
+	return loadInstallationThemeRevision(ctx, view.s.client, revisionID)
 }
 
 // LoadInstallationThemeRevision returns one immutable Draft inside a command.
@@ -137,14 +137,14 @@ func loadInstallationThemeRevision(
 }
 
 // ListInstallationThemeRevisions returns newest immutable Drafts first.
-func (installationStore *SQLite) ListInstallationThemeRevisions(
+func (view ThemesReader) ListInstallationThemeRevisions(
 	ctx context.Context,
 ) ([]InstallationThemeRevision, error) {
 	if err := requireActor(ctx, "SQLite.ListInstallationThemeRevisions"); err != nil {
 		return []InstallationThemeRevision(nil), err
 	}
 
-	found, err := installationStore.client.InstallationThemeRevision.Query().
+	found, err := view.s.client.InstallationThemeRevision.Query().
 		Order(ent.Desc(installationthemerevision.FieldID)).
 		All(ctx)
 	if err != nil {
@@ -158,7 +158,7 @@ func (installationStore *SQLite) ListInstallationThemeRevisions(
 }
 
 // LoadActiveInstallationThemeRevision returns the selected Revision or ID zero.
-func (installationStore *SQLite) LoadActiveInstallationThemeRevision(
+func (view ThemesReader) LoadActiveInstallationThemeRevision(
 	ctx context.Context,
 ) (InstallationThemeRevision, error) {
 	if err := requireActor(ctx, "SQLite.LoadActiveInstallationThemeRevision"); err != nil {
@@ -167,8 +167,8 @@ func (installationStore *SQLite) LoadActiveInstallationThemeRevision(
 
 	return loadActiveInstallationThemeRevision(
 		ctx,
-		installationStore.client,
-		installationStore.LoadInstallationThemeRevision,
+		view.s.client,
+		view.LoadInstallationThemeRevision,
 	)
 }
 

@@ -206,7 +206,7 @@ func (view AccessTx) IssueHostSetupToken(
 // FindHostSetupTarget returns the Account that a Host Setup Token was issued
 // for. It does not check that the token can still be redeemed: redemption
 // decides that inside its transaction and records a refusal.
-func (installation *SQLite) FindHostSetupTarget(
+func (view AccessReader) FindHostSetupTarget(
 	ctx context.Context,
 	tokenHash string,
 ) (AccountCredential, error) {
@@ -214,7 +214,7 @@ func (installation *SQLite) FindHostSetupTarget(
 		return AccountCredential{}, err
 	}
 
-	token, err := installation.client.HostSetupToken.Query().Where(
+	token, err := view.s.client.HostSetupToken.Query().Where(
 		hostsetuptoken.TokenHashEQ(tokenHash),
 	).WithAccount().Only(ctx)
 	if ent.IsNotFound(err) {

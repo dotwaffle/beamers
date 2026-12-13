@@ -86,7 +86,7 @@ func TestPublicProfileAcceptsOnlyReleasedEntries(t *testing.T) {
 		t.Fatalf("project released Profile Entry: %v", err)
 	}
 
-	entries, err := installation.ReleasedProfileEntries(ctx)
+	entries, err := installation.Access().ReleasedProfileEntries(ctx)
 	if err != nil || len(entries) != 1 || entries[0].ID != entry.ID {
 		t.Fatalf("released Profile Entries = %+v, %v", entries, err)
 	}
@@ -96,7 +96,7 @@ func TestPublicProfileAcceptsOnlyReleasedEntries(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("select released Profile Entry: %v", err)
 	}
-	profile, found, err := installation.PublicProfile(ctx, "profile-owner")
+	profile, found, err := installation.Access().PublicProfile(ctx, "profile-owner")
 	if err != nil || !found || len(profile.Entries) != 1 ||
 		profile.Entries[0].Name != "Released Demo" {
 		t.Fatalf("Public Profile = %+v, found %t, %v", profile, found, err)

@@ -666,7 +666,7 @@ func (installation *SQLite) LoadAccountAttachmentState(
 	for _, entry := range entries {
 		entryIDs = append(entryIDs, entry.ID)
 	}
-	presentations, err := installation.LoadAccountPresentationSubmissions(
+	presentations, err := installation.Presentation().LoadAccountPresentationSubmissions(
 		ctx,
 		accountID,
 	)

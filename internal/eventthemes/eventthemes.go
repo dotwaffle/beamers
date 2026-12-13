@@ -111,7 +111,7 @@ func (service *Service) Active(
 	if err != nil {
 		return ActiveTheme{}, err
 	}
-	found, err := service.storage.LoadActiveEventThemeRevision(ctx, eventID)
+	found, err := service.storage.Themes().LoadActiveEventThemeRevision(ctx, eventID)
 	if err != nil {
 		return ActiveTheme{}, err
 	}
@@ -140,7 +140,7 @@ func (service *Service) List(
 	if !authz.Holds(actor.Identity(), eventID, authz.ManageEventThemes) {
 		return nil, ErrProducerRequired
 	}
-	found, err := service.storage.ListEventThemeRevisions(actor.Context(ctx), eventID)
+	found, err := service.storage.Themes().ListEventThemeRevisions(actor.Context(ctx), eventID)
 	if err != nil {
 		return nil, err
 	}
@@ -329,7 +329,7 @@ func (service *Service) loadRevision(
 	if revisionID == 0 {
 		return inheritedRevision(eventID), nil
 	}
-	found, err := service.storage.LoadEventThemeRevision(ctx, eventID, revisionID)
+	found, err := service.storage.Themes().LoadEventThemeRevision(ctx, eventID, revisionID)
 	if err != nil {
 		return Revision{}, err
 	}

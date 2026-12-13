@@ -111,7 +111,7 @@ func (service *Service) Get(
 	if !authz.Holds(actor.Identity(), eventID, authz.ManagePresentations) {
 		return State{}, ErrProducerRequired
 	}
-	stored, err := service.storage.LoadPresentationSubmission(
+	stored, err := service.storage.Presentation().LoadPresentationSubmission(
 		actor.Context(ctx),
 		eventID,
 		sessionID,
@@ -130,7 +130,7 @@ func (service *Service) Submissions(
 	if actor.ID <= 0 {
 		return nil, ErrSubmitterRequired
 	}
-	stored, err := service.storage.LoadAccountPresentationSubmissions(
+	stored, err := service.storage.Presentation().LoadAccountPresentationSubmissions(
 		actor.Context(ctx),
 		actor.ID,
 	)

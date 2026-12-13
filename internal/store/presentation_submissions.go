@@ -54,7 +54,7 @@ type UpdatePresentationSubmissionParams struct {
 }
 
 // LoadPresentationSubmission returns one current published Presentation.
-func (installation *SQLite) LoadPresentationSubmission(
+func (view PresentationReader) LoadPresentationSubmission(
 	ctx context.Context,
 	eventID, sessionID int,
 ) (PresentationSubmission, error) {
@@ -64,7 +64,7 @@ func (installation *SQLite) LoadPresentationSubmission(
 
 	found, version, foundEvent, err := loadPresentationSubmission(
 		ctx,
-		installation.client,
+		view.s.client,
 		eventID,
 		sessionID,
 	)
@@ -75,7 +75,7 @@ func (installation *SQLite) LoadPresentationSubmission(
 }
 
 // LoadAccountPresentationSubmissions returns only one Account's assigned Presentations.
-func (installation *SQLite) LoadAccountPresentationSubmissions(
+func (view PresentationReader) LoadAccountPresentationSubmissions(
 	ctx context.Context,
 	accountID int,
 ) ([]PresentationSubmission, error) {
@@ -83,7 +83,7 @@ func (installation *SQLite) LoadAccountPresentationSubmissions(
 		return []PresentationSubmission(nil), err
 	}
 
-	enabled, err := installation.client.Account.Query().
+	enabled, err := view.s.client.Account.Query().
 		Where(account.IDEQ(accountID), account.DisabledAtIsNil()).
 		Exist(ctx)
 	if err != nil {
@@ -92,7 +92,7 @@ func (installation *SQLite) LoadAccountPresentationSubmissions(
 	if !enabled {
 		return nil, ErrPresentationSubmitterRequired
 	}
-	found, err := installation.client.Session.Query().
+	found, err := view.s.client.Session.Query().
 		Where(session.SubmitterAccountIDEQ(accountID)).
 		WithEvent().
 		Order(ent.Asc(session.FieldID)).
