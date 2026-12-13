@@ -447,6 +447,11 @@ func (transaction *CommandTx) CorrectLiveDetails(
 		return LiveDetailCorrection{}, err
 	}
 	after := applySessionDetailFields(before, params.Details, params.Fields)
+	// The correction also sets the Session Draft. A refusal is recorded with
+	// the writes made before it, so the check runs before the first write.
+	if ruleErr := transaction.validateCorrectedSessionDraft(ctx, params, after); ruleErr != nil {
+		return LiveDetailCorrection{}, ruleErr
+	}
 	update := transaction.transaction.Session.UpdateOneID(params.SessionID).
 		Where(session.EventIDEQ(params.EventID), session.LiveStateRevisionEQ(params.ExpectedRevision), session.LifecycleEQ(session.LifecycleLive)).
 		AddLiveStateRevision(1)
@@ -533,6 +538,42 @@ func applySessionDetailFields(current, proposed SessionDetails, fields []string)
 		}
 	}
 	return current
+}
+
+// validateCorrectedSessionDraft refuses a correction that would leave the
+// Session Draft in breach of the Session rules. A Session without a Draft
+// has nothing to check.
+func (transaction *CommandTx) validateCorrectedSessionDraft(
+	ctx context.Context,
+	params LiveDetailCorrectionParams,
+	after SessionDetails,
+) error {
+	facts, err := transaction.loadSessionDraftFacts(ctx, params.SessionID)
+	if errors.Is(err, ErrDraftReference) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	corrected := correctedSessionFacts(facts, params.Fields, after)
+	return sessionRuleError(params.SessionID, "", facts.title, corrected.rules())
+}
+
+// correctedSessionFacts returns the Session Draft facts with the corrected
+// details of each selected field, as rebaseDraftAfterLiveCorrection
+// writes them.
+func correctedSessionFacts(facts sessionFacts, fields []string, after SessionDetails) sessionFacts {
+	for _, field := range fields {
+		switch field {
+		case draftFactTitle:
+			facts.title = after.Title
+		case draftFactSpeaker:
+			facts.speaker = after.Speaker
+		case draftFactPublicDetails:
+			facts.publicDetails = after.PublicDetails
+		}
+	}
+	return facts
 }
 
 func (transaction *CommandTx) rebaseDraftAfterLiveCorrection(

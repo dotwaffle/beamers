@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -196,5 +197,31 @@ func TestHistoryProspectsRestoreEachChangeInOrder(t *testing.T) {
 	}
 	if _, err := historySessionProspects([]*ent.DraftChange{historyChange(1, "title", "null")}, load); !errors.Is(err, ErrDraftChangeIrreversible) {
 		t.Errorf("prospect of a change without a prior value = %v, want %v", err, ErrDraftChangeIrreversible)
+	}
+}
+
+// TestCorrectedSessionFactsApplyEachSelectedDetail pins that the Live
+// Detail Correction check reads the corrected value of each selected
+// detail and keeps the others.
+func TestCorrectedSessionFactsApplyEachSelectedDetail(t *testing.T) {
+	stored := sessionFactsOfCreation(validSessionCreate())
+	stored.locationIDs = []int{4}
+	after := SessionDetails{Title: "Bad\x07title", Speaker: strings.Repeat("s", 201), PublicDetails: strings.Repeat("p", 10001)}
+	for _, test := range []struct {
+		field, rule string
+	}{
+		{draftFactTitle, sessionrules.RuleTitle},
+		{draftFactSpeaker, sessionrules.RuleSpeaker},
+		{draftFactPublicDetails, sessionrules.RulePublicDetails},
+	} {
+		corrected := correctedSessionFacts(stored, []string{test.field}, after)
+		violations := sessionrules.Validate(corrected.rules())
+		if len(violations) != 1 || violations[0].Rule != test.rule {
+			t.Errorf("correction of %s breaks %+v, want only %s", test.field, violations, test.rule)
+		}
+	}
+	unchanged := correctedSessionFacts(stored, nil, after)
+	if violations := sessionrules.Validate(unchanged.rules()); len(violations) != 0 {
+		t.Errorf("correction without fields breaks %+v, want none", violations)
 	}
 }

@@ -818,6 +818,13 @@ func (service *Service) CorrectLiveDetails(
 				Details: store.SessionDetails{Title: input.Title, Speaker: input.Speaker, PublicDetails: input.PublicDetails},
 				Now:     identity.Now,
 			})
+			if ruleErr, broken := errors.AsType[*store.SessionRuleError](correctionErr); broken {
+				// The store refuses a rule breach before its first write.
+				return correctionRejection(
+					Correction{}, store.LiveDetailCorrection{},
+					"live_detail_fields_invalid", liveDetailRuleError(ruleErr),
+				)
+			}
 			if correctionErr != nil {
 				code, rejected := rejectionCode(correctionErr)
 				if !rejected {
@@ -1093,12 +1100,62 @@ func correctionRejection(
 		rejection.Details = encoded
 		returnErr = &RevisionConflictError{Current: current.State}
 	}
+	if ruleErr, broken := errors.AsType[*LiveDetailRuleError](reason); broken {
+		encoded, err := json.Marshal(ruleErr)
+		if err != nil {
+			return command.Execution[Correction]{}, errors.Join(reason, errors.New("encode Session rule refusal"))
+		}
+		rejection.Details = encoded
+	}
 	return command.Reject(current, rejection, returnErr), nil
 }
 
 func restoreCorrectionRejection(err error) error {
+	var rejected *store.RejectedCommandError
+	if errors.As(err, &rejected) && rejected.Rejection.Code == "live_detail_fields_invalid" &&
+		len(rejected.Rejection.Details) > 0 {
+		var ruleErr LiveDetailRuleError
+		if decodeErr := json.Unmarshal(rejected.Rejection.Details, &ruleErr); decodeErr != nil {
+			return errors.New("decode Session rule refusal")
+		}
+		return &ruleErr
+	}
 	_, restored := restoreRejected(err)
 	return restored
+}
+
+// LiveDetailRuleError refuses a Live Detail Correction that would leave
+// the Session Draft in breach of a Session rule. It names the Session,
+// the first rule that the Draft breaks and the facts that the rule reads.
+// errors.Is matches ErrLiveDetailFields.
+type LiveDetailRuleError struct {
+	SessionID int      `json:"session_id"`
+	Rule      string   `json:"rule"`
+	Facts     []string `json:"facts"`
+	Message   string   `json:"message"`
+}
+
+// Error implements error.
+func (err *LiveDetailRuleError) Error() string {
+	fact := err.Rule
+	if len(err.Facts) > 0 {
+		fact = err.Facts[0]
+	}
+	return ErrLiveDetailFields.Error() + ": Session Draft " + fact + " " + err.Message
+}
+
+// Unwrap returns ErrLiveDetailFields.
+func (err *LiveDetailRuleError) Unwrap() error {
+	return ErrLiveDetailFields
+}
+
+func liveDetailRuleError(ruleErr *store.SessionRuleError) *LiveDetailRuleError {
+	refused := &LiveDetailRuleError{SessionID: ruleErr.SessionID}
+	if len(ruleErr.Violations) > 0 {
+		first := ruleErr.Violations[0]
+		refused.Rule, refused.Facts, refused.Message = first.Rule, first.Facts, first.Message
+	}
+	return refused
 }
 
 type sessionCommand struct {

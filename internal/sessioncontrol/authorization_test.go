@@ -504,6 +504,14 @@ func TestPullForwardAndAdjustTargetPreserveLifecycleEvidence(t *testing.T) {
 // (rundown, competition) already use for a durable command harness.
 func openSessionControlTest(t *testing.T) (*store.SQLite, auth.Account, int) {
 	t.Helper()
+	storage, producer, eventID, _ := openSessionControlTestIn(t)
+	return storage, producer, eventID
+}
+
+// openSessionControlTestIn is openSessionControlTest that also returns the
+// data directory, for a test that changes the database file.
+func openSessionControlTestIn(t *testing.T) (*store.SQLite, auth.Account, int, string) {
+	t.Helper()
 	dataDir := t.TempDir()
 	if err := store.Initialize(systemactor.NewContext(t.Context(), systemactor.HostMaintenance), dataDir); err != nil {
 		t.Fatalf("initialize Session Control storage: %v", err)
@@ -555,7 +563,7 @@ func openSessionControlTest(t *testing.T) (*store.SQLite, auth.Account, int) {
 		t.Fatalf("grant Session Control Producer: %v", err)
 	}
 	producer.EventRoles = map[int]viewer.Role{event.ID: viewer.Producer}
-	return storage, producer, event.ID
+	return storage, producer, event.ID, dataDir
 }
 
 // publishSessionControlRundown publishes two Lanes ("A", "B") sharing one
