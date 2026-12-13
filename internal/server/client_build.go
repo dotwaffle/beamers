@@ -35,7 +35,6 @@ func requireCompatibleClientBuild(buildVersion string, next http.Handler) http.H
 
 func crewClientPath(path string) bool {
 	return strings.HasPrefix(path, "/admin/") ||
-		strings.HasPrefix(path, "/beamers.session.") ||
 		strings.HasPrefix(path, "/beamers.program.")
 }
 

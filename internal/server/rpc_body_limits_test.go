@@ -11,14 +11,11 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/dotwaffle/beamers/internal/activation"
 	"github.com/dotwaffle/beamers/internal/competition"
 	"github.com/dotwaffle/beamers/internal/results"
-	"github.com/dotwaffle/beamers/internal/rundown"
 
 	competitionv1 "github.com/dotwaffle/beamers/gen/beamers/competition/v1"
 	resultsv1 "github.com/dotwaffle/beamers/gen/beamers/results/v1"
-	sessionv1 "github.com/dotwaffle/beamers/gen/beamers/session/v1"
 )
 
 // postEscapedRPC sends message as a Connect JSON request in which every
@@ -52,53 +49,6 @@ func (fixture backstageFormFixture) postEscapedRPC(
 	_, _ = io.Copy(io.Discard, response.Body)
 	_ = response.Body.Close()
 	return response.StatusCode, len(encoded)
-}
-
-// TestCancelSessionRPCFitsCharacterLimits proves that the Session Control
-// route admits a CancelSession request with both text fields at 10,000
-// four-byte characters, escaped as JSON surrogate pairs.
-func TestCancelSessionRPCFitsCharacterLimits(t *testing.T) {
-	fixture := openBackstageFormFixture(t)
-	preflight, err := fixture.installation.Activation().Preflight(
-		t.Context(), fixture.administrator, fixture.eventID,
-	)
-	if err != nil || len(preflight.Blockers) != 0 {
-		t.Fatalf("preflight RPC limit Event: %d blockers, error %v", len(preflight.Blockers), err)
-	}
-	if _, err = fixture.installation.Activation().Activate(
-		t.Context(), fixture.administrator, activation.ActivateInput{
-			EventID: fixture.eventID, CommandID: "rpc-limit-activate-event",
-			Confirmation: preflight.Confirmation,
-		},
-	); err != nil {
-		t.Fatalf("activate RPC limit Event: %v", err)
-	}
-	status, bodyBytes := fixture.postEscapedRPC(
-		t, "/beamers.session.v1.SessionControlService/CancelSession",
-		&sessionv1.CancelSessionRequest{
-			EventId: int64(fixture.eventID), SessionId: int64(fixture.presentationID),
-			CommandId: "rpc-limit-cancel-session", Confirmed: true, ExpectedLiveStateRevision: proto.Int64(0),
-			PublicCancellationMessage: fourByteText(10000), CrewNotes: fourByteText(10000),
-		},
-	)
-	if status != http.StatusOK {
-		t.Fatalf("CancelSession RPC of %d bytes: status = %d, want %d", bodyBytes, status, http.StatusOK)
-	}
-	published, err := fixture.installation.RundownQueries().CrewRundown(
-		t.Context(), fixture.administrator, fixture.eventID,
-	)
-	if err != nil {
-		t.Fatalf("load Rundown after cancellation: %v", err)
-	}
-	lifecycle := rundown.SessionLifecycle("")
-	for _, session := range published.Sessions {
-		if session.ID == fixture.presentationID {
-			lifecycle = session.Lifecycle
-		}
-	}
-	if lifecycle != rundown.SessionCanceled {
-		t.Errorf("Session lifecycle after the CancelSession RPC = %q, want %q", lifecycle, rundown.SessionCanceled)
-	}
 }
 
 // TestResultsCorrectionRPCFitsCharacterLimits proves that the Results route

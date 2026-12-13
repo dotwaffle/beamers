@@ -1057,17 +1057,6 @@ func (application *application) buildHandler(
 	); err != nil {
 		return nil, err
 	}
-	if err := registerSessionControlRoutes(
-		mux,
-		installation.Authentication(),
-		installation.SessionControl(),
-		application.config.ListenerAddress,
-		application.config.TracerProvider,
-		application.config.MeterProvider,
-		application.config.Propagator,
-	); err != nil {
-		return nil, err
-	}
 	mux.handler = requireCompatibleClientBuild(application.config.BuildVersion, mux.handler)
 	return mux, nil
 }
