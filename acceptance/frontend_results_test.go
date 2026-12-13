@@ -10,8 +10,6 @@ import (
 
 	"connectrpc.com/connect"
 
-	competitionv1 "github.com/dotwaffle/beamers/gen/beamers/competition/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/competition/v1/competitionv1connect"
 	programv1 "github.com/dotwaffle/beamers/gen/beamers/program/v1"
 	"github.com/dotwaffle/beamers/gen/beamers/program/v1/programv1connect"
 )
@@ -23,20 +21,9 @@ func TestBrowserStagesAndReviewsCompetitionResults(t *testing.T) {
 	}
 	prepareActiveSchedule(t, administrator, server)
 	competitionID, _ := addCompetitionSession(t, administrator, server)
-	competitionClient := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
 	createEntry := func(commandID, name string) int64 {
 		t.Helper()
-		created, err := competitionClient.CreateEntry(
-			t.Context(),
-			connect.NewRequest(&competitionv1.CreateEntryRequest{
-				EventId: 1, SessionId: competitionID,
-				CommandId: commandID, Name: name,
-			}),
-		)
-		if err != nil {
-			t.Fatalf("create Results Entry: %v", err)
-		}
-		return created.Msg.GetEntry().GetId()
+		return createEntryThroughEntries(t, administrator, server.address, competitionID, commandID, name)
 	}
 	firstID := createEntry("browser-results-entry-first", "First Result")
 	secondID := createEntry("browser-results-entry-second", "Second Result")
@@ -688,17 +675,7 @@ func TestBrowserPublishesAndCorrectsStandaloneResults(t *testing.T) {
 	}
 	prepareActiveSchedule(t, administrator, server)
 	competitionID, _ := addCompetitionSession(t, administrator, server)
-	competitionClient := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
-	created, err := competitionClient.CreateEntry(
-		t.Context(),
-		connect.NewRequest(&competitionv1.CreateEntryRequest{
-			EventId: 1, SessionId: competitionID,
-			CommandId: "browser-standalone-entry", Name: "Standalone Winner",
-		}),
-	)
-	if err != nil {
-		t.Fatalf("create standalone Results Entry: %v", err)
-	}
+	standaloneID := createEntryThroughEntries(t, administrator, server.address, competitionID, "browser-standalone-entry", "Standalone Winner")
 	path := "/backstage/events/1/results"
 	page := getFrontendPage(t, administrator, server.address, path)
 	saved := postFrontendForm(t, administrator, server.address, path, url.Values{
@@ -713,7 +690,7 @@ func TestBrowserPublishesAndCorrectsStandaloneResults(t *testing.T) {
 		"score_precision":        {"0"},
 		"score_requirement":      {"Optional"},
 		"score_interpretation":   {"Informational"},
-		"standing_entry_id":      {strconv.FormatInt(created.Msg.GetEntry().GetId(), 10)},
+		"standing_entry_id":      {strconv.FormatInt(standaloneID, 10)},
 		"standing":               {"Placed"},
 		"placement":              {"1"},
 		"display_order":          {"1"},
@@ -909,7 +886,7 @@ func TestBrowserPublishesAndCorrectsStandaloneResults(t *testing.T) {
 	}
 
 	page = getFrontendPage(t, administrator, server.address, path)
-	standaloneWinnerID := created.Msg.GetEntry().GetId()
+	standaloneWinnerID := standaloneID
 	if !regexp.MustCompile(
 		`type="checkbox"\s+name="event_award_recipient_entry_ids_0"\s+value="` +
 			strconv.FormatInt(standaloneWinnerID, 10) + `"[^>]*>\s*` +
@@ -925,7 +902,7 @@ func TestBrowserPublishesAndCorrectsStandaloneResults(t *testing.T) {
 		"event_award_key":   {"retained-event-key"},
 		"event_award_name":  {"Retained Event Award"},
 		"event_award_recipient_entry_ids_0": {
-			strconv.FormatInt(created.Msg.GetEntry().GetId(), 10),
+			strconv.FormatInt(standaloneID, 10),
 		},
 		"event_award_recipient_names": {"Retained Event recipient"},
 		"event_award_path":            {"Standalone"},
@@ -989,7 +966,7 @@ func TestBrowserPublishesAndCorrectsStandaloneResults(t *testing.T) {
 		"event_award_key":   {"stale-event-key"},
 		"event_award_name":  {"Stale Event Award"},
 		"event_award_recipient_entry_ids_0": {
-			strconv.FormatInt(created.Msg.GetEntry().GetId(), 10),
+			strconv.FormatInt(standaloneID, 10),
 		},
 		"event_award_recipient_names": {"Stale Event recipient"},
 		"event_award_path":            {"Standalone"},

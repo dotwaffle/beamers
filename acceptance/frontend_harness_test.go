@@ -1329,3 +1329,243 @@ func targetPreviewTimes(t *testing.T, preview frontendResponse) (current, propos
 	}
 	return current, proposed
 }
+
+// entriesBlocker is one Start preflight blocker that the Entries page
+// shows. EntryID is 0 for a blocker of the whole Competition.
+type entriesBlocker struct {
+	EntryID int64
+	Code    string
+}
+
+var (
+	entriesBlockerText = regexp.MustCompile(`(?s)<p class="error" role="alert">\s*(?:Entry #(\d+):\s*)?([a-z_]+):`)
+	entriesDisposition = regexp.MustCompile(`<span class="badge" data-tone="[^"]*">(Pending|Included|Rejected)</span>`)
+	entriesOrderText   = regexp.MustCompile(`(?s)Policy: ([^.]*)\.\s*Canonical order:\s*([^<]*?)\s*</p>`)
+)
+
+// competitionEntriesPath is the Entries page of a Competition of Event 1.
+func competitionEntriesPath(sessionID int64) string {
+	return "/backstage/events/1/competitions/" + strconv.FormatInt(sessionID, 10) + "/entries"
+}
+
+// competitionEntriesPage loads the Entries page of a Competition and fails
+// unless it answers 200.
+func competitionEntriesPage(t *testing.T, client *http.Client, address string, sessionID int64) frontendResponse {
+	t.Helper()
+	page := getFrontendPage(t, client, address, competitionEntriesPath(sessionID))
+	if page.status != http.StatusOK {
+		t.Fatalf("Competition Entries page = %d %q", page.status, page.body)
+	}
+	return page
+}
+
+// entriesForm returns what a browser submits for the first form of the
+// Entries page that contains every marker. With an Entry ID, it reads only
+// the article of that Entry. The page gives the CSRF token and the
+// revisions.
+func entriesForm(
+	t *testing.T,
+	client *http.Client,
+	address string,
+	sessionID, entryID int64,
+	markers ...string,
+) url.Values {
+	t.Helper()
+	body := competitionEntriesPage(t, client, address, sessionID).body
+	if entryID > 0 {
+		body = frontendEntryArticle(t, body, int(entryID))
+	}
+	return frontendFormFields(frontendForm(t, body, markers...))
+}
+
+// postEntries posts an Entries form and returns the answer without
+// following a redirect.
+func postEntries(t *testing.T, client *http.Client, address string, sessionID int64, values url.Values) frontendResponse {
+	t.Helper()
+	return postFrontendForm(t, withoutRedirects(client), address, competitionEntriesPath(sessionID), values)
+}
+
+// entriesCommand posts an Entries form and fails unless it answers 303.
+func entriesCommand(t *testing.T, client *http.Client, address string, sessionID int64, label string, values url.Values) {
+	t.Helper()
+	if answer := postEntries(t, client, address, sessionID, values); answer.status != http.StatusSeeOther {
+		t.Fatalf("%s = %d %q", label, answer.status, frontendAlerts(answer.body))
+	}
+}
+
+// createEntryThroughEntries creates an Entry with the Create Entry form
+// and returns its ID. The name must be unique in the Competition.
+func createEntryThroughEntries(
+	t *testing.T,
+	client *http.Client,
+	address string,
+	sessionID int64,
+	commandID, name string,
+) int64 {
+	t.Helper()
+	values := entriesForm(t, client, address, sessionID, 0, operationAction("create-entry"))
+	values.Set("command_id", commandID)
+	values.Set("entry_name", name)
+	entriesCommand(t, client, address, sessionID, "create Entry "+name, values)
+	return entryIDByName(t, competitionEntriesPage(t, client, address, sessionID).body, name)
+}
+
+// entryIDByName reads the ID of the one Entry article with the name.
+func entryIDByName(t *testing.T, body, name string) int64 {
+	t.Helper()
+	matches := regexp.MustCompile(
+		`<article id="entry-(\d+)">\s*<h3>`+regexp.QuoteMeta(html.EscapeString(name))+`</h3>`,
+	).FindAllStringSubmatch(body, -1)
+	if len(matches) != 1 {
+		t.Fatalf("Entries page has %d Entries named %q: %q", len(matches), name, body)
+	}
+	id, err := strconv.ParseInt(matches[0][1], 10, 64)
+	if err != nil {
+		t.Fatalf("parse Entry ID %q: %v", matches[0][1], err)
+	}
+	return id
+}
+
+// entryRevision reads the revision of an Entry from the Entries page.
+func entryRevision(t *testing.T, client *http.Client, address string, sessionID, entryID int64) int64 {
+	t.Helper()
+	body := competitionEntriesPage(t, client, address, sessionID).body
+	revision, err := strconv.ParseInt(frontendEntryRevision(t, body, int(entryID)), 10, 64)
+	if err != nil {
+		t.Fatalf("parse Entry #%d revision: %v", entryID, err)
+	}
+	return revision
+}
+
+// entryDisposition reads the disposition badge of an Entry article.
+func entryDisposition(t *testing.T, body string, entryID int64) string {
+	t.Helper()
+	match := entriesDisposition.FindStringSubmatch(frontendEntryArticle(t, body, int(entryID)))
+	if match == nil {
+		t.Fatalf("Entry #%d has no disposition badge: %q", entryID, body)
+	}
+	return match[1]
+}
+
+// entriesPreflight reads the Start preflight section of the Entries page:
+// whether it says the Competition is ready, and its blockers in order.
+func entriesPreflight(t *testing.T, body string) (bool, []entriesBlocker) {
+	t.Helper()
+	start := strings.Index(body, `id="start-preflight"`)
+	if start == -1 {
+		t.Fatalf("Entries page has no Start preflight: %q", body)
+	}
+	section, _, _ := strings.Cut(body[start:], "</section>")
+	var blockers []entriesBlocker
+	for _, match := range entriesBlockerText.FindAllStringSubmatch(section, -1) {
+		blocker := entriesBlocker{Code: match[2]}
+		if match[1] != "" {
+			id, err := strconv.ParseInt(match[1], 10, 64)
+			if err != nil {
+				t.Fatalf("parse blocker Entry ID %q: %v", match[1], err)
+			}
+			blocker.EntryID = id
+		}
+		blockers = append(blockers, blocker)
+	}
+	return strings.Contains(section, "Ready to start."), blockers
+}
+
+// entriesBlockerCodes reads the codes of the Start preflight blockers.
+func entriesBlockerCodes(t *testing.T, client *http.Client, address string, sessionID int64) []string {
+	t.Helper()
+	ready, blockers := entriesPreflight(t, competitionEntriesPage(t, client, address, sessionID).body)
+	codes := make([]string, 0, len(blockers))
+	for _, blocker := range blockers {
+		codes = append(codes, blocker.Code)
+	}
+	if ready == (len(codes) > 0) {
+		t.Fatalf("Start preflight says ready %t with blockers %v", ready, codes)
+	}
+	return codes
+}
+
+// entriesOrder reads the Entry order section: the policy text and the
+// canonical Entry IDs.
+func entriesOrder(t *testing.T, body string) (string, []int64) {
+	t.Helper()
+	match := entriesOrderText.FindStringSubmatch(body)
+	if match == nil {
+		t.Fatalf("Entries page has no Entry order: %q", body)
+	}
+	var ids []int64
+	if text := strings.TrimSpace(match[2]); text != "none" {
+		for field := range strings.SplitSeq(text, ",") {
+			id, err := strconv.ParseInt(strings.TrimSpace(field), 10, 64)
+			if err != nil {
+				t.Fatalf("parse canonical Entry ID %q: %v", field, err)
+			}
+			ids = append(ids, id)
+		}
+	}
+	return strings.TrimSpace(match[1]), ids
+}
+
+// attachmentReadinessForm returns the Final and Primary form of an
+// Attachment Version on the Entries page.
+func attachmentReadinessForm(
+	t *testing.T,
+	client *http.Client,
+	address string,
+	sessionID, entryID, versionID int64,
+) url.Values {
+	t.Helper()
+	// The Entry article ends at the first Version section, so the form is
+	// found on the whole page by its Entry and Version.
+	return entriesForm(t, client, address, sessionID, 0, operationAction("attachment-readiness"),
+		`name="entry_id" value="`+strconv.FormatInt(entryID, 10)+`"`,
+		`name="version_id" value="`+strconv.FormatInt(versionID, 10)+`"`)
+}
+
+// setAttachmentReadiness posts the Final and Primary form of an Attachment
+// Version at its current readiness revision.
+func setAttachmentReadiness(
+	t *testing.T,
+	client *http.Client,
+	address string,
+	sessionID, entryID, versionID int64,
+	commandID string,
+	final, primary bool,
+) {
+	t.Helper()
+	values := attachmentReadinessForm(t, client, address, sessionID, entryID, versionID)
+	values.Set("command_id", commandID)
+	values.Del("final")
+	values.Del("primary")
+	if final {
+		values.Set("final", "true")
+	}
+	if primary {
+		values.Set("primary", "true")
+	}
+	entriesCommand(t, client, address, sessionID, "set Attachment readiness "+commandID, values)
+}
+
+// configureReadinessThroughEntries posts the readiness form at its
+// current revision.
+func configureReadinessThroughEntries(
+	t *testing.T,
+	client *http.Client,
+	address string,
+	sessionID int64,
+	commandID string,
+	review, delivery bool,
+) {
+	t.Helper()
+	values := entriesForm(t, client, address, sessionID, 0, operationAction("configure-readiness"))
+	values.Set("command_id", commandID)
+	values.Del("require_entry_review")
+	values.Del("file_delivery_required")
+	if review {
+		values.Set("require_entry_review", "true")
+	}
+	if delivery {
+		values.Set("file_delivery_required", "true")
+	}
+	entriesCommand(t, client, address, sessionID, "configure readiness "+commandID, values)
+}

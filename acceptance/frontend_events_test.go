@@ -12,10 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"connectrpc.com/connect"
-
-	competitionv1 "github.com/dotwaffle/beamers/gen/beamers/competition/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/competition/v1/competitionv1connect"
 	"github.com/dotwaffle/beamers/internal/store/storetest"
 )
 
@@ -740,21 +736,9 @@ func TestBrowserFollowsCanonicalPublicEventJourney(t *testing.T) {
 		strings.Contains(competition.body, "crew.txt") {
 		t.Fatalf("unreleased Competition Attachment leaked: %q", competition.body)
 	}
-	competitionClient := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
 	for _, version := range []attachmentVersionResponse{publicVersion, crewVersion} {
-		if _, err := competitionClient.SetEntryAttachmentReadiness(
-			t.Context(),
-			connect.NewRequest(&competitionv1.SetEntryAttachmentReadinessRequest{
-				EventId: 1, SessionId: competitionID, EntryId: entryID,
-				AttachmentVersionId: int64(version.ID),
-				CommandId:           fmt.Sprintf("finalize-competition-file-%d", version.ID),
-				ExpectedRevision:    int64(version.ReadinessRevision),
-				Final:               true,
-				Primary:             version.ID == publicVersion.ID,
-			}),
-		); err != nil {
-			t.Fatalf("finalize Competition Attachment %d: %v", version.ID, err)
-		}
+		setAttachmentReadiness(t, administrator, server.address, competitionID, entryID, int64(version.ID),
+			fmt.Sprintf("finalize-competition-file-%d", version.ID), true, version.ID == publicVersion.ID)
 	}
 	startSessionThroughOperations(t, administrator, server.address, competitionID, "start-competition-page-release")
 	competition = getFrontendPage(

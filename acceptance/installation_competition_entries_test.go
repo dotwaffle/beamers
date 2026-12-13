@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,25 +23,20 @@ import (
 	"github.com/dotwaffle/beamers/gen/beamers/program/v1/programv1connect"
 	resultsv1 "github.com/dotwaffle/beamers/gen/beamers/results/v1"
 	"github.com/dotwaffle/beamers/gen/beamers/results/v1/resultsv1connect"
-	rundownv1 "github.com/dotwaffle/beamers/gen/beamers/rundown/v1"
 )
 
 func TestProducerCreatesIncludedCompetitionEntry(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
 	prepareActiveSchedule(t, administrator, server)
 	competitionID, deadline := addCompetitionSession(t, administrator, server)
-	client := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
 
-	configured, err := client.GetCompetition(t.Context(), connect.NewRequest(
-		&competitionv1.GetCompetitionRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil {
-		t.Fatalf("Get Competition: %v", err)
-	}
-	if !configured.Msg.GetSubmissionDeadline().AsTime().Equal(deadline) ||
-		configured.Msg.GetEffectiveDefaultDisposition() !=
-			rundownv1.EntryDisposition_ENTRY_DISPOSITION_INCLUDED {
-		t.Fatalf("Competition configuration = %+v", configured.Msg)
+	// The page shows the stored Deadline in its datetime. The effective
+	// default disposition reaches a new Entry, below; the service test of
+	// the Competition defaults holds the value itself.
+	deadlineText := `<strong>Submission Deadline:</strong><time data-event-time datetime="` +
+		deadline.UTC().Format(time.RFC3339) + `"`
+	if page := competitionEntriesPage(t, administrator, server.address, competitionID); !strings.Contains(page.body, deadlineText) {
+		t.Fatalf("Competition configuration lacks the Deadline %s: %q", deadline, page.body)
 	}
 	schedulePage := get(t, authenticatedClient(t), server.address, "/events/beamconf-2099/schedule")
 	schedulePageBody, readErr := io.ReadAll(schedulePage.Body)
@@ -53,50 +50,40 @@ func TestProducerCreatesIncludedCompetitionEntry(t *testing.T) {
 		server.address,
 		publicScheduleEventsPath(t, schedulePageBody),
 	)
-	created, err := client.CreateEntry(t.Context(), connect.NewRequest(
-		&competitionv1.CreateEntryRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "create-included-entry",
-			Name: "Project Aurora", PublicDetails: "An attendee-visible demo",
-			CrewNotes: "Needs the HDMI adapter",
-		},
-	))
-	if err != nil {
-		t.Fatalf("Create Entry: %v", err)
-	}
+	create := entriesForm(t, administrator, server.address, competitionID, 0, operationAction("create-entry"))
+	create.Set("command_id", "create-included-entry")
+	create.Set("entry_name", "Project Aurora")
+	create.Set("public_details", "An attendee-visible demo")
+	create.Set("crew_notes", "Needs the HDMI adapter")
+	entriesCommand(t, administrator, server.address, competitionID, "Create Entry", create)
 	readPublicScheduleInvalidation(t, entryStreamReader)
 	if closeErr = entryStream.Body.Close(); closeErr != nil {
 		t.Fatalf("close Entry Schedule stream: %v", closeErr)
 	}
-	entry := created.Msg.GetEntry()
-	if entry.GetId() <= 0 || entry.GetCompetitionSessionId() != competitionID ||
-		entry.GetName() != "Project Aurora" ||
-		entry.GetDisposition() != rundownv1.EntryDisposition_ENTRY_DISPOSITION_INCLUDED ||
-		!entry.GetParticipating() || entry.GetRevision() != 1 {
-		t.Fatalf("created Competition Entry = %+v", entry)
+	page := competitionEntriesPage(t, administrator, server.address, competitionID)
+	entryID := entryIDByName(t, page.body, "Project Aurora")
+	if revision := frontendEntryRevision(t, page.body, int(entryID)); entryID <= 0 || revision != "1" ||
+		entryDisposition(t, page.body, entryID) != "Included" {
+		t.Fatalf("created Competition Entry #%d = revision %s, disposition %s",
+			entryID, revision, entryDisposition(t, page.body, entryID))
 	}
-	updated, err := client.UpdateEntry(t.Context(), connect.NewRequest(
-		&competitionv1.UpdateEntryRequest{
-			EventId: 1, SessionId: competitionID, EntryId: entry.GetId(),
-			CommandId: "update-included-entry", ExpectedRevision: entry.GetRevision(),
-			Name: "Project Aurora Revised", PublicDetails: "An attendee-visible revised demo",
-			CrewNotes: "Needs the HDMI adapter",
-		},
-	))
-	if err != nil || updated.Msg.GetEntry().GetRevision() != 2 ||
-		updated.Msg.GetEntry().GetName() != "Project Aurora Revised" {
-		t.Fatalf("updated Competition Entry = %+v, %v", updated, err)
+	update := entriesForm(t, administrator, server.address, competitionID, entryID, operationAction("update-entry"))
+	stale := maps.Clone(update)
+	update.Set("command_id", "update-included-entry")
+	update.Set("entry_name", "Project Aurora Revised")
+	update.Set("public_details", "An attendee-visible revised demo")
+	entriesCommand(t, administrator, server.address, competitionID, "update Entry", update)
+	page = competitionEntriesPage(t, administrator, server.address, competitionID)
+	if revision := frontendEntryRevision(t, page.body, int(entryID)); revision != "2" ||
+		entryIDByName(t, page.body, "Project Aurora Revised") != entryID {
+		t.Fatalf("updated Competition Entry = revision %s: %q", revision, frontendEntryArticle(t, page.body, int(entryID)))
 	}
-	_, staleUpdateErr := client.UpdateEntry(t.Context(), connect.NewRequest(
-		&competitionv1.UpdateEntryRequest{
-			EventId: 1, SessionId: competitionID, EntryId: entry.GetId(),
-			CommandId: "stale-entry-update", ExpectedRevision: entry.GetRevision(),
-			Name: "Stale Project",
-		},
-	))
-	if connect.CodeOf(staleUpdateErr) != connect.CodeAborted {
-		t.Fatalf("stale Entry update error = %v, want Aborted", staleUpdateErr)
+	stale.Set("command_id", "stale-entry-update")
+	stale.Set("entry_name", "Stale Project")
+	if refused := postEntries(t, administrator, server.address, competitionID, stale); refused.status != http.StatusConflict ||
+		!frontendAlertsContain(refused.body, "Competition state changed. Reload and try again.") {
+		t.Fatalf("stale Entry update = %d %q, want 409", refused.status, frontendAlerts(refused.body))
 	}
-	entry = updated.Msg.GetEntry()
 	scheduleBody := func() string {
 		t.Helper()
 		response := get(t, authenticatedClient(t), server.address, "/events/beamconf-2099/schedule/sessions/"+strconv.FormatInt(competitionID, 10))
@@ -114,82 +101,72 @@ func TestProducerCreatesIncludedCompetitionEntry(t *testing.T) {
 		strings.Contains(body, "Needs the HDMI adapter") {
 		t.Fatalf("Included Entry public projection = %q", body)
 	}
-	pending, err := client.ChangeEntryDisposition(t.Context(), connect.NewRequest(
-		&competitionv1.ChangeEntryDispositionRequest{
-			EventId: 1, SessionId: competitionID, EntryId: entry.GetId(),
-			CommandId: "make-entry-pending", ExpectedRevision: entry.GetRevision(),
-			Disposition: rundownv1.EntryDisposition_ENTRY_DISPOSITION_PENDING,
-		},
-	))
-	if err != nil || pending.Msg.GetEntry().GetParticipating() {
-		t.Fatalf("make Entry Pending = %+v, %v", pending, err)
+	changeDisposition := func(commandID, disposition string, confirmed bool) frontendResponse {
+		t.Helper()
+		values := entriesForm(t, administrator, server.address, competitionID, entryID, operationAction("change-disposition"))
+		values.Set("command_id", commandID)
+		values.Set("disposition", disposition)
+		if confirmed {
+			values.Set("confirmed_live_override", "true")
+		}
+		return postEntries(t, administrator, server.address, competitionID, values)
 	}
+	requireDisposition := func(step, want string) {
+		t.Helper()
+		page := competitionEntriesPage(t, administrator, server.address, competitionID)
+		if got := entryDisposition(t, page.body, entryID); got != want {
+			t.Fatalf("%s: Entry disposition = %s, want %s", step, got, want)
+		}
+	}
+	if answer := changeDisposition("make-entry-pending", "Pending", false); answer.status != http.StatusSeeOther {
+		t.Fatalf("make Entry Pending = %d %q", answer.status, frontendAlerts(answer.body))
+	}
+	requireDisposition("make Entry Pending", "Pending")
 	if body := scheduleBody(); strings.Contains(body, "Project Aurora Revised") ||
 		strings.Contains(body, "Needs the HDMI adapter") {
 		t.Fatalf("Pending Entry leaked publicly = %q", body)
 	}
-	included, err := client.ChangeEntryDisposition(t.Context(), connect.NewRequest(
-		&competitionv1.ChangeEntryDispositionRequest{
-			EventId: 1, SessionId: competitionID, EntryId: entry.GetId(),
-			CommandId: "include-entry", ExpectedRevision: pending.Msg.GetEntry().GetRevision(),
-			Disposition: rundownv1.EntryDisposition_ENTRY_DISPOSITION_INCLUDED,
-		},
-	))
-	if err != nil || !included.Msg.GetEntry().GetParticipating() {
-		t.Fatalf("include Entry = %+v, %v", included, err)
+	if answer := changeDisposition("include-entry", "Included", false); answer.status != http.StatusSeeOther {
+		t.Fatalf("include Entry = %d %q", answer.status, frontendAlerts(answer.body))
 	}
-	if _, err = client.ConfigureReadiness(t.Context(), connect.NewRequest(
-		&competitionv1.ConfigureReadinessRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "disable-delivery-for-disposition-test",
-			ExpectedReadinessRevision: 0, FileDeliveryRequired: false,
-		},
-	)); err != nil {
-		t.Fatalf("disable file delivery for disposition test: %v", err)
-	}
+	requireDisposition("include Entry", "Included")
+	configureReadinessThroughEntries(t, administrator, server.address, competitionID,
+		"disable-delivery-for-disposition-test", false, false)
 	startSessionThroughOperations(t, administrator, server.address, competitionID, "start-competition")
-	_, err = client.ChangeEntryDisposition(t.Context(), connect.NewRequest(
-		&competitionv1.ChangeEntryDispositionRequest{
-			EventId: 1, SessionId: competitionID, EntryId: entry.GetId(),
-			CommandId:        "reject-live-entry-without-confirmation",
-			ExpectedRevision: included.Msg.GetEntry().GetRevision(),
-			Disposition:      rundownv1.EntryDisposition_ENTRY_DISPOSITION_REJECTED,
-		},
-	))
-	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Fatalf("unconfirmed live disposition error = %v, want FailedPrecondition", err)
+	included := entryRevision(t, administrator, server.address, competitionID, entryID)
+	unconfirmed := changeDisposition("reject-live-entry-without-confirmation", "Rejected", false)
+	if unconfirmed.status != http.StatusUnprocessableEntity {
+		t.Fatalf("unconfirmed live disposition = %d %q, want 422", unconfirmed.status, frontendAlerts(unconfirmed.body))
 	}
-	rejected, err := client.ChangeEntryDisposition(t.Context(), connect.NewRequest(
-		&competitionv1.ChangeEntryDispositionRequest{
-			EventId: 1, SessionId: competitionID, EntryId: entry.GetId(),
-			CommandId: "reject-live-entry", ExpectedRevision: included.Msg.GetEntry().GetRevision(),
-			Disposition:           rundownv1.EntryDisposition_ENTRY_DISPOSITION_REJECTED,
-			ConfirmedLiveOverride: true,
-		},
-	))
-	if err != nil || rejected.Msg.GetEntry().GetParticipating() {
-		t.Fatalf("reject live Entry = %+v, %v", rejected, err)
+	assertAccessibleFormErrors(t, unconfirmed, map[string]string{
+		"change-disposition-" + strconv.FormatInt(entryID, 10) + "-confirmed-live-override": "The Entry cannot take that transition.",
+	})
+	if revision := entryRevision(t, administrator, server.address, competitionID, entryID); revision != included {
+		t.Fatalf("refused live disposition moved the Entry to revision %d, want %d", revision, included)
 	}
+	requireDisposition("refused live disposition", "Included")
+	if answer := changeDisposition("reject-live-entry", "Rejected", true); answer.status != http.StatusSeeOther {
+		t.Fatalf("reject live Entry = %d %q", answer.status, frontendAlerts(answer.body))
+	}
+	requireDisposition("reject live Entry", "Rejected")
 	if body := scheduleBody(); strings.Contains(body, "Project Aurora Revised") {
 		t.Fatalf("Rejected Entry remained public = %q", body)
 	}
+	rejected := entryRevision(t, administrator, server.address, competitionID, entryID)
 	preview := previewAdjustTargetThroughOperations(t, administrator, server.address, competitionID, "5m", false)
 	reschedule := timingConfirmation(t, preview, "adjust-target", "reschedule-competition")
 	reschedule.Set("confirmed", "true")
 	reschedule.Set("hard_boundary_confirmed", "true")
 	postFrontendCommand(t, administrator, server.address, sessionOperationsPath, "reschedule Competition", reschedule)
-	afterReschedule, err := client.GetCompetition(t.Context(), connect.NewRequest(
-		&competitionv1.GetCompetitionRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil || !afterReschedule.Msg.GetSubmissionDeadline().AsTime().Equal(deadline) {
-		t.Fatalf("Competition Deadline moved during reschedule = %+v, %v", afterReschedule, err)
+	retained := competitionEntriesPage(t, administrator, server.address, competitionID)
+	if !strings.Contains(retained.body, deadlineText) {
+		t.Fatalf("Competition Deadline moved during reschedule: %q", retained.body)
 	}
-	retained, err := client.GetCompetition(t.Context(), connect.NewRequest(
-		&competitionv1.GetCompetitionRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil || len(retained.Msg.GetEntries()) != 1 ||
-		retained.Msg.GetEntries()[0].GetRevision() != rejected.Msg.GetEntry().GetRevision() ||
-		retained.Msg.GetEntries()[0].GetCrewNotes() != "Needs the HDMI adapter" {
-		t.Fatalf("closed Competition changed Entry history = %+v, %v", retained, err)
+	article := frontendEntryArticle(t, retained.body, int(entryID))
+	if strings.Count(retained.body, `<article id="entry-`) != 1 ||
+		frontendEntryRevision(t, retained.body, int(entryID)) != strconv.FormatInt(rejected, 10) ||
+		!strings.Contains(article, "Needs the HDMI adapter") {
+		t.Fatalf("closed Competition changed Entry history: %q", article)
 	}
 	auditResponse := get(t, administrator, server.address, "/admin/audit")
 	auditBody, readErr := io.ReadAll(auditResponse.Body)
@@ -207,25 +184,8 @@ func TestProducerStagesAndReviewsCompetitionResults(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
 	prepareActiveSchedule(t, administrator, server)
 	competitionID, _ := addCompetitionSession(t, administrator, server)
-	competitionClient := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
-	first, err := competitionClient.CreateEntry(t.Context(), connect.NewRequest(
-		&competitionv1.CreateEntryRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "create-results-entry-first",
-			Name: "First Result",
-		},
-	))
-	if err != nil {
-		t.Fatalf("create first Results Entry: %v", err)
-	}
-	second, err := competitionClient.CreateEntry(t.Context(), connect.NewRequest(
-		&competitionv1.CreateEntryRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "create-results-entry-second",
-			Name: "Second Result",
-		},
-	))
-	if err != nil {
-		t.Fatalf("create second Results Entry: %v", err)
-	}
+	firstID := createEntryThroughEntries(t, administrator, server.address, competitionID, "create-results-entry-first", "First Result")
+	secondID := createEntryThroughEntries(t, administrator, server.address, competitionID, "create-results-entry-second", "Second Result")
 	resultsClient := connectClient(resultsv1connect.NewResultsServiceClient, administrator, server.address)
 	initial, err := resultsClient.GetCompetitionResultsDraft(
 		t.Context(),
@@ -252,12 +212,12 @@ func TestProducerStagesAndReviewsCompetitionResults(t *testing.T) {
 			},
 			Standings: []*resultsv1.CompetitionResultStanding{
 				{
-					EntryId:   first.Msg.GetEntry().GetId(),
+					EntryId:   firstID,
 					Standing:  resultsv1.ResultStanding_RESULT_STANDING_PLACED,
 					Placement: proto.Int64(1), DisplayOrder: 1,
 				},
 				{
-					EntryId:      second.Msg.GetEntry().GetId(),
+					EntryId:      secondID,
 					Standing:     resultsv1.ResultStanding_RESULT_STANDING_UNPLACED,
 					DisplayOrder: 2,
 				},
@@ -279,17 +239,10 @@ func TestProducerStagesAndReviewsCompetitionResults(t *testing.T) {
 		ready.Msg.GetDraft().GetRevision() != 1 {
 		t.Fatalf("mark Results Ready = %+v, %v", ready, err)
 	}
-	_, err = competitionClient.UpdateEntry(t.Context(), connect.NewRequest(
-		&competitionv1.UpdateEntryRequest{
-			EventId: 1, SessionId: competitionID, EntryId: first.Msg.GetEntry().GetId(),
-			CommandId:        "update-reviewed-results-entry",
-			ExpectedRevision: first.Msg.GetEntry().GetRevision(),
-			Name:             "Renamed Result",
-		},
-	))
-	if err != nil {
-		t.Fatalf("update reviewed Results Entry: %v", err)
-	}
+	rename := entriesForm(t, administrator, server.address, competitionID, firstID, operationAction("update-entry"))
+	rename.Set("command_id", "update-reviewed-results-entry")
+	rename.Set("entry_name", "Renamed Result")
+	entriesCommand(t, administrator, server.address, competitionID, "update reviewed Results Entry", rename)
 	superseded, err := resultsClient.GetCompetitionResultsDraft(
 		t.Context(),
 		connect.NewRequest(&resultsv1.GetCompetitionResultsDraftRequest{
@@ -338,27 +291,17 @@ func TestCompetitionStartPreflightRequiresFinalPrimaryDelivery(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
 	prepareActiveSchedule(t, administrator, server)
 	competitionID, _ := addCompetitionSession(t, administrator, server)
-	competitionClient := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
-	created, err := competitionClient.CreateEntry(t.Context(), connect.NewRequest(
-		&competitionv1.CreateEntryRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "create-preflight-entry",
-			Name: "Ready Project",
-		},
-	))
-	if err != nil {
-		t.Fatalf("create preflight Entry: %v", err)
+	entryID := createEntryThroughEntries(t, administrator, server.address, competitionID, "create-preflight-entry", "Ready Project")
+	page := competitionEntriesPage(t, administrator, server.address, competitionID)
+	readiness := frontendFormFields(frontendForm(t, page.body, operationAction("configure-readiness")))
+	if readiness.Has("require_entry_review") || readiness.Get("file_delivery_required") != "true" ||
+		readiness.Get("expected_readiness_revision") != "0" {
+		t.Fatalf("default Competition readiness = %v, want review off and delivery on at revision 0", readiness)
 	}
-	preflight, err := competitionClient.PreflightStart(t.Context(), connect.NewRequest(
-		&competitionv1.PreflightStartRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil {
-		t.Fatalf("preflight Competition Start: %v", err)
-	}
-	if preflight.Msg.GetRequireEntryReview() || !preflight.Msg.GetFileDeliveryRequired() ||
-		len(preflight.Msg.GetBlockers()) != 1 ||
-		preflight.Msg.GetBlockers()[0].GetCode() != "missing_file_delivery" ||
-		preflight.Msg.GetBlockers()[0].GetEntryId() != created.Msg.GetEntry().GetId() {
-		t.Fatalf("default Competition Preflight = %+v", preflight.Msg)
+	if ready, blockers := entriesPreflight(t, page.body); ready || !slices.Equal(blockers, []entriesBlocker{
+		{EntryID: entryID, Code: "missing_file_delivery"},
+	}) {
+		t.Fatalf("default Competition Preflight = ready %t, blockers %+v", ready, blockers)
 	}
 	// The form names no blocker code; the Session service test of an
 	// unready Competition Start holds it.
@@ -376,7 +319,7 @@ func TestCompetitionStartPreflightRequiresFinalPrimaryDelivery(t *testing.T) {
 		t.Context(), administrator, server.address, "/crew/events/1/attachments",
 		map[string]string{
 			"target_type": "Entry",
-			"target_id":   strconv.FormatInt(created.Msg.GetEntry().GetId(), 10),
+			"target_id":   strconv.FormatInt(entryID, 10),
 			"name":        "entry",
 			"command_id":  "upload-preflight-entry",
 		},
@@ -385,43 +328,33 @@ func TestCompetitionStartPreflightRequiresFinalPrimaryDelivery(t *testing.T) {
 	if !uploaded.Primary || uploaded.Final {
 		t.Fatalf("sole Attachment Version readiness = %+v", uploaded)
 	}
-	ready, err := competitionClient.PreflightStart(t.Context(), connect.NewRequest(
-		&competitionv1.PreflightStartRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil || len(ready.Msg.GetBlockers()) != 0 ||
-		len(ready.Msg.GetAttachments()) != 1 ||
-		!ready.Msg.GetAttachments()[0].GetPrimary() ||
-		!ready.Msg.GetAttachments()[0].GetFinal() ||
-		ready.Msg.GetAttachments()[0].GetAttachmentVersionId() != int64(uploaded.ID) ||
-		ready.Msg.GetAttachments()[0].GetRevision() <= int64(uploaded.ReadinessRevision) {
-		t.Fatalf("ready Competition Preflight = %+v, %v", ready, err)
+	// The Preflight projects the sole upload as Final and Primary at the
+	// next readiness revision without storing it. The page shows only the
+	// result; the store test of the Preflight snapshot holds the
+	// projected Attachment.
+	if ready, blockers := entriesPreflight(t, competitionEntriesPage(t, administrator, server.address, competitionID).body); !ready || len(blockers) != 0 {
+		t.Fatalf("ready Competition Preflight = ready %t, blockers %+v", ready, blockers)
 	}
-	_, previewRevisionErr := competitionClient.SetEntryAttachmentReadiness(
-		t.Context(),
-		connect.NewRequest(&competitionv1.SetEntryAttachmentReadinessRequest{
-			EventId: 1, SessionId: competitionID, EntryId: created.Msg.GetEntry().GetId(),
-			AttachmentVersionId: int64(uploaded.ID), CommandId: "reject-preview-revision",
-			ExpectedRevision: ready.Msg.GetAttachments()[0].GetRevision(),
-			Final:            true,
-			Primary:          true,
-		}),
-	)
-	if connect.CodeOf(previewRevisionErr) != connect.CodeAborted {
-		t.Fatalf("persisted Competition Preflight revision error = %v, want Aborted", previewRevisionErr)
+	stored := attachmentReadinessForm(t, administrator, server.address, competitionID, entryID, int64(uploaded.ID))
+	if stored.Get("primary") != "true" || stored.Has("final") ||
+		stored.Get("expected_revision") != strconv.Itoa(uploaded.ReadinessRevision) {
+		t.Fatalf("Preflight stored its projection: %v", stored)
+	}
+	stored.Set("final", "true")
+	projected := maps.Clone(stored)
+	projected.Set("command_id", "reject-preview-revision")
+	projected.Set("expected_revision", strconv.Itoa(uploaded.ReadinessRevision+1))
+	if answer := postEntries(t, administrator, server.address, competitionID, projected); answer.status != http.StatusConflict {
+		t.Fatalf("persisted Competition Preflight revision = %d %q, want 409", answer.status, frontendAlerts(answer.body))
 	}
 	startSessionThroughOperations(t, administrator, server.address, competitionID, "start-ready-competition")
-	_, staleAfterStartErr := competitionClient.SetEntryAttachmentReadiness(
-		t.Context(),
-		connect.NewRequest(&competitionv1.SetEntryAttachmentReadinessRequest{
-			EventId: 1, SessionId: competitionID, EntryId: created.Msg.GetEntry().GetId(),
-			AttachmentVersionId: int64(uploaded.ID), CommandId: "reject-pre-start-revision",
-			ExpectedRevision: int64(uploaded.ReadinessRevision),
-			Final:            true,
-			Primary:          true,
-		}),
-	)
-	if connect.CodeOf(staleAfterStartErr) != connect.CodeAborted {
-		t.Fatalf("unpersisted Start automation error = %v, want Aborted", staleAfterStartErr)
+	stored.Set("command_id", "reject-pre-start-revision")
+	if answer := postEntries(t, administrator, server.address, competitionID, stored); answer.status != http.StatusConflict {
+		t.Fatalf("unpersisted Start automation = %d %q, want 409", answer.status, frontendAlerts(answer.body))
+	}
+	if started := attachmentReadinessForm(t, administrator, server.address, competitionID, entryID, int64(uploaded.ID)); started.Get("final") != "true" ||
+		started.Get("primary") != "true" || started.Get("expected_revision") != strconv.Itoa(uploaded.ReadinessRevision+1) {
+		t.Fatalf("Start did not store the readiness automation: %v", started)
 	}
 	server.stop(t)
 }
@@ -430,31 +363,30 @@ func TestEntryReviewFinalizesSoleUploadAndContentChangeInvalidatesIt(t *testing.
 	administrator, server := startAuthenticatedAdministrator(t)
 	prepareActiveSchedule(t, administrator, server)
 	competitionID, _ := addCompetitionSession(t, administrator, server)
-	client := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
-	configured, err := client.ConfigureReadiness(t.Context(), connect.NewRequest(
-		&competitionv1.ConfigureReadinessRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "require-entry-review",
-			ExpectedReadinessRevision: 0, RequireEntryReview: true, FileDeliveryRequired: true,
-		},
-	))
-	if err != nil || !configured.Msg.GetRequireEntryReview() ||
-		!configured.Msg.GetFileDeliveryRequired() || configured.Msg.GetReadinessRevision() != 1 {
-		t.Fatalf("configure Competition readiness = %+v, %v", configured, err)
+	requireReadiness := func(step string, review bool, revision int) {
+		t.Helper()
+		page := competitionEntriesPage(t, administrator, server.address, competitionID)
+		form := frontendFormFields(frontendForm(t, page.body, operationAction("configure-readiness")))
+		if form.Has("require_entry_review") != review || form.Get("file_delivery_required") != "true" ||
+			form.Get("expected_readiness_revision") != strconv.Itoa(revision) {
+			t.Fatalf("%s: Competition readiness = %v, want review %t, delivery, revision %d", step, form, review, revision)
+		}
 	}
-	created, err := client.CreateEntry(t.Context(), connect.NewRequest(
-		&competitionv1.CreateEntryRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "create-reviewed-entry",
-			Name: "Reviewed Project",
-		},
-	))
-	if err != nil {
-		t.Fatalf("create reviewed Entry: %v", err)
+	requireBlockers := func(step string, want ...string) {
+		t.Helper()
+		if got := entriesBlockerCodes(t, administrator, server.address, competitionID); !slices.Equal(got, want) {
+			t.Fatalf("%s: Preflight blockers = %v, want %v", step, got, want)
+		}
 	}
+	configureReadinessThroughEntries(t, administrator, server.address, competitionID, "require-entry-review", true, true)
+	requireReadiness("configure Competition readiness", true, 1)
+	entryID := createEntryThroughEntries(t, administrator, server.address, competitionID, "create-reviewed-entry", "Reviewed Project")
+	created := entriesForm(t, administrator, server.address, competitionID, entryID, operationAction("review-entry"))
 	uploaded := decodeAttachmentVersion(t, requestMultipart(
 		t.Context(), administrator, server.address, "/crew/events/1/attachments",
 		map[string]string{
 			"target_type": "Entry",
-			"target_id":   strconv.FormatInt(created.Msg.GetEntry().GetId(), 10),
+			"target_id":   strconv.FormatInt(entryID, 10),
 			"name":        "entry",
 			"command_id":  "upload-reviewed-entry",
 		},
@@ -463,90 +395,38 @@ func TestEntryReviewFinalizesSoleUploadAndContentChangeInvalidatesIt(t *testing.
 	if !uploaded.Primary || uploaded.Final {
 		t.Fatalf("review-gated sole upload = %+v", uploaded)
 	}
-	withoutReview, err := client.ConfigureReadiness(t.Context(), connect.NewRequest(
-		&competitionv1.ConfigureReadinessRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "disable-entry-review",
-			ExpectedReadinessRevision: 1, FileDeliveryRequired: true,
-		},
-	))
-	if err != nil || withoutReview.Msg.GetReadinessRevision() != 2 {
-		t.Fatalf("disable Entry Review = %+v, %v", withoutReview, err)
+	configureReadinessThroughEntries(t, administrator, server.address, competitionID, "disable-entry-review", false, true)
+	requireReadiness("disable Entry Review", false, 2)
+	// With review off, the Preflight projects the sole upload as Final,
+	// so no Final Primary blocker remains.
+	requireBlockers("review-disabled Preflight automation")
+	configureReadinessThroughEntries(t, administrator, server.address, competitionID, "restore-entry-review", true, true)
+	requireReadiness("restore Entry Review", true, 3)
+	requireBlockers("review-gated Preflight", "unresolved_entry_review", "non_final_primary_attachment")
+	created.Set("command_id", "stale-review-after-upload")
+	if answer := postEntries(t, administrator, server.address, competitionID, created); answer.status != http.StatusConflict {
+		t.Fatalf("stale review after upload = %d %q, want 409", answer.status, frontendAlerts(answer.body))
 	}
-	autoFinal, err := client.PreflightStart(t.Context(), connect.NewRequest(
-		&competitionv1.PreflightStartRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil || len(autoFinal.Msg.GetBlockers()) != 0 ||
-		len(autoFinal.Msg.GetAttachments()) != 1 || !autoFinal.Msg.GetAttachments()[0].GetFinal() {
-		t.Fatalf("review-disabled Preflight automation = %+v, %v", autoFinal, err)
+	review := entriesForm(t, administrator, server.address, competitionID, entryID, operationAction("review-entry"))
+	if review.Get("expected_revision") == created.Get("expected_revision") {
+		t.Fatalf("upload left the Entry at revision %s", review.Get("expected_revision"))
 	}
-	withReview, err := client.ConfigureReadiness(t.Context(), connect.NewRequest(
-		&competitionv1.ConfigureReadinessRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "restore-entry-review",
-			ExpectedReadinessRevision: 2, RequireEntryReview: true, FileDeliveryRequired: true,
-		},
-	))
-	if err != nil || withReview.Msg.GetReadinessRevision() != 3 {
-		t.Fatalf("restore Entry Review = %+v, %v", withReview, err)
+	review.Set("command_id", "review-entry")
+	entriesCommand(t, administrator, server.address, competitionID, "review Entry", review)
+	page := competitionEntriesPage(t, administrator, server.address, competitionID)
+	if strings.Contains(frontendEntryArticle(t, page.body, int(entryID)), "Review Outdated") {
+		t.Fatalf("reviewed Entry is outdated: %q", frontendEntryArticle(t, page.body, int(entryID)))
 	}
-	blocked, err := client.PreflightStart(t.Context(), connect.NewRequest(
-		&competitionv1.PreflightStartRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil || !findingCodesEqual(
-		blocked.Msg.GetBlockers(), "unresolved_entry_review", "non_final_primary_attachment",
-	) {
-		t.Fatalf("review-gated Preflight = %+v, %v", blocked, err)
+	requireBlockers("reviewed Entry Preflight")
+	change := entriesForm(t, administrator, server.address, competitionID, entryID, operationAction("update-entry"))
+	change.Set("command_id", "change-reviewed-entry")
+	change.Set("entry_name", "Reviewed Project Revised")
+	entriesCommand(t, administrator, server.address, competitionID, "change reviewed Entry", change)
+	page = competitionEntriesPage(t, administrator, server.address, competitionID)
+	if !strings.Contains(frontendEntryArticle(t, page.body, int(entryID)), "Review Outdated") {
+		t.Fatalf("changed Entry kept its review: %q", frontendEntryArticle(t, page.body, int(entryID)))
 	}
-	_, staleReviewErr := client.ReviewEntry(t.Context(), connect.NewRequest(
-		&competitionv1.ReviewEntryRequest{
-			EventId: 1, SessionId: competitionID, EntryId: created.Msg.GetEntry().GetId(),
-			CommandId:        "stale-review-after-upload",
-			ExpectedRevision: created.Msg.GetEntry().GetRevision(),
-		},
-	))
-	if connect.CodeOf(staleReviewErr) != connect.CodeAborted {
-		t.Fatalf("stale review after upload error = %v, want Aborted", staleReviewErr)
-	}
-	current, err := client.GetCompetition(t.Context(), connect.NewRequest(
-		&competitionv1.GetCompetitionRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil || len(current.Msg.GetEntries()) != 1 {
-		t.Fatalf("load review-gated Entry: %+v, %v", current, err)
-	}
-	entry := current.Msg.GetEntries()[0]
-	reviewed, err := client.ReviewEntry(t.Context(), connect.NewRequest(
-		&competitionv1.ReviewEntryRequest{
-			EventId: 1, SessionId: competitionID, EntryId: entry.GetId(),
-			CommandId: "review-entry", ExpectedRevision: entry.GetRevision(),
-		},
-	))
-	if err != nil || !reviewed.Msg.GetEntry().GetReviewCurrent() {
-		t.Fatalf("review Entry = %+v, %v", reviewed, err)
-	}
-	ready, err := client.PreflightStart(t.Context(), connect.NewRequest(
-		&competitionv1.PreflightStartRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil || len(ready.Msg.GetBlockers()) != 0 {
-		t.Fatalf("reviewed Entry Preflight = %+v, %v", ready, err)
-	}
-	changed, err := client.UpdateEntry(t.Context(), connect.NewRequest(
-		&competitionv1.UpdateEntryRequest{
-			EventId: 1, SessionId: competitionID, EntryId: entry.GetId(),
-			CommandId: "change-reviewed-entry", ExpectedRevision: reviewed.Msg.GetEntry().GetRevision(),
-			Name: "Reviewed Project Revised",
-		},
-	))
-	if err != nil || changed.Msg.GetEntry().GetReviewCurrent() {
-		t.Fatalf("change reviewed Entry = %+v, %v", changed, err)
-	}
-	invalidated, err := client.PreflightStart(t.Context(), connect.NewRequest(
-		&competitionv1.PreflightStartRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil || !findingCodesEqual(
-		invalidated.Msg.GetBlockers(),
-		"unresolved_entry_review", "non_final_primary_attachment",
-	) {
-		t.Fatalf("invalidated Entry review Preflight = %+v, %v", invalidated, err)
-	}
+	requireBlockers("invalidated Entry review Preflight", "unresolved_entry_review", "non_final_primary_attachment")
 	server.stop(t)
 }
 
@@ -554,48 +434,28 @@ func TestCompetitionPreflightRequiresDispositionAndUnambiguousPrimary(t *testing
 	administrator, server := startAuthenticatedAdministrator(t)
 	prepareActiveSchedule(t, administrator, server)
 	competitionID, _ := addCompetitionSession(t, administrator, server)
-	client := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
-	created, err := client.CreateEntry(t.Context(), connect.NewRequest(
-		&competitionv1.CreateEntryRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "create-primary-entry",
-			Name: "Primary Project",
-		},
-	))
-	if err != nil {
-		t.Fatalf("create Primary Entry: %v", err)
+	entryID := createEntryThroughEntries(t, administrator, server.address, competitionID, "create-primary-entry", "Primary Project")
+	requireBlockers := func(step string, want ...string) {
+		t.Helper()
+		if got := entriesBlockerCodes(t, administrator, server.address, competitionID); !slices.Equal(got, want) {
+			t.Fatalf("%s: Preflight blockers = %v, want %v", step, got, want)
+		}
 	}
-	entry := created.Msg.GetEntry()
-	pending, err := client.ChangeEntryDisposition(t.Context(), connect.NewRequest(
-		&competitionv1.ChangeEntryDispositionRequest{
-			EventId: 1, SessionId: competitionID, EntryId: entry.GetId(),
-			CommandId: "make-primary-entry-pending", ExpectedRevision: entry.GetRevision(),
-			Disposition: rundownv1.EntryDisposition_ENTRY_DISPOSITION_PENDING,
-		},
-	))
-	if err != nil {
-		t.Fatalf("make Entry Pending: %v", err)
+	changeDisposition := func(commandID, disposition string) {
+		t.Helper()
+		values := entriesForm(t, administrator, server.address, competitionID, entryID, operationAction("change-disposition"))
+		values.Set("command_id", commandID)
+		values.Set("disposition", disposition)
+		entriesCommand(t, administrator, server.address, competitionID, "change disposition "+commandID, values)
 	}
-	blocked, err := client.PreflightStart(t.Context(), connect.NewRequest(
-		&competitionv1.PreflightStartRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil || !findingCodesEqual(blocked.Msg.GetBlockers(), "pending_entry") {
-		t.Fatalf("Pending Entry Preflight = %+v, %v", blocked, err)
-	}
-	included, err := client.ChangeEntryDisposition(t.Context(), connect.NewRequest(
-		&competitionv1.ChangeEntryDispositionRequest{
-			EventId: 1, SessionId: competitionID, EntryId: entry.GetId(),
-			CommandId: "include-primary-entry", ExpectedRevision: pending.Msg.GetEntry().GetRevision(),
-			Disposition: rundownv1.EntryDisposition_ENTRY_DISPOSITION_INCLUDED,
-		},
-	))
-	if err != nil {
-		t.Fatalf("include Primary Entry: %v", err)
-	}
+	changeDisposition("make-primary-entry-pending", "Pending")
+	requireBlockers("Pending Entry Preflight", "pending_entry")
+	changeDisposition("include-primary-entry", "Included")
 	first := decodeAttachmentVersion(t, requestMultipart(
 		t.Context(), administrator, server.address, "/crew/events/1/attachments",
 		map[string]string{
 			"target_type": "Entry",
-			"target_id":   strconv.FormatInt(included.Msg.GetEntry().GetId(), 10),
+			"target_id":   strconv.FormatInt(entryID, 10),
 			"name":        "entry",
 			"command_id":  "upload-primary-v1",
 		},
@@ -605,7 +465,7 @@ func TestCompetitionPreflightRequiresDispositionAndUnambiguousPrimary(t *testing
 		t.Context(), administrator, server.address, "/crew/events/1/attachments",
 		map[string]string{
 			"target_type": "Entry",
-			"target_id":   strconv.FormatInt(included.Msg.GetEntry().GetId(), 10),
+			"target_id":   strconv.FormatInt(entryID, 10),
 			"name":        "entry",
 			"command_id":  "upload-primary-v2",
 		},
@@ -614,85 +474,38 @@ func TestCompetitionPreflightRequiresDispositionAndUnambiguousPrimary(t *testing
 	if !first.Primary || first.Final || second.Primary || second.Final {
 		t.Fatalf("two uploaded versions = %+v then %+v", first, second)
 	}
-	cleared, err := client.SetEntryAttachmentReadiness(t.Context(), connect.NewRequest(
-		&competitionv1.SetEntryAttachmentReadinessRequest{
-			EventId: 1, SessionId: competitionID, EntryId: entry.GetId(),
-			AttachmentVersionId: int64(first.ID), CommandId: "clear-primary-v1",
-			ExpectedRevision: int64(first.ReadinessRevision), Final: true, Primary: false,
-		},
-	))
-	if err != nil {
-		t.Fatalf("clear first Primary: %v", err)
+	readiness := func(version attachmentVersionResponse) (final, primary bool) {
+		t.Helper()
+		form := attachmentReadinessForm(t, administrator, server.address, competitionID, entryID, int64(version.ID))
+		return form.Get("final") == "true", form.Get("primary") == "true"
 	}
-	autoSelected, err := client.PreflightStart(t.Context(), connect.NewRequest(
-		&competitionv1.PreflightStartRequest{EventId: 1, SessionId: competitionID},
-	))
-	firstCandidate := attachmentCandidate(autoSelected.Msg.GetAttachments(), int64(first.ID))
-	if err != nil || len(autoSelected.Msg.GetBlockers()) != 0 ||
-		firstCandidate == nil || !firstCandidate.GetPrimary() || !firstCandidate.GetFinal() {
-		t.Fatalf("sole Final candidate Preflight = %+v, %v", autoSelected, err)
+	setAttachmentReadiness(t, administrator, server.address, competitionID, entryID, int64(first.ID), "clear-primary-v1", true, false)
+	cleared := attachmentReadinessForm(t, administrator, server.address, competitionID, entryID, int64(first.ID))
+	// The sole Final Version is projected as Primary, so nothing blocks;
+	// the store test of the Preflight snapshot holds the projection. The
+	// Preflight does not store it.
+	requireBlockers("sole Final candidate Preflight")
+	if after := attachmentReadinessForm(t, administrator, server.address, competitionID, entryID, int64(first.ID)); after.Has("primary") ||
+		after.Get("expected_revision") != cleared.Get("expected_revision") {
+		t.Fatalf("Preflight stored its Primary projection: %v, then %v", cleared, after)
 	}
-	firstReadiness, err := client.SetEntryAttachmentReadiness(t.Context(), connect.NewRequest(
-		&competitionv1.SetEntryAttachmentReadinessRequest{
-			EventId: 1, SessionId: competitionID, EntryId: entry.GetId(),
-			AttachmentVersionId: int64(first.ID), CommandId: "clear-primary-v1-again",
-			ExpectedRevision: cleared.Msg.GetAttachment().GetRevision(), Final: true, Primary: false,
-		},
-	))
-	if err != nil {
-		t.Fatalf("clear automatically selected Primary: %v", err)
+	setAttachmentReadiness(t, administrator, server.address, competitionID, entryID, int64(first.ID), "clear-primary-v1-again", true, false)
+	setAttachmentReadiness(t, administrator, server.address, competitionID, entryID, int64(second.ID), "finalize-v2", true, false)
+	if final, _ := readiness(second); !final {
+		t.Fatal("finalize second version left it non-Final")
 	}
-	secondFinal, err := client.SetEntryAttachmentReadiness(t.Context(), connect.NewRequest(
-		&competitionv1.SetEntryAttachmentReadinessRequest{
-			EventId: 1, SessionId: competitionID, EntryId: entry.GetId(),
-			AttachmentVersionId: int64(second.ID), CommandId: "finalize-v2",
-			ExpectedRevision: int64(second.ReadinessRevision), Final: true, Primary: false,
-		},
-	))
-	if err != nil || !secondFinal.Msg.GetAttachment().GetFinal() {
-		t.Fatalf("finalize second version = %+v, %v", secondFinal, err)
+	requireBlockers("ambiguous Primary Preflight", "ambiguous_primary_attachment")
+	setAttachmentReadiness(t, administrator, server.address, competitionID, entryID, int64(second.ID), "select-v2-primary", true, true)
+	if _, primary := readiness(second); !primary {
+		t.Fatal("select second Primary left it not Primary")
 	}
-	ambiguous, err := client.PreflightStart(t.Context(), connect.NewRequest(
-		&competitionv1.PreflightStartRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil || !findingCodesEqual(ambiguous.Msg.GetBlockers(), "ambiguous_primary_attachment") {
-		t.Fatalf("ambiguous Primary Preflight = %+v, %v", ambiguous, err)
+	requireBlockers("multiple Final Versions with one Primary")
+	setAttachmentReadiness(t, administrator, server.address, competitionID, entryID, int64(second.ID), "make-primary-non-final", false, true)
+	if final, _ := readiness(second); final {
+		t.Fatal("make Primary non-Final left it Final")
 	}
-	primary, err := client.SetEntryAttachmentReadiness(t.Context(), connect.NewRequest(
-		&competitionv1.SetEntryAttachmentReadinessRequest{
-			EventId: 1, SessionId: competitionID, EntryId: entry.GetId(),
-			AttachmentVersionId: int64(second.ID), CommandId: "select-v2-primary",
-			ExpectedRevision: secondFinal.Msg.GetAttachment().GetRevision(), Final: true, Primary: true,
-		},
-	))
-	if err != nil || !primary.Msg.GetAttachment().GetPrimary() {
-		t.Fatalf("select second Primary = %+v, %v", primary, err)
-	}
-	ready, err := client.PreflightStart(t.Context(), connect.NewRequest(
-		&competitionv1.PreflightStartRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil || len(ready.Msg.GetBlockers()) != 0 {
-		t.Fatalf("multiple Final Versions with one Primary = %+v, %v", ready, err)
-	}
-	nonFinal, err := client.SetEntryAttachmentReadiness(t.Context(), connect.NewRequest(
-		&competitionv1.SetEntryAttachmentReadinessRequest{
-			EventId: 1, SessionId: competitionID, EntryId: entry.GetId(),
-			AttachmentVersionId: int64(second.ID), CommandId: "make-primary-non-final",
-			ExpectedRevision: primary.Msg.GetAttachment().GetRevision(), Final: false, Primary: true,
-		},
-	))
-	if err != nil || nonFinal.Msg.GetAttachment().GetFinal() {
-		t.Fatalf("make Primary non-Final = %+v, %v", nonFinal, err)
-	}
-	nonFinalBlocked, err := client.PreflightStart(t.Context(), connect.NewRequest(
-		&competitionv1.PreflightStartRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil || !findingCodesEqual(
-		nonFinalBlocked.Msg.GetBlockers(), "non_final_primary_attachment",
-	) {
-		t.Fatalf("non-Final Primary Preflight = %+v, %v", nonFinalBlocked, err)
-	}
-	if firstReadiness.Msg.GetAttachment().GetPrimary() {
+	requireBlockers("non-Final Primary Preflight", "non_final_primary_attachment")
+	if _, primary := readiness(first); primary {
 		t.Fatal("first Attachment remained Primary after explicit clear")
 	}
 	server.stop(t)
@@ -702,20 +515,13 @@ func TestCompetitionEntryOrderPreviewIsDeterministicByDefault(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
 	prepareActiveSchedule(t, administrator, server)
 	competitionID, _ := addCompetitionSession(t, administrator, server)
-	client := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
 	var entryIDs []int64
 	for index, name := range []string{"Alpha", "Bravo", "Charlie"} {
-		created, err := client.CreateEntry(t.Context(), connect.NewRequest(
-			&competitionv1.CreateEntryRequest{
-				EventId: 1, SessionId: competitionID,
-				CommandId: fmt.Sprintf("create-ordered-entry-%d", index), Name: name,
-			},
+		entryIDs = append(entryIDs, createEntryThroughEntries(
+			t, administrator, server.address, competitionID, fmt.Sprintf("create-ordered-entry-%d", index), name,
 		))
-		if err != nil {
-			t.Fatalf("create ordered Entry %q: %v", name, err)
-		}
-		entryIDs = append(entryIDs, created.Msg.GetEntry().GetId())
 	}
+	client := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
 	first, err := client.PreviewEntryOrder(t.Context(), connect.NewRequest(
 		&competitionv1.PreviewEntryOrderRequest{EventId: 1, SessionId: competitionID},
 	))
@@ -735,12 +541,12 @@ func TestCompetitionEntryOrderPreviewIsDeterministicByDefault(t *testing.T) {
 		first.Msg.GetFingerprint() != second.Msg.GetFingerprint() {
 		t.Fatalf("default deterministic Entry Order = %+v then %+v, %v", first, second, err)
 	}
-	configured, err := client.GetCompetition(t.Context(), connect.NewRequest(
-		&competitionv1.GetCompetitionRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil || configured.Msg.GetEntryOrder().GetSeed() != order.GetSeed() ||
-		configured.Msg.GetEntryOrder().GetPolicy() != order.GetPolicy() {
-		t.Fatalf("stored default Entry Order = %+v, %v", configured, err)
+	page := competitionEntriesPage(t, administrator, server.address, competitionID)
+	stored := frontendFormFields(frontendForm(t, page.body, operationAction("configure-order")))
+	if policy, ids := entriesOrder(t, page.body); policy != "Deterministic Shuffle" ||
+		stored.Get("order_seed") != strconv.FormatInt(order.GetSeed(), 10) ||
+		stored.Get("expected_order_revision") != "0" || !slices.Equal(ids, order.GetEntryIds()) {
+		t.Fatalf("stored default Entry Order = %s %v, form %v", policy, ids, stored)
 	}
 	server.stop(t)
 }
@@ -749,93 +555,77 @@ func TestCrewConfiguresCompetitionEntryOrder(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
 	prepareActiveSchedule(t, administrator, server)
 	competitionID, _ := addCompetitionSession(t, administrator, server)
-	client := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
-	var entries []*competitionv1.Entry
+	var submissionIDs []int64
 	for index, name := range []string{"Alpha", "Bravo", "Charlie"} {
-		created, err := client.CreateEntry(t.Context(), connect.NewRequest(
-			&competitionv1.CreateEntryRequest{
-				EventId: 1, SessionId: competitionID,
-				CommandId: fmt.Sprintf("create-configured-order-entry-%d", index), Name: name,
-			},
+		submissionIDs = append(submissionIDs, createEntryThroughEntries(
+			t, administrator, server.address, competitionID, fmt.Sprintf("create-configured-order-entry-%d", index), name,
 		))
-		if err != nil {
-			t.Fatalf("create configured-order Entry %q: %v", name, err)
+	}
+	orderForm := func(commandID, policy string, seed int64, manual []int64) url.Values {
+		t.Helper()
+		values := entriesForm(t, administrator, server.address, competitionID, 0, operationAction("configure-order"))
+		values.Set("command_id", commandID)
+		values.Set("order_policy", policy)
+		values.Set("order_seed", strconv.FormatInt(seed, 10))
+		values.Del("manual_entry_ids")
+		for _, id := range manual {
+			values.Add("manual_entry_ids", strconv.FormatInt(id, 10))
 		}
-		entries = append(entries, created.Msg.GetEntry())
+		return values
 	}
-	submissionIDs := []int64{entries[0].GetId(), entries[1].GetId(), entries[2].GetId()}
-	submission, err := client.ConfigureEntryOrder(t.Context(), connect.NewRequest(
-		&competitionv1.ConfigureEntryOrderRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "use-submission-order",
-			ExpectedRevision: 0,
-			Policy:           competitionv1.EntryOrderPolicy_ENTRY_ORDER_POLICY_SUBMISSION_ORDER,
-		},
-	))
-	if err != nil || submission.Msg.GetEntryOrder().GetRevision() != 1 ||
-		!slices.Equal(submission.Msg.GetEntryOrder().GetEntryIds(), submissionIDs) {
-		t.Fatalf("configure Submission Order = %+v, %v", submission, err)
+	configureOrder := func(commandID, policy string, seed int64, manual []int64) {
+		t.Helper()
+		entriesCommand(t, administrator, server.address, competitionID, "configure Entry order "+commandID,
+			orderForm(commandID, policy, seed, manual))
 	}
-	manualIDs := []int64{entries[2].GetId(), entries[0].GetId(), entries[1].GetId()}
-	manual, err := client.ConfigureEntryOrder(t.Context(), connect.NewRequest(
-		&competitionv1.ConfigureEntryOrderRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "use-manual-order",
-			ExpectedRevision: 1,
-			Policy:           competitionv1.EntryOrderPolicy_ENTRY_ORDER_POLICY_MANUAL_ORDER,
-			ManualEntryIds:   manualIDs,
-		},
-	))
-	if err != nil || manual.Msg.GetEntryOrder().GetRevision() != 2 ||
-		!slices.Equal(manual.Msg.GetEntryOrder().GetEntryIds(), manualIDs) {
-		t.Fatalf("configure Manual Order = %+v, %v", manual, err)
+	storedOrder := func(step string, revision int) (string, int64, []int64) {
+		t.Helper()
+		page := competitionEntriesPage(t, administrator, server.address, competitionID)
+		form := frontendFormFields(frontendForm(t, page.body, operationAction("configure-order")))
+		if form.Get("expected_order_revision") != strconv.Itoa(revision) {
+			t.Fatalf("%s: Entry Order revision = %s, want %d", step, form.Get("expected_order_revision"), revision)
+		}
+		seed, err := strconv.ParseInt(form.Get("order_seed"), 10, 64)
+		if err != nil {
+			t.Fatalf("%s: parse Entry Order seed %q: %v", step, form.Get("order_seed"), err)
+		}
+		policy, ids := entriesOrder(t, page.body)
+		return policy, seed, ids
 	}
-	shuffled, err := client.ConfigureEntryOrder(t.Context(), connect.NewRequest(
-		&competitionv1.ConfigureEntryOrderRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "use-seeded-order",
-			ExpectedRevision: 2,
-			Policy:           competitionv1.EntryOrderPolicy_ENTRY_ORDER_POLICY_DETERMINISTIC_SHUFFLE,
-			Seed:             4242,
-		},
-	))
-	if err != nil || shuffled.Msg.GetEntryOrder().GetRevision() != 3 ||
-		shuffled.Msg.GetEntryOrder().GetSeed() != 4242 ||
-		!sameInt64Set(shuffled.Msg.GetEntryOrder().GetEntryIds(), submissionIDs) {
-		t.Fatalf("configure Deterministic Shuffle = %+v, %v", shuffled, err)
+	configureOrder("use-submission-order", "SubmissionOrder", 0, nil)
+	if policy, _, ids := storedOrder("configure Submission Order", 1); policy != "Submission Order" ||
+		!slices.Equal(ids, submissionIDs) {
+		t.Fatalf("configure Submission Order = %s %v", policy, ids)
 	}
-	_, err = client.ConfigureEntryOrder(t.Context(), connect.NewRequest(
-		&competitionv1.ConfigureEntryOrderRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "restore-manual-order",
-			ExpectedRevision: 3,
-			Policy:           competitionv1.EntryOrderPolicy_ENTRY_ORDER_POLICY_MANUAL_ORDER,
-			ManualEntryIds:   manualIDs,
-		},
-	))
-	if err != nil {
-		t.Fatalf("restore Manual Order: %v", err)
+	manualIDs := []int64{submissionIDs[2], submissionIDs[0], submissionIDs[1]}
+	configureOrder("use-manual-order", "ManualOrder", 0, manualIDs)
+	if policy, _, ids := storedOrder("configure Manual Order", 2); policy != "Manual Order" ||
+		!slices.Equal(ids, manualIDs) {
+		t.Fatalf("configure Manual Order = %s %v", policy, ids)
 	}
+	configureOrder("use-seeded-order", "DeterministicShuffle", 4242, nil)
+	if policy, seed, ids := storedOrder("configure Deterministic Shuffle", 3); policy != "Deterministic Shuffle" ||
+		seed != 4242 || !sameInt64Set(ids, submissionIDs) {
+		t.Fatalf("configure Deterministic Shuffle = %s seed %d %v", policy, seed, ids)
+	}
+	configureOrder("restore-manual-order", "ManualOrder", 4242, manualIDs)
+	client := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
 	preview, err := client.PreviewEntryOrder(t.Context(), connect.NewRequest(
 		&competitionv1.PreviewEntryOrderRequest{EventId: 1, SessionId: competitionID},
 	))
 	if err != nil || !slices.Equal(preview.Msg.GetEntryOrder().GetEntryIds(), manualIDs) {
 		t.Fatalf("preview Manual Order = %+v, %v", preview, err)
 	}
-	if _, err = client.ConfigureReadiness(t.Context(), connect.NewRequest(
-		&competitionv1.ConfigureReadinessRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "disable-order-test-delivery",
-			ExpectedReadinessRevision: 0,
-		},
-	)); err != nil {
-		t.Fatalf("disable file delivery for Entry Order test: %v", err)
-	}
+	configureReadinessThroughEntries(t, administrator, server.address, competitionID, "disable-order-test-delivery", false, false)
 	startSessionThroughOperations(t, administrator, server.address, competitionID, "start-ordered-competition")
-	_, liveConfigureErr := client.ConfigureEntryOrder(t.Context(), connect.NewRequest(
-		&competitionv1.ConfigureEntryOrderRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "rewrite-live-order",
-			ExpectedRevision: 4,
-			Policy:           competitionv1.EntryOrderPolicy_ENTRY_ORDER_POLICY_SUBMISSION_ORDER,
-		},
-	))
-	if connect.CodeOf(liveConfigureErr) != connect.CodeFailedPrecondition {
-		t.Fatalf("live Entry Order configuration error = %v, want FailedPrecondition", liveConfigureErr)
+	liveConfigure := postEntries(t, administrator, server.address, competitionID,
+		orderForm("rewrite-live-order", "SubmissionOrder", 0, nil))
+	if liveConfigure.status != http.StatusUnprocessableEntity ||
+		!frontendAlertsContain(liveConfigure.body, "The Entry cannot take that transition.") {
+		t.Fatalf("live Entry Order configuration = %d %q, want 422", liveConfigure.status, frontendAlerts(liveConfigure.body))
+	}
+	if policy, _, ids := storedOrder("refused live Entry Order", 4); policy != "Manual Order" || !slices.Equal(ids, manualIDs) {
+		t.Fatalf("refused live Entry Order changed it to %s %v", policy, ids)
 	}
 	dataDir, bin := server.dataDir, server.bin
 	server.stop(t)
@@ -868,24 +658,9 @@ func TestControlOwnerTakesCompetitionEntryToDurableProgramOutput(t *testing.T) {
 		[]string{"program"},
 	)
 	competitionID, _ := addCompetitionSession(t, administrator, server)
+	entryID := createEntryThroughEntries(t, administrator, server.address, competitionID, "create-program-entry", "Aurora")
+	configureReadinessThroughEntries(t, administrator, server.address, competitionID, "disable-program-file-delivery", false, false)
 	competitionClient := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
-	entry, err := competitionClient.CreateEntry(t.Context(), connect.NewRequest(
-		&competitionv1.CreateEntryRequest{
-			EventId: 1, SessionId: competitionID,
-			CommandId: "create-program-entry", Name: "Aurora",
-		},
-	))
-	if err != nil {
-		t.Fatalf("create Program Entry: %v", err)
-	}
-	if _, err = competitionClient.ConfigureReadiness(t.Context(), connect.NewRequest(
-		&competitionv1.ConfigureReadinessRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "disable-program-file-delivery",
-			ExpectedReadinessRevision: 0,
-		},
-	)); err != nil {
-		t.Fatalf("disable Program Competition file delivery: %v", err)
-	}
 	startSessionThroughOperations(t, administrator, server.address, competitionID, "start-program-competition")
 	order, err := competitionClient.PreviewEntryOrder(t.Context(), connect.NewRequest(
 		&competitionv1.PreviewEntryOrderRequest{EventId: 1, SessionId: competitionID},
@@ -950,7 +725,7 @@ func TestControlOwnerTakesCompetitionEntryToDurableProgramOutput(t *testing.T) {
 	}
 	entryItem := &programv1.ProgramItem{
 		Kind:    programv1.ProgramItemKind_PROGRAM_ITEM_KIND_ENTRY,
-		EntryId: entry.Msg.GetEntry().GetId(),
+		EntryId: entryID,
 	}
 	if len(claimed.Msg.GetChannel().GetItems()) != 5 {
 		t.Fatalf("Competition Program Items = %+v", claimed.Msg.GetChannel().GetItems())
@@ -1269,28 +1044,11 @@ func TestControlOwnerDefersCompetitionEntry(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
 	prepareActiveSchedule(t, administrator, server)
 	competitionID, _ := addCompetitionSession(t, administrator, server)
-	competitionClient := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
-	entries := make([]*competitionv1.Entry, 0, 2)
 	for index, name := range []string{"Aurora", "Beacon"} {
-		created, err := competitionClient.CreateEntry(t.Context(), connect.NewRequest(
-			&competitionv1.CreateEntryRequest{
-				EventId: 1, SessionId: competitionID,
-				CommandId: fmt.Sprintf("create-defer-entry-%d", index), Name: name,
-			},
-		))
-		if err != nil {
-			t.Fatalf("create defer Entry: %v", err)
-		}
-		entries = append(entries, created.Msg.GetEntry())
+		createEntryThroughEntries(t, administrator, server.address, competitionID, fmt.Sprintf("create-defer-entry-%d", index), name)
 	}
-	if _, err := competitionClient.ConfigureReadiness(t.Context(), connect.NewRequest(
-		&competitionv1.ConfigureReadinessRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "disable-defer-file-delivery",
-			ExpectedReadinessRevision: 0,
-		},
-	)); err != nil {
-		t.Fatalf("disable defer Competition file delivery: %v", err)
-	}
+	configureReadinessThroughEntries(t, administrator, server.address, competitionID, "disable-defer-file-delivery", false, false)
+	competitionClient := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
 	startSessionThroughOperations(t, administrator, server.address, competitionID, "start-defer-competition")
 	order, err := competitionClient.PreviewEntryOrder(t.Context(), connect.NewRequest(
 		&competitionv1.PreviewEntryOrderRequest{EventId: 1, SessionId: competitionID},
@@ -1298,12 +1056,9 @@ func TestControlOwnerDefersCompetitionEntry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("preview defer Entry Order: %v", err)
 	}
-	entryByID := map[int64]*competitionv1.Entry{}
-	for _, entry := range entries {
-		entryByID[entry.GetId()] = entry
-	}
 	orderedIDs := order.Msg.GetEntryOrder().GetEntryIds()
-	deferredEntry := entryByID[orderedIDs[0]]
+	deferredEntryID := orderedIDs[0]
+	deferredEntryRevision := entryRevision(t, administrator, server.address, competitionID, deferredEntryID)
 	programClient := connectClient(programv1connect.NewProgramControlServiceClient, administrator, server.address)
 	claimed, err := programClient.ChangeControl(t.Context(), connect.NewRequest(
 		&programv1.ChangeControlRequest{
@@ -1336,8 +1091,8 @@ func TestControlOwnerDefersCompetitionEntry(t *testing.T) {
 	operator := provisionOperator(t, administrator, server)
 	operatorProgram := connectClient(programv1connect.NewProgramControlServiceClient, operator, server.address)
 	deferRequest := &programv1.DeferEntryRequest{
-		EventId: 1, SessionId: competitionID, EntryId: deferredEntry.GetId(),
-		CommandId: "defer-first-entry", ExpectedEntryRevision: deferredEntry.GetRevision(),
+		EventId: 1, SessionId: competitionID, EntryId: deferredEntryID,
+		CommandId: "defer-first-entry", ExpectedEntryRevision: deferredEntryRevision,
 		ExpectedProgramRevision:      channel.GetLiveStateRevision(),
 		ExpectedControlStateRevision: channel.GetControlStateRevision(),
 	}
@@ -1379,28 +1134,4 @@ func sameInt64Set(left, right []int64) bool {
 	slices.Sort(left)
 	slices.Sort(right)
 	return slices.Equal(left, right)
-}
-
-func findingCodesEqual(findings []*competitionv1.PreflightFinding, want ...string) bool {
-	if len(findings) != len(want) {
-		return false
-	}
-	for index, finding := range findings {
-		if finding.GetCode() != want[index] {
-			return false
-		}
-	}
-	return true
-}
-
-func attachmentCandidate(
-	attachments []*competitionv1.AttachmentReadiness,
-	versionID int64,
-) *competitionv1.AttachmentReadiness {
-	for _, attachment := range attachments {
-		if attachment.GetAttachmentVersionId() == versionID {
-			return attachment
-		}
-	}
-	return nil
 }

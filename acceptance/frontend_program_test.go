@@ -19,11 +19,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"connectrpc.com/connect"
-
-	competitionv1 "github.com/dotwaffle/beamers/gen/beamers/competition/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/competition/v1/competitionv1connect"
 )
 
 type programJSONRef struct {
@@ -181,25 +176,10 @@ func TestCrewControlsProgramThroughJSON(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
 	prepareActiveSchedule(t, administrator, server)
 	competitionID, _ := addCompetitionSession(t, administrator, server)
-	competitionClient := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
 	for index, name := range []string{"Aurora", "Beacon"} {
-		if _, err := competitionClient.CreateEntry(t.Context(), connect.NewRequest(
-			&competitionv1.CreateEntryRequest{
-				EventId: 1, SessionId: competitionID,
-				CommandId: fmt.Sprintf("create-json-entry-%d", index), Name: name,
-			},
-		)); err != nil {
-			t.Fatalf("create JSON Entry: %v", err)
-		}
+		createEntryThroughEntries(t, administrator, server.address, competitionID, fmt.Sprintf("create-json-entry-%d", index), name)
 	}
-	if _, err := competitionClient.ConfigureReadiness(t.Context(), connect.NewRequest(
-		&competitionv1.ConfigureReadinessRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "disable-json-file-delivery",
-			ExpectedReadinessRevision: 0,
-		},
-	)); err != nil {
-		t.Fatalf("disable JSON Competition file delivery: %v", err)
-	}
+	configureReadinessThroughEntries(t, administrator, server.address, competitionID, "disable-json-file-delivery", false, false)
 	startSessionThroughOperations(t, administrator, server.address, competitionID, "start-json-competition")
 
 	program := programJSONClient{t: t, client: administrator, address: server.address, sessionID: competitionID}

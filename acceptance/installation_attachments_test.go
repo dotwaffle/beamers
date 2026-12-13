@@ -16,11 +16,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"connectrpc.com/connect"
-
-	competitionv1 "github.com/dotwaffle/beamers/gen/beamers/competition/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/competition/v1/competitionv1connect"
 )
 
 func TestAnonymousUploadLinkRoutesAreRemoved(t *testing.T) {
@@ -62,7 +57,6 @@ func TestFinalAttachmentsReleaseByPolicyAndSurviveRestart(t *testing.T) {
 	fixture := prepareReleasedEntryAttachments(t)
 	administrator, server := fixture.administrator, fixture.server
 	competitionID, entryID := fixture.competitionID, fixture.entryID
-	competitionClient := fixture.competitionClient
 	publicVersion := fixture.publicVersion
 
 	override := requestJSONMethod(
@@ -160,40 +154,28 @@ func TestFinalAttachmentsReleaseByPolicyAndSurviveRestart(t *testing.T) {
 	}
 	assertReleasedAttachmentsOnListeners(t, server, publicVersion.ID)
 
-	current, err := competitionClient.GetCompetition(t.Context(), connect.NewRequest(
-		&competitionv1.GetCompetitionRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil || len(current.Msg.GetEntries()) != 1 {
-		t.Fatalf("load Entry for Release Hold = %+v, %v", current, err)
+	setEntryReleaseHold := func(commandID, reason string, hold bool) {
+		t.Helper()
+		values := entriesForm(t, administrator, server.address, competitionID, entryID, operationAction("entry-release-hold"))
+		values.Set("command_id", commandID)
+		values.Set("crew_reason", reason)
+		values.Del("hold")
+		if hold {
+			values.Set("hold", "true")
+		}
+		entriesCommand(t, administrator, server.address, competitionID, "Entry Release Hold "+commandID, values)
+		page := competitionEntriesPage(t, administrator, server.address, competitionID)
+		if held := strings.Contains(frontendEntryArticle(t, page.body, int(entryID)), "Release Held"); held != hold {
+			t.Fatalf("%s: Entry Release Hold = %t, want %t", commandID, held, hold)
+		}
 	}
-	entryHeld, err := competitionClient.SetEntryReleaseHold(t.Context(), connect.NewRequest(
-		&competitionv1.SetEntryReleaseHoldRequest{
-			EventId: 1, SessionId: competitionID, EntryId: entryID,
-			CommandId:        "hold-entry-attachments",
-			ExpectedRevision: current.Msg.GetEntries()[0].GetRevision(),
-			Hold:             true,
-			CrewReason:       "review public package",
-		},
-	))
-	if err != nil || !entryHeld.Msg.GetEntry().GetReleaseHold() {
-		t.Fatalf("apply Entry Release Hold = %+v, %v", entryHeld, err)
-	}
+	setEntryReleaseHold("hold-entry-attachments", "review public package", true)
 	assertReleasedAttachmentsOnListeners(t, server)
 	assertPublicAttachmentOnListeners(
 		t, server, publicVersion.ID,
 		http.StatusNotFound, "Attachment Version not found\n",
 	)
-	entryLifted, err := competitionClient.SetEntryReleaseHold(t.Context(), connect.NewRequest(
-		&competitionv1.SetEntryReleaseHoldRequest{
-			EventId: 1, SessionId: competitionID, EntryId: entryID,
-			CommandId:        "lift-entry-attachment-hold",
-			ExpectedRevision: entryHeld.Msg.GetEntry().GetRevision(),
-			CrewReason:       "public package reviewed",
-		},
-	))
-	if err != nil || entryLifted.Msg.GetEntry().GetReleaseHold() {
-		t.Fatalf("lift Entry Release Hold = %+v, %v", entryLifted, err)
-	}
+	setEntryReleaseHold("lift-entry-attachment-hold", "public package reviewed", false)
 	assertReleasedAttachmentsOnListeners(t, server, publicVersion.ID)
 
 	held := requestJSONMethod(
@@ -457,13 +439,12 @@ func TestFinalFilesExportDownloadAndDestination(t *testing.T) {
 }
 
 type releasedEntryAttachments struct {
-	administrator     *http.Client
-	server            *runningServer
-	competitionClient competitionv1connect.CompetitionServiceClient
-	competitionID     int64
-	entryID           int64
-	publicVersion     attachmentVersionResponse
-	crewVersion       attachmentVersionResponse
+	administrator *http.Client
+	server        *runningServer
+	competitionID int64
+	entryID       int64
+	publicVersion attachmentVersionResponse
+	crewVersion   attachmentVersionResponse
 }
 
 func prepareReleasedEntryAttachments(t *testing.T) releasedEntryAttachments {
@@ -471,17 +452,7 @@ func prepareReleasedEntryAttachments(t *testing.T) releasedEntryAttachments {
 	administrator, server := startAuthenticatedAdministratorWithPublicListener(t)
 	prepareActiveSchedule(t, administrator, server)
 	competitionID, _ := addCompetitionSession(t, administrator, server)
-	competitionClient := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
-	created, err := competitionClient.CreateEntry(t.Context(), connect.NewRequest(
-		&competitionv1.CreateEntryRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "create-release-entry",
-			Name: "Release Project",
-		},
-	))
-	if err != nil {
-		t.Fatalf("create Entry for Attachment release: %v", err)
-	}
-	entryID := created.Msg.GetEntry().GetId()
+	entryID := createEntryThroughEntries(t, administrator, server.address, competitionID, "create-release-entry", "Release Project")
 	publicVersion := decodeAttachmentVersion(t, requestMultipart(
 		t.Context(), administrator, server.address, "/crew/events/1/attachments",
 		map[string]string{
@@ -515,19 +486,8 @@ func prepareReleasedEntryAttachments(t *testing.T) releasedEntryAttachments {
 		http.StatusNotFound, "Attachment Version not found\n",
 	)
 	for _, version := range []attachmentVersionResponse{publicVersion, crewVersion} {
-		_, err = competitionClient.SetEntryAttachmentReadiness(t.Context(), connect.NewRequest(
-			&competitionv1.SetEntryAttachmentReadinessRequest{
-				EventId: 1, SessionId: competitionID, EntryId: entryID,
-				AttachmentVersionId: int64(version.ID),
-				CommandId:           fmt.Sprintf("finalize-release-%d", version.ID),
-				ExpectedRevision:    int64(version.ReadinessRevision),
-				Final:               true,
-				Primary:             version.ID == publicVersion.ID,
-			},
-		))
-		if err != nil {
-			t.Fatalf("finalize Attachment Version %d: %v", version.ID, err)
-		}
+		setAttachmentReadiness(t, administrator, server.address, competitionID, entryID, int64(version.ID),
+			fmt.Sprintf("finalize-release-%d", version.ID), true, version.ID == publicVersion.ID)
 	}
 	configured := requestJSONMethod(
 		t.Context(), http.MethodPatch, administrator, server.address,
@@ -556,8 +516,7 @@ func prepareReleasedEntryAttachments(t *testing.T) releasedEntryAttachments {
 	)
 	return releasedEntryAttachments{
 		administrator: administrator, server: server,
-		competitionClient: competitionClient,
-		competitionID:     competitionID, entryID: entryID,
+		competitionID: competitionID, entryID: entryID,
 		publicVersion: publicVersion, crewVersion: crewVersion,
 	}
 }

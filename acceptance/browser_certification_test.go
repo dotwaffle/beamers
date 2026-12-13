@@ -24,8 +24,6 @@ import (
 
 	"connectrpc.com/connect"
 
-	competitionv1 "github.com/dotwaffle/beamers/gen/beamers/competition/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/competition/v1/competitionv1connect"
 	programv1 "github.com/dotwaffle/beamers/gen/beamers/program/v1"
 	"github.com/dotwaffle/beamers/gen/beamers/program/v1/programv1connect"
 	resultsv1 "github.com/dotwaffle/beamers/gen/beamers/results/v1"
@@ -1515,18 +1513,7 @@ func prepareReleasedBrowserResults(
 	competitionID int64,
 ) int64 {
 	t.Helper()
-	competitionClient := connectClient(competitionv1connect.NewCompetitionServiceClient, client, server.address)
-	entry, err := competitionClient.CreateEntry(
-		t.Context(),
-		connect.NewRequest(&competitionv1.CreateEntryRequest{
-			EventId: 1, SessionId: competitionID,
-			CommandId: "create-browser-results-entry",
-			Name:      "Browser Certified Result",
-		}),
-	)
-	if err != nil {
-		t.Fatalf("create browser Results Entry: %v", err)
-	}
+	entryID := createEntryThroughEntries(t, client, server.address, competitionID, "create-browser-results-entry", "Browser Certified Result")
 	placement := int64(1)
 	resultsClient := connectClient(resultsv1connect.NewResultsServiceClient, client, server.address)
 	draft, err := resultsClient.SaveCompetitionResultsDraft(
@@ -1543,7 +1530,7 @@ func prepareReleasedBrowserResults(
 				Interpretation: resultsv1.ScoreInterpretation_SCORE_INTERPRETATION_INFORMATIONAL,
 			},
 			Standings: []*resultsv1.CompetitionResultStanding{{
-				EntryId:   entry.Msg.GetEntry().GetId(),
+				EntryId:   entryID,
 				Standing:  resultsv1.ResultStanding_RESULT_STANDING_PLACED,
 				Placement: &placement, DisplayOrder: 1,
 			}},
@@ -1571,7 +1558,7 @@ func prepareReleasedBrowserResults(
 	); err != nil {
 		t.Fatalf("release browser Results: %v", err)
 	}
-	return entry.Msg.GetEntry().GetId()
+	return entryID
 }
 
 func prepareBrowserPrizegiving(
@@ -1609,18 +1596,7 @@ func prepareBrowserPrizegiving(
 			competitionID, ceremonyID)
 	}
 
-	competitionClient := connectClient(competitionv1connect.NewCompetitionServiceClient, client, server.address)
-	entry, err := competitionClient.CreateEntry(
-		t.Context(),
-		connect.NewRequest(&competitionv1.CreateEntryRequest{
-			EventId: 1, SessionId: competitionID,
-			CommandId: "create-browser-prizegiving-entry",
-			Name:      "Browser Reveal Winner",
-		}),
-	)
-	if err != nil {
-		t.Fatalf("create browser Prizegiving Entry: %v", err)
-	}
+	entryID := createEntryThroughEntries(t, client, server.address, competitionID, "create-browser-prizegiving-entry", "Browser Reveal Winner")
 	placement := int64(1)
 	resultsClient := connectClient(resultsv1connect.NewResultsServiceClient, client, server.address)
 	draft, err := resultsClient.SaveCompetitionResultsDraft(
@@ -1637,7 +1613,7 @@ func prepareBrowserPrizegiving(
 				Interpretation: resultsv1.ScoreInterpretation_SCORE_INTERPRETATION_INFORMATIONAL,
 			},
 			Standings: []*resultsv1.CompetitionResultStanding{{
-				EntryId: entry.Msg.GetEntry().GetId(), Standing: resultsv1.ResultStanding_RESULT_STANDING_PLACED,
+				EntryId: entryID, Standing: resultsv1.ResultStanding_RESULT_STANDING_PLACED,
 				Placement: &placement, DisplayOrder: 1,
 			}},
 		}),
