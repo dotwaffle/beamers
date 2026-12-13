@@ -447,6 +447,9 @@ func addPublishImpact(
 		publishedSessionIDs[session.ID] = struct{}{}
 	}
 	previousSessions := make(map[int]store.PublishedSession)
+	laneIDs := make(map[int]struct{})
+	locationIDs := make(map[int]struct{})
+	trackIDs := make(map[int]struct{})
 	for _, change := range preview.Changes {
 		if _, ok := selected[change.ID]; !ok || change.TargetType != "Session" {
 			continue
@@ -473,7 +476,27 @@ func addPublishImpact(
 			previousSessions[session.ID] = previous
 		}
 		family, encodedID, membership := strings.Cut(change.FactKey, ":")
+		list := sessionMembers(&session, family)
+		if list == nil {
+			continue
+		}
+		// The writers apply the changes of a Session in Draft revision
+		// order, not in this order. A legacy change replaces the whole
+		// list, so the final list here can differ from the Published one.
+		// Each member that a change adds is therefore affected.
+		added := map[string]map[int]struct{}{"lanes": laneIDs, "locations": locationIDs}[family]
 		if !membership {
+			var ids []int
+			if err := json.Unmarshal([]byte(change.CurrentValueJSON), &ids); err != nil {
+				return fmt.Errorf("decode Draft list %q value: %w", change.FactKey, err)
+			}
+			*list = ids
+			sessions[session.ID] = session
+			for _, id := range ids {
+				if added != nil {
+					added[id] = struct{}{}
+				}
+			}
 			continue
 		}
 		id, err := strconv.Atoi(encodedID)
@@ -484,14 +507,10 @@ func addPublishImpact(
 		if err := json.Unmarshal([]byte(change.CurrentValueJSON), &present); err != nil {
 			return fmt.Errorf("decode Draft membership %q value: %w", change.FactKey, err)
 		}
-		switch family {
-		case "lanes":
-			session.LaneIDs = setMembership(session.LaneIDs, id, present)
-		case "locations":
-			session.LocationIDs = setMembership(session.LocationIDs, id, present)
-		case "tracks":
-			session.TrackIDs = setMembership(session.TrackIDs, id, present)
+		if present && added != nil {
+			added[id] = struct{}{}
 		}
+		*list = setMembership(*list, id, present)
 		sessions[session.ID] = session
 	}
 	laneLocations := make(map[int]int, len(published.Lanes))
@@ -522,9 +541,6 @@ func addPublishImpact(
 			laneLocations[change.TargetID] = locationID
 		}
 	}
-	laneIDs := make(map[int]struct{})
-	locationIDs := make(map[int]struct{})
-	trackIDs := make(map[int]struct{})
 	for _, change := range preview.Changes {
 		if _, ok := selected[change.ID]; !ok {
 			continue
@@ -617,6 +633,21 @@ func identityLabel(kind string, id int, name string) string {
 		label += " " + name
 	}
 	return label
+}
+
+// sessionMembers returns the member list of the Session for a membership
+// family, or nil for another fact.
+func sessionMembers(session *store.PublishedSession, family string) *[]int {
+	switch family {
+	case "lanes":
+		return &session.LaneIDs
+	case "locations":
+		return &session.LocationIDs
+	case "tracks":
+		return &session.TrackIDs
+	default:
+		return nil
+	}
 }
 
 func setMembership(ids []int, id int, present bool) []int {

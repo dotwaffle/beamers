@@ -370,3 +370,23 @@ func TestPublishFixLeavesTheSessionWithoutAFailure(t *testing.T) {
 		harness.publishSelection(append(slices.Clone(additions), suggested(t, failures[0])...)...)
 	})
 }
+
+// TestPublishPreviewReportsALegacyLaneList pins that the Preview of a
+// legacy whole Lane list names the Lane that the list adds.
+func TestPublishPreviewReportsALegacyLaneList(t *testing.T) {
+	harness := newSessionTypeHarness(t)
+	created := harness.editDraft(laneWithLocation("b", "Lane B"))
+	_, laneB := changeOf(t, created, "Lane", "entity")
+	harness.publish()
+	changes := harness.editDraft(rundown.EditDraftInput{Sessions: []rundown.SessionDraftInput{{
+		ID: harness.targetID, Title: "Renamed", UpdateFields: []string{"title"},
+	}}})
+	if err := storetest.SetDraftChangeFact(t.Context(), harness.database(), changes[0].ID,
+		"lanes", "["+strconv.Itoa(laneB)+"]", harness.revision()); err != nil {
+		t.Fatalf("seed a legacy Lane list: %v", err)
+	}
+	preview := harness.preview(changes[0].ID)
+	if want := "Lane #" + strconv.Itoa(laneB); !slices.Contains(preview.AffectedLanes, want) {
+		t.Errorf("Publish Preview affected Lanes = %v, want %s", preview.AffectedLanes, want)
+	}
+}

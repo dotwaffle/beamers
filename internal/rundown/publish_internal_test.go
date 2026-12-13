@@ -155,3 +155,51 @@ func TestPublishImpactNamesEachLaneOfAnAffectedLocation(t *testing.T) {
 		}
 	}
 }
+
+// TestPublishImpactCountsLegacyWholeLists pins that a legacy change of a
+// whole Lane or Location list affects each listed Lane and Location. It
+// also pins that each Lane that a change adds is affected, whatever the
+// ID order of a list and a membership change. The writers apply the
+// changes in Draft revision order, which can differ from ID order.
+func TestPublishImpactCountsLegacyWholeLists(t *testing.T) {
+	published := store.CrewRundownState{
+		Lanes: []store.PublishedLane{{ID: 1, LocationID: 10}, {ID: 2, LocationID: 20}},
+		Sessions: []store.PublishedSession{{
+			ID: 9, LaneIDs: []int{1}, LocationIDs: []int{10},
+		}},
+	}
+	displays := []store.PublishImpactDisplay{
+		{ID: 1, Name: "Old", LocationID: 10},
+		{ID: 2, Name: "New", LocationID: 20},
+	}
+	for name, changes := range map[string][]DraftChange{
+		"a Lane list": {
+			{ID: 4, TargetType: "Session", TargetID: 9, FactKey: "lanes", CurrentValueJSON: "[2]"},
+		},
+		"a Location list": {
+			{ID: 4, TargetType: "Session", TargetID: 9, FactKey: "locations", CurrentValueJSON: "[20]"},
+		},
+		"a Lane addition with a lower ID than a Lane list": {
+			{ID: 4, TargetType: "Session", TargetID: 9, FactKey: "lanes:2", CurrentValueJSON: "true"},
+			{ID: 5, TargetType: "Session", TargetID: 9, FactKey: "lanes", CurrentValueJSON: "[1]"},
+		},
+		"a Lane list with a later removal": {
+			{ID: 4, TargetType: "Session", TargetID: 9, FactKey: "lanes", CurrentValueJSON: "[1,2]"},
+			{ID: 5, TargetType: "Session", TargetID: 9, FactKey: "lanes:2", CurrentValueJSON: "false"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			preview := PublishPreview{Changes: changes}
+			for _, change := range changes {
+				preview.ChangeIDs = append(preview.ChangeIDs, change.ID)
+			}
+			if err := addPublishImpact(&preview, published, store.DraftRundownState{}, displays); err != nil {
+				t.Fatalf("form legacy list impact: %v", err)
+			}
+			if !slices.Equal(preview.AffectedLanes, []string{"Lane #1", "Lane #2"}) ||
+				!slices.Equal(preview.AffectedDisplays, []string{"Display #1 Old", "Display #2 New"}) {
+				t.Fatalf("legacy list impact = %+v", preview)
+			}
+		})
+	}
+}
