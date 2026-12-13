@@ -2,10 +2,8 @@ package schema
 
 import (
 	"entgo.io/ent"
-	"entgo.io/ent/dialect/entsql"
 	"entgo.io/ent/schema/edge"
 	"entgo.io/ent/schema/field"
-	"entgo.io/ent/schema/index"
 )
 
 // LaneDraft stores the current editable state of one Lane.
@@ -47,14 +45,5 @@ func (LaneDraft) Edges() []ent.Edge {
 			Field("location_id").
 			Unique().
 			Required(),
-	}
-}
-
-// Indexes keeps each active Draft Location bound to at most one Lane.
-func (LaneDraft) Indexes() []ent.Index {
-	return []ent.Index{
-		index.Fields("location_id").
-			Unique().
-			Annotations(entsql.IndexWhere("NOT retired")),
 	}
 }

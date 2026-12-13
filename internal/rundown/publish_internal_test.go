@@ -128,3 +128,30 @@ func TestPublishImpactIncludesPreviousAndNextSelectedPlacement(t *testing.T) {
 		t.Fatalf("selected move impact = %+v", preview)
 	}
 }
+
+// TestPublishImpactNamesEachLaneOfAnAffectedLocation pins that a change
+// of one Lane affects each other Lane in its Location, because they share
+// the Displays of the Location.
+func TestPublishImpactNamesEachLaneOfAnAffectedLocation(t *testing.T) {
+	for range 20 {
+		preview := PublishPreview{
+			ChangeIDs: []int{4},
+			Changes:   []DraftChange{{ID: 4, TargetType: "Lane", TargetID: 1, FactKey: "name"}},
+		}
+		err := addPublishImpact(&preview, store.CrewRundownState{
+			Lanes: []store.PublishedLane{
+				{ID: 1, LocationID: 10}, {ID: 2, LocationID: 10}, {ID: 3, LocationID: 20},
+			},
+		}, store.DraftRundownState{}, []store.PublishImpactDisplay{
+			{ID: 1, Name: "Shared", LocationID: 10},
+			{ID: 2, Name: "Other", LocationID: 20},
+		})
+		if err != nil {
+			t.Fatalf("form shared Location impact: %v", err)
+		}
+		if !slices.Equal(preview.AffectedLanes, []string{"Lane #1", "Lane #2"}) ||
+			!slices.Equal(preview.AffectedDisplays, []string{"Display #1 Shared"}) {
+			t.Fatalf("shared Location impact = %+v", preview)
+		}
+	}
+}

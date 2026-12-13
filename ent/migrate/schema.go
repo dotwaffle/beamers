@@ -1105,16 +1105,6 @@ var (
 				OnDelete:   schema.NoAction,
 			},
 		},
-		Indexes: []*schema.Index{
-			{
-				Name:    "lanedraft_location_id",
-				Unique:  true,
-				Columns: []*schema.Column{LaneDraftsColumns[4]},
-				Annotation: &entsql.IndexAnnotation{
-					Where: "NOT retired",
-				},
-			},
-		},
 	}
 	// LanePublishedVersionsColumns holds the columns for the "lane_published_versions" table.
 	LanePublishedVersionsColumns = []*schema.Column{

@@ -574,15 +574,19 @@ func addPublishImpact(
 			locationIDs[id] = struct{}{}
 		}
 	}
+	// A Location can hold more than one Lane. Find each affected Location
+	// first, so that each Lane in an affected Location is affected, in any
+	// map order.
 	for laneID, locationID := range laneLocations {
 		if _, selectedLane := laneIDs[laneID]; selectedLane {
 			locationIDs[locationID] = struct{}{}
-			preview.AffectedLanes = append(preview.AffectedLanes, identityLabel("Lane", laneID, ""))
 		}
-		if _, selectedLocation := locationIDs[locationID]; selectedLocation {
-			if _, alreadySelected := laneIDs[laneID]; !alreadySelected {
-				preview.AffectedLanes = append(preview.AffectedLanes, identityLabel("Lane", laneID, ""))
-			}
+	}
+	for laneID, locationID := range laneLocations {
+		_, selectedLane := laneIDs[laneID]
+		_, selectedLocation := locationIDs[locationID]
+		if selectedLane || selectedLocation {
+			preview.AffectedLanes = append(preview.AffectedLanes, identityLabel("Lane", laneID, ""))
 		}
 	}
 	for _, display := range displays {

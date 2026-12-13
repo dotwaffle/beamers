@@ -137,7 +137,7 @@ _Avoid_: Operator
 _Avoid_: Location
 
 **Location**: A named operational area within a Venue, such as a room, stage, hall, foyer, or infodesk.
-Within one Rundown, it is bound to at most one Lane.
+Within one Rundown, it can hold more than one Lane.
 _Avoid_: Venue, space
 
 **Rundown**: The authoritative live plan for an Event, containing one or more independently progressing Lanes.
@@ -145,7 +145,8 @@ It has separate Draft and Published Revisions independent of Event configuration
 _Avoid_: Schedule, timetable, track
 
 **Lane**: An independently progressing sequence of Sessions within a Rundown, bound to exactly one Location.
-That binding may change through Publish without replacing the Lane's identity; parallel programs use distinct Locations and Lanes.
+That binding may change through Publish without replacing the Lane's identity.
+Parallel programs use distinct Lanes, in one Location or in different Locations.
 _Avoid_: Rundown, track
 
 **Track**: An optional thematic grouping of Sessions that has no effect on live timing or progression.
