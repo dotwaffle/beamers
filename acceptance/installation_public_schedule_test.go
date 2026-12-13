@@ -74,19 +74,12 @@ func TestAdministratorActivatesPublishedEventAcrossRestart(t *testing.T) {
 		t.Fatalf("Activation Preflight blockers = %q, want a confirmation without blockers", blockers)
 	}
 	activateEvent(t, client, server.address, eventID, "activate-event-1")
-	wantActive := fmt.Sprintf("Active Event #%d", eventID)
-	if page := getFrontendPage(t, client, server.address, "/backstage/administration"); !strings.Contains(page.body, wantActive) ||
-		!strings.Contains(page.body, "generation 1") {
-		t.Fatalf("activated Event = %d, want Event %d generation 1", page.status, eventID)
-	}
+	requireActiveEvent(t, client, server.address, eventID, 1)
 
 	dataDir := server.dataDir
 	server.stop(t)
 	restarted := startBeamers(t, server.bin, dataDir)
-	if page := getFrontendPage(t, client, restarted.address, "/backstage/administration"); !strings.Contains(page.body, wantActive) ||
-		!strings.Contains(page.body, "generation 1") {
-		t.Fatalf("Active Event after restart = %d, want Event %d generation 1", page.status, eventID)
-	}
+	requireActiveEvent(t, client, restarted.address, eventID, 1)
 	restarted.stop(t)
 }
 

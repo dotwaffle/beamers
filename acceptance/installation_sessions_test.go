@@ -510,7 +510,7 @@ func TestOperatorPreviewsAndAdjustsLiveSessionTarget(t *testing.T) {
 	// The page offers no button for an unconfigured preset, so the test
 	// posts the form of a configured one with another duration.
 	unknownPreset := sessionOperationForm(t, operator, server.address, sessionID,
-		operationAction("preview-adjust-target"), `name="preset" value="true"`)
+		operationAction("preview-adjust-target"), `name="adjustment" value="5m0s"`, `name="preset" value="true"`)
 	unknownPreset.Set("adjustment", "7m0s")
 	unknown := postSessionOperation(t, operator, server.address, sessionOperationsPath, unknownPreset)
 	if unknown.status != http.StatusUnprocessableEntity ||
@@ -820,7 +820,7 @@ func TestOrdinaryPublishDoesNotAlterLiveSession(t *testing.T) {
 		url.Values{"session_title": {"Draft Must Not Reach Live"}})
 	laneID := strconv.FormatInt(planningFirstStructureID(t, administrator, server.address, "session_lane_id"), 10)
 	lane := planningSubmitDraft(t, administrator, server.address, 1, "rename-live-session-lane",
-		`name="lane_id" value="`+laneID+`"`, url.Values{"lane_name": {"Renamed Live Lane"}})
+		[]string{`name="action" value="draft"`, `name="lane_id" value="` + laneID + `"`}, url.Values{"lane_name": {"Renamed Live Lane"}})
 	for name, changes := range map[string][]int64{"title": {title}, "Lane": lane} {
 		section := planningPreview(t, administrator, server.address, 1, changes)
 		if alerts := frontendAlerts(section); len(alerts) != 1 || !strings.Contains(alerts[0], "currently Live Session") ||
@@ -972,7 +972,8 @@ func TestProducerImportsCSVAsReviewedDraftProposals(t *testing.T) {
 	known := planningChangeIDs(getFrontendPage(t, administrator, server.address, planningPath).body)
 	postFrontendCommand(t, administrator, server.address, planningPath, "import reviewed CSV title", confirmation)
 	updated, page := newDraftChanges(t, administrator, server, &known)
-	if len(updated) != 1 || !strings.Contains(historyEntry(t, page.body, updated[0]), "Reviewed Imported Session") ||
+	if len(updated) != 1 || !strings.Contains(historyEntry(t, page.body, updated[0]),
+		"title &#34;Imported Session&#34; → &#34;Reviewed Imported Session&#34;") ||
 		strings.Contains(historyEntry(t, page.body, updated[0]), "Updated imported details") {
 		t.Errorf("selected CSV title import changes = %v, want the title alone", updated)
 	}

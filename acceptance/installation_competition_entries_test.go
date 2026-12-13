@@ -143,11 +143,21 @@ func TestProducerCreatesIncludedCompetitionEntry(t *testing.T) {
 		t.Fatalf("Rejected Entry remained public = %q", body)
 	}
 	rejected := entryRevision(t, administrator, server.address, competitionID, entryID)
+	liveRevision := sessionLiveRevision(t, administrator, server.address, competitionID)
+	forecastEnd := sessionForecastEnd(t, administrator, server.address, competitionID)
 	preview := previewAdjustTargetThroughOperations(t, administrator, server.address, competitionID, "5m", false)
 	reschedule := timingConfirmation(t, preview, "adjust-target", "reschedule-competition")
 	reschedule.Set("confirmed", "true")
 	reschedule.Set("hard_boundary_confirmed", "true")
 	postFrontendCommand(t, administrator, server.address, sessionOperationsPath, "reschedule Competition", reschedule)
+	// The reschedule must commit, so the Deadline and the Entry history
+	// below are checked against a moved Competition.
+	if revision, end := sessionLiveRevision(t, administrator, server.address, competitionID),
+		sessionForecastEnd(t, administrator, server.address, competitionID); revision != liveRevision+1 ||
+		!end.Equal(forecastEnd.Add(5*time.Minute)) {
+		t.Fatalf("rescheduled Competition = revision %d, Forecast End %s; want %d and %s",
+			revision, end, liveRevision+1, forecastEnd.Add(5*time.Minute))
+	}
 	retained := competitionEntriesPage(t, administrator, server.address, competitionID)
 	if !strings.Contains(retained.body, deadlineText) {
 		t.Fatalf("Competition Deadline moved during reschedule: %q", retained.body)

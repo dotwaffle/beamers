@@ -165,7 +165,7 @@ func TestFinalAttachmentsReleaseByPolicyAndSurviveRestart(t *testing.T) {
 		}
 		entriesCommand(t, administrator, server.address, competitionID, "Entry Release Hold "+commandID, values)
 		page := competitionEntriesPage(t, administrator, server.address, competitionID)
-		if held := strings.Contains(frontendEntryArticle(t, page.body, int(entryID)), "Release Held"); held != hold {
+		if held := entryReleaseHeld(t, frontendEntryArticle(t, page.body, int(entryID))); held != hold {
 			t.Fatalf("%s: Entry Release Hold = %t, want %t", commandID, held, hold)
 		}
 	}

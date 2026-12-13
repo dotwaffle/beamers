@@ -571,27 +571,43 @@ func frontendBooleanAttribute(tag, name string) bool {
 	return regexp.MustCompile(`\s` + regexp.QuoteMeta(name) + `(\s|/|>|=|$)`).MatchString(unquoted)
 }
 
-// frontendForm returns the first form of the page that contains every
-// marker.
+// frontendForm returns the one form of the page that contains every
+// marker. It fails the test when no form or more than one form matches, so
+// a helper cannot post a form that it did not mean.
 func frontendForm(t *testing.T, body string, markers ...string) string {
 	t.Helper()
+	switch forms := frontendFormsWith(body, markers...); len(forms) {
+	case 0:
+		t.Fatalf("page has no form with %q: %q", markers, body)
+	case 1:
+		return forms[0]
+	default:
+		t.Fatalf("page has %d forms with %q, want one: %q", len(forms), markers, forms)
+	}
+	return ""
+}
+
+// frontendFormsWith returns each form of the page that contains every
+// marker.
+func frontendFormsWith(body string, markers ...string) []string {
+	var forms []string
 	for _, form := range frontendFormTag.FindAllString(body, -1) {
 		if !slices.ContainsFunc(markers, func(marker string) bool { return !strings.Contains(form, marker) }) {
-			return form
+			forms = append(forms, form)
 		}
 	}
-	t.Fatalf("page has no form with %q: %q", markers, body)
-	return ""
+	return forms
 }
 
 // frontendFormFields returns what a browser submits for a form: each named
 // input, the checked boxes, the selected option of each select, and each
-// textarea. Buttons are left out.
+// textarea. Buttons and disabled controls are left out. A disabled
+// fieldset is not read; the pages have none.
 func frontendFormFields(form string) url.Values {
 	values := make(url.Values)
 	for _, tag := range frontendInputTag.FindAllString(form, -1) {
 		name, named := frontendAttribute(tag, "name")
-		if !named {
+		if !named || frontendBooleanAttribute(tag, "disabled") {
 			continue
 		}
 		value, _ := frontendAttribute(tag, "value")
@@ -606,28 +622,44 @@ func frontendFormFields(form string) url.Values {
 		}
 	}
 	for _, match := range frontendTextareaTag.FindAllStringSubmatch(form, -1) {
-		if name, named := frontendAttribute(match[1], "name"); named {
+		if name, named := frontendAttribute(match[1], "name"); named && !frontendBooleanAttribute(match[1], "disabled") {
 			values.Add(name, html.UnescapeString(match[2]))
 		}
 	}
 	for _, match := range frontendSelectTag.FindAllStringSubmatch(form, -1) {
 		name, named := frontendAttribute(match[1], "name")
-		options := frontendOptionTag.FindAllStringSubmatch(match[2], -1)
-		if !named || len(options) == 0 {
+		if !named || frontendBooleanAttribute(match[1], "disabled") {
 			continue
 		}
-		// A select with no selected option submits its first option.
-		chosen := options[0][1]
-		for _, option := range options {
-			if frontendBooleanAttribute(option[1], "selected") {
-				chosen = option[1]
-				break
-			}
+		if option, chosen := frontendChosenOption(frontendOptionTag.FindAllStringSubmatch(match[2], -1)); chosen {
+			value, _ := frontendAttribute(option, "value")
+			values.Add(name, value)
 		}
-		value, _ := frontendAttribute(chosen, "value")
-		values.Add(name, value)
 	}
 	return values
+}
+
+// frontendChosenOption returns the option tag that a single select
+// submits, as a browser chooses it: the last option marked selected, as
+// the HTML selectedness algorithm keeps only the last; or, with none
+// marked, the first option that is not disabled. A disabled chosen option
+// submits nothing. The pages have no multiple select.
+func frontendChosenOption(options [][]string) (string, bool) {
+	chosen := ""
+	for _, option := range options {
+		if frontendBooleanAttribute(option[1], "selected") {
+			chosen = option[1]
+		}
+	}
+	if chosen == "" {
+		for _, option := range options {
+			if !frontendBooleanAttribute(option[1], "disabled") {
+				return option[1], true
+			}
+		}
+		return "", false
+	}
+	return chosen, !frontendBooleanAttribute(chosen, "disabled")
 }
 
 // withoutRedirects returns a copy of the client that returns a redirect
@@ -642,7 +674,7 @@ func withoutRedirects(client *http.Client) *http.Client {
 }
 
 // postFrontendCommand posts a command form and fails the test unless the
-// answer is 303 See Other.
+// answer is 303 See Other to the page of the form.
 func postFrontendCommand(
 	t *testing.T,
 	client *http.Client,
@@ -651,8 +683,30 @@ func postFrontendCommand(
 ) {
 	t.Helper()
 	answer := postFrontendForm(t, withoutRedirects(client), address, path, values)
+	requireFrontendCommandRedirect(t, label, answer, frontendCommandPage(path))
+}
+
+// frontendCommandPage returns the page that a command form redirects to
+// after it commits: the route that it posts to, except the Live Detail
+// Correction, which posts to its own route under the Operations page and
+// returns to that page.
+func frontendCommandPage(path string) string {
+	if page, found := strings.CutSuffix(path, "/operations/live-details"); found {
+		return page + "/operations"
+	}
+	return path
+}
+
+// requireFrontendCommandRedirect fails the test unless a command answers
+// 303 See Other to the page. A command that fails without an error page
+// must not pass as committed.
+func requireFrontendCommandRedirect(t *testing.T, label string, answer frontendResponse, page string) {
+	t.Helper()
 	if answer.status != http.StatusSeeOther {
 		t.Fatalf("%s = %d %q", label, answer.status, answer.body)
+	}
+	if location := answer.header.Get("Location"); location != page {
+		t.Fatalf("%s redirected to %q, want %q", label, location, page)
 	}
 }
 
@@ -748,13 +802,13 @@ func planningSubmitDraft(
 	address string,
 	eventID int64,
 	commandID string,
-	form string,
+	markers []string,
 	fields url.Values,
 ) []int64 {
 	t.Helper()
 	path := planningPagePath(eventID)
 	before := getFrontendPage(t, client, address, path)
-	values := frontendFormFields(frontendForm(t, before.body, form))
+	values := frontendFormFields(frontendForm(t, before.body, markers...))
 	maps.Copy(values, fields)
 	values.Set("command_id", commandID)
 	postFrontendCommand(t, client, address, path, "Draft edit "+commandID, values)
@@ -784,7 +838,7 @@ func planningDraft(
 	fields url.Values,
 ) []int64 {
 	t.Helper()
-	return planningSubmitDraft(t, client, address, eventID, commandID, `id="draft-location-name"`, fields)
+	return planningSubmitDraft(t, client, address, eventID, commandID, []string{`id="draft-location-name"`}, fields)
 }
 
 // planningEditSession posts the editor form of one Draft Session of Event
@@ -801,7 +855,7 @@ func planningEditSession(
 	t.Helper()
 	return planningSubmitDraft(
 		t, client, address, 1, commandID,
-		`name="session_id" value="`+strconv.FormatInt(sessionID, 10)+`"`,
+		[]string{`name="action" value="draft"`, `name="session_id" value="` + strconv.FormatInt(sessionID, 10) + `"`},
 		overrides,
 	)
 }
@@ -1239,6 +1293,40 @@ func sessionLiveRevision(t *testing.T, client *http.Client, address string, sess
 	return revision
 }
 
+var frontendForecastEnd = regexp.MustCompile(`(?s)<p data-forecast-end>.*?datetime="([^"]+)"`)
+
+// sessionForecastEnd returns the Forecast End of a Live Session that its
+// row on the Operations page shows, at full precision.
+func sessionForecastEnd(t *testing.T, client *http.Client, address string, sessionID int64) time.Time {
+	t.Helper()
+	page := getFrontendPage(t, client, address, sessionOperationsPath)
+	match := frontendForecastEnd.FindStringSubmatch(frontendSessionArticle(t, page.body, sessionID))
+	if len(match) != 2 {
+		t.Fatalf("Operations row of Session #%d shows no Forecast End", sessionID)
+	}
+	forecastEnd, err := time.Parse(time.RFC3339Nano, match[1])
+	if err != nil {
+		t.Fatalf("parse Forecast End of Session #%d: %v", sessionID, err)
+	}
+	return forecastEnd
+}
+
+var frontendActiveEvent = regexp.MustCompile(`<p>\s*Active Event #(\d+),\s*generation (\d+) ·`)
+
+// requireActiveEvent fails the test unless the Administration page answers
+// 200 and its one activation paragraph names the Event and the activation
+// generation.
+func requireActiveEvent(t *testing.T, client *http.Client, address string, eventID int64, generation int) {
+	t.Helper()
+	page := getFrontendPage(t, client, address, "/backstage/administration")
+	matches := frontendActiveEvent.FindAllStringSubmatch(page.body, -1)
+	want := []string{strconv.FormatInt(eventID, 10), strconv.Itoa(generation)}
+	if page.status != http.StatusOK || len(matches) != 1 || !slices.Equal(matches[0][1:], want) {
+		t.Fatalf("Administration page = %d, activation %q, want Event %d generation %d",
+			page.status, matches, eventID, generation)
+	}
+}
+
 // sessionRunHistory returns the Run history panel of the Session on the
 // Sessions page.
 func sessionRunHistory(t *testing.T, client *http.Client, address string, sessionID int64) string {
@@ -1385,12 +1473,30 @@ func postEntries(t *testing.T, client *http.Client, address string, sessionID in
 	return postFrontendForm(t, withoutRedirects(client), address, competitionEntriesPath(sessionID), values)
 }
 
-// entriesCommand posts an Entries form and fails unless it answers 303.
+var entriesReleaseHold = regexp.MustCompile(
+	`(?s)<p class="cluster">\s*<span>Presentation: [^<]*</span>\s*<span>Result: [^<]*</span>(.*?)</p>`)
+
+// entryReleaseHeld reports whether the status line of an Entry article
+// shows the Entry Release Hold. The badge of an Attachment Version hold has
+// the same text, so the article as a whole does not tell them apart.
+func entryReleaseHeld(t *testing.T, article string) bool {
+	t.Helper()
+	matches := entriesReleaseHold.FindAllStringSubmatch(article, -1)
+	if len(matches) != 1 {
+		t.Fatalf("Entry article has %d status lines, want one: %q", len(matches), article)
+	}
+	return strings.Contains(matches[0][1], "Release Held")
+}
+
+// entriesCommand posts an Entries form and fails unless it answers 303 to
+// the Entries page.
 func entriesCommand(t *testing.T, client *http.Client, address string, sessionID int64, label string, values url.Values) {
 	t.Helper()
-	if answer := postEntries(t, client, address, sessionID, values); answer.status != http.StatusSeeOther {
+	answer := postEntries(t, client, address, sessionID, values)
+	if answer.status != http.StatusSeeOther {
 		t.Fatalf("%s = %d %q", label, answer.status, frontendAlerts(answer.body))
 	}
+	requireFrontendCommandRedirect(t, label, answer, competitionEntriesPath(sessionID))
 }
 
 // createEntryThroughEntries creates an Entry with the Create Entry form
@@ -1568,4 +1674,38 @@ func configureReadinessThroughEntries(
 		values.Set("file_delivery_required", "true")
 	}
 	entriesCommand(t, client, address, sessionID, "configure readiness "+commandID, values)
+}
+
+// TestFrontendFormReaderFollowsBrowserSubmission pins the form reader of
+// the acceptance helpers to what a browser submits, and to one form per
+// lookup.
+func TestFrontendFormReaderFollowsBrowserSubmission(t *testing.T) {
+	form := `<form method="post">` +
+		`<input type="hidden" name="action" value="draft">` +
+		`<input type="text" name="title" value="Kept">` +
+		`<input type="text" name="frozen" value="Skipped" disabled>` +
+		`<input type="checkbox" name="hold" value="true" checked>` +
+		`<input type="checkbox" name="final" value="true">` +
+		`<textarea name="notes">Line</textarea>` +
+		`<textarea name="locked" disabled>Skipped</textarea>` +
+		`<select name="type"><option value="A" selected>A</option><option value="B" selected>B</option></select>` +
+		`<select name="lane"><option value="1" disabled>1</option><option value="2">2</option></select>` +
+		`<select name="track"><option value="3" selected disabled>3</option><option value="4">4</option></select>` +
+		`<select name="off" disabled><option value="5">5</option></select>` +
+		`<button type="submit" name="go" value="1">Go</button>` +
+		`</form>`
+	want := url.Values{
+		"action": {"draft"}, "title": {"Kept"}, "hold": {"true"}, "notes": {"Line"},
+		"type": {"B"}, "lane": {"2"},
+	}
+	if got := frontendFormFields(form); !maps.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("form fields = %v, want %v", got, want)
+	}
+	page := form + `<form method="post"><input type="hidden" name="action" value="draft"></form>`
+	if forms := frontendFormsWith(page, `name="action" value="draft"`); len(forms) != 2 {
+		t.Errorf("forms with the Draft action = %d, want both", len(forms))
+	}
+	if forms := frontendFormsWith(page, `name="action" value="draft"`, `name="title"`); len(forms) != 1 || forms[0] != form {
+		t.Errorf("forms with the Draft action and the title = %q, want the first form alone", forms)
+	}
 }

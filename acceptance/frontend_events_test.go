@@ -1332,11 +1332,7 @@ func TestBrowserPreflightsAndActivatesEvent(t *testing.T) {
 	bin := server.bin
 	server.stop(t)
 	server = startBeamersWithPublicListener(t, bin, dataDir)
-	page = getFrontendPage(t, administrator, server.address, path)
-	if !strings.Contains(page.body, "Active Event #1") ||
-		!strings.Contains(page.body, "generation 3") {
-		t.Fatalf("restarted Active Event = %d %q", page.status, page.body)
-	}
+	requireActiveEvent(t, administrator, server.address, 1, 3)
 	server.stop(t)
 }
 

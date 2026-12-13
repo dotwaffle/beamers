@@ -266,7 +266,7 @@ func TestDisplayAssignmentIsDurableAndNeverInheritedAcrossActiveEvents(t *testin
 	// The form changes one Location per edit, so the rename and the new
 	// Location are two Draft edits.
 	planningSubmitDraft(t, administrator, server.address, 1, "rename-display-location-draft-only",
-		`name="location_id" value="1"`, url.Values{"location_name": {"Unpublished Hall"}})
+		[]string{`name="action" value="draft"`, `name="location_id" value="1"`}, url.Values{"location_name": {"Unpublished Hall"}})
 	planningDraft(t, administrator, server.address, 1, "create-unpublished-location",
 		url.Values{"location_name": {"Unpublished Location"}})
 	assertJSONRequest(
