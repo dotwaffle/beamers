@@ -348,3 +348,50 @@ func TestResultsCorrectionFormFitsCharacterLimits(t *testing.T) {
 			len(correction.Proposal.Items))
 	}
 }
+
+// TestEntryFormsStoreLFLineBreaks proves that the Entries forms store a
+// browser's CRLF line breaks as LF, so each line break counts as one
+// character against the limit.
+func TestEntryFormsStoreLFLineBreaks(t *testing.T) {
+	fixture := openBackstageFormFixture(t)
+	path := fmt.Sprintf("/backstage/events/%d/competitions/%d/entries", fixture.eventID, fixture.competitionID)
+	// 5,000 lines of one letter are 10,000 characters with LF and 15,000
+	// with CRLF.
+	sent := strings.Repeat("a\r\n", 5000)
+	want := strings.Repeat("a\n", 5000)
+	stored := func(step string) competition.Entry {
+		t.Helper()
+		state, err := fixture.installation.Competition().Get(
+			t.Context(), fixture.administrator, fixture.eventID, fixture.competitionID,
+		)
+		if err != nil || len(state.Entries) != 1 {
+			t.Fatalf("%s: read the Competition: %d Entries, error %v", step, len(state.Entries), err)
+		}
+		entry := state.Entries[0]
+		if entry.PublicDetails != want || entry.CrewNotes != want {
+			t.Errorf("%s: stored text has %d and %d characters with CR %t, want LF line breaks only", step,
+				utf8.RuneCountInString(entry.PublicDetails), utf8.RuneCountInString(entry.CrewNotes),
+				strings.Contains(entry.PublicDetails+entry.CrewNotes, "\r"))
+		}
+		return entry
+	}
+	status, _ := fixture.postBackstageForm(t, path, url.Values{
+		"action": {"create-entry"}, "command_id": {"form-crlf-create-entry"},
+		"entry_name": {"Aurora"}, "public_details": {sent}, "crew_notes": {sent},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("create-entry form with CRLF text: status = %d, want %d", status, http.StatusOK)
+	}
+	created := stored("create-entry")
+	status, _ = fixture.postBackstageForm(t, path, url.Values{
+		"action": {"update-entry"}, "command_id": {"form-crlf-update-entry"},
+		"entry_id": {strconv.Itoa(created.ID)}, "expected_revision": {strconv.Itoa(created.Revision)},
+		"entry_name": {"Aurora Borealis"}, "public_details": {sent}, "crew_notes": {sent},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("update-entry form with CRLF text: status = %d, want %d", status, http.StatusOK)
+	}
+	if updated := stored("update-entry"); updated.Name != "Aurora Borealis" {
+		t.Errorf("updated Entry name = %q, want %q", updated.Name, "Aurora Borealis")
+	}
+}
