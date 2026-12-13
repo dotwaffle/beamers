@@ -11,7 +11,7 @@ import (
 // TestRevertRecordsTheCorrectedDraftValue pins that a Revert records the
 // value that the Draft holds as the prior value of its inverse, also when
 // a Live Detail Correction set that value. A Discard of the inverse then
-// restores the corrected value.
+// restores the corrected value, which a later Publish keeps.
 func TestRevertRecordsTheCorrectedDraftValue(t *testing.T) {
 	storage, producer, eventID := openSessionControlTest(t)
 	primary := publishSessionControlRundown(t, storage, producer, eventID)["primary"]
@@ -124,6 +124,41 @@ func TestRevertRecordsTheCorrectedDraftValue(t *testing.T) {
 	for _, entry := range history.Changes {
 		if change := entry.Change; change.Status == "Effective" && change.TargetID == primary && change.FactKey == "title" {
 			t.Fatalf("Effective title change %+v after the Discard, want none", change)
+		}
+	}
+
+	// A Publish of an unrelated change of the Session keeps the corrected
+	// Published title.
+	_, revision = draftTitle()
+	if _, err = commands.EditDraft(t.Context(), producer, rundown.EditDraftInput{
+		EventID: eventID, CommandID: "change-primary-speaker", ExpectedDraftRevision: revision,
+		Sessions: []rundown.SessionDraftInput{{ID: primary, Speaker: "New Speaker", UpdateFields: []string{"speaker"}}},
+	}); err != nil {
+		t.Fatalf("change the primary speaker: %v", err)
+	}
+	preview, err = queries.PublishPreview(t.Context(), producer, rundown.PublishPreviewInput{EventID: eventID})
+	if err != nil {
+		t.Fatalf("preview the speaker Publish: %v", err)
+	}
+	if len(preview.ChangeIDs) != 1 || len(preview.ValidationFailures) != 0 {
+		t.Fatalf("speaker Publish preview = %v, %v, want one change", preview.ChangeIDs, preview.ValidationFailures)
+	}
+	if _, err = commands.Publish(t.Context(), producer, rundown.PublishInput{
+		EventID: eventID, CommandID: "publish-speaker",
+		Confirmation: rundown.PublishConfirmation{
+			DraftRevision: preview.DraftRevision, PublishedRevision: preview.PublishedRevision,
+			ChangeIDs: preview.ChangeIDs, Fingerprint: preview.Fingerprint,
+		},
+	}); err != nil {
+		t.Fatalf("publish the speaker: %v", err)
+	}
+	crew, err := queries.CrewRundown(t.Context(), producer, eventID)
+	if err != nil {
+		t.Fatalf("read the Published Rundown: %v", err)
+	}
+	for _, session := range crew.Sessions {
+		if session.ID == primary && (session.Title != "Corrected Title" || session.Speaker != "New Speaker") {
+			t.Fatalf("Published Session = %q by %q, want %q by %q", session.Title, session.Speaker, "Corrected Title", "New Speaker")
 		}
 	}
 }
