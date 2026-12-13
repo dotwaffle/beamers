@@ -184,3 +184,39 @@ func TestStageMessageConfigurationRouteFitsMostPresets(t *testing.T) {
 			len(encoded), status, http.StatusUnprocessableEntity)
 	}
 }
+
+// TestStageMessageFromLongestPresetKey proves that a Stage Message sent
+// from a preset with a key of 100 characters records its command. Its
+// target is "preset:" and the key, 107 characters.
+func TestStageMessageFromLongestPresetKey(t *testing.T) {
+	fixture := openBackstageFormFixture(t)
+	preflight, err := fixture.installation.Activation().Preflight(
+		t.Context(), fixture.administrator, fixture.eventID,
+	)
+	if err != nil || len(preflight.Blockers) != 0 {
+		t.Fatalf("preflight preset key Event: %d blockers, error %v", len(preflight.Blockers), err)
+	}
+	if _, err = fixture.installation.Activation().Activate(
+		t.Context(), fixture.administrator, activation.ActivateInput{
+			EventID: fixture.eventID, CommandID: "preset-key-activate-event",
+			Confirmation: preflight.Confirmation,
+		},
+	); err != nil {
+		t.Fatalf("activate preset key Event: %v", err)
+	}
+	base := "/crew/events/" + strconv.Itoa(fixture.eventID)
+	key := strings.Repeat("k", 100)
+	status, _ := fixture.sendEscapedJSON(t, http.MethodPatch, base+"/stage-message-configuration", map[string]any{
+		"default_duration_seconds": 60, "expected_revision": 0, "command_id": "preset-key-configure",
+		"presets": []map[string]any{{"key": key, "text": "Wrap up", "target_group_key": "venue"}},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("configure a preset with a 100-character key: status = %d, want %d", status, http.StatusOK)
+	}
+	status, _ = fixture.sendEscapedJSON(t, http.MethodPost, base+"/stage-messages", map[string]any{
+		"preset_key": key, "until_cleared": true, "command_id": "preset-key-send",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("send the preset with a 100-character key: status = %d, want %d", status, http.StatusOK)
+	}
+}

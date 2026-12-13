@@ -207,7 +207,7 @@ var (
 		{Name: "payload_hash", Type: field.TypeString, Size: 64},
 		{Name: "action", Type: field.TypeString, Size: 100},
 		{Name: "target_type", Type: field.TypeString, Size: 100},
-		{Name: "target_id", Type: field.TypeString, Size: 100},
+		{Name: "target_id", Type: field.TypeString, Size: 200},
 		{Name: "outcome_json", Type: field.TypeString},
 		{Name: "created_at", Type: field.TypeTime},
 		{Name: "actor_account_id", Type: field.TypeInt, Nullable: true},
