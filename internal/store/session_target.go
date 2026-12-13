@@ -79,7 +79,7 @@ func (installationStore *SQLite) PreviewSessionTarget(
 }
 
 // AdjustSessionTarget validates a fresh preview and commits Forecast and timer state atomically.
-func (transaction *CommandTx) AdjustSessionTarget(
+func (view SessionsTx) AdjustSessionTarget(
 	ctx context.Context,
 	params AdjustSessionTargetParams,
 ) (SessionTargetAdjustment, error) {
@@ -90,11 +90,11 @@ func (transaction *CommandTx) AdjustSessionTarget(
 	if !params.Confirmed {
 		return SessionTargetAdjustment{}, ErrTargetConfirmation
 	}
-	if err := transaction.requireActiveEvent(ctx, params.EventID); err != nil {
+	if err := view.tx.requireActiveEvent(ctx, params.EventID); err != nil {
 		return SessionTargetAdjustment{}, err
 	}
 	preview, err := previewSessionTarget(
-		ctx, transaction.transaction.Client(), params.EventID, params.SessionID,
+		ctx, view.tx.transaction.Client(), params.EventID, params.SessionID,
 		params.Adjustment, params.Now,
 	)
 	if err != nil {
@@ -106,14 +106,14 @@ func (transaction *CommandTx) AdjustSessionTarget(
 	if preview.Result.RequiresHardBoundaryConfirmation && !params.HardBoundaryConfirmed {
 		return SessionTargetAdjustment{}, ErrHardBoundaryConfirmation
 	}
-	identity, err := transaction.transaction.Session.Query().Where(
+	identity, err := view.tx.transaction.Session.Query().Where(
 		session.IDEQ(params.SessionID), session.EventIDEQ(params.EventID),
 	).Only(ctx)
 	if err != nil {
 		return SessionTargetAdjustment{}, opaqueError("reload Adjust Target Session", err)
 	}
 	if identity.LiveStateRevision != params.ExpectedRevision {
-		state, stateErr := liveSessionState(ctx, transaction.transaction.SessionRun, identity)
+		state, stateErr := liveSessionState(ctx, view.tx.transaction.SessionRun, identity)
 		if stateErr != nil {
 			return SessionTargetAdjustment{}, stateErr
 		}
@@ -126,7 +126,7 @@ func (transaction *CommandTx) AdjustSessionTarget(
 		if !ok {
 			return SessionTargetAdjustment{}, errors.New("adjust target plan omitted a Session revision")
 		}
-		found, updateErr := transaction.transaction.Session.UpdateOneID(change.SessionID).
+		found, updateErr := view.tx.transaction.Session.UpdateOneID(change.SessionID).
 			Where(
 				session.EventIDEQ(params.EventID),
 				session.LiveStateRevisionEQ(expectedRevision),
@@ -153,13 +153,13 @@ func (transaction *CommandTx) AdjustSessionTarget(
 	if updated == nil {
 		return SessionTargetAdjustment{}, errors.New("adjust target plan omitted the target Session")
 	}
-	run, err := transaction.transaction.SessionRun.Query().Where(
+	run, err := view.tx.transaction.SessionRun.Query().Where(
 		sessionrun.SessionIDEQ(params.SessionID), sessionrun.ActualEndIsNil(),
 	).Order(ent.Desc(sessionrun.FieldID)).First(ctx)
 	if err != nil {
 		return SessionTargetAdjustment{}, opaqueError("load Adjust Target Session Run", err)
 	}
-	run, err = transaction.transaction.SessionRun.UpdateOneID(run.ID).
+	run, err = view.tx.transaction.SessionRun.UpdateOneID(run.ID).
 		SetTargetAdjustmentSeconds(int(params.Adjustment.Duration / time.Second)).
 		SetTargetAdjustedAt(params.Now).
 		Save(ctx)

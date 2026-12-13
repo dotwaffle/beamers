@@ -78,12 +78,12 @@ func (installation *SQLite) LoadDraftHistoryState(ctx context.Context, eventID i
 }
 
 // LoadPublishState returns transaction-consistent Preview inputs.
-func (transaction *CommandTx) LoadPublishState(ctx context.Context, eventID int) (PublishState, error) {
+func (view RundownTx) LoadPublishState(ctx context.Context, eventID int) (PublishState, error) {
 	if err := requireActor(ctx, "CommandTx.LoadPublishState"); err != nil {
 		return PublishState{}, err
 	}
 
-	return loadPublishState(ctx, transaction.transaction.Client(), eventID, true)
+	return loadPublishState(ctx, view.tx.transaction.Client(), eventID, true)
 }
 
 // loadPublishState loads the Draft Changes of the Event. With
@@ -197,12 +197,12 @@ type PublishResult struct {
 }
 
 // Publish creates immutable versions for the exact confirmed effective changes.
-func (transaction *CommandTx) Publish(ctx context.Context, params PublishParams) (PublishResult, error) {
+func (view RundownTx) Publish(ctx context.Context, params PublishParams) (PublishResult, error) {
 	if err := requireActor(ctx, "CommandTx.Publish"); err != nil {
 		return PublishResult{}, err
 	}
 
-	current, err := transaction.transaction.Rundown.Query().
+	current, err := view.tx.transaction.Rundown.Query().
 		Where(
 			rundown.EventIDEQ(params.EventID),
 			rundown.DraftRevisionEQ(params.ExpectedDraftRevision),
@@ -215,7 +215,7 @@ func (transaction *CommandTx) Publish(ctx context.Context, params PublishParams)
 	if err != nil {
 		return PublishResult{}, opaqueError("load confirmed Rundown revisions", err)
 	}
-	changes, err := transaction.transaction.DraftChange.Query().
+	changes, err := view.tx.transaction.DraftChange.Query().
 		Where(
 			draftchange.EventIDEQ(params.EventID),
 			draftchange.IDIn(params.ChangeIDs...),
@@ -235,10 +235,10 @@ func (transaction *CommandTx) Publish(ctx context.Context, params PublishParams)
 			publishOrderKey{second.Kind, second.Revision, second.ID},
 		)
 	})
-	if publishErr := transaction.publishChanges(ctx, changes, nextPublishedRevision, params.Now); publishErr != nil {
+	if publishErr := view.tx.publishChanges(ctx, changes, nextPublishedRevision, params.Now); publishErr != nil {
 		return PublishResult{}, publishErr
 	}
-	if baselineErr := transaction.enrollPublicScheduleBaselineEntries(
+	if baselineErr := view.tx.enrollPublicScheduleBaselineEntries(
 		ctx,
 		params.EventID,
 		nextPublishedRevision,
@@ -246,14 +246,14 @@ func (transaction *CommandTx) Publish(ctx context.Context, params PublishParams)
 	); baselineErr != nil {
 		return PublishResult{}, baselineErr
 	}
-	if _, updateErr := transaction.transaction.DraftChange.Update().
+	if _, updateErr := view.tx.transaction.DraftChange.Update().
 		Where(draftchange.IDIn(params.ChangeIDs...)).
 		SetStatus(draftchange.StatusPublished).
 		SetPublishedRevision(nextPublishedRevision).
 		Save(ctx); updateErr != nil {
 		return PublishResult{}, opaqueError("mark Draft Changes Published", updateErr)
 	}
-	updated, err := transaction.transaction.Rundown.UpdateOneID(current.ID).
+	updated, err := view.tx.transaction.Rundown.UpdateOneID(current.ID).
 		Where(
 			rundown.DraftRevisionEQ(params.ExpectedDraftRevision),
 			rundown.PublishedRevisionEQ(params.ExpectedPublishedRevision),

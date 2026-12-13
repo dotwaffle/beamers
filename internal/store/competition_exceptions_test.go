@@ -176,7 +176,7 @@ func TestCompetitionEntryReplayDeferAndResolution(t *testing.T) {
 		t.Fatalf("End preflight = %+v", preflight)
 	}
 	unconfirmed := beginCommand(t, installation, producerContext)
-	if _, err = unconfirmed.EndSession(
+	if _, err = unconfirmed.Sessions().EndSession(
 		producerContext, event.ID, competition.ID, 0, false, "", now,
 	); !errors.Is(err, ErrDeferredEntriesConfirmation) {
 		t.Fatalf("unconfirmed End error = %v", err)
@@ -185,7 +185,7 @@ func TestCompetitionEntryReplayDeferAndResolution(t *testing.T) {
 		t.Fatalf("roll back unconfirmed End: %v", err)
 	}
 	ending := beginCommand(t, installation, producerContext)
-	if _, err = ending.EndSession(
+	if _, err = ending.Sessions().EndSession(
 		producerContext, event.ID, competition.ID, 0, true, preflight.Fingerprint, now,
 	); err != nil {
 		t.Fatalf("confirmed End: %v", err)

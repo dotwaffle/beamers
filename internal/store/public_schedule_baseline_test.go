@@ -78,7 +78,7 @@ func TestCapturePublicScheduleBaselineCommitsAllPublicSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin baseline capture: %v", err)
 	}
-	result, err := transaction.CapturePublicScheduleBaseline(
+	result, err := transaction.Rundown().CapturePublicScheduleBaseline(
 		ctx,
 		PublicScheduleBaselineCaptureParams{
 			EventID: event.ID, ExpectedPublishedRevision: 1, Now: now,
@@ -163,7 +163,7 @@ func TestCapturePublicScheduleBaselineAllowsEmptyEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin empty baseline capture: %v", err)
 	}
-	result, err := transaction.CapturePublicScheduleBaseline(
+	result, err := transaction.Rundown().CapturePublicScheduleBaseline(
 		ctx,
 		PublicScheduleBaselineCaptureParams{EventID: event.ID, Now: now},
 	)
@@ -192,7 +192,7 @@ func TestCapturePublicScheduleBaselineRejectsStaleAndRepeatedCapture(t *testing.
 	if err != nil {
 		t.Fatalf("begin stale baseline capture: %v", err)
 	}
-	if _, captureErr := stale.CapturePublicScheduleBaseline(
+	if _, captureErr := stale.Rundown().CapturePublicScheduleBaseline(
 		ctx,
 		PublicScheduleBaselineCaptureParams{
 			EventID: event.ID, ExpectedPublishedRevision: 1, Now: now,
@@ -208,7 +208,7 @@ func TestCapturePublicScheduleBaselineRejectsStaleAndRepeatedCapture(t *testing.
 	if err != nil {
 		t.Fatalf("begin first baseline capture: %v", err)
 	}
-	if _, captureErr := first.CapturePublicScheduleBaseline(
+	if _, captureErr := first.Rundown().CapturePublicScheduleBaseline(
 		ctx,
 		PublicScheduleBaselineCaptureParams{EventID: event.ID, Now: now},
 	); captureErr != nil {
@@ -222,7 +222,7 @@ func TestCapturePublicScheduleBaselineRejectsStaleAndRepeatedCapture(t *testing.
 	if err != nil {
 		t.Fatalf("begin repeated baseline capture: %v", err)
 	}
-	if _, captureErr := repeated.CapturePublicScheduleBaseline(
+	if _, captureErr := repeated.Rundown().CapturePublicScheduleBaseline(
 		ctx,
 		PublicScheduleBaselineCaptureParams{EventID: event.ID, Now: now.Add(time.Minute)},
 	); !errors.Is(captureErr, ErrPublicScheduleBaselineExists) {

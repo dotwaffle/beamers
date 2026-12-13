@@ -148,7 +148,7 @@ func (commands *Commands) ImportCSV(
 			Facts: authz.Event(input.EventID), Refusals: rundownAuthorizationRejections,
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[CSVImportResult], error) {
-			state, loadErr := transaction.LoadCSVImportState(actor.Context(ctx), input.EventID)
+			state, loadErr := transaction.Rundown().LoadCSVImportState(actor.Context(ctx), input.EventID)
 			if loadErr != nil {
 				return command.Execution[CSVImportResult]{}, loadErr
 			}
@@ -182,7 +182,7 @@ func (commands *Commands) ImportCSV(
 			if editErr != nil {
 				return command.Execution[CSVImportResult]{}, editErr
 			}
-			if referenceErr := transaction.CreateCSVImportReferences(
+			if referenceErr := transaction.Rundown().CreateCSVImportReferences(
 				actor.Context(ctx), input.EventID, externalKeys, stored.Changes, identity.Now,
 			); referenceErr != nil {
 				return command.Execution[CSVImportResult]{}, referenceErr

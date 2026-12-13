@@ -62,7 +62,7 @@ func (transaction *CommandTx) SessionLaneScope(
 //
 // A Session with no open Run has no snapshot to judge, and is refused rather
 // than judged against something else.
-func (transaction *CommandTx) LiveSessionLaneScope(
+func (view SessionsTx) LiveSessionLaneScope(
 	ctx context.Context,
 	eventID, sessionID int,
 ) (authz.Facts, error) {
@@ -70,7 +70,7 @@ func (transaction *CommandTx) LiveSessionLaneScope(
 		return authz.Facts{}, err
 	}
 
-	laneIDs, err := liveSessionSnapshotLaneIDs(ctx, transaction.transaction, eventID, sessionID)
+	laneIDs, err := liveSessionSnapshotLaneIDs(ctx, view.tx.transaction, eventID, sessionID)
 	if err != nil {
 		return authz.Facts{}, err
 	}
@@ -126,7 +126,7 @@ func liveSessionSnapshotLaneIDs(
 // or Event structural checks previewSessionTarget runs before it, and any
 // opaque store failure) propagates unchanged, so a technical fault cannot
 // be mistaken for "no additional Lanes" and under-scope the check.
-func (transaction *CommandTx) AdjustSessionTargetLaneScope(
+func (view SessionsTx) AdjustSessionTargetLaneScope(
 	ctx context.Context,
 	eventID, sessionID int,
 	adjustment sessiontarget.Adjustment,
@@ -136,12 +136,12 @@ func (transaction *CommandTx) AdjustSessionTargetLaneScope(
 		return authz.Facts{}, err
 	}
 
-	laneIDs, err := liveSessionSnapshotLaneIDs(ctx, transaction.transaction, eventID, sessionID)
+	laneIDs, err := liveSessionSnapshotLaneIDs(ctx, view.tx.transaction, eventID, sessionID)
 	if err != nil {
 		return authz.Facts{}, err
 	}
 	preview, previewErr := previewSessionTarget(
-		ctx, transaction.transaction.Client(), eventID, sessionID, adjustment, now,
+		ctx, view.tx.transaction.Client(), eventID, sessionID, adjustment, now,
 	)
 	switch {
 	case previewErr == nil:
@@ -174,7 +174,7 @@ func isSessionTargetPreviewDomainError(err error) bool {
 // guard's full semantics instead. A preview domain failure propagates
 // unchanged, matching the guard, which never reached its scope check when
 // the preview itself failed.
-func (transaction *CommandTx) PullForwardLaneScope(
+func (view SessionsTx) PullForwardLaneScope(
 	ctx context.Context,
 	eventID, sessionID int,
 ) (authz.Facts, error) {
@@ -182,7 +182,7 @@ func (transaction *CommandTx) PullForwardLaneScope(
 		return authz.Facts{}, err
 	}
 
-	preview, err := previewPullForward(ctx, transaction.transaction.Client(), eventID, sessionID)
+	preview, err := previewPullForward(ctx, view.tx.transaction.Client(), eventID, sessionID)
 	if err != nil {
 		return authz.Facts{}, err
 	}
@@ -210,7 +210,7 @@ func (transaction *CommandTx) PullForwardLaneScope(
 // cannot itself be invalid input, a Reinstate preview's own domain checks
 // (ErrReinstatePlacement) are cheap to classify directly, so there is no
 // narrower "structural vs domain" failure to distinguish.
-func (transaction *CommandTx) ReinstateLaneScope(
+func (view SessionsTx) ReinstateLaneScope(
 	ctx context.Context,
 	eventID, sessionID int,
 	forecastStart time.Time,
@@ -221,7 +221,7 @@ func (transaction *CommandTx) ReinstateLaneScope(
 	}
 
 	preview, err := previewReinstateSession(
-		ctx, transaction.transaction.Client(), eventID, sessionID,
+		ctx, view.tx.transaction.Client(), eventID, sessionID,
 		forecastStart, laneIDs, locationIDs,
 	)
 	if err != nil {

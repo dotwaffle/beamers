@@ -57,7 +57,7 @@ func (installationStore *SQLite) PreviewPullForward(
 }
 
 // PullForward revalidates and atomically moves eligible later Forecasts.
-func (transaction *CommandTx) PullForward(
+func (view SessionsTx) PullForward(
 	ctx context.Context,
 	params PullForwardParams,
 ) (PullForwardAdjustment, error) {
@@ -68,11 +68,11 @@ func (transaction *CommandTx) PullForward(
 	if !params.Confirmed {
 		return PullForwardAdjustment{}, ErrPullForwardConfirmation
 	}
-	if err := transaction.requireActiveEvent(ctx, params.EventID); err != nil {
+	if err := view.tx.requireActiveEvent(ctx, params.EventID); err != nil {
 		return PullForwardAdjustment{}, err
 	}
 	preview, err := previewPullForward(
-		ctx, transaction.transaction.Client(), params.EventID, params.SessionID,
+		ctx, view.tx.transaction.Client(), params.EventID, params.SessionID,
 	)
 	if err != nil {
 		return PullForwardAdjustment{}, err
@@ -80,14 +80,14 @@ func (transaction *CommandTx) PullForward(
 	if preview.Result.Fingerprint != params.PreviewFingerprint {
 		return PullForwardAdjustment{}, ErrPullForwardPreviewStale
 	}
-	anchor, err := transaction.transaction.Session.Query().Where(
+	anchor, err := view.tx.transaction.Session.Query().Where(
 		session.IDEQ(params.SessionID), session.EventIDEQ(params.EventID),
 	).Only(ctx)
 	if err != nil {
 		return PullForwardAdjustment{}, opaqueError("reload Pull Forward Session", err)
 	}
 	if anchor.LiveStateRevision != params.ExpectedRevision {
-		state, stateErr := liveSessionState(ctx, transaction.transaction.SessionRun, anchor)
+		state, stateErr := liveSessionState(ctx, view.tx.transaction.SessionRun, anchor)
 		if stateErr != nil {
 			return PullForwardAdjustment{}, stateErr
 		}
@@ -99,7 +99,7 @@ func (transaction *CommandTx) PullForward(
 		if !ok {
 			return PullForwardAdjustment{}, errors.New("pull forward plan omitted a Session revision")
 		}
-		_, updateErr := transaction.transaction.Session.UpdateOneID(change.SessionID).
+		_, updateErr := view.tx.transaction.Session.UpdateOneID(change.SessionID).
 			Where(
 				session.EventIDEQ(params.EventID),
 				session.LiveStateRevisionEQ(expectedRevision),
@@ -120,7 +120,7 @@ func (transaction *CommandTx) PullForward(
 			ForecastEnd: change.ForecastEnd,
 		})
 	}
-	state, err := loadLiveSessionState(ctx, transaction.transaction.SessionRun, anchor)
+	state, err := loadLiveSessionState(ctx, view.tx.transaction.SessionRun, anchor)
 	if err != nil {
 		return PullForwardAdjustment{}, err
 	}

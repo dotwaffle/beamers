@@ -441,7 +441,7 @@ func (installation *SQLite) PreflightCompetitionStart(
 }
 
 // PreflightCompetitionStart applies automation inside a Start command transaction.
-func (transaction *CommandTx) PreflightCompetitionStart(
+func (view SessionsTx) PreflightCompetitionStart(
 	ctx context.Context,
 	eventID, sessionID int,
 ) (CompetitionPreflight, error) {
@@ -449,7 +449,7 @@ func (transaction *CommandTx) PreflightCompetitionStart(
 		return CompetitionPreflight{}, err
 	}
 
-	return loadCompetitionPreflight(ctx, transaction.transaction.Client(), eventID, sessionID, true)
+	return loadCompetitionPreflight(ctx, view.tx.transaction.Client(), eventID, sessionID, true)
 }
 
 func loadCompetitionPreflight(

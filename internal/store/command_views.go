@@ -35,3 +35,15 @@ type VotingTx struct{ tx *CommandTx }
 
 // Voting returns the Voting view of the command transaction.
 func (transaction *CommandTx) Voting() VotingTx { return VotingTx{tx: transaction} }
+
+// RundownTx groups the commands that write the Rundown, its Drafts, and imports.
+type RundownTx struct{ tx *CommandTx }
+
+// Rundown returns the Rundown view of the command transaction.
+func (transaction *CommandTx) Rundown() RundownTx { return RundownTx{tx: transaction} }
+
+// SessionsTx groups the commands that move a Session through its live lifecycle.
+type SessionsTx struct{ tx *CommandTx }
+
+// Sessions returns the Sessions view of the command transaction.
+func (transaction *CommandTx) Sessions() SessionsTx { return SessionsTx{tx: transaction} }

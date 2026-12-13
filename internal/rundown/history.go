@@ -66,9 +66,9 @@ func (commands *Commands) changeDraftHistory(
 			var stored store.EditDraftResult
 			var historyErr error
 			if revert {
-				stored, historyErr = transaction.RevertDraftChange(actor.Context(ctx), params)
+				stored, historyErr = transaction.Rundown().RevertDraftChange(actor.Context(ctx), params)
 			} else {
-				stored, historyErr = transaction.DiscardDraftChanges(actor.Context(ctx), params)
+				stored, historyErr = transaction.Rundown().DiscardDraftChanges(actor.Context(ctx), params)
 			}
 			if ruleErr, broken := errors.AsType[*store.SessionRuleError](historyErr); broken {
 				// The store refuses a rule breach before its first write, so

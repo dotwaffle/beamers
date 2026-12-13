@@ -190,7 +190,7 @@ func (commands *Commands) applyCapture(
 		}
 		return command.Execution[CaptureResult]{}, err
 	}
-	stored, err := transaction.CapturePublicScheduleBaseline(
+	stored, err := transaction.Rundown().CapturePublicScheduleBaseline(
 		actor.Context(ctx),
 		store.PublicScheduleBaselineCaptureParams{
 			EventID: input.EventID, ExpectedPublishedRevision: input.Confirmation.PublishedRevision,
@@ -211,7 +211,7 @@ func validateCapture(
 	input CaptureInput,
 	transaction *store.CommandTx,
 ) error {
-	state, err := transaction.LoadPublicScheduleBaselineState(ctx, input.EventID)
+	state, err := transaction.Rundown().LoadPublicScheduleBaselineState(ctx, input.EventID)
 	if err != nil {
 		return err
 	}

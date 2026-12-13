@@ -32,7 +32,7 @@ type DeleteDraftSessionResult struct {
 }
 
 // DeleteDraftSession permanently removes one never-Published, unreferenced Draft Session.
-func (transaction *CommandTx) DeleteDraftSession(
+func (view RundownTx) DeleteDraftSession(
 	ctx context.Context,
 	params DeleteDraftSessionParams,
 ) (DeleteDraftSessionResult, error) {
@@ -40,7 +40,7 @@ func (transaction *CommandTx) DeleteDraftSession(
 		return DeleteDraftSessionResult{}, err
 	}
 
-	current, err := transaction.transaction.Rundown.Query().Where(
+	current, err := view.tx.transaction.Rundown.Query().Where(
 		rundown.EventIDEQ(params.EventID),
 		rundown.DraftRevisionEQ(params.ExpectedDraftRevision),
 	).Only(ctx)
@@ -50,7 +50,7 @@ func (transaction *CommandTx) DeleteDraftSession(
 	if err != nil {
 		return DeleteDraftSessionResult{}, opaqueError("load Rundown for Draft Session deletion", err)
 	}
-	identity, err := transaction.transaction.Session.Query().Where(
+	identity, err := view.tx.transaction.Session.Query().Where(
 		session.IDEQ(params.SessionID), session.EventIDEQ(params.EventID),
 	).Only(ctx)
 	if ent.IsNotFound(err) {
@@ -67,7 +67,7 @@ func (transaction *CommandTx) DeleteDraftSession(
 	if err != nil {
 		return DeleteDraftSessionResult{}, opaqueError("check Draft Session Run history", err)
 	}
-	referenced, err := transaction.draftSessionHasDependents(ctx, params.EventID, params.SessionID)
+	referenced, err := view.tx.draftSessionHasDependents(ctx, params.EventID, params.SessionID)
 	if err != nil {
 		return DeleteDraftSessionResult{}, err
 	}
@@ -81,10 +81,10 @@ func (transaction *CommandTx) DeleteDraftSession(
 	if err != nil {
 		return DeleteDraftSessionResult{}, opaqueError("load Session Draft state for deletion", err)
 	}
-	if deleteErr := transaction.transaction.SessionDraft.DeleteOne(draft).Exec(ctx); deleteErr != nil {
+	if deleteErr := view.tx.transaction.SessionDraft.DeleteOne(draft).Exec(ctx); deleteErr != nil {
 		return DeleteDraftSessionResult{}, opaqueError("delete Session Draft state", deleteErr)
 	}
-	if _, updateErr := transaction.transaction.DraftChange.Update().Where(
+	if _, updateErr := view.tx.transaction.DraftChange.Update().Where(
 		draftchange.EventIDEQ(params.EventID),
 		draftchange.TargetTypeEQ(draftTargetSession),
 		draftchange.TargetIDEQ(params.SessionID),
@@ -92,10 +92,10 @@ func (transaction *CommandTx) DeleteDraftSession(
 	).SetStatus(draftchange.StatusDiscarded).Save(ctx); updateErr != nil {
 		return DeleteDraftSessionResult{}, opaqueError("discard deleted Session Draft history", updateErr)
 	}
-	if deleteErr := transaction.transaction.Session.DeleteOne(identity).Exec(ctx); deleteErr != nil {
+	if deleteErr := view.tx.transaction.Session.DeleteOne(identity).Exec(ctx); deleteErr != nil {
 		return DeleteDraftSessionResult{}, opaqueError("delete Draft Session identity", deleteErr)
 	}
-	updated, err := transaction.transaction.Rundown.UpdateOneID(current.ID).
+	updated, err := view.tx.transaction.Rundown.UpdateOneID(current.ID).
 		Where(rundown.DraftRevisionEQ(params.ExpectedDraftRevision)).
 		AddDraftRevision(1).Save(ctx)
 	if ent.IsNotFound(err) {

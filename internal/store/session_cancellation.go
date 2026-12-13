@@ -23,7 +23,7 @@ type CancelSessionParams struct {
 }
 
 // CancelSession ends any active Run and preserves the Session as Canceled.
-func (transaction *CommandTx) CancelSession(
+func (view SessionsTx) CancelSession(
 	ctx context.Context,
 	params CancelSessionParams,
 ) (LiveSessionState, error) {
@@ -31,10 +31,10 @@ func (transaction *CommandTx) CancelSession(
 		return LiveSessionState{}, err
 	}
 
-	if err := transaction.requireActiveEvent(ctx, params.EventID); err != nil {
+	if err := view.tx.requireActiveEvent(ctx, params.EventID); err != nil {
 		return LiveSessionState{}, err
 	}
-	identity, err := transaction.transaction.Session.Query().Where(
+	identity, err := view.tx.transaction.Session.Query().Where(
 		session.IDEQ(params.SessionID),
 		session.EventIDEQ(params.EventID),
 	).Only(ctx)
@@ -48,7 +48,7 @@ func (transaction *CommandTx) CancelSession(
 		return LiveSessionState{}, opaqueError("load Session for cancellation", err)
 	}
 	if identity.LiveStateRevision != params.ExpectedLiveStateRevision {
-		return liveSessionState(ctx, transaction.transaction.SessionRun, identity)
+		return liveSessionState(ctx, view.tx.transaction.SessionRun, identity)
 	}
 	if identity.Lifecycle != session.LifecycleScheduled &&
 		identity.Lifecycle != session.LifecycleLive {
@@ -56,7 +56,7 @@ func (transaction *CommandTx) CancelSession(
 	}
 	var sessionRunID *int
 	if identity.Lifecycle == session.LifecycleLive {
-		run, runErr := transaction.transaction.SessionRun.Query().Where(
+		run, runErr := view.tx.transaction.SessionRun.Query().Where(
 			sessionrun.SessionIDEQ(params.SessionID),
 			sessionrun.ActualEndIsNil(),
 		).Order(ent.Desc(sessionrun.FieldID)).First(ctx)
@@ -66,7 +66,7 @@ func (transaction *CommandTx) CancelSession(
 		if runErr != nil {
 			return LiveSessionState{}, opaqueError("load Session Run for cancellation", runErr)
 		}
-		if _, runErr = transaction.transaction.SessionRun.UpdateOneID(run.ID).
+		if _, runErr = view.tx.transaction.SessionRun.UpdateOneID(run.ID).
 			Where(sessionrun.ActualEndIsNil()).
 			SetActualEnd(params.Now).
 			SetOutcome(sessionrun.OutcomeCanceled).
@@ -88,7 +88,7 @@ func (transaction *CommandTx) CancelSession(
 	if !identity.ForecastStart.IsZero() {
 		forecastStart = identity.ForecastStart
 	}
-	if _, createErr := transaction.transaction.SessionCancellation.Create().
+	if _, createErr := view.tx.transaction.SessionCancellation.Create().
 		SetSessionID(params.SessionID).
 		SetNillableSessionRunID(sessionRunID).
 		SetPublicMessage(params.PublicMessage).
@@ -98,7 +98,7 @@ func (transaction *CommandTx) CancelSession(
 		Save(ctx); createErr != nil {
 		return LiveSessionState{}, opaqueError("record Session cancellation", createErr)
 	}
-	updated, err := transaction.transaction.Session.UpdateOneID(params.SessionID).
+	updated, err := view.tx.transaction.Session.UpdateOneID(params.SessionID).
 		Where(
 			session.EventIDEQ(params.EventID),
 			session.LiveStateRevisionEQ(params.ExpectedLiveStateRevision),
@@ -109,10 +109,10 @@ func (transaction *CommandTx) CancelSession(
 		AddLiveStateRevision(1).
 		Save(ctx)
 	if ent.IsNotFound(err) {
-		return transaction.currentLiveSessionState(ctx, params.EventID, params.SessionID)
+		return view.tx.currentLiveSessionState(ctx, params.EventID, params.SessionID)
 	}
 	if err != nil {
 		return LiveSessionState{}, opaqueError("cancel Session", err)
 	}
-	return loadLiveSessionState(ctx, transaction.transaction.SessionRun, updated)
+	return loadLiveSessionState(ctx, view.tx.transaction.SessionRun, updated)
 }

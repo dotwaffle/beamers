@@ -66,7 +66,7 @@ func (commands *Commands) DeleteDraftSession(
 			Facts: authz.Event(input.EventID), Refusals: rundownAuthorizationRejections,
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[DeleteDraftSessionResult], error) {
-			stored, deleteErr := transaction.DeleteDraftSession(actor.Context(ctx), store.DeleteDraftSessionParams{
+			stored, deleteErr := transaction.Rundown().DeleteDraftSession(actor.Context(ctx), store.DeleteDraftSessionParams{
 				EventID: input.EventID, SessionID: input.SessionID, ExpectedDraftRevision: input.ExpectedDraftRevision,
 			})
 			if deleteErr != nil {

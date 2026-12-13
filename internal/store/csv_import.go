@@ -52,7 +52,7 @@ func (installation *SQLite) LoadCSVImportState(ctx context.Context, eventID int)
 }
 
 // LoadCSVImportState returns transaction-consistent state for confirmation.
-func (transaction *CommandTx) LoadCSVImportState(ctx context.Context, eventID int) (CSVImportState, error) {
+func (view RundownTx) LoadCSVImportState(ctx context.Context, eventID int) (CSVImportState, error) {
 	if err := requireActor(ctx, "CommandTx.LoadCSVImportState"); err != nil {
 		return CSVImportState{}, err
 	}
@@ -60,10 +60,10 @@ func (transaction *CommandTx) LoadCSVImportState(ctx context.Context, eventID in
 	return loadCSVImportState(
 		ctx, eventID,
 		importreference.SourceFormatCSV,
-		transaction.transaction.Event, transaction.transaction.Rundown,
-		transaction.transaction.ImportReference, transaction.transaction.Lane,
-		transaction.transaction.Location, transaction.transaction.Track,
-		transaction.transaction.Session, transaction.transaction.SessionRun,
+		view.tx.transaction.Event, view.tx.transaction.Rundown,
+		view.tx.transaction.ImportReference, view.tx.transaction.Lane,
+		view.tx.transaction.Location, view.tx.transaction.Track,
+		view.tx.transaction.Session, view.tx.transaction.SessionRun,
 	)
 }
 
@@ -201,22 +201,22 @@ func (installation *SQLite) LoadICalendarImportState(ctx context.Context, eventI
 }
 
 // LoadICalendarImportState returns transaction-consistent iCalendar state.
-func (transaction *CommandTx) LoadICalendarImportState(ctx context.Context, eventID int) (CSVImportState, error) {
+func (view RundownTx) LoadICalendarImportState(ctx context.Context, eventID int) (CSVImportState, error) {
 	if err := requireActor(ctx, "CommandTx.LoadICalendarImportState"); err != nil {
 		return CSVImportState{}, err
 	}
 
 	return loadCSVImportState(
 		ctx, eventID, importreference.SourceFormatICalendar,
-		transaction.transaction.Event, transaction.transaction.Rundown,
-		transaction.transaction.ImportReference, transaction.transaction.Lane,
-		transaction.transaction.Location, transaction.transaction.Track,
-		transaction.transaction.Session, transaction.transaction.SessionRun,
+		view.tx.transaction.Event, view.tx.transaction.Rundown,
+		view.tx.transaction.ImportReference, view.tx.transaction.Lane,
+		view.tx.transaction.Location, view.tx.transaction.Track,
+		view.tx.transaction.Session, view.tx.transaction.SessionRun,
 	)
 }
 
 // CreateCSVImportReferences binds new external keys to created Session identities.
-func (transaction *CommandTx) CreateCSVImportReferences(
+func (view RundownTx) CreateCSVImportReferences(
 	ctx context.Context,
 	eventID int,
 	externalKeys []string,
@@ -227,11 +227,11 @@ func (transaction *CommandTx) CreateCSVImportReferences(
 		return err
 	}
 
-	return transaction.createImportReferences(ctx, eventID, importreference.SourceFormatCSV, externalKeys, changes, now)
+	return view.tx.createImportReferences(ctx, eventID, importreference.SourceFormatCSV, externalKeys, changes, now)
 }
 
 // CreateICalendarImportReferences binds new UIDs to created Session identities.
-func (transaction *CommandTx) CreateICalendarImportReferences(
+func (view RundownTx) CreateICalendarImportReferences(
 	ctx context.Context,
 	eventID int,
 	externalKeys []string,
@@ -242,7 +242,7 @@ func (transaction *CommandTx) CreateICalendarImportReferences(
 		return err
 	}
 
-	return transaction.createImportReferences(ctx, eventID, importreference.SourceFormatICalendar, externalKeys, changes, now)
+	return view.tx.createImportReferences(ctx, eventID, importreference.SourceFormatICalendar, externalKeys, changes, now)
 }
 
 func (transaction *CommandTx) createImportReferences(

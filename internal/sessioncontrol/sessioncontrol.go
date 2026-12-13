@@ -404,7 +404,7 @@ func (service *Service) Start(
 		sessionCommand{EventID: input.EventID, SessionID: input.SessionID, CommandID: input.CommandID,
 			Action: "StartSession", Payload: string(payload)},
 		func(transaction *store.CommandTx, now time.Time) (store.LiveSessionState, error) {
-			return transaction.StartSession(
+			return transaction.Sessions().StartSession(
 				actor.Context(ctx), input.EventID, input.SessionID, input.ExpectedLiveStateRevision, now,
 			)
 		},
@@ -457,7 +457,7 @@ func (service *Service) endTransition(
 	); dueErr != nil {
 		return store.LiveSessionState{}, dueErr
 	}
-	ended, endErr := transaction.EndSession(
+	ended, endErr := transaction.Sessions().EndSession(
 		actor.Context(ctx),
 		input.EventID,
 		input.SessionID,
@@ -581,7 +581,7 @@ func (service *Service) cancelTransition(
 	); dueErr != nil {
 		return store.LiveSessionState{}, dueErr
 	}
-	return attempt.transaction.CancelSession(actor.Context(ctx), store.CancelSessionParams{
+	return attempt.transaction.Sessions().CancelSession(actor.Context(ctx), store.CancelSessionParams{
 		EventID: input.EventID, SessionID: input.SessionID,
 		ExpectedLiveStateRevision: input.ExpectedLiveStateRevision,
 		PublicMessage:             input.PublicCancellationMessage,
@@ -637,7 +637,7 @@ func (service *Service) AdjustTarget(
 		Authorization: command.Authorization{
 			EventID: input.EventID,
 			LoadFacts: func(ctx context.Context, transaction *store.CommandTx) (authz.Facts, error) {
-				return transaction.AdjustSessionTargetLaneScope(
+				return transaction.Sessions().AdjustSessionTargetLaneScope(
 					ctx, input.EventID, input.SessionID,
 					sessiontarget.Adjustment{
 						Duration: input.Adjustment.Duration,
@@ -658,7 +658,7 @@ func (service *Service) AdjustTarget(
 			return targetAdjustmentResult(stored), nil
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[TargetAdjustmentResult], error) {
-			stored, adjustErr := transaction.AdjustSessionTarget(
+			stored, adjustErr := transaction.Sessions().AdjustSessionTarget(
 				actor.Context(ctx),
 				store.AdjustSessionTargetParams{
 					EventID: input.EventID, SessionID: input.SessionID,
@@ -735,7 +735,7 @@ func (service *Service) PullForward(
 			// The full ripple-Lanes semantics this row is judged against live
 			// in PullForwardLaneScope's doc comment.
 			LoadFacts: func(ctx context.Context, transaction *store.CommandTx) (authz.Facts, error) {
-				return transaction.PullForwardLaneScope(ctx, input.EventID, input.SessionID)
+				return transaction.Sessions().PullForwardLaneScope(ctx, input.EventID, input.SessionID)
 			},
 			Refusals: sessionAuthorizationRejections,
 		},
@@ -749,7 +749,7 @@ func (service *Service) PullForward(
 			return pullForwardResult(stored), nil
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[PullForwardResult], error) {
-			stored, pullErr := transaction.PullForward(actor.Context(ctx), store.PullForwardParams{
+			stored, pullErr := transaction.Sessions().PullForward(actor.Context(ctx), store.PullForwardParams{
 				EventID: input.EventID, SessionID: input.SessionID,
 				ExpectedRevision:   input.ExpectedLiveStateRevision,
 				PreviewFingerprint: input.PreviewFingerprint, Confirmed: input.Confirmed,
@@ -816,7 +816,7 @@ func (service *Service) Reinstate(
 		Authorization: command.Authorization{
 			EventID: input.EventID,
 			LoadFacts: func(ctx context.Context, transaction *store.CommandTx) (authz.Facts, error) {
-				return transaction.ReinstateLaneScope(
+				return transaction.Sessions().ReinstateLaneScope(
 					ctx, input.EventID, input.SessionID,
 					input.ForecastStart, input.LaneIDs, input.LocationIDs,
 				)
@@ -833,7 +833,7 @@ func (service *Service) Reinstate(
 			return reinstateResult(stored), nil
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[ReinstateResult], error) {
-			stored, reinstateErr := transaction.ReinstateSession(
+			stored, reinstateErr := transaction.Sessions().ReinstateSession(
 				actor.Context(ctx),
 				store.ReinstateSessionParams{
 					EventID: input.EventID, SessionID: input.SessionID,
@@ -915,7 +915,7 @@ func (service *Service) CorrectLiveDetails(
 					"live_detail_fields_invalid", validateErr,
 				)
 			}
-			stored, correctionErr := transaction.CorrectLiveDetails(actor.Context(ctx), store.LiveDetailCorrectionParams{
+			stored, correctionErr := transaction.Sessions().CorrectLiveDetails(actor.Context(ctx), store.LiveDetailCorrectionParams{
 				EventID: input.EventID, SessionID: input.SessionID, ActorAccountID: actor.ID,
 				ExpectedRevision: input.ExpectedLiveStateRevision, Fields: input.UpdateFields,
 				Details: store.SessionDetails{Title: input.Title, Speaker: input.Speaker, PublicDetails: input.PublicDetails},

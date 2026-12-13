@@ -263,7 +263,7 @@ func TestTakePrizegivingResultCommitsUnrevealedProgramOutput(t *testing.T) {
 		t.Fatalf("Taken Prizegiving Program Channel = %+v", taken)
 	}
 	blockedEnd := beginCommand(t, installation, producerContext)
-	_, err = blockedEnd.EndSession(
+	_, err = blockedEnd.Sessions().EndSession(
 		producerContext,
 		event.ID,
 		ceremony.ID,
@@ -395,7 +395,7 @@ func TestTakePrizegivingResultCommitsUnrevealedProgramOutput(t *testing.T) {
 		t.Fatalf("Replayed Prizegiving Program Channel = %+v", replayed)
 	}
 	endTransaction := beginCommand(t, installation, producerContext)
-	ended, err := endTransaction.EndSession(
+	ended, err := endTransaction.Sessions().EndSession(
 		producerContext,
 		event.ID,
 		ceremony.ID,
@@ -511,7 +511,7 @@ func TestUnlockedPrizegivingCannotEnd(t *testing.T) {
 		AccountID: 1, EventRoles: map[int]viewer.Role{event.ID: viewer.Producer},
 	})
 	command := beginCommand(t, installation, producerContext)
-	_, err := command.EndSession(
+	_, err := command.Sessions().EndSession(
 		producerContext,
 		event.ID,
 		ceremony.ID,

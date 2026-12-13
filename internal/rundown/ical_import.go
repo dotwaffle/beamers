@@ -109,7 +109,7 @@ func (commands *Commands) ImportICalendar(
 			Facts: authz.Event(input.EventID), Refusals: rundownAuthorizationRejections,
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[CSVImportResult], error) {
-			state, loadErr := transaction.LoadICalendarImportState(actor.Context(ctx), input.EventID)
+			state, loadErr := transaction.Rundown().LoadICalendarImportState(actor.Context(ctx), input.EventID)
 			if loadErr != nil {
 				return command.Execution[CSVImportResult]{}, loadErr
 			}
@@ -146,7 +146,7 @@ func (commands *Commands) ImportICalendar(
 			if editErr != nil {
 				return command.Execution[CSVImportResult]{}, editErr
 			}
-			if referenceErr := transaction.CreateICalendarImportReferences(
+			if referenceErr := transaction.Rundown().CreateICalendarImportReferences(
 				actor.Context(ctx), input.EventID, externalKeys, stored.Changes, identity.Now,
 			); referenceErr != nil {
 				return command.Execution[CSVImportResult]{}, referenceErr
