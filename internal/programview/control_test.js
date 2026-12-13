@@ -425,7 +425,7 @@ test("the stream opens before the first read and the status waits for it", async
 
 test("a page that starts in the upgrade shell keeps its stream and retries the read", async () => {
   const env = fakeEnvironment();
-  env.readAnswers.push(refusal(404, "not_found", "not found"));
+  env.readAnswers.push(refusal(503, "maintenance", "upgrade in progress"));
   await started(env);
   assert.equal(env.openStreams().length, 1);
   assert.equal(env.due().map((timer) => timer.delay).join(","), "1000");
@@ -737,6 +737,50 @@ test("a read without a signed-in Account suspends the page", async () => {
   await flush();
   assert.equal(env.openStreams().length, 1);
   assert.match(env.node("#connection-status").textContent, /^Live revision 7/);
+});
+
+// Account 1 has an uncertain Take. Another tab signs in as an Account that
+// may not read the channel, and the next read is refused.
+test("a refused channel read suspends the page until an authorized read", async () => {
+  for (const [status, code] of [[403, "permission_denied"], [404, "not_found"]]) {
+    const {env} = await started();
+    env.commandAnswers.push(new Error("timeout"));
+    await click(env.node("#take"));
+    const staleRetry = env.pendingButton("Retry exact Take");
+    const outstanding = held();
+    env.readAnswers.push(outstanding.answer);
+    env.streams[0].emit("invalidate");
+    await flush();
+    env.readAnswers.push(refusal(status, code, "Program control not permitted"));
+    env.readAnswers.push(refusal(status, code, "Program control not permitted"));
+    env.visibility();
+    await flush();
+    assert.equal(env.node("#pending-region").hidden, true, code);
+    assert.equal(env.pendingText(), "", code);
+    assert.equal(env.node("#take").disabled, true, code);
+    assert.ok(env.document.controls.every((button) => button.disabled), code);
+    assert.equal(env.openStreams().length, 0, code);
+    assert.match(env.node("#program-notice").textContent, /Program control not permitted/, code);
+    // A read sent before the refusal is never adopted.
+    outstanding.release(answer(200, {channel: env.channel}));
+    await flush();
+    assert.equal(env.node("#pending-region").hidden, true, code);
+    assert.equal(env.openStreams().length, 0, code);
+    const posts = env.posts().length;
+    await click(staleRetry);
+    await click(env.node("#take"));
+    await click(env.document.controls[0]);
+    await click(env.node("#program-items").buttons()[0]);
+    assert.equal(env.posts().length, posts, code);
+
+    env.fire(env.due().find((timer) => timer.delay === 1000));
+    await flush();
+    assert.equal(env.node("#pending-region").hidden, false, code);
+    assert.match(env.pendingText(), /^Take: no answer yet/, code);
+    assert.equal(env.openStreams().length, 1, code);
+    await click(staleRetry);
+    assert.equal(env.posts().length, posts + 1, code);
+  }
 });
 
 test("a command that keeps an unrecorded failure can be dismissed after a read", async () => {

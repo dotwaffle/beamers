@@ -49,6 +49,8 @@ const ATTEMPT_REFUSED_CODES = new Set([
   "resource_exhausted",
   "reload_required",
 ]);
+// Codes of a channel read that the signed-in Account may not make.
+const READ_SUSPEND_CODES = new Set(["permission_denied", "not_found"]);
 const ATTEMPT_TIMEOUT_MS = 15000;
 const BACKOFF_BASE_MS = 1000;
 const READ_RETRY_MAX_MS = 10000;
@@ -249,6 +251,12 @@ function createConsole(env) {
     if (body?.code === "reload_required") reloadOnce(response);
     if (body?.code === "unauthenticated" && !state.suspended) {
       suspend("Sign in again.", true);
+      return;
+    }
+    // Another Account can be signed in now, so a refused read suspends the
+    // page like an Account mismatch.
+    if (READ_SUSPEND_CODES.has(body?.code) && !state.suspended) {
+      suspend(typeof body.message === "string" ? body.message : "Program control not permitted", false);
       return;
     }
     // A suspended page shows why the fresh read was refused.
