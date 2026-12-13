@@ -91,6 +91,9 @@ func TestBuildCorrectedResultsPublicationRejectsConcealedPublicDetails(t *testin
 		"removed award recipient": func(items []PublicResultsItem) {
 			items[1].Award.Recipients = []string{"Beta"}
 		},
+		"changed award key": func(items []PublicResultsItem) {
+			items[1].Award.Key = "jury"
+		},
 		"mismatched item kind": func(items []PublicResultsItem) {
 			items[0].Kind = ResultItemNoPublicResults
 		},
