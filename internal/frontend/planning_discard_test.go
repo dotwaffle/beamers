@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"bytes"
+	"html"
 	"regexp"
 	"strings"
 	"testing"
@@ -97,6 +98,50 @@ func TestPlanningControlsPostToThePlanningPath(t *testing.T) {
 		opening, _, _ := strings.Cut(form, ">")
 		if !strings.Contains(opening, `action="/backstage/events/3/planning"`) {
 			t.Errorf("%s form opens with %q, want the Planning path as its action", action, opening)
+		}
+	}
+}
+
+// TestDraftChangeLabelsNameTheirTarget pins that the Discard and Revert
+// labels of two Sessions with the same title name different targets.
+func TestDraftChangeLabelsNameTheirTarget(t *testing.T) {
+	t.Parallel()
+
+	change := func(id, sessionID int) rundown.DraftChange {
+		return rundown.DraftChange{
+			ID: id, Kind: "UpdateSession", TargetType: "Session", TargetID: sessionID, FactKey: "speaker",
+			Status: "Effective", PreviousValueJSON: `"Ada"`, CurrentValueJSON: `"Grace"`,
+		}
+	}
+	page := PlanningPage{
+		Event: events.Event{ID: 1, EventLocale: "en"},
+		Draft: rundown.DraftRundown{Sessions: []rundown.CrewSession{
+			{ID: 4, Title: "Workshop"}, {ID: 5, Title: "Workshop"},
+		}},
+		DraftHistory: rundown.DraftHistory{Changes: []rundown.DraftHistoryEntry{
+			{Change: change(21, 5), Reversible: true, Revertible: true},
+			{Change: change(20, 4), Reversible: true, Revertible: true},
+		}},
+	}
+	var output bytes.Buffer
+	if err := Planning(page).Render(t.Context(), &output); err != nil {
+		t.Fatalf("render the Planning page: %v", err)
+	}
+	discard := renderedForm(t, page, "discard-draft-changes")
+	discardLabels := map[string]string{}
+	for _, match := range regexp.MustCompile(`name="change_id" value="(\d+)"[^>]*>\s*([^<]*)`).FindAllStringSubmatch(discard, -1) {
+		discardLabels[match[1]] = html.UnescapeString(strings.TrimSpace(match[2]))
+	}
+	revertLabels := map[string]string{}
+	for _, match := range regexp.MustCompile(`(?s)<li data-draft-change="(\d+)"[^>]*>.*?</span>\s*([^<]*)`).FindAllStringSubmatch(output.String(), -1) {
+		revertLabels[match[1]] = html.UnescapeString(strings.TrimSpace(match[2]))
+	}
+	for kind, labels := range map[string]map[string]string{"Discard": discardLabels, "Revert": revertLabels} {
+		if labels["20"] == labels["21"] {
+			t.Errorf("%s labels of changes 20 and 21 are both %q", kind, labels["20"])
+		}
+		if !strings.Contains(labels["20"], "Session #4") || !strings.Contains(labels["21"], "Session #5") {
+			t.Errorf("%s labels = %q, want each to name its Session number", kind, labels)
 		}
 	}
 }

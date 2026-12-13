@@ -1642,8 +1642,8 @@ func TestBrowserPlansAndPublishesEvent(t *testing.T) {
 		!strings.Contains(preview.body, "Automatically included dependency") ||
 		!strings.Contains(preview.body, "Affected Lanes: Lane #1") ||
 		!strings.Contains(preview.body, "Affected Displays: none currently assigned") ||
-		!strings.Contains(preview.body, `New Location &#34;Hall A&#34; created.`) ||
-		!strings.Contains(preview.body, `New Session &#34;Opening Ceremony&#34; created.`) {
+		!strings.Contains(preview.body, `New Location #1 &#34;Hall A&#34; created.`) ||
+		!strings.Contains(preview.body, `New Session #1 &#34;Opening Ceremony&#34; created.`) {
 		t.Fatalf("Publish Preview = %d %q", preview.status, preview.body)
 	}
 	staleConfirmation := frontendNamedValues(preview.body,

@@ -190,7 +190,8 @@ func newDraftEntityNames(draft rundown.DraftRundown) draftEntityNames {
 
 // entity returns a human label for one Draft Change target, falling back to
 // a bare numeric reference when the target no longer exists in the current
-// materialized Draft (e.g. a superseded or rejected Change).
+// materialized Draft (e.g. a superseded or rejected Change). The label
+// always holds the number, because two targets can share a name.
 func (names draftEntityNames) entity(targetType string, targetID int) string {
 	var (
 		name  string
@@ -206,10 +207,11 @@ func (names draftEntityNames) entity(targetType string, targetID int) string {
 	case "Session":
 		name, found = names.sessions[targetID]
 	}
+	reference := targetType + " #" + strconv.Itoa(targetID)
 	if !found || name == "" {
-		return targetType + " #" + strconv.Itoa(targetID)
+		return reference
 	}
-	return targetType + " \"" + name + "\""
+	return reference + " \"" + name + "\""
 }
 
 // draftChangeFieldLabels maps a Session creation/update FactKey to the label
