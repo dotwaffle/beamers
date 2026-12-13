@@ -142,3 +142,63 @@ func TestHistoryRestoresEveryCreationFact(t *testing.T) {
 		})
 	}
 }
+
+// TestHistoryRestoresAnUnsetCreationFact pins that Revert and Discard
+// restore a fact that the creation left unset, as a Draft edit does.
+func TestHistoryRestoresAnUnsetCreationFact(t *testing.T) {
+	deadline := time.Date(2026, 8, 19, 8, 0, 0, 0, time.UTC)
+	for name, harness := range map[string]func(*testing.T) *discardHarness{
+		"upload_deadline": func(t *testing.T) *discardHarness {
+			t.Helper()
+			return newSessionFactHarness(t, rundown.SessionPresentation, "upload_deadline",
+				func(session *rundown.SessionDraftInput, label string) {
+					if label == "E" {
+						session.UploadDeadline = deadline
+					}
+				},
+				func(session rundown.CrewSession) string {
+					if session.UploadDeadline.IsZero() {
+						return "D"
+					}
+					return "E"
+				},
+				func(label string) string {
+					if label == "E" {
+						return strconv.Quote(deadline.Format(time.RFC3339Nano))
+					}
+					return strconv.Quote(time.Time{}.Format(time.RFC3339Nano))
+				})
+		},
+		"entry_default_disposition": func(t *testing.T) *discardHarness {
+			t.Helper()
+			return newSessionFactHarness(t, rundown.SessionCompetition, "entry_default_disposition",
+				func(session *rundown.SessionDraftInput, label string) {
+					if label == "E" {
+						session.EntryDefault = rundown.EntryPending
+					}
+				},
+				func(session rundown.CrewSession) string {
+					if session.EntryDefault == "" {
+						return "D"
+					}
+					return "E"
+				},
+				func(label string) string {
+					if label == "E" {
+						return strconv.Quote(string(rundown.EntryPending))
+					}
+					return `""`
+				})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fact := harness(t)
+			fact.revert(fact.set("E"))
+			fact.check("Revert E", "D", "D")
+			fact.publish()
+			fact.check("Publish after Revert E", "D", "D")
+			fact.discard(fact.set("E"))
+			fact.check("Discard E", "D", "D")
+		})
+	}
+}

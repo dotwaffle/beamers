@@ -708,7 +708,13 @@ func (transaction *CommandTx) applySessionDraftFact(ctx context.Context, targetI
 	case "entry_default_disposition":
 		var value string
 		err = json.Unmarshal(encoded, &value)
-		update.SetEntryDefaultDisposition(sessiondraft.EntryDefaultDisposition(value))
+		// A Session without its own default records an empty value, which
+		// the Draft holds as no value, as a Draft edit does.
+		if value == "" {
+			update.ClearEntryDefaultDisposition()
+		} else {
+			update.SetEntryDefaultDisposition(sessiondraft.EntryDefaultDisposition(value))
+		}
 	case "lanes":
 		var value []int
 		err = json.Unmarshal(encoded, &value)
