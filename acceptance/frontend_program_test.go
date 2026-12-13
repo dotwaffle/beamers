@@ -259,6 +259,8 @@ func TestCrewControlsProgramThroughJSON(t *testing.T) {
 	// The same command ID with another payload is a recorded conflict.
 	conflict := with(common("program-take-upcoming", afterTakes), map[string]any{
 		"preview": afterTakes.Preview.Ref, "expected_live_state_revision": afterTakes.LiveStateRevision,
+		"expected_entry_order_revision": afterTakes.EntryOrder.Revision,
+		"entry_order_fingerprint":       afterTakes.EntryOrder.Fingerprint,
 	})
 	program.recordedRefusal(program.command("take", conflict), http.StatusConflict, "aborted", true, false)
 

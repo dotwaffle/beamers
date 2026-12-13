@@ -235,9 +235,23 @@ func TestProgramJSONCommandsDecodeStrictly(t *testing.T) {
 	t.Parallel()
 	const valid = `{"event_id":1,"command_id":"program-take-1","expected_account_id":1,` +
 		`"expected_control_state_revision":2,"control_generation":"g","expected_live_state_revision":3,` +
+		`"expected_entry_order_revision":0,"entry_order_fingerprint":"f",` +
 		`"preview":{"kind":"Entry","entry_id":4}}`
 	if failure := decodeTestProgramTake(t, valid); failure != nil {
 		t.Fatalf("valid Take = %+v", failure.body)
+	}
+	// Only an Entry Take carries the Entry Order guard.
+	standby := strings.Replace(
+		strings.Replace(valid, `"expected_entry_order_revision":0,"entry_order_fingerprint":"f",`, ``, 1),
+		`{"kind":"Entry","entry_id":4}`, `{"kind":"Standby"}`, 1,
+	)
+	if failure := decodeTestProgramTake(t, standby); failure != nil {
+		t.Fatalf("valid Standby Take = %+v", failure.body)
+	}
+	negativeStandby := strings.Replace(standby, `"preview"`, `"expected_entry_order_revision":-1,"preview"`, 1)
+	if failure := decodeTestProgramTake(t, negativeStandby); failure == nil ||
+		failure.body.Message != "expected_entry_order_revision is invalid" {
+		t.Fatalf("Standby Take with a negative Entry Order revision = %+v", failure)
 	}
 	replace := func(old, replacement string) string {
 		if !strings.Contains(valid, old) {
@@ -254,6 +268,10 @@ func TestProgramJSONCommandsDecodeStrictly(t *testing.T) {
 		"zero Account":               {replace(`"expected_account_id":1`, `"expected_account_id":0`), "expected_account_id is invalid"},
 		"empty generation":           {replace(`"control_generation":"g"`, `"control_generation":""`), "control_generation is invalid"},
 		"missing live revision":      {replace(`"expected_live_state_revision":3,`, ``), "expected_live_state_revision is required"},
+		"missing order revision":     {replace(`"expected_entry_order_revision":0,`, ``), "expected_entry_order_revision is required"},
+		"negative order revision":    {replace(`"expected_entry_order_revision":0`, `"expected_entry_order_revision":-1`), "expected_entry_order_revision is invalid"},
+		"missing fingerprint":        {replace(`"entry_order_fingerprint":"f",`, ``), "entry_order_fingerprint is required"},
+		"empty fingerprint":          {replace(`"entry_order_fingerprint":"f"`, `"entry_order_fingerprint":""`), "entry_order_fingerprint is required"},
 		"negative control revision":  {replace(`"expected_control_state_revision":2`, `"expected_control_state_revision":-1`), "expected_control_state_revision is invalid"},
 		"missing event":              {replace(`"event_id":1,`, ``), "event_id is required"},
 		"zero event":                 {replace(`"event_id":1`, `"event_id":0`), "event_id is invalid"},

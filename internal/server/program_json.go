@@ -137,7 +137,7 @@ type programJSONTake struct {
 	programJSONCommon
 	Preview                    *programJSONItemRef `json:"preview"`
 	ExpectedLiveStateRevision  *int                `json:"expected_live_state_revision"`
-	ExpectedEntryOrderRevision int                 `json:"expected_entry_order_revision"`
+	ExpectedEntryOrderRevision *int                `json:"expected_entry_order_revision"`
 	EntryOrderFingerprint      string              `json:"entry_order_fingerprint"`
 }
 
@@ -392,6 +392,14 @@ func requireProgramJSONCommon(common programJSONCommon) *jsonFailure {
 }
 
 // requireRevision checks one required, non-negative revision member.
+// optionalRevision returns a revision that a body can omit, or zero.
+func optionalRevision(value *int) int {
+	if value == nil {
+		return 0
+	}
+	return *value
+}
+
 func requireRevision(name string, value *int) *jsonFailure {
 	switch {
 	case value == nil:
@@ -432,8 +440,21 @@ func validateProgramJSONTake(body *programJSONTake) *jsonFailure {
 	if failure := requireRevision("expected_live_state_revision", body.ExpectedLiveStateRevision); failure != nil {
 		return failure
 	}
-	if body.ExpectedEntryOrderRevision < 0 {
-		return invalidMember("expected_entry_order_revision")
+	// The Entry Order guards an Entry Take only, and both of its members
+	// are required there.
+	if *body.Preview.Kind != string(programcontrol.ItemEntry) {
+		if body.ExpectedEntryOrderRevision != nil && *body.ExpectedEntryOrderRevision < 0 {
+			return invalidMember("expected_entry_order_revision")
+		}
+		return nil
+	}
+	if failure := requireRevision(
+		"expected_entry_order_revision", body.ExpectedEntryOrderRevision,
+	); failure != nil {
+		return failure
+	}
+	if body.EntryOrderFingerprint == "" {
+		return missingMember("entry_order_fingerprint")
 	}
 	return nil
 }
@@ -710,7 +731,7 @@ func (handlers programJSONHandlers) take(
 		ExpectedRevision:           *body.ExpectedLiveStateRevision,
 		ExpectedControlRevision:    *body.ExpectedControlStateRevision,
 		Item:                       programItemFromJSON(body.Preview),
-		ExpectedEntryOrderRevision: body.ExpectedEntryOrderRevision,
+		ExpectedEntryOrderRevision: optionalRevision(body.ExpectedEntryOrderRevision),
 		EntryOrderFingerprint:      body.EntryOrderFingerprint,
 		ControlGeneration:          *body.ControlGeneration,
 	})
