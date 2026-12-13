@@ -52,7 +52,7 @@ func (installationStore *SQLite) LoadActivationPreflight(
 }
 
 // LoadActivationPreflight returns current durable inputs inside this command transaction.
-func (transaction *CommandTx) LoadActivationPreflight(
+func (view EventsTx) LoadActivationPreflight(
 	ctx context.Context,
 	eventID int,
 ) (ActivationPreflightState, error) {
@@ -60,7 +60,7 @@ func (transaction *CommandTx) LoadActivationPreflight(
 		return ActivationPreflightState{}, err
 	}
 
-	return loadActivationPreflight(ctx, transaction.transaction.Client(), eventID)
+	return loadActivationPreflight(ctx, view.tx.transaction.Client(), eventID)
 }
 
 func loadActivationPreflight(
@@ -143,7 +143,7 @@ func loadDisplayAssignments(
 }
 
 // ActivateEvent designates one Event and advances the installation generation.
-func (transaction *CommandTx) ActivateEvent(
+func (view EventsTx) ActivateEvent(
 	ctx context.Context,
 	eventID int,
 	expectedEventRevision int,
@@ -154,7 +154,7 @@ func (transaction *CommandTx) ActivateEvent(
 		return ActiveEventState{}, err
 	}
 
-	exists, err := transaction.transaction.Event.Query().
+	exists, err := view.tx.transaction.Event.Query().
 		Where(event.IDEQ(eventID), event.RevisionEQ(expectedEventRevision)).
 		Exist(ctx)
 	if err != nil {
@@ -163,7 +163,7 @@ func (transaction *CommandTx) ActivateEvent(
 	if !exists {
 		return ActiveEventState{}, ErrActivationRevisionConflict
 	}
-	exists, err = transaction.transaction.Rundown.Query().
+	exists, err = view.tx.transaction.Rundown.Query().
 		Where(rundown.EventIDEQ(eventID), rundown.PublishedRevisionEQ(expectedPublishedRevision)).
 		Exist(ctx)
 	if err != nil {
@@ -172,11 +172,11 @@ func (transaction *CommandTx) ActivateEvent(
 	if !exists {
 		return ActiveEventState{}, ErrActivationRevisionConflict
 	}
-	found, err := transaction.transaction.Installation.Query().Only(ctx)
+	found, err := view.tx.transaction.Installation.Query().Only(ctx)
 	if err != nil {
 		return ActiveEventState{}, opaqueError("load installation activation state", err)
 	}
-	updated, err := transaction.transaction.Installation.UpdateOneID(found.ID).
+	updated, err := view.tx.transaction.Installation.UpdateOneID(found.ID).
 		Where(installation.ActivationGenerationEQ(expectedActivationGeneration)).
 		SetActiveEventID(eventID).
 		AddActivationGeneration(1).

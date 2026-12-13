@@ -28,7 +28,7 @@ func updateAccountProfileForTest(
 	defer func() {
 		_ = transaction.Rollback()
 	}()
-	if _, err = transaction.UpdateAccountProfile(ctx, params); err != nil {
+	if _, err = transaction.Access().UpdateAccountProfile(ctx, params); err != nil {
 		return err
 	}
 	if err = transaction.Commit(); err != nil {

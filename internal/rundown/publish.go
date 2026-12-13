@@ -199,7 +199,7 @@ func (commands *Commands) Publish(
 			Facts: authz.Event(input.EventID), Refusals: rundownAuthorizationRejections,
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[PublishResult], error) {
-			state, loadErr := transaction.LoadPublishState(actor.Context(ctx), input.EventID)
+			state, loadErr := transaction.Rundown().LoadPublishState(actor.Context(ctx), input.EventID)
 			if loadErr != nil {
 				return command.Execution[PublishResult]{}, loadErr
 			}
@@ -207,7 +207,7 @@ func (commands *Commands) Publish(
 			if previewErr != nil || len(preview.ValidationFailures) > 0 || !confirmationMatches(input.Confirmation, preview) {
 				return publishRejection(rejection{Code: "stale_preview", Message: ErrStalePreview.Error()})
 			}
-			stored, publishErr := transaction.Publish(actor.Context(ctx), store.PublishParams{
+			stored, publishErr := transaction.Rundown().Publish(actor.Context(ctx), store.PublishParams{
 				EventID:                   input.EventID,
 				ExpectedDraftRevision:     input.Confirmation.DraftRevision,
 				ExpectedPublishedRevision: input.Confirmation.PublishedRevision,

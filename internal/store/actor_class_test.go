@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/dotwaffle/beamers/internal/systemactor"
@@ -122,24 +123,48 @@ func TestEntrypointDeclarationsNameOnlyRealMethods(t *testing.T) {
 }
 
 // exportedEntrypoints returns "ReceiverType.MethodName" for every exported
-// method on *SQLite and *CommandTx.
+// method on *SQLite and *CommandTx. A domain view that *CommandTx returns
+// from an accessor method contributes its methods under the "CommandTx"
+// receiver, because requireActor keys them that way. The accessors themselves
+// are not entrypoints.
 func exportedEntrypoints(t *testing.T) []string {
 	t.Helper()
 
 	var keys []string
-	for _, named := range []struct {
-		receiver string
-		typ      reflect.Type
-	}{
-		{"SQLite", reflect.TypeFor[*SQLite]()},
-		{"CommandTx", reflect.TypeFor[*CommandTx]()},
-	} {
-		for method := range named.typ.Methods() {
-			if !method.IsExported() {
-				continue
-			}
-			keys = append(keys, named.receiver+"."+method.Name)
+	for method := range reflect.TypeFor[*SQLite]().Methods() {
+		if method.IsExported() {
+			keys = append(keys, "SQLite."+method.Name)
 		}
 	}
+	for method := range reflect.TypeFor[*CommandTx]().Methods() {
+		if !method.IsExported() {
+			continue
+		}
+		if view, ok := commandViewType(method); ok {
+			for viewMethod := range view.Methods() {
+				if viewMethod.IsExported() {
+					keys = append(keys, "CommandTx."+viewMethod.Name)
+				}
+			}
+			continue
+		}
+		keys = append(keys, "CommandTx."+method.Name)
+	}
 	return keys
+}
+
+// commandViewType reports the view type that a *CommandTx accessor method
+// returns. An accessor takes no argument and returns one struct type from
+// this package whose name ends in "Tx".
+func commandViewType(method reflect.Method) (reflect.Type, bool) {
+	signature := method.Type
+	if signature.NumIn() != 1 || signature.NumOut() != 1 {
+		return nil, false
+	}
+	result := signature.Out(0)
+	if result.Kind() != reflect.Struct || result.PkgPath() != reflect.TypeFor[CommandTx]().PkgPath() ||
+		!strings.HasSuffix(result.Name(), "Tx") {
+		return nil, false
+	}
+	return result, true
 }

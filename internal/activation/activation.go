@@ -144,7 +144,7 @@ func (service *Service) Activate(
 			return result, nil
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[ActiveEvent], error) {
-			state, loadErr := transaction.LoadActivationPreflight(actor.Context(ctx), input.EventID)
+			state, loadErr := transaction.Events().LoadActivationPreflight(actor.Context(ctx), input.EventID)
 			if errors.Is(loadErr, ErrEventNotFound) {
 				return activationRejection(ErrEventNotFound), nil
 			}
@@ -158,7 +158,7 @@ func (service *Service) Activate(
 			if input.Confirmation != preflight.Confirmation {
 				return activationRejection(ErrStalePreflight), nil
 			}
-			stored, activateErr := transaction.ActivateEvent(
+			stored, activateErr := transaction.Events().ActivateEvent(
 				actor.Context(ctx), input.EventID,
 				input.Confirmation.EventRevision, input.Confirmation.PublishedRevision,
 				input.Confirmation.ActivationGeneration,

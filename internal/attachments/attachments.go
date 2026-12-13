@@ -474,7 +474,7 @@ func (service *Service) storeVersion(
 			// Re-sample the clock at the transactional authorization boundary so a
 			// slow upload cannot commit across its fixed cutoff.
 			params.Now = service.now().UTC()
-			stored, saveErr := transaction.SaveAttachmentVersion(ctx, params)
+			stored, saveErr := transaction.Competition().SaveAttachmentVersion(ctx, params)
 			if saveErr != nil {
 				rejection, rejected := attachmentUploadRejection(saveErr)
 				if rejected {
@@ -826,7 +826,7 @@ func (service *Service) ConfigureEventRelease(
 		Apply: auditReleaseRejections(func(transaction *store.CommandTx) (
 			command.Execution[store.AttachmentReleaseConfiguration], error,
 		) {
-			configured, configureErr := transaction.ConfigureEventAttachmentRelease(
+			configured, configureErr := transaction.Competition().ConfigureEventAttachmentRelease(
 				actor.Context(ctx), store.ConfigureEventAttachmentReleaseParams{
 					EventID: input.EventID, ExpectedRevision: input.ExpectedRevision,
 					Policy: input.Policy, CueSessionID: input.CueSessionID,
@@ -872,7 +872,7 @@ func (service *Service) ConfigureCompetitionRelease(
 			Apply: auditReleaseRejections(func(transaction *store.CommandTx) (
 				command.Execution[store.CompetitionAttachmentReleaseConfiguration], error,
 			) {
-				configured, configureErr := transaction.ConfigureCompetitionAttachmentRelease(
+				configured, configureErr := transaction.Competition().ConfigureCompetitionAttachmentRelease(
 					actor.Context(ctx), store.ConfigureCompetitionAttachmentReleaseParams{
 						EventID: input.EventID, SessionID: input.SessionID,
 						ExpectedRevision: input.ExpectedRevision,
@@ -918,7 +918,7 @@ func (service *Service) SetVersionRelease(
 		Apply: auditReleaseRejections(func(
 			transaction *store.CommandTx,
 		) (command.Execution[Version], error) {
-			updated, updateErr := transaction.SetAttachmentVersionRelease(
+			updated, updateErr := transaction.Competition().SetAttachmentVersionRelease(
 				actor.Context(ctx), store.SetAttachmentVersionReleaseParams{
 					EventID: input.EventID, VersionID: input.VersionID,
 					ExpectedRevision: input.ExpectedRevision,
@@ -987,7 +987,7 @@ func (service *Service) FireReleaseCue(
 		Apply: auditReleaseRejections(func(transaction *store.CommandTx) (
 			command.Execution[store.AttachmentReleaseConfiguration], error,
 		) {
-			fired, fireErr := transaction.FireEventAttachmentReleaseCue(
+			fired, fireErr := transaction.Competition().FireEventAttachmentReleaseCue(
 				actor.Context(ctx),
 				input.EventID,
 				input.ExpectedRevision,
@@ -1127,7 +1127,7 @@ func (service *Service) CreateReopenWindow(
 			return window, decodeErr
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[store.ReopenWindow], error) {
-			window, createErr := transaction.CreateReopenWindow(
+			window, createErr := transaction.Competition().CreateReopenWindow(
 				actor.Context(ctx), input.EventID, input.TargetType, input.TargetID,
 				strings.TrimSpace(input.Reason), input.ExpiresAt.UTC(), actor.ID, now,
 			)
@@ -1190,7 +1190,7 @@ func (service *Service) UpdateReopenWindow(
 			return window, decodeErr
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[store.ReopenWindow], error) {
-			window, updateErr := transaction.UpdateReopenWindow(
+			window, updateErr := transaction.Competition().UpdateReopenWindow(
 				actor.Context(ctx), input.EventID, input.WindowID, input.ExpectedRevision,
 				input.ExpiresAt.UTC(), input.Close, now,
 			)

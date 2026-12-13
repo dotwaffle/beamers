@@ -38,7 +38,7 @@ func TestPresentationSubmitterAssignmentReplacementAndAccess(t *testing.T) {
 	second := createSubmissionTestAccount(t, client, ctx, "blair-speaker", "Blair Speaker")
 
 	assign := beginSubmissionTestCommand(t, installation, ctx)
-	assigned, err := assign.AssignPresentationSubmitter(
+	assigned, err := assign.Presentation().AssignPresentationSubmitter(
 		ctx,
 		AssignPresentationSubmitterParams{
 			EventID: event.ID, SessionID: presentation.ID,
@@ -52,7 +52,7 @@ func TestPresentationSubmitterAssignmentReplacementAndAccess(t *testing.T) {
 	commitSubmissionTestCommand(t, assign)
 
 	replace := beginSubmissionTestCommand(t, installation, ctx)
-	replaced, err := replace.AssignPresentationSubmitter(
+	replaced, err := replace.Presentation().AssignPresentationSubmitter(
 		ctx,
 		AssignPresentationSubmitterParams{
 			EventID: event.ID, SessionID: presentation.ID,
@@ -76,7 +76,7 @@ func TestPresentationSubmitterAssignmentReplacementAndAccess(t *testing.T) {
 	}
 
 	wrongOwner := beginSubmissionTestCommand(t, installation, ctx)
-	_, err = wrongOwner.UpdatePresentationSubmission(
+	_, err = wrongOwner.Presentation().UpdatePresentationSubmission(
 		ctx,
 		UpdatePresentationSubmissionParams{
 			EventID: event.ID, SessionID: presentation.ID, AccountID: first.ID,
@@ -90,7 +90,7 @@ func TestPresentationSubmitterAssignmentReplacementAndAccess(t *testing.T) {
 	rollbackSubmissionTestCommand(t, wrongOwner)
 
 	update := beginSubmissionTestCommand(t, installation, ctx)
-	updated, err := update.UpdatePresentationSubmission(
+	updated, err := update.Presentation().UpdatePresentationSubmission(
 		ctx,
 		UpdatePresentationSubmissionParams{
 			EventID: event.ID, SessionID: presentation.ID, AccountID: second.ID,
@@ -106,7 +106,7 @@ func TestPresentationSubmitterAssignmentReplacementAndAccess(t *testing.T) {
 	commitSubmissionTestCommand(t, update)
 
 	closed := beginSubmissionTestCommand(t, installation, ctx)
-	_, err = closed.UpdatePresentationSubmission(
+	_, err = closed.Presentation().UpdatePresentationSubmission(
 		ctx,
 		UpdatePresentationSubmissionParams{
 			EventID: event.ID, SessionID: presentation.ID, AccountID: second.ID,
@@ -135,7 +135,7 @@ func TestPresentationSubmitterAssignmentReplacementAndAccess(t *testing.T) {
 		SaveX(ctx)
 
 	afterStart := beginSubmissionTestCommand(t, installation, ctx)
-	_, err = afterStart.UpdatePresentationSubmission(
+	_, err = afterStart.Presentation().UpdatePresentationSubmission(
 		ctx,
 		UpdatePresentationSubmissionParams{
 			EventID: event.ID, SessionID: presentation.ID, AccountID: second.ID,
@@ -150,7 +150,7 @@ func TestPresentationSubmitterAssignmentReplacementAndAccess(t *testing.T) {
 
 	for index := 1; index <= 2; index++ {
 		upload := beginSubmissionTestCommand(t, installation, ctx)
-		version, uploadErr := upload.SaveAttachmentVersion(
+		version, uploadErr := upload.Competition().SaveAttachmentVersion(
 			ctx,
 			SaveAttachmentVersionParams{
 				Authorization: UploadAuthorization{
@@ -171,7 +171,7 @@ func TestPresentationSubmitterAssignmentReplacementAndAccess(t *testing.T) {
 	}
 
 	wrongUpload := beginSubmissionTestCommand(t, installation, ctx)
-	_, err = wrongUpload.SaveAttachmentVersion(
+	_, err = wrongUpload.Competition().SaveAttachmentVersion(
 		ctx,
 		SaveAttachmentVersionParams{
 			Authorization: UploadAuthorization{

@@ -146,7 +146,7 @@ func TestFirstPublicationAssignsSlugToMigratedEvent(t *testing.T) {
 		t.Fatalf("begin Event update: %v", err)
 	}
 	defer func() { _ = transaction.Rollback() }()
-	updated, err := transaction.UpdateEvent(hostMaintenanceContext(t.Context()), UpdateEventParams{
+	updated, err := transaction.Events().UpdateEvent(hostMaintenanceContext(t.Context()), UpdateEventParams{
 		EventID: legacy.ID, Name: legacy.Name, Public: true,
 		PlannedStartDate: legacy.PlannedStartDate, PlannedEndDate: legacy.PlannedEndDate,
 		Timezone: legacy.Timezone, EventLocale: legacy.EventLocale,
@@ -191,7 +191,7 @@ func TestEventSlugAliasesShareNamespaceAndPermitWarnedReuse(t *testing.T) {
 			t.Fatalf("begin Event Slug update: %v", err)
 		}
 		defer func() { _ = transaction.Rollback() }()
-		updated, err := transaction.UpdateEvent(hostMaintenanceContext(ctx), UpdateEventParams{
+		updated, err := transaction.Events().UpdateEvent(hostMaintenanceContext(ctx), UpdateEventParams{
 			EventID: found.ID, Name: found.Name, Public: true, PublicSlug: slug,
 			PlannedStartDate: found.PlannedStartDate, PlannedEndDate: found.PlannedEndDate,
 			Timezone: found.Timezone, EventLocale: found.EventLocale,
@@ -231,7 +231,7 @@ func TestEventSlugAliasesShareNamespaceAndPermitWarnedReuse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Event Slug Alias pruning: %v", err)
 	}
-	if _, err = transaction.PruneEventSlugAlias(ctx, aliases[0].ID); err != nil {
+	if _, err = transaction.Events().PruneEventSlugAlias(ctx, aliases[0].ID); err != nil {
 		t.Fatalf("prune Event Slug Alias: %v", err)
 	}
 	if err = transaction.Commit(); err != nil {
@@ -411,7 +411,7 @@ func createEventCommand(
 		PayloadHash: params.PayloadHash, Action: "CreateEvent", TargetType: "Event", Now: params.Now,
 	}
 	return executeTestCommand(t, installation, ctx, identity, func(transaction *CommandTx) (Event, error) {
-		return transaction.CreateEvent(ctx, params)
+		return transaction.Events().CreateEvent(ctx, params)
 	}, func(created Event) string { return strconv.Itoa(created.ID) })
 }
 
@@ -427,7 +427,7 @@ func createAccountCommand(
 		PayloadHash: params.PayloadHash, Action: "CreateAccount", TargetType: "Account", Now: params.Now,
 	}
 	return executeTestCommand(t, installation, ctx, identity, func(transaction *CommandTx) (AccountCredential, error) {
-		return transaction.CreateAccount(ctx, params)
+		return transaction.Access().CreateAccount(ctx, params)
 	}, func(created AccountCredential) string { return strconv.Itoa(created.ID) })
 }
 
@@ -444,7 +444,7 @@ func grantEventAccessCommand(
 		TargetID: strconv.Itoa(params.EventID) + ":" + strconv.Itoa(params.AccountID), Now: params.Now,
 	}
 	return executeTestCommand(t, installation, ctx, identity, func(transaction *CommandTx) (EventGrant, error) {
-		return transaction.GrantEventAccess(ctx, params)
+		return transaction.Events().GrantEventAccess(ctx, params)
 	}, nil)
 }
 

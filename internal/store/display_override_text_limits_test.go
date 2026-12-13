@@ -43,7 +43,7 @@ func TestDisplayOverrideTextCountsCharacters(t *testing.T) {
 		{
 			name: "Stage Message Preset",
 			activate: func(transaction *CommandTx, value string) (string, error) {
-				configuration, err := transaction.ConfigureStageMessages(producerContext, ConfigureStageMessagesParams{
+				configuration, err := transaction.Displays().ConfigureStageMessages(producerContext, ConfigureStageMessagesParams{
 					EventID: event.ID, ExpectedRevision: configurationRevision, DefaultDurationSeconds: 10,
 					Presets: []StageMessagePreset{{Key: "wrap", Text: value, TargetGroupKey: "venue"}},
 				})
@@ -57,7 +57,7 @@ func TestDisplayOverrideTextCountsCharacters(t *testing.T) {
 		{
 			name: "Stage Message",
 			activate: func(transaction *CommandTx, value string) (string, error) {
-				created, err := transaction.ActivateStageMessage(producerContext, ActivateStageMessageParams{
+				created, err := transaction.Displays().ActivateStageMessage(producerContext, ActivateStageMessageParams{
 					EventID: event.ID, Text: value, TargetGroupKey: "venue", UntilCleared: true, Now: now,
 				})
 				return created.Text, err
@@ -66,7 +66,7 @@ func TestDisplayOverrideTextCountsCharacters(t *testing.T) {
 		{
 			name: "Technical Difficulties",
 			activate: func(transaction *CommandTx, value string) (string, error) {
-				created, err := transaction.ActivateTechnicalDifficulties(producerContext, ActivateTechnicalDifficultiesParams{
+				created, err := transaction.Displays().ActivateTechnicalDifficulties(producerContext, ActivateTechnicalDifficultiesParams{
 					EventID: event.ID, TargetGroupKey: "venue", Text: value, UntilCleared: true, Now: now,
 				})
 				return created.Text, err
@@ -75,7 +75,7 @@ func TestDisplayOverrideTextCountsCharacters(t *testing.T) {
 		{
 			name: "Urgent Notice",
 			activate: func(transaction *CommandTx, value string) (string, error) {
-				created, err := transaction.ActivatePriorityOverride(producerContext, ActivatePriorityOverrideParams{
+				created, err := transaction.Displays().ActivatePriorityOverride(producerContext, ActivatePriorityOverrideParams{
 					EventID: event.ID, Target: DisplayOverrideTarget{Type: DisplayOverrideTargetEvent},
 					Kind: DisplayOverrideUrgentNotice, Presentation: DisplayOverrideOverlay,
 					Text: value, UntilCleared: true, Now: now,
@@ -126,7 +126,7 @@ func TestStageMessagePresetsFitTheirField(t *testing.T) {
 	revision := 0
 	configure := func(presets []StageMessagePreset) error {
 		transaction := beginCommand(t, installationStore, producerContext)
-		configuration, err := transaction.ConfigureStageMessages(producerContext, ConfigureStageMessagesParams{
+		configuration, err := transaction.Displays().ConfigureStageMessages(producerContext, ConfigureStageMessagesParams{
 			EventID: event.ID, ExpectedRevision: revision, DefaultDurationSeconds: 10, Presets: presets,
 		})
 		if err != nil {

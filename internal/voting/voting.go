@@ -141,7 +141,7 @@ func (service *Service) Issue(
 					return command.Execution[[]IssuedKey]{}, tokenErr
 				}
 				normalized, _ := normalizeVotingToken(token)
-				created, createErr := transaction.CreateVotingKey(ctx, store.VotingKeyParams{
+				created, createErr := transaction.Voting().CreateVotingKey(ctx, store.VotingKeyParams{
 					EventID: input.EventID, TokenHash: tokenDigest(normalized),
 					CreatedAt: now, ExpiresAt: input.ExpiresAt.UTC(),
 				})
@@ -197,7 +197,7 @@ func (service *Service) Redeem(
 			return stored, decodeErr
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[struct{}], error) {
-			_, redeemErr := transaction.RedeemVotingKey(
+			_, redeemErr := transaction.Voting().RedeemVotingKey(
 				ctx, tokenDigest(normalized), eventID, actor.ID, now,
 			)
 			switch {
@@ -266,7 +266,7 @@ func (service *Service) Revoke(
 			return original, err
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[Key], error) {
-			revoked, revokeErr := transaction.RevokeVotingKey(ctx, eventID, keyID, now)
+			revoked, revokeErr := transaction.Voting().RevokeVotingKey(ctx, eventID, keyID, now)
 			if errors.Is(revokeErr, store.ErrVotingKeyUnavailable) {
 				return reject[Key](ErrKeyUnavailable), nil
 			}

@@ -731,7 +731,7 @@ func (fixture *Fixture) ReplaceProgramOutput(tb testing.TB, ceremony int, durati
 		tb.Fatalf("begin Override: %v", err)
 	}
 	defer func() { _ = transaction.Rollback() }()
-	if _, err = transaction.ActivatePriorityOverride(ctx, store.ActivatePriorityOverrideParams{
+	if _, err = transaction.Displays().ActivatePriorityOverride(ctx, store.ActivatePriorityOverrideParams{
 		EventID: fixture.EventID,
 		Target: store.DisplayOverrideTarget{
 			Type: store.DisplayOverrideTargetProgramChannel, ID: fixture.Ceremonies[ceremony].ID,

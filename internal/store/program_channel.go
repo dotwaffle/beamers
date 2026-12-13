@@ -261,14 +261,14 @@ func (transaction *CommandTx) LoadProgramChannelAt(
 // before its first write, and writes nothing. A caller records a refusal of
 // this check. An error of TakeProgramItem after a passed check is a failure
 // of the write itself.
-func (transaction *CommandTx) CheckTakeProgramItem(
+func (view ProgramTx) CheckTakeProgramItem(
 	ctx context.Context,
 	params TakeProgramItemParams,
 ) error {
 	if err := requireActor(ctx, "CommandTx.CheckTakeProgramItem"); err != nil {
 		return err
 	}
-	_, err := transaction.planTakeProgramItem(ctx, params)
+	_, err := view.tx.planTakeProgramItem(ctx, params)
 	return err
 }
 
@@ -335,7 +335,7 @@ func (transaction *CommandTx) planTakeProgramItem(
 }
 
 // TakeProgramItem atomically commits Program Output and any first Entry lock.
-func (transaction *CommandTx) TakeProgramItem(
+func (view ProgramTx) TakeProgramItem(
 	ctx context.Context,
 	params TakeProgramItemParams,
 ) (ProgramChannelState, error) {
@@ -343,18 +343,18 @@ func (transaction *CommandTx) TakeProgramItem(
 		return ProgramChannelState{}, err
 	}
 
-	plan, err := transaction.planTakeProgramItem(ctx, params)
+	plan, err := view.tx.planTakeProgramItem(ctx, params)
 	if err != nil {
 		return plan.state, err
 	}
 	state, selected, index := plan.state, plan.selected, plan.index
 	if selected.Kind == ProgramItemEntry {
-		if _, err = transaction.takeCompetitionEntrySlide(ctx, plan.entry); err != nil {
+		if _, err = view.tx.takeCompetitionEntrySlide(ctx, plan.entry); err != nil {
 			return ProgramChannelState{}, err
 		}
 	}
 	if selected.Kind == ProgramItemResult {
-		if updateErr := transaction.savePrizegivingStageState(
+		if updateErr := view.tx.savePrizegivingStageState(
 			ctx,
 			params.EventID,
 			params.SessionID,
@@ -368,7 +368,7 @@ func (transaction *CommandTx) TakeProgramItem(
 	if index == cursor+1 {
 		cursor = index
 	}
-	update := transaction.transaction.Session.UpdateOneID(params.SessionID).
+	update := view.tx.transaction.Session.UpdateOneID(params.SessionID).
 		Where(session.ProgramOutputRevisionEQ(params.ExpectedRevision)).
 		SetProgramOutputKind(session.ProgramOutputKind(selected.Kind)).
 		SetProgramOutputRevision(params.ExpectedRevision + 1).
@@ -395,7 +395,7 @@ func (transaction *CommandTx) TakeProgramItem(
 		return ProgramChannelState{}, opaqueError("commit Program Output", err)
 	}
 	return loadProgramChannel(
-		ctx, transaction.transaction.Client(), params.EventID, params.SessionID, params.Now,
+		ctx, view.tx.transaction.Client(), params.EventID, params.SessionID, params.Now,
 	)
 }
 
@@ -440,7 +440,7 @@ func (transaction *CommandTx) checkPrizegivingResultAction(
 }
 
 // ApplyPrizegivingResultAction atomically persists stage and Program Output state.
-func (transaction *CommandTx) ApplyPrizegivingResultAction(
+func (view ProgramTx) ApplyPrizegivingResultAction(
 	ctx context.Context,
 	params PrizegivingResultActionParams,
 ) (ProgramChannelState, error) {
@@ -448,12 +448,12 @@ func (transaction *CommandTx) ApplyPrizegivingResultAction(
 		return ProgramChannelState{}, err
 	}
 
-	if err := transaction.checkPrizegivingResultAction(
+	if err := view.tx.checkPrizegivingResultAction(
 		ctx, params.EventID, params.SessionID,
 	); err != nil {
 		return ProgramChannelState{}, err
 	}
-	current, err := transaction.LoadProgramChannelAt(
+	current, err := view.tx.LoadProgramChannelAt(
 		ctx,
 		params.EventID,
 		params.SessionID,
@@ -473,7 +473,7 @@ func (transaction *CommandTx) ApplyPrizegivingResultAction(
 		params.State.Ref != params.Item.Result.Ref {
 		return ProgramChannelState{}, ErrProgramItem
 	}
-	if updateErr := transaction.savePrizegivingStageState(
+	if updateErr := view.tx.savePrizegivingStageState(
 		ctx,
 		params.EventID,
 		params.SessionID,
@@ -482,7 +482,7 @@ func (transaction *CommandTx) ApplyPrizegivingResultAction(
 	); updateErr != nil {
 		return ProgramChannelState{}, updateErr
 	}
-	_, err = transaction.transaction.Session.UpdateOneID(params.SessionID).
+	_, err = view.tx.transaction.Session.UpdateOneID(params.SessionID).
 		Where(
 			session.EventIDEQ(params.EventID),
 			session.ProgramOutputRevisionEQ(params.ExpectedRevision),
@@ -505,14 +505,14 @@ func (transaction *CommandTx) ApplyPrizegivingResultAction(
 			err,
 		)
 	}
-	return transaction.LoadProgramChannelAt(
+	return view.tx.LoadProgramChannelAt(
 		ctx, params.EventID, params.SessionID, params.ObservedAt,
 	)
 }
 
 // SkipPrizegivingResultFromStage advances past one unpresented Result while
 // preserving the current Program Output.
-func (transaction *CommandTx) SkipPrizegivingResultFromStage(
+func (view ProgramTx) SkipPrizegivingResultFromStage(
 	ctx context.Context,
 	params SkipPrizegivingResultFromStageParams,
 ) (ProgramChannelState, error) {
@@ -520,12 +520,12 @@ func (transaction *CommandTx) SkipPrizegivingResultFromStage(
 		return ProgramChannelState{}, err
 	}
 
-	if err := transaction.checkPrizegivingResultAction(
+	if err := view.tx.checkPrizegivingResultAction(
 		ctx, params.EventID, params.SessionID,
 	); err != nil {
 		return ProgramChannelState{}, err
 	}
-	current, err := transaction.LoadProgramChannel(
+	current, err := view.tx.LoadProgramChannel(
 		ctx,
 		params.EventID,
 		params.SessionID,
@@ -544,7 +544,7 @@ func (transaction *CommandTx) SkipPrizegivingResultFromStage(
 		!current.Next.SameIdentity(selected) {
 		return ProgramChannelState{}, ErrProgramItem
 	}
-	if updateErr := transaction.savePrizegivingStageState(
+	if updateErr := view.tx.savePrizegivingStageState(
 		ctx,
 		params.EventID,
 		params.SessionID,
@@ -553,7 +553,7 @@ func (transaction *CommandTx) SkipPrizegivingResultFromStage(
 	); updateErr != nil {
 		return ProgramChannelState{}, updateErr
 	}
-	_, err = transaction.transaction.Session.UpdateOneID(params.SessionID).
+	_, err = view.tx.transaction.Session.UpdateOneID(params.SessionID).
 		Where(
 			session.EventIDEQ(params.EventID),
 			session.ProgramOutputRevisionEQ(params.ExpectedRevision),
@@ -570,7 +570,7 @@ func (transaction *CommandTx) SkipPrizegivingResultFromStage(
 			err,
 		)
 	}
-	return transaction.LoadProgramChannel(ctx, params.EventID, params.SessionID)
+	return view.tx.LoadProgramChannel(ctx, params.EventID, params.SessionID)
 }
 
 func loadProgramChannel(

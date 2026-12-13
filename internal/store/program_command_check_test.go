@@ -81,7 +81,7 @@ func TestProgramCommandChecksRefuseBeforeAnyWrite(t *testing.T) {
 	}
 	checkTake := func(params TakeProgramItemParams) error {
 		return checkInCommittedCommand(t, installation, ctx, func(command *CommandTx) error {
-			return command.CheckTakeProgramItem(ctx, params)
+			return command.Program().CheckTakeProgramItem(ctx, params)
 		})
 	}
 	checkResult := func() error {
@@ -134,7 +134,7 @@ func TestProgramCommandChecksRefuseBeforeAnyWrite(t *testing.T) {
 	}
 	checkDefer := func(params DeferCompetitionEntryParams) error {
 		return checkInCommittedCommand(t, installation, ctx, func(command *CommandTx) error {
-			return command.CheckDeferCompetitionEntry(ctx, params)
+			return command.Program().CheckDeferCompetitionEntry(ctx, params)
 		})
 	}
 	staleDefer := deferEntry
@@ -207,7 +207,7 @@ func TestTakeCheckRefusesAResultBeforeItsCeremonyIsLive(t *testing.T) {
 		},
 	}
 	err := checkInCommittedCommand(t, installation, ctx, func(command *CommandTx) error {
-		return command.CheckTakeProgramItem(ctx, take)
+		return command.Program().CheckTakeProgramItem(ctx, take)
 	})
 	if !errors.Is(err, ErrPrizegivingNotLive) {
 		t.Fatalf("Result Take check before the Ceremony is Live = %v, want %v", err, ErrPrizegivingNotLive)
@@ -338,8 +338,8 @@ func TestProgramCommandChecksRefuseAnUndeclaredActor(t *testing.T) {
 	}()
 	ctx := systemactor.NewContext(t.Context(), systemactor.Display)
 	checks := map[string]error{
-		"CheckTakeProgramItem":         command.CheckTakeProgramItem(ctx, TakeProgramItemParams{}),
-		"CheckDeferCompetitionEntry":   command.CheckDeferCompetitionEntry(ctx, DeferCompetitionEntryParams{}),
+		"CheckTakeProgramItem":         command.Program().CheckTakeProgramItem(ctx, TakeProgramItemParams{}),
+		"CheckDeferCompetitionEntry":   command.Program().CheckDeferCompetitionEntry(ctx, DeferCompetitionEntryParams{}),
 		"CheckPrizegivingResultAction": command.CheckPrizegivingResultAction(ctx, 0, 0),
 	}
 	for name, err := range checks {

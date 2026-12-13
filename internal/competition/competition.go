@@ -545,7 +545,7 @@ func (service *Service) ConfigureEntryOrder(
 		ctx, actor, input.EventID, input.SessionID, input.CommandID,
 		"ConfigureCompetitionEntryOrder", input,
 		func(transaction *store.CommandTx, now time.Time) (store.EntryOrderState, error) {
-			return transaction.ConfigureCompetitionEntryOrder(
+			return transaction.Competition().ConfigureCompetitionEntryOrder(
 				actor.Context(ctx), store.ConfigureEntryOrderParams{
 					EventID: input.EventID, SessionID: input.SessionID,
 					ExpectedRevision: input.ExpectedRevision,
@@ -651,7 +651,7 @@ func (service *Service) ConfigureReadiness(
 			return readiness(stored), nil
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[Readiness], error) {
-			stored, applyErr := transaction.ConfigureCompetitionReadiness(
+			stored, applyErr := transaction.Competition().ConfigureCompetitionReadiness(
 				actor.Context(ctx), store.ConfigureCompetitionReadinessParams{
 					EventID: input.EventID, SessionID: input.SessionID,
 					ExpectedReadinessRevision: input.ExpectedReadinessRevision,
@@ -713,7 +713,7 @@ func (service *Service) ConfigureSubmissionEligibility(
 			command.Execution[SubmissionEligibilityState],
 			error,
 		) {
-			stored, applyErr := transaction.ConfigureCompetitionSubmissionEligibility(
+			stored, applyErr := transaction.Competition().ConfigureCompetitionSubmissionEligibility(
 				actor.Context(ctx),
 				store.ConfigureSubmissionEligibilityParams{
 					EventID: input.EventID, SessionID: input.SessionID,
@@ -746,7 +746,7 @@ func (service *Service) CreateEntry(ctx context.Context, actor auth.Account, inp
 	return service.execute(ctx, actor, input.EventID, input.CommandID, "CreateCompetitionEntry", "unidentified", input,
 		service.notifyEntries,
 		func(transaction *store.CommandTx, now time.Time) (store.CompetitionEntry, error) {
-			return transaction.CreateCompetitionEntry(actor.Context(ctx), store.CreateCompetitionEntryParams{
+			return transaction.Competition().CreateCompetitionEntry(actor.Context(ctx), store.CreateCompetitionEntryParams{
 				EventID: input.EventID, SessionID: input.SessionID, Name: input.Name,
 				PublicDetails: input.PublicDetails, CrewNotes: input.CrewNotes, Now: now,
 			})
@@ -786,7 +786,7 @@ func (service *Service) CreateSubmission(
 		command.Authorization{Facts: authz.Installation()},
 		service.notifyEntries,
 		func(transaction *store.CommandTx, now time.Time) (store.CompetitionEntry, error) {
-			return transaction.CreateSubmittedCompetitionEntry(
+			return transaction.Competition().CreateSubmittedCompetitionEntry(
 				actor.Context(ctx),
 				store.CreateSubmittedCompetitionEntryParams{
 					EventID: input.EventID, SessionID: input.SessionID, AccountID: actor.ID,
@@ -809,7 +809,7 @@ func (service *Service) UpdateEntry(ctx context.Context, actor auth.Account, inp
 	return service.execute(ctx, actor, input.EventID, input.CommandID, "UpdateCompetitionEntry", strconv.Itoa(input.EntryID), input,
 		service.notifyEntries,
 		func(transaction *store.CommandTx, now time.Time) (store.CompetitionEntry, error) {
-			return transaction.UpdateCompetitionEntry(actor.Context(ctx), store.UpdateCompetitionEntryParams{
+			return transaction.Competition().UpdateCompetitionEntry(actor.Context(ctx), store.UpdateCompetitionEntryParams{
 				EventID: input.EventID, SessionID: input.SessionID, EntryID: input.EntryID,
 				ExpectedRevision: input.ExpectedRevision, Name: input.Name,
 				PublicDetails: input.PublicDetails, CrewNotes: input.CrewNotes, Now: now,
@@ -850,7 +850,7 @@ func (service *Service) UpdateSubmission(
 		command.Authorization{Facts: authz.Installation()},
 		service.notifyEntries,
 		func(transaction *store.CommandTx, now time.Time) (store.CompetitionEntry, error) {
-			return transaction.UpdateSubmittedCompetitionEntry(
+			return transaction.Competition().UpdateSubmittedCompetitionEntry(
 				actor.Context(ctx),
 				store.UpdateSubmittedCompetitionEntryParams{
 					EventID: input.EventID, SessionID: input.SessionID,
@@ -891,7 +891,7 @@ func (service *Service) AssignSubmitter(
 		input,
 		nil,
 		func(transaction *store.CommandTx, _ time.Time) (store.CompetitionEntry, error) {
-			return transaction.AssignCompetitionEntrySubmitter(
+			return transaction.Competition().AssignCompetitionEntrySubmitter(
 				actor.Context(ctx),
 				store.AssignCompetitionEntrySubmitterParams{
 					EventID: input.EventID, SessionID: input.SessionID,
@@ -922,7 +922,7 @@ func (service *Service) ChangeDisposition(
 	return service.execute(ctx, actor, input.EventID, input.CommandID, "ChangeCompetitionEntryDisposition", strconv.Itoa(input.EntryID), input,
 		service.notifyEntries,
 		func(transaction *store.CommandTx, now time.Time) (store.CompetitionEntry, error) {
-			return transaction.ChangeCompetitionEntryDisposition(actor.Context(ctx), store.ChangeCompetitionEntryDispositionParams{
+			return transaction.Competition().ChangeCompetitionEntryDisposition(actor.Context(ctx), store.ChangeCompetitionEntryDispositionParams{
 				EventID: input.EventID, SessionID: input.SessionID, EntryID: input.EntryID,
 				ExpectedRevision: input.ExpectedRevision, Disposition: string(input.Disposition),
 				ConfirmedLive: input.ConfirmedLiveOverride, Now: now,
@@ -949,7 +949,7 @@ func (service *Service) ReviewEntry(
 		strconv.Itoa(input.EntryID), input,
 		nil,
 		func(transaction *store.CommandTx, now time.Time) (store.CompetitionEntry, error) {
-			return transaction.ReviewCompetitionEntry(
+			return transaction.Competition().ReviewCompetitionEntry(
 				actor.Context(ctx), store.ReviewCompetitionEntryParams{
 					EventID: input.EventID, SessionID: input.SessionID, EntryID: input.EntryID,
 					ExpectedRevision: input.ExpectedRevision, ReviewerAccountID: actor.ID, Now: now,
@@ -989,7 +989,7 @@ func (service *Service) RecordTechnicalFailure(
 		input,
 		nil,
 		func(transaction *store.CommandTx, _ time.Time) (store.CompetitionEntry, error) {
-			return transaction.RecordCompetitionTechnicalFailure(
+			return transaction.Competition().RecordCompetitionTechnicalFailure(
 				actor.Context(ctx),
 				store.TechnicalFailureParams{
 					EventID: input.EventID, SessionID: input.SessionID, EntryID: input.EntryID,
@@ -1033,7 +1033,7 @@ func (service *Service) ResolveEntry(
 		input,
 		service.notifySchedule,
 		func(transaction *store.CommandTx, now time.Time) (store.CompetitionEntry, error) {
-			return transaction.ResolveCompetitionEntry(
+			return transaction.Competition().ResolveCompetitionEntry(
 				actor.Context(ctx),
 				store.ResolveCompetitionEntryParams{
 					EventID: input.EventID, SessionID: input.SessionID, EntryID: input.EntryID,
@@ -1070,7 +1070,7 @@ func (service *Service) SetEntryReleaseHold(
 		strconv.Itoa(input.EntryID), input,
 		service.notifySchedule,
 		func(transaction *store.CommandTx, _ time.Time) (store.CompetitionEntry, error) {
-			return transaction.SetCompetitionEntryReleaseHold(
+			return transaction.Competition().SetCompetitionEntryReleaseHold(
 				actor.Context(ctx), store.SetCompetitionEntryReleaseHoldParams{
 					EventID: input.EventID, SessionID: input.SessionID, EntryID: input.EntryID,
 					ExpectedRevision: input.ExpectedRevision, Hold: input.Hold,
@@ -1118,7 +1118,7 @@ func (service *Service) SetEntryAttachmentReadiness(
 			return attachmentReadiness(stored), nil
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[AttachmentReadiness], error) {
-			stored, applyErr := transaction.SetEntryAttachmentReadiness(
+			stored, applyErr := transaction.Competition().SetEntryAttachmentReadiness(
 				actor.Context(ctx), store.SetEntryAttachmentReadinessParams{
 					EventID: input.EventID, SessionID: input.SessionID, EntryID: input.EntryID,
 					AttachmentVersionID: input.AttachmentVersionID,

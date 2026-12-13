@@ -122,7 +122,7 @@ func (installation *SQLite) LoadAccountPresentationSubmissions(
 }
 
 // AssignPresentationSubmitter assigns or replaces one enabled Account.
-func (transaction *CommandTx) AssignPresentationSubmitter(
+func (view PresentationTx) AssignPresentationSubmitter(
 	ctx context.Context,
 	params AssignPresentationSubmitterParams,
 ) (PresentationSubmission, error) {
@@ -132,7 +132,7 @@ func (transaction *CommandTx) AssignPresentationSubmitter(
 
 	found, version, foundEvent, err := loadPresentationSubmission(
 		ctx,
-		transaction.transaction.Client(),
+		view.tx.transaction.Client(),
 		params.EventID,
 		params.SessionID,
 	)
@@ -143,7 +143,7 @@ func (transaction *CommandTx) AssignPresentationSubmitter(
 	if found.PresentationSubmissionRevision != params.ExpectedRevision {
 		return current, ErrPresentationSubmissionRevision
 	}
-	enabled, err := transaction.transaction.Account.Query().
+	enabled, err := view.tx.transaction.Account.Query().
 		Where(account.IDEQ(params.AccountID), account.DisabledAtIsNil()).
 		Exist(ctx)
 	if err != nil {
@@ -163,7 +163,7 @@ func (transaction *CommandTx) AssignPresentationSubmitter(
 }
 
 // UpdatePresentationSubmission changes approved content during current access.
-func (transaction *CommandTx) UpdatePresentationSubmission(
+func (view PresentationTx) UpdatePresentationSubmission(
 	ctx context.Context,
 	params UpdatePresentationSubmissionParams,
 ) (PresentationSubmission, error) {
@@ -173,7 +173,7 @@ func (transaction *CommandTx) UpdatePresentationSubmission(
 
 	found, version, foundEvent, err := loadPresentationSubmission(
 		ctx,
-		transaction.transaction.Client(),
+		view.tx.transaction.Client(),
 		params.EventID,
 		params.SessionID,
 	)
@@ -187,7 +187,7 @@ func (transaction *CommandTx) UpdatePresentationSubmission(
 	if found.PresentationSubmissionRevision != params.ExpectedRevision {
 		return current, ErrPresentationSubmissionRevision
 	}
-	started, err := transaction.transaction.SessionRun.Query().
+	started, err := view.tx.transaction.SessionRun.Query().
 		Where(sessionrun.SessionIDEQ(params.SessionID)).
 		Exist(ctx)
 	if err != nil {
@@ -198,7 +198,7 @@ func (transaction *CommandTx) UpdatePresentationSubmission(
 	}
 	open, err := uploadTargetOpen(
 		ctx,
-		transaction.transaction.Client(),
+		view.tx.transaction.Client(),
 		UploadAuthorization{
 			EventID: params.EventID, TargetType: UploadTargetPresentation, TargetID: params.SessionID,
 		},

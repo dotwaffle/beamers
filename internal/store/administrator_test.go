@@ -53,7 +53,7 @@ func disableTestAccount(ctx context.Context, installation *SQLite, accountID int
 	if err != nil {
 		return err
 	}
-	if _, err = transaction.DisableAccount(ctx, accountID, time.Now()); err != nil {
+	if _, err = transaction.Access().DisableAccount(ctx, accountID, time.Now()); err != nil {
 		return errors.Join(err, transaction.Rollback())
 	}
 	return transaction.Commit()

@@ -146,7 +146,7 @@ type LiveSessionState struct {
 }
 
 // StartSession creates one Run and advances one Scheduled Session to Live atomically.
-func (transaction *CommandTx) StartSession(
+func (view SessionsTx) StartSession(
 	ctx context.Context,
 	eventID int,
 	sessionID int,
@@ -157,10 +157,10 @@ func (transaction *CommandTx) StartSession(
 		return LiveSessionState{}, err
 	}
 
-	if err := transaction.requireActiveEvent(ctx, eventID); err != nil {
+	if err := view.tx.requireActiveEvent(ctx, eventID); err != nil {
 		return LiveSessionState{}, err
 	}
-	identity, err := transaction.transaction.Session.Query().Where(
+	identity, err := view.tx.transaction.Session.Query().Where(
 		session.IDEQ(sessionID), session.EventIDEQ(eventID),
 	).Only(ctx)
 	if errors.Is(err, privacy.Deny) {
@@ -177,13 +177,13 @@ func (transaction *CommandTx) StartSession(
 		return LiveSessionState{}, err
 	}
 	if identity.LiveStateRevision != expectedRevision {
-		return liveSessionState(ctx, transaction.transaction.SessionRun, identity)
+		return liveSessionState(ctx, view.tx.transaction.SessionRun, identity)
 	}
 	if identity.Lifecycle != session.LifecycleScheduled {
 		return LiveSessionState{}, ErrSessionLifecycleTransition
 	}
 	if snapshot.Type == "Competition" {
-		preflight, preflightErr := transaction.PreflightCompetitionStart(ctx, eventID, sessionID)
+		preflight, preflightErr := view.PreflightCompetitionStart(ctx, eventID, sessionID)
 		if preflightErr != nil {
 			return LiveSessionState{}, preflightErr
 		}
@@ -199,7 +199,7 @@ func (transaction *CommandTx) StartSession(
 	if communicatedStart.IsZero() {
 		communicatedStart = snapshot.PlannedStart
 	}
-	updated, err := transaction.transaction.Session.UpdateOneID(sessionID).
+	updated, err := view.tx.transaction.Session.UpdateOneID(sessionID).
 		Where(
 			session.EventIDEQ(eventID),
 			session.LiveStateRevisionEQ(expectedRevision),
@@ -213,12 +213,12 @@ func (transaction *CommandTx) StartSession(
 		AddLiveStateRevision(1).
 		Save(ctx)
 	if ent.IsNotFound(err) {
-		return transaction.currentLiveSessionState(ctx, eventID, sessionID)
+		return view.tx.currentLiveSessionState(ctx, eventID, sessionID)
 	}
 	if err != nil {
 		return LiveSessionState{}, opaqueError("start Session", err)
 	}
-	run, err := transaction.transaction.SessionRun.Create().
+	run, err := view.tx.transaction.SessionRun.Create().
 		SetSessionID(sessionID).
 		SetActualStart(now).
 		SetSnapshotJSON(string(encoded)).
@@ -227,7 +227,7 @@ func (transaction *CommandTx) StartSession(
 	if err != nil {
 		return LiveSessionState{}, opaqueError("create Session Run", err)
 	}
-	if cueErr := transaction.fireBoundAttachmentReleaseCue(ctx, eventID, sessionID, now); cueErr != nil {
+	if cueErr := view.tx.fireBoundAttachmentReleaseCue(ctx, eventID, sessionID, now); cueErr != nil {
 		return LiveSessionState{}, cueErr
 	}
 	return LiveSessionState{
@@ -238,7 +238,7 @@ func (transaction *CommandTx) StartSession(
 }
 
 // EndSession records Actual End and advances one Live Session to Ended atomically.
-func (transaction *CommandTx) EndSession(
+func (view SessionsTx) EndSession(
 	ctx context.Context,
 	eventID int,
 	sessionID int,
@@ -251,10 +251,10 @@ func (transaction *CommandTx) EndSession(
 		return LiveSessionState{}, err
 	}
 
-	if err := transaction.requireActiveEvent(ctx, eventID); err != nil {
+	if err := view.tx.requireActiveEvent(ctx, eventID); err != nil {
 		return LiveSessionState{}, err
 	}
-	identity, err := transaction.transaction.Session.Query().Where(
+	identity, err := view.tx.transaction.Session.Query().Where(
 		session.IDEQ(sessionID), session.EventIDEQ(eventID),
 	).Only(ctx)
 	if errors.Is(err, privacy.Deny) {
@@ -267,7 +267,7 @@ func (transaction *CommandTx) EndSession(
 		return LiveSessionState{}, opaqueError("load Session live state", err)
 	}
 	if identity.LiveStateRevision != expectedRevision {
-		return liveSessionState(ctx, transaction.transaction.SessionRun, identity)
+		return liveSessionState(ctx, view.tx.transaction.SessionRun, identity)
 	}
 	if identity.Lifecycle != session.LifecycleLive {
 		return LiveSessionState{}, ErrSessionLifecycleTransition
@@ -279,7 +279,7 @@ func (transaction *CommandTx) EndSession(
 		return LiveSessionState{}, opaqueError("load Session type before End", err)
 	}
 	if version.Type == sessionpublishedversion.TypeCompetition {
-		if confirmErr := transaction.confirmCompetitionEnd(
+		if confirmErr := view.tx.confirmCompetitionEnd(
 			ctx,
 			eventID,
 			sessionID,
@@ -291,7 +291,7 @@ func (transaction *CommandTx) EndSession(
 		}
 	}
 	if version.Type == sessionpublishedversion.TypeCeremony {
-		if unresolvedErr := transaction.requirePrizegivingResultsResolved(
+		if unresolvedErr := view.tx.requirePrizegivingResultsResolved(
 			ctx,
 			eventID,
 			sessionID,
@@ -301,7 +301,7 @@ func (transaction *CommandTx) EndSession(
 		}
 	}
 	communicatedEnd := identity.ForecastEnd
-	run, err := transaction.transaction.SessionRun.Query().Where(
+	run, err := view.tx.transaction.SessionRun.Query().Where(
 		sessionrun.SessionIDEQ(sessionID), sessionrun.ActualEndIsNil(),
 	).Order(ent.Desc(sessionrun.FieldID)).First(ctx)
 	if ent.IsNotFound(err) {
@@ -310,7 +310,7 @@ func (transaction *CommandTx) EndSession(
 	if err != nil {
 		return LiveSessionState{}, opaqueError("load Live Session Run", err)
 	}
-	update := transaction.transaction.Session.UpdateOneID(sessionID).
+	update := view.tx.transaction.Session.UpdateOneID(sessionID).
 		Where(
 			session.EventIDEQ(eventID),
 			session.LiveStateRevisionEQ(expectedRevision),
@@ -324,12 +324,12 @@ func (transaction *CommandTx) EndSession(
 		AddLiveStateRevision(1).
 		Save(ctx)
 	if ent.IsNotFound(err) {
-		return transaction.currentLiveSessionState(ctx, eventID, sessionID)
+		return view.tx.currentLiveSessionState(ctx, eventID, sessionID)
 	}
 	if err != nil {
 		return LiveSessionState{}, opaqueError("end Session", err)
 	}
-	endedRun, err := transaction.transaction.SessionRun.UpdateOneID(run.ID).
+	endedRun, err := view.tx.transaction.SessionRun.UpdateOneID(run.ID).
 		Where(sessionrun.ActualEndIsNil()).
 		SetActualEnd(now).
 		SetOutcome(sessionrun.OutcomeCompleted).
@@ -406,7 +406,7 @@ type runAmendmentEvidence struct {
 }
 
 // CorrectLiveDetails records one immutable amendment without rewriting the Run Snapshot.
-func (transaction *CommandTx) CorrectLiveDetails(
+func (view SessionsTx) CorrectLiveDetails(
 	ctx context.Context,
 	params LiveDetailCorrectionParams,
 ) (LiveDetailCorrection, error) {
@@ -414,10 +414,10 @@ func (transaction *CommandTx) CorrectLiveDetails(
 		return LiveDetailCorrection{}, err
 	}
 
-	if err := transaction.requireActiveEvent(ctx, params.EventID); err != nil {
+	if err := view.tx.requireActiveEvent(ctx, params.EventID); err != nil {
 		return LiveDetailCorrection{}, err
 	}
-	identity, err := transaction.transaction.Session.Query().Where(
+	identity, err := view.tx.transaction.Session.Query().Where(
 		session.IDEQ(params.SessionID), session.EventIDEQ(params.EventID),
 	).Only(ctx)
 	if errors.Is(err, privacy.Deny) {
@@ -430,13 +430,13 @@ func (transaction *CommandTx) CorrectLiveDetails(
 		return LiveDetailCorrection{}, opaqueError("load Session for Live Detail Correction", err)
 	}
 	if identity.LiveStateRevision != params.ExpectedRevision {
-		current, currentErr := liveSessionState(ctx, transaction.transaction.SessionRun, identity)
+		current, currentErr := liveSessionState(ctx, view.tx.transaction.SessionRun, identity)
 		return LiveDetailCorrection{State: current}, currentErr
 	}
 	if identity.Lifecycle != session.LifecycleLive {
 		return LiveDetailCorrection{}, ErrSessionLifecycleTransition
 	}
-	run, err := transaction.transaction.SessionRun.Query().Where(
+	run, err := view.tx.transaction.SessionRun.Query().Where(
 		sessionrun.SessionIDEQ(params.SessionID), sessionrun.ActualEndIsNil(),
 	).Order(ent.Desc(sessionrun.FieldID)).First(ctx)
 	if ent.IsNotFound(err) {
@@ -452,10 +452,10 @@ func (transaction *CommandTx) CorrectLiveDetails(
 	after := applySessionDetailFields(before, params.Details, params.Fields)
 	// The correction also sets the Session Draft. A refusal is recorded with
 	// the writes made before it, so the check runs before the first write.
-	if ruleErr := transaction.validateCorrectedSessionDraft(ctx, params, after); ruleErr != nil {
+	if ruleErr := view.tx.validateCorrectedSessionDraft(ctx, params, after); ruleErr != nil {
 		return LiveDetailCorrection{}, ruleErr
 	}
-	update := transaction.transaction.Session.UpdateOneID(params.SessionID).
+	update := view.tx.transaction.Session.UpdateOneID(params.SessionID).
 		Where(session.EventIDEQ(params.EventID), session.LiveStateRevisionEQ(params.ExpectedRevision), session.LifecycleEQ(session.LifecycleLive)).
 		AddLiveStateRevision(1)
 	submissionChanged := false
@@ -476,20 +476,20 @@ func (transaction *CommandTx) CorrectLiveDetails(
 	}
 	updated, err := update.Save(ctx)
 	if ent.IsNotFound(err) {
-		current, currentErr := transaction.currentLiveSessionState(ctx, params.EventID, params.SessionID)
+		current, currentErr := view.tx.currentLiveSessionState(ctx, params.EventID, params.SessionID)
 		return LiveDetailCorrection{State: current}, currentErr
 	}
 	if err != nil {
 		return LiveDetailCorrection{}, opaqueError("correct Live Session details", err)
 	}
-	if rebaseErr := transaction.rebaseDraftAfterLiveCorrection(ctx, params, before, after); rebaseErr != nil {
+	if rebaseErr := view.tx.rebaseDraftAfterLiveCorrection(ctx, params, before, after); rebaseErr != nil {
 		return LiveDetailCorrection{}, rebaseErr
 	}
 	evidence, err := json.Marshal(runAmendmentEvidence{Before: before, After: after, ChangedFields: params.Fields})
 	if err != nil {
 		return LiveDetailCorrection{}, opaqueError("encode Run Amendment", err)
 	}
-	amendment, err := transaction.transaction.SessionRunAmendment.Create().
+	amendment, err := view.tx.transaction.SessionRunAmendment.Create().
 		SetSessionRunID(run.ID).SetActorAccountID(params.ActorAccountID).
 		SetDetailsJSON(string(evidence)).SetCreatedAt(params.Now).Save(ctx)
 	if err != nil {

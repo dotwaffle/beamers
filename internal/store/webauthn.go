@@ -132,7 +132,7 @@ func (installation *SQLite) webAuthnAccount(
 }
 
 // AddWebAuthnCredential persists one verified Credential inside a command.
-func (transaction *CommandTx) AddWebAuthnCredential(
+func (view AccessTx) AddWebAuthnCredential(
 	ctx context.Context,
 	accountID int,
 	credentialID []byte,
@@ -145,12 +145,12 @@ func (transaction *CommandTx) AddWebAuthnCredential(
 		return WebAuthnCredential{}, err
 	}
 
-	if _, err := transaction.transaction.Account.Query().
+	if _, err := view.tx.transaction.Account.Query().
 		Where(account.IDEQ(accountID), account.DisabledAtIsNil()).
 		Only(ctx); err != nil {
 		return WebAuthnCredential{}, opaqueError("read WebAuthn Credential Account", err)
 	}
-	created, err := transaction.transaction.WebAuthnCredential.Create().
+	created, err := view.tx.transaction.WebAuthnCredential.Create().
 		SetAccountID(accountID).
 		SetCredentialID(credentialID).
 		SetName(name).
@@ -269,7 +269,7 @@ func (installation *SQLite) VerifyWebAuthnCredential(
 }
 
 // RemovePassword revokes a password inside a command only when another Credential remains active.
-func (transaction *CommandTx) RemovePassword(
+func (view AccessTx) RemovePassword(
 	ctx context.Context,
 	accountID int,
 	now time.Time,
@@ -278,7 +278,7 @@ func (transaction *CommandTx) RemovePassword(
 		return 0, err
 	}
 
-	credential, err := transaction.transaction.PasswordCredential.Query().Where(
+	credential, err := view.tx.transaction.PasswordCredential.Query().Where(
 		passwordcredential.AccountIDEQ(accountID),
 		passwordcredential.RevokedAtIsNil(),
 	).Only(ctx)
@@ -290,7 +290,7 @@ func (transaction *CommandTx) RemovePassword(
 	}
 	credentialCount, err := activeAccountCredentialCount(
 		ctx,
-		transaction.transaction.Client(),
+		view.tx.transaction.Client(),
 		accountID,
 	)
 	if err != nil {
@@ -306,7 +306,7 @@ func (transaction *CommandTx) RemovePassword(
 }
 
 // RevokeWebAuthnCredential revokes one Credential inside a command only when another remains active.
-func (transaction *CommandTx) RevokeWebAuthnCredential(
+func (view AccessTx) RevokeWebAuthnCredential(
 	ctx context.Context,
 	accountID int,
 	credentialID int,
@@ -316,7 +316,7 @@ func (transaction *CommandTx) RevokeWebAuthnCredential(
 		return err
 	}
 
-	stored, err := transaction.transaction.WebAuthnCredential.Query().Where(
+	stored, err := view.tx.transaction.WebAuthnCredential.Query().Where(
 		webauthncredential.IDEQ(credentialID),
 		webauthncredential.AccountIDEQ(accountID),
 		webauthncredential.RevokedAtIsNil(),
@@ -329,7 +329,7 @@ func (transaction *CommandTx) RevokeWebAuthnCredential(
 	}
 	credentialCount, err := activeAccountCredentialCount(
 		ctx,
-		transaction.transaction.Client(),
+		view.tx.transaction.Client(),
 		accountID,
 	)
 	if err != nil {

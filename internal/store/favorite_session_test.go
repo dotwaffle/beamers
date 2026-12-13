@@ -49,7 +49,7 @@ func TestDisableAccountDetachesFavoriteSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin disable Account: %v", err)
 	}
-	if _, err = transaction.DisableAccount(ctx, owner.ID, time.Now()); err != nil {
+	if _, err = transaction.Access().DisableAccount(ctx, owner.ID, time.Now()); err != nil {
 		_ = transaction.Rollback()
 		t.Fatalf("disable Account: %v", err)
 	}

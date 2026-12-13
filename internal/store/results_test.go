@@ -86,7 +86,7 @@ func TestCompetitionResultsDraftRevisionsClearReady(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Results Ready: %v", err)
 	}
-	ready, err := readyTransaction.MarkCompetitionResultsReady(
+	ready, err := readyTransaction.Results().MarkCompetitionResultsReady(
 		producerContext,
 		MarkCompetitionResultsReadyParams{
 			EventID: event.ID, SessionID: competition.ID, ExpectedRevision: 1,
@@ -304,7 +304,7 @@ func TestEventAwardsDraftKeepsReadinessPerReleasePath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin invalid Prizegiving designation: %v", err)
 	}
-	if _, err = invalidDesignation.DesignatePrizegiving(
+	if _, err = invalidDesignation.Results().DesignatePrizegiving(
 		producerContext,
 		DesignatePrizegivingParams{
 			EventID: event.ID, CeremonySessionID: competition.ID,
@@ -332,7 +332,7 @@ func TestEventAwardsDraftKeepsReadinessPerReleasePath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin undesignated Event Awards Draft: %v", err)
 	}
-	if _, err = undesignatedTransaction.SaveEventAwardsDraft(
+	if _, err = undesignatedTransaction.Results().SaveEventAwardsDraft(
 		producerContext,
 		SaveEventAwardsDraftParams{
 			EventID: event.ID, ExpectedRevision: 0, CreatedByAccountID: 7,
@@ -348,7 +348,7 @@ func TestEventAwardsDraftKeepsReadinessPerReleasePath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Prizegiving designation: %v", err)
 	}
-	designated, err := designationTransaction.DesignatePrizegiving(
+	designated, err := designationTransaction.Results().DesignatePrizegiving(
 		producerContext,
 		DesignatePrizegivingParams{
 			EventID: event.ID, CeremonySessionID: ceremony.ID,
@@ -368,7 +368,7 @@ func TestEventAwardsDraftKeepsReadinessPerReleasePath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Event Awards Draft: %v", err)
 	}
-	first, err := saveTransaction.SaveEventAwardsDraft(
+	first, err := saveTransaction.Results().SaveEventAwardsDraft(
 		producerContext,
 		SaveEventAwardsDraftParams{
 			EventID: event.ID, ExpectedRevision: 0, CreatedByAccountID: 7, Now: now,
@@ -390,7 +390,7 @@ func TestEventAwardsDraftKeepsReadinessPerReleasePath(t *testing.T) {
 		if beginErr != nil {
 			t.Fatalf("begin Event Awards review: %v", beginErr)
 		}
-		ready, markErr := transaction.MarkEventAwardsReady(
+		ready, markErr := transaction.Results().MarkEventAwardsReady(
 			producerContext,
 			MarkEventAwardsReadyParams{
 				EventID: event.ID, ExpectedRevision: 1, ReleasePath: path,
@@ -415,7 +415,7 @@ func TestEventAwardsDraftKeepsReadinessPerReleasePath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin revised Event Awards Draft: %v", err)
 	}
-	second, err := secondTransaction.SaveEventAwardsDraft(
+	second, err := secondTransaction.Results().SaveEventAwardsDraft(
 		producerContext,
 		SaveEventAwardsDraftParams{
 			EventID: event.ID, ExpectedRevision: 1, CreatedByAccountID: 7,
@@ -474,7 +474,7 @@ func TestEventAwardsDraftKeepsReadinessPerReleasePath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin managed Event Awards Draft: %v", err)
 	}
-	managed, err := manageTransaction.SaveEventAwardsDraft(
+	managed, err := manageTransaction.Results().SaveEventAwardsDraft(
 		manageContext,
 		SaveEventAwardsDraftParams{
 			EventID: event.ID, ExpectedRevision: 2, CreatedByAccountID: 10,
@@ -503,7 +503,7 @@ func TestEventAwardsDraftKeepsReadinessPerReleasePath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin other Prizegiving designation: %v", err)
 	}
-	if _, err = otherDesignation.DesignatePrizegiving(
+	if _, err = otherDesignation.Results().DesignatePrizegiving(
 		otherProducerContext,
 		DesignatePrizegivingParams{
 			EventID: otherEvent.ID, CeremonySessionID: otherEventCeremony.ID,
@@ -519,7 +519,7 @@ func TestEventAwardsDraftKeepsReadinessPerReleasePath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin other Event Awards Draft: %v", err)
 	}
-	if _, err = otherTransaction.SaveEventAwardsDraft(
+	if _, err = otherTransaction.Results().SaveEventAwardsDraft(
 		otherProducerContext,
 		SaveEventAwardsDraftParams{
 			EventID: otherEvent.ID, ExpectedRevision: 0, CreatedByAccountID: 11, Now: now,

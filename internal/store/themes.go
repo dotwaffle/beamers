@@ -28,7 +28,7 @@ type InstallationThemeRevision struct {
 }
 
 // CreateInstallationThemeRevision appends one immutable Draft inside a command.
-func (transaction *CommandTx) CreateInstallationThemeRevision(
+func (view ThemesTx) CreateInstallationThemeRevision(
 	ctx context.Context,
 	config themevalue.Config,
 	createdByAccountID int,
@@ -38,7 +38,7 @@ func (transaction *CommandTx) CreateInstallationThemeRevision(
 		return InstallationThemeRevision{}, err
 	}
 
-	created, err := transaction.transaction.InstallationThemeRevision.Create().
+	created, err := view.tx.transaction.InstallationThemeRevision.Create().
 		SetConfig(config).
 		SetCreatedByAccountID(createdByAccountID).
 		SetCreatedAt(now).
@@ -50,7 +50,7 @@ func (transaction *CommandTx) CreateInstallationThemeRevision(
 }
 
 // ActivateInstallationThemeRevision selects one exact Revision or the built-in base.
-func (transaction *CommandTx) ActivateInstallationThemeRevision(
+func (view ThemesTx) ActivateInstallationThemeRevision(
 	ctx context.Context,
 	revisionID int,
 	expectedActiveRevisionID int,
@@ -61,7 +61,7 @@ func (transaction *CommandTx) ActivateInstallationThemeRevision(
 
 	var selected InstallationThemeRevision
 	if revisionID > 0 {
-		found, err := transaction.transaction.InstallationThemeRevision.Get(ctx, revisionID)
+		found, err := view.tx.transaction.InstallationThemeRevision.Get(ctx, revisionID)
 		if ent.IsNotFound(err) {
 			return InstallationThemeRevision{}, ErrInstallationThemeRevisionNotFound
 		}
@@ -70,7 +70,7 @@ func (transaction *CommandTx) ActivateInstallationThemeRevision(
 		}
 		selected = installationThemeRevision(found)
 	}
-	routing, err := transaction.transaction.Installation.Query().Only(ctx)
+	routing, err := view.tx.transaction.Installation.Query().Only(ctx)
 	if err != nil {
 		return InstallationThemeRevision{}, opaqueError("load active Installation Theme Revision", err)
 	}
@@ -83,7 +83,7 @@ func (transaction *CommandTx) ActivateInstallationThemeRevision(
 			installation.ActiveThemeRevisionIDEQ(expectedActiveRevisionID),
 		)
 	}
-	update := transaction.transaction.Installation.UpdateOneID(routing.ID).Where(predicates...)
+	update := view.tx.transaction.Installation.UpdateOneID(routing.ID).Where(predicates...)
 	if revisionID == 0 {
 		update.ClearActiveThemeRevisionID()
 	} else {
@@ -110,7 +110,7 @@ func (installationStore *SQLite) LoadInstallationThemeRevision(
 }
 
 // LoadInstallationThemeRevision returns one immutable Draft inside a command.
-func (transaction *CommandTx) LoadInstallationThemeRevision(
+func (view ThemesTx) LoadInstallationThemeRevision(
 	ctx context.Context,
 	revisionID int,
 ) (InstallationThemeRevision, error) {
@@ -118,7 +118,7 @@ func (transaction *CommandTx) LoadInstallationThemeRevision(
 		return InstallationThemeRevision{}, err
 	}
 
-	return loadInstallationThemeRevision(ctx, transaction.transaction.Client(), revisionID)
+	return loadInstallationThemeRevision(ctx, view.tx.transaction.Client(), revisionID)
 }
 
 func loadInstallationThemeRevision(
@@ -173,7 +173,7 @@ func (installationStore *SQLite) LoadActiveInstallationThemeRevision(
 }
 
 // LoadActiveInstallationThemeRevision returns active Theme state inside a command.
-func (transaction *CommandTx) LoadActiveInstallationThemeRevision(
+func (view ThemesTx) LoadActiveInstallationThemeRevision(
 	ctx context.Context,
 ) (InstallationThemeRevision, error) {
 	if err := requireActor(ctx, "CommandTx.LoadActiveInstallationThemeRevision"); err != nil {
@@ -182,8 +182,8 @@ func (transaction *CommandTx) LoadActiveInstallationThemeRevision(
 
 	return loadActiveInstallationThemeRevision(
 		ctx,
-		transaction.transaction.Client(),
-		transaction.LoadInstallationThemeRevision,
+		view.tx.transaction.Client(),
+		view.LoadInstallationThemeRevision,
 	)
 }
 

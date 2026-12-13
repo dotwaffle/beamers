@@ -159,7 +159,7 @@ type UpdateEventParams struct {
 }
 
 // CreateEvent mutates Event state without owning command lifecycle evidence.
-func (transaction *CommandTx) CreateEvent(ctx context.Context, params CreateEventParams) (Event, error) {
+func (view EventsTx) CreateEvent(ctx context.Context, params CreateEventParams) (Event, error) {
 	if err := requireActor(ctx, "CommandTx.CreateEvent"); err != nil {
 		return Event{}, err
 	}
@@ -168,11 +168,11 @@ func (transaction *CommandTx) CreateEvent(ctx context.Context, params CreateEven
 	if err != nil {
 		return Event{}, opaqueError("encode Adjust Target presets", err)
 	}
-	publicSlug, err := transaction.availableEventSlug(ctx, params.Name)
+	publicSlug, err := view.tx.availableEventSlug(ctx, params.Name)
 	if err != nil {
 		return Event{}, err
 	}
-	create := transaction.transaction.Event.Create().
+	create := view.tx.transaction.Event.Create().
 		SetName(params.Name).
 		SetPublicSlug(publicSlug).
 		SetPlannedStartDate(params.PlannedStartDate).
@@ -201,7 +201,7 @@ func (transaction *CommandTx) CreateEvent(ctx context.Context, params CreateEven
 	if err != nil {
 		return Event{}, opaqueError("create Event", err)
 	}
-	if _, err = transaction.transaction.EventSlug.Create().
+	if _, err = view.tx.transaction.EventSlug.Create().
 		SetEventID(created.ID).
 		SetSlug(publicSlug).
 		SetExposed(false).
@@ -209,7 +209,7 @@ func (transaction *CommandTx) CreateEvent(ctx context.Context, params CreateEven
 		Save(ctx); err != nil {
 		return Event{}, opaqueError("reserve Event Slug", err)
 	}
-	if _, createErr := transaction.transaction.Rundown.Create().
+	if _, createErr := view.tx.transaction.Rundown.Create().
 		SetEventID(created.ID).
 		Save(ctx); createErr != nil {
 		return Event{}, opaqueError("create Event Rundown", createErr)
@@ -323,7 +323,7 @@ func (installation *SQLite) ListEventSlugAliases(
 }
 
 // PruneEventSlugAlias releases one retained alias for reuse.
-func (transaction *CommandTx) PruneEventSlugAlias(
+func (view EventsTx) PruneEventSlugAlias(
 	ctx context.Context,
 	aliasID int,
 ) (EventSlugAlias, error) {
@@ -331,7 +331,7 @@ func (transaction *CommandTx) PruneEventSlugAlias(
 		return EventSlugAlias{}, err
 	}
 
-	found, err := transaction.transaction.EventSlug.Query().
+	found, err := view.tx.transaction.EventSlug.Query().
 		Where(eventslug.IDEQ(aliasID)).
 		WithEvent().
 		Only(ctx)
@@ -348,7 +348,7 @@ func (transaction *CommandTx) PruneEventSlugAlias(
 	if found.Slug == linked.PublicSlug {
 		return EventSlugAlias{}, ErrEventSlugAliasNotFound
 	}
-	if err = transaction.transaction.EventSlug.DeleteOne(found).Exec(ctx); err != nil {
+	if err = view.tx.transaction.EventSlug.DeleteOne(found).Exec(ctx); err != nil {
 		return EventSlugAlias{}, opaqueError("prune Event Slug Alias", err)
 	}
 	return EventSlugAlias{
@@ -381,7 +381,7 @@ func (installation *SQLite) ListEventGrants(ctx context.Context) ([]EventGrant, 
 }
 
 // LoadEventInterchange returns core Event configuration and current Published structure.
-func (transaction *CommandTx) LoadEventInterchange(
+func (view EventsTx) LoadEventInterchange(
 	ctx context.Context,
 	eventID int,
 ) (EventInterchangeState, error) {
@@ -389,7 +389,7 @@ func (transaction *CommandTx) LoadEventInterchange(
 		return EventInterchangeState{}, err
 	}
 
-	client := transaction.transaction.Client()
+	client := view.tx.transaction.Client()
 	found, err := client.Event.Query().
 		Where(event.IDEQ(eventID)).
 		Only(ctx)
@@ -407,7 +407,7 @@ func (transaction *CommandTx) LoadEventInterchange(
 }
 
 // GrantEventAccess mutates Event Grant state without owning command lifecycle evidence.
-func (transaction *CommandTx) GrantEventAccess(
+func (view EventsTx) GrantEventAccess(
 	ctx context.Context,
 	params GrantEventAccessParams,
 ) (EventGrant, error) {
@@ -415,7 +415,7 @@ func (transaction *CommandTx) GrantEventAccess(
 		return EventGrant{}, err
 	}
 
-	eventExists, err := transaction.transaction.Event.Query().
+	eventExists, err := view.tx.transaction.Event.Query().
 		Where(event.IDEQ(params.EventID)).
 		Exist(ctx)
 	if err != nil {
@@ -424,7 +424,7 @@ func (transaction *CommandTx) GrantEventAccess(
 	if !eventExists {
 		return EventGrant{}, ErrEventNotFound
 	}
-	accountExists, err := transaction.transaction.Account.Query().Where(
+	accountExists, err := view.tx.transaction.Account.Query().Where(
 		account.IDEQ(params.AccountID), account.DisabledAtIsNil(),
 	).Exist(ctx)
 	if err != nil {
@@ -434,7 +434,7 @@ func (transaction *CommandTx) GrantEventAccess(
 		return EventGrant{}, ErrAccountNotFound
 	}
 	if len(params.LaneIDs) > 0 {
-		laneCount, countErr := transaction.transaction.Lane.Query().Where(
+		laneCount, countErr := view.tx.transaction.Lane.Query().Where(
 			lane.IDIn(params.LaneIDs...), lane.EventIDEQ(params.EventID),
 		).Count(ctx)
 		if countErr != nil {
@@ -444,7 +444,7 @@ func (transaction *CommandTx) GrantEventAccess(
 			return EventGrant{}, ErrEventGrantLaneMismatch
 		}
 	}
-	created, err := transaction.transaction.EventGrant.Create().
+	created, err := view.tx.transaction.EventGrant.Create().
 		SetEventID(params.EventID).
 		SetAccountID(params.AccountID).
 		SetRole(eventgrant.Role(params.Role)).
@@ -467,7 +467,7 @@ func (transaction *CommandTx) GrantEventAccess(
 }
 
 // UpdateEvent mutates Event configuration without owning command lifecycle evidence.
-func (transaction *CommandTx) UpdateEvent(ctx context.Context, params UpdateEventParams) (Event, error) {
+func (view EventsTx) UpdateEvent(ctx context.Context, params UpdateEventParams) (Event, error) {
 	if err := requireActor(ctx, "CommandTx.UpdateEvent"); err != nil {
 		return Event{}, err
 	}
@@ -476,7 +476,7 @@ func (transaction *CommandTx) UpdateEvent(ctx context.Context, params UpdateEven
 	if err != nil {
 		return Event{}, opaqueError("encode Adjust Target presets", err)
 	}
-	current, currentErr := transaction.transaction.Event.Query().Where(
+	current, currentErr := view.tx.transaction.Event.Query().Where(
 		event.IDEQ(params.EventID),
 		event.RevisionEQ(params.ExpectedRevision),
 	).Only(ctx)
@@ -490,7 +490,7 @@ func (transaction *CommandTx) UpdateEvent(ctx context.Context, params UpdateEven
 	if params.PublicSlug != "" {
 		requestedSlug := eventSlug(params.PublicSlug)
 		if requestedSlug != publicSlug {
-			if replaceErr := transaction.replaceEventSlug(
+			if replaceErr := view.tx.replaceEventSlug(
 				ctx,
 				current,
 				requestedSlug,
@@ -503,11 +503,11 @@ func (transaction *CommandTx) UpdateEvent(ctx context.Context, params UpdateEven
 		}
 	}
 	if params.Public && publicSlug == "" {
-		publicSlug, err = transaction.availableEventSlug(ctx, params.Name)
+		publicSlug, err = view.tx.availableEventSlug(ctx, params.Name)
 		if err != nil {
 			return Event{}, err
 		}
-		if reserveErr := transaction.reserveCurrentEventSlug(
+		if reserveErr := view.tx.reserveCurrentEventSlug(
 			ctx,
 			params.EventID,
 			publicSlug,
@@ -517,7 +517,7 @@ func (transaction *CommandTx) UpdateEvent(ctx context.Context, params UpdateEven
 			return Event{}, reserveErr
 		}
 	} else if params.Public && !current.Public && publicSlug != "" {
-		if _, err = transaction.transaction.EventSlug.Update().
+		if _, err = view.tx.transaction.EventSlug.Update().
 			Where(
 				eventslug.EventIDEQ(params.EventID),
 				eventslug.SlugEQ(publicSlug),
@@ -543,7 +543,7 @@ func (transaction *CommandTx) UpdateEvent(ctx context.Context, params UpdateEven
 	if selfVotePolicy == "" {
 		selfVotePolicy = "Allowed"
 	}
-	update := transaction.transaction.Event.UpdateOneID(params.EventID).
+	update := view.tx.transaction.Event.UpdateOneID(params.EventID).
 		Where(event.RevisionEQ(params.ExpectedRevision)).
 		SetName(params.Name).
 		SetPublic(params.Public).

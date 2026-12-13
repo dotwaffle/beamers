@@ -69,7 +69,7 @@ func (installationStore *SQLite) LoadPublicScheduleBaselineState(
 }
 
 // LoadPublicScheduleBaselineState returns transaction-consistent capture inputs.
-func (transaction *CommandTx) LoadPublicScheduleBaselineState(
+func (view RundownTx) LoadPublicScheduleBaselineState(
 	ctx context.Context,
 	eventID int,
 ) (PublicScheduleBaselineState, error) {
@@ -77,7 +77,7 @@ func (transaction *CommandTx) LoadPublicScheduleBaselineState(
 		return PublicScheduleBaselineState{}, err
 	}
 
-	return loadPublicScheduleBaselineState(ctx, transaction.transaction.Client(), eventID)
+	return loadPublicScheduleBaselineState(ctx, view.tx.transaction.Client(), eventID)
 }
 
 func loadPublicScheduleBaselineState(
@@ -162,7 +162,7 @@ func loadPublicScheduleBaselineState(
 }
 
 // CapturePublicScheduleBaseline atomically records every current Public Session or none.
-func (transaction *CommandTx) CapturePublicScheduleBaseline(
+func (view RundownTx) CapturePublicScheduleBaseline(
 	ctx context.Context,
 	params PublicScheduleBaselineCaptureParams,
 ) (PublicScheduleBaselineCaptureResult, error) {
@@ -170,7 +170,7 @@ func (transaction *CommandTx) CapturePublicScheduleBaseline(
 		return PublicScheduleBaselineCaptureResult{}, err
 	}
 
-	state, err := transaction.LoadPublicScheduleBaselineState(ctx, params.EventID)
+	state, err := view.LoadPublicScheduleBaselineState(ctx, params.EventID)
 	if err != nil {
 		return PublicScheduleBaselineCaptureResult{}, err
 	}
@@ -185,7 +185,7 @@ func (transaction *CommandTx) CapturePublicScheduleBaseline(
 			return PublicScheduleBaselineCaptureResult{}, ErrPublicScheduleBaselineInvalid
 		}
 	}
-	baseline, err := transaction.transaction.PublicScheduleBaseline.Create().
+	baseline, err := view.tx.transaction.PublicScheduleBaseline.Create().
 		SetEventID(params.EventID).
 		SetSourcePublishedRevision(state.PublishedRevision).
 		SetCapturedAt(params.Now).
@@ -199,14 +199,14 @@ func (transaction *CommandTx) CapturePublicScheduleBaseline(
 	if len(state.Sessions) > 0 {
 		entries := make([]*ent.PublicScheduleBaselineEntryCreate, 0, len(state.Sessions))
 		for _, candidate := range state.Sessions {
-			entries = append(entries, transaction.transaction.PublicScheduleBaselineEntry.Create().
+			entries = append(entries, view.tx.transaction.PublicScheduleBaselineEntry.Create().
 				SetBaselineID(baseline.ID).
 				SetSessionID(candidate.ID).
 				SetForecastStart(candidate.ForecastStart).
 				SetSourcePublishedRevision(state.PublishedRevision).
 				SetRecordedAt(params.Now))
 		}
-		if _, err := transaction.transaction.PublicScheduleBaselineEntry.CreateBulk(entries...).
+		if _, err := view.tx.transaction.PublicScheduleBaselineEntry.CreateBulk(entries...).
 			Save(ctx); err != nil {
 			return PublicScheduleBaselineCaptureResult{}, opaqueError(
 				"capture Public Schedule Baseline entries",

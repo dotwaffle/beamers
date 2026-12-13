@@ -76,7 +76,7 @@ func (service *Service) LinkFederatedIdentity(
 			command.Execution[FederatedIdentity],
 			error,
 		) {
-			linked, linkErr := transaction.LinkFederatedIdentity(
+			linked, linkErr := transaction.Access().LinkFederatedIdentity(
 				actor.Context(ctx),
 				actor.ID,
 				provider,

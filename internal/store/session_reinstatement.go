@@ -84,7 +84,7 @@ func (installationStore *SQLite) PreviewReinstateSession(
 }
 
 // ReinstateSession revalidates and commits one Placement Preview atomically.
-func (transaction *CommandTx) ReinstateSession(
+func (view SessionsTx) ReinstateSession(
 	ctx context.Context,
 	params ReinstateSessionParams,
 ) (ReinstateSessionResult, error) {
@@ -96,7 +96,7 @@ func (transaction *CommandTx) ReinstateSession(
 		return ReinstateSessionResult{}, ErrReinstateConfirmation
 	}
 	preview, err := previewReinstateSession(
-		ctx, transaction.transaction.Client(), params.EventID, params.SessionID,
+		ctx, view.tx.transaction.Client(), params.EventID, params.SessionID,
 		params.ForecastStart, params.LaneIDs, params.LocationIDs,
 	)
 	if err != nil {
@@ -108,7 +108,7 @@ func (transaction *CommandTx) ReinstateSession(
 	if preview.RequiresHardBoundaryConfirmation && !params.HardBoundaryConfirmed {
 		return ReinstateSessionResult{}, ErrHardBoundaryConfirmation
 	}
-	anchor, err := transaction.transaction.Session.Query().Where(
+	anchor, err := view.tx.transaction.Session.Query().Where(
 		session.IDEQ(params.SessionID),
 		session.EventIDEQ(params.EventID),
 	).Only(ctx)
@@ -116,7 +116,7 @@ func (transaction *CommandTx) ReinstateSession(
 		return ReinstateSessionResult{}, opaqueError("reload Session for reinstatement", err)
 	}
 	if anchor.LiveStateRevision != params.ExpectedLiveStateRevision {
-		state, stateErr := liveSessionState(ctx, transaction.transaction.SessionRun, anchor)
+		state, stateErr := liveSessionState(ctx, view.tx.transaction.SessionRun, anchor)
 		return ReinstateSessionResult{State: state}, stateErr
 	}
 	changes := make([]ForecastChange, 0, len(preview.Plan.Changes))
@@ -128,7 +128,7 @@ func (transaction *CommandTx) ReinstateSession(
 		if !ok {
 			return ReinstateSessionResult{}, errors.New("reinstate Session plan omitted a revision")
 		}
-		update := transaction.transaction.Session.UpdateOneID(change.SessionID).
+		update := view.tx.transaction.Session.UpdateOneID(change.SessionID).
 			Where(
 				session.EventIDEQ(params.EventID),
 				session.LiveStateRevisionEQ(expectedRevision),
@@ -165,7 +165,7 @@ func (transaction *CommandTx) ReinstateSession(
 			anchor = updated
 		}
 	}
-	state, err := loadLiveSessionState(ctx, transaction.transaction.SessionRun, anchor)
+	state, err := loadLiveSessionState(ctx, view.tx.transaction.SessionRun, anchor)
 	if err != nil {
 		return ReinstateSessionResult{}, err
 	}

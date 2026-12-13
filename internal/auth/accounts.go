@@ -287,7 +287,7 @@ func (service *Service) UpdateProfile(
 			return struct{}{}, nil
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[struct{}], error) {
-			updated, updateErr := transaction.UpdateAccountProfile(actor.Context(ctx), store.UpdateAccountProfileParams{
+			updated, updateErr := transaction.Access().UpdateAccountProfile(actor.Context(ctx), store.UpdateAccountProfileParams{
 				AccountID: actor.ID, AccountHandle: actor.Handle,
 				DisplayName: displayName, Published: published, EntryIDs: entryIDs,
 			})
@@ -433,7 +433,7 @@ func (service *Service) createAccount(
 			if handleErr != nil {
 				return command.Execution[Account]{}, handleErr
 			}
-			created, createErr := transaction.CreateAccount(actor.Context(ctx), store.CreateAccountParams{
+			created, createErr := transaction.Access().CreateAccount(actor.Context(ctx), store.CreateAccountParams{
 				ActorAccountID:     actor.ID,
 				Name:               normalizedDisplayName,
 				NormalizedName:     normalizedName,
@@ -503,13 +503,13 @@ func (service *Service) DisableAccount(
 			if !validDisableReason(reason) {
 				return accountRejectionExecution[struct{}](ErrDisableReasonRequired), nil
 			}
-			if currentErr := transaction.RequireAdministrator(actor.Context(ctx), actor.ID); currentErr != nil {
+			if currentErr := transaction.Access().RequireAdministrator(actor.Context(ctx), actor.ID); currentErr != nil {
 				if errors.Is(currentErr, ErrAdministratorRequired) {
 					return accountRejectionExecution[struct{}](currentErr), nil
 				}
 				return command.Execution[struct{}]{}, currentErr
 			}
-			disabled, disableErr := transaction.DisableAccount(actor.Context(ctx), accountID, identity.Now)
+			disabled, disableErr := transaction.Access().DisableAccount(actor.Context(ctx), accountID, identity.Now)
 			if errors.Is(disableErr, ErrDisableAccountNotFound) || errors.Is(disableErr, ErrLastAdministrator) {
 				return accountRejectionExecution[struct{}](disableErr), nil
 			}

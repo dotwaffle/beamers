@@ -66,7 +66,7 @@ type AppendResultsCorrectionParams struct {
 }
 
 // AppendResultsCorrection appends one validated correction lifecycle revision.
-func (transaction *CommandTx) AppendResultsCorrection(
+func (view ResultsTx) AppendResultsCorrection(
 	ctx context.Context,
 	params AppendResultsCorrectionParams,
 ) (ResultsCorrection, error) {
@@ -76,7 +76,7 @@ func (transaction *CommandTx) AppendResultsCorrection(
 
 	current, found, err := loadResultsCorrection(
 		ctx,
-		transaction.transaction.Client(),
+		view.tx.transaction.Client(),
 		params.EventID,
 		params.Scope,
 		params.ScopeSessionID,
@@ -90,7 +90,7 @@ func (transaction *CommandTx) AppendResultsCorrection(
 	if !validResultsCorrectionAppend(current, found, params) {
 		return current, ErrResultsCorrectionTransition
 	}
-	create := transaction.transaction.ResultsCorrection.Create().
+	create := view.tx.transaction.ResultsCorrection.Create().
 		SetEventID(params.EventID).
 		SetScope(resultscorrection.Scope(params.Scope)).
 		SetScopeSessionID(params.ScopeSessionID).
@@ -168,7 +168,7 @@ func (installation *SQLite) ListResultsCorrectionHistory(
 }
 
 // LoadResultsCorrection returns the latest correction inside a command transaction.
-func (transaction *CommandTx) LoadResultsCorrection(
+func (view ResultsTx) LoadResultsCorrection(
 	ctx context.Context,
 	eventID int,
 	scope ResultsPublicationScope,
@@ -180,7 +180,7 @@ func (transaction *CommandTx) LoadResultsCorrection(
 
 	found, _, err := loadResultsCorrection(
 		ctx,
-		transaction.transaction.Client(),
+		view.tx.transaction.Client(),
 		eventID,
 		scope,
 		scopeSessionID,

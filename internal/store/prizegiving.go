@@ -150,7 +150,7 @@ type PrizegivingDefaultOrderState struct {
 }
 
 // LoadStandaloneResultsReleaseState returns one unassigned Competition's draft.
-func (transaction *CommandTx) LoadStandaloneResultsReleaseState(
+func (view ResultsTx) LoadStandaloneResultsReleaseState(
 	ctx context.Context,
 	eventID, competitionSessionID int,
 ) (PrizegivingCompetitionPreflightState, error) {
@@ -158,7 +158,7 @@ func (transaction *CommandTx) LoadStandaloneResultsReleaseState(
 		return PrizegivingCompetitionPreflightState{}, err
 	}
 
-	found, err := transaction.transaction.Session.Query().
+	found, err := view.tx.transaction.Session.Query().
 		Where(
 			session.IDEQ(competitionSessionID),
 			session.EventIDEQ(eventID),
@@ -173,7 +173,7 @@ func (transaction *CommandTx) LoadStandaloneResultsReleaseState(
 	if err != nil || version.Type != sessionpublishedversion.TypeCompetition {
 		return PrizegivingCompetitionPreflightState{}, ErrCompetitionPrizegivingAssignment
 	}
-	assigned, err := transaction.transaction.PrizegivingCompetition.Query().
+	assigned, err := view.tx.transaction.PrizegivingCompetition.Query().
 		Where(
 			prizegivingcompetition.CompetitionSessionIDEQ(competitionSessionID),
 		).
@@ -187,7 +187,7 @@ func (transaction *CommandTx) LoadStandaloneResultsReleaseState(
 	if assigned {
 		return PrizegivingCompetitionPreflightState{}, ErrCompetitionPrizegivingAssignment
 	}
-	draft, err := transaction.LoadCompetitionResultsDraft(
+	draft, err := view.tx.LoadCompetitionResultsDraft(
 		ctx,
 		eventID,
 		competitionSessionID,
@@ -195,7 +195,7 @@ func (transaction *CommandTx) LoadStandaloneResultsReleaseState(
 	if err != nil {
 		return PrizegivingCompetitionPreflightState{}, err
 	}
-	resolutionRequired, err := transaction.transaction.CompetitionEntry.Query().
+	resolutionRequired, err := view.tx.transaction.CompetitionEntry.Query().
 		Where(
 			competitionentry.EventIDEQ(eventID),
 			competitionentry.CompetitionSessionIDEQ(competitionSessionID),
@@ -302,7 +302,7 @@ func (installation *SQLite) LoadPrizegivingPreview(
 }
 
 // LoadPrizegivingPlan returns the current plan inside a command transaction.
-func (transaction *CommandTx) LoadPrizegivingPlan(
+func (view ResultsTx) LoadPrizegivingPlan(
 	ctx context.Context,
 	eventID, ceremonySessionID int,
 ) (PrizegivingPlan, error) {
@@ -310,7 +310,7 @@ func (transaction *CommandTx) LoadPrizegivingPlan(
 		return PrizegivingPlan{}, err
 	}
 
-	found, err := transaction.transaction.Prizegiving.Query().
+	found, err := view.tx.transaction.Prizegiving.Query().
 		Where(
 			prizegiving.EventIDEQ(eventID),
 			prizegiving.CeremonySessionIDEQ(ceremonySessionID),
@@ -326,7 +326,7 @@ func (transaction *CommandTx) LoadPrizegivingPlan(
 }
 
 // LoadPrizegivingPreflightState returns every source reviewed by Preflight.
-func (transaction *CommandTx) LoadPrizegivingPreflightState(
+func (view ResultsTx) LoadPrizegivingPreflightState(
 	ctx context.Context,
 	eventID, ceremonySessionID int,
 ) (PrizegivingPreflightState, error) {
@@ -334,11 +334,11 @@ func (transaction *CommandTx) LoadPrizegivingPreflightState(
 		return PrizegivingPreflightState{}, err
 	}
 
-	plan, err := transaction.LoadPrizegivingPlan(ctx, eventID, ceremonySessionID)
+	plan, err := view.LoadPrizegivingPlan(ctx, eventID, ceremonySessionID)
 	if err != nil {
 		return PrizegivingPreflightState{}, err
 	}
-	ceremony, err := transaction.transaction.Session.Get(ctx, ceremonySessionID)
+	ceremony, err := view.tx.transaction.Session.Get(ctx, ceremonySessionID)
 	if err != nil {
 		return PrizegivingPreflightState{}, ErrPrizegivingSession
 	}
@@ -357,7 +357,7 @@ func (transaction *CommandTx) LoadPrizegivingPreflightState(
 		),
 	}
 	for _, competitionSessionID := range plan.CompetitionSessionIDs {
-		draft, loadErr := transaction.LoadCompetitionResultsDraft(
+		draft, loadErr := view.tx.LoadCompetitionResultsDraft(
 			ctx,
 			eventID,
 			competitionSessionID,
@@ -365,7 +365,7 @@ func (transaction *CommandTx) LoadPrizegivingPreflightState(
 		if loadErr != nil {
 			return PrizegivingPreflightState{}, loadErr
 		}
-		resolutionRequired, resolutionErr := transaction.transaction.CompetitionEntry.Query().
+		resolutionRequired, resolutionErr := view.tx.transaction.CompetitionEntry.Query().
 			Where(
 				competitionentry.EventIDEQ(eventID),
 				competitionentry.CompetitionSessionIDEQ(competitionSessionID),
@@ -385,7 +385,7 @@ func (transaction *CommandTx) LoadPrizegivingPreflightState(
 			},
 		)
 	}
-	eventAwards, err := transaction.LoadEventAwardsDraft(ctx, eventID)
+	eventAwards, err := view.LoadEventAwardsDraft(ctx, eventID)
 	if err != nil {
 		return PrizegivingPreflightState{}, err
 	}
@@ -405,7 +405,7 @@ func (transaction *CommandTx) LoadPrizegivingPreflightState(
 }
 
 // LoadPrizegivingDefaultOrderState loads explicit source state for the command layer.
-func (transaction *CommandTx) LoadPrizegivingDefaultOrderState(
+func (view ResultsTx) LoadPrizegivingDefaultOrderState(
 	ctx context.Context,
 	eventID, ceremonySessionID int,
 	competitionSessionIDs []int,
@@ -422,7 +422,7 @@ func (transaction *CommandTx) LoadPrizegivingDefaultOrderState(
 		),
 	}
 	for _, sessionID := range competitionSessionIDs {
-		version, err := transaction.transaction.SessionPublishedVersion.Query().
+		version, err := view.tx.transaction.SessionPublishedVersion.Query().
 			Where(sessionpublishedversion.SessionIDEQ(sessionID)).
 			Order(ent.Desc(sessionpublishedversion.FieldPublishedRevision)).
 			First(ctx)
@@ -432,7 +432,7 @@ func (transaction *CommandTx) LoadPrizegivingDefaultOrderState(
 				err,
 			)
 		}
-		draft, err := transaction.LoadCompetitionResultsDraft(
+		draft, err := view.tx.LoadCompetitionResultsDraft(
 			ctx,
 			eventID,
 			sessionID,
@@ -447,7 +447,7 @@ func (transaction *CommandTx) LoadPrizegivingDefaultOrderState(
 			},
 		)
 	}
-	eventAwards, err := transaction.LoadEventAwardsDraft(ctx, eventID)
+	eventAwards, err := view.LoadEventAwardsDraft(ctx, eventID)
 	if err != nil {
 		return PrizegivingDefaultOrderState{}, err
 	}
@@ -458,7 +458,7 @@ func (transaction *CommandTx) LoadPrizegivingDefaultOrderState(
 }
 
 // SavePrizegivingPlan atomically replaces assignments and editable ordering.
-func (transaction *CommandTx) SavePrizegivingPlan(
+func (view ResultsTx) SavePrizegivingPlan(
 	ctx context.Context,
 	params SavePrizegivingPlanParams,
 ) (PrizegivingPlan, error) {
@@ -469,7 +469,7 @@ func (transaction *CommandTx) SavePrizegivingPlan(
 	if params.ReleasePolicy == "" {
 		params.ReleasePolicy = prizegivingvalue.ReleaseProgressiveOnReveal
 	}
-	found, err := transaction.transaction.Prizegiving.Query().
+	found, err := view.tx.transaction.Prizegiving.Query().
 		Where(
 			prizegiving.EventIDEQ(params.EventID),
 			prizegiving.CeremonySessionIDEQ(params.CeremonySessionID),
@@ -487,21 +487,21 @@ func (transaction *CommandTx) SavePrizegivingPlan(
 	if found.Revision != params.ExpectedRevision {
 		return storedPrizegivingPlan(found), ErrPrizegivingPlanRevision
 	}
-	if assignmentErr := transaction.validatePrizegivingCompetitionAssignments(
+	if assignmentErr := view.tx.validatePrizegivingCompetitionAssignments(
 		ctx,
 		found,
 		params.CompetitionSessionIDs,
 	); assignmentErr != nil {
 		return PrizegivingPlan{}, assignmentErr
 	}
-	currentAssignments, err := transaction.transaction.PrizegivingCompetition.Query().
+	currentAssignments, err := view.tx.transaction.PrizegivingCompetition.Query().
 		Where(prizegivingcompetition.PrizegivingIDEQ(found.ID)).
 		All(ctx)
 	if err != nil {
 		return PrizegivingPlan{}, opaqueError("load Prizegiving Competition assignments", err)
 	}
 	for _, assignment := range currentAssignments {
-		if err = transaction.transaction.PrizegivingCompetition.DeleteOne(assignment).
+		if err = view.tx.transaction.PrizegivingCompetition.DeleteOne(assignment).
 			Exec(ctx); err != nil {
 			return PrizegivingPlan{}, opaqueError("replace Prizegiving Competition assignments", err)
 		}
@@ -509,12 +509,12 @@ func (transaction *CommandTx) SavePrizegivingPlan(
 	if len(params.CompetitionSessionIDs) != 0 {
 		builders := make([]*ent.PrizegivingCompetitionCreate, 0, len(params.CompetitionSessionIDs))
 		for _, competitionSessionID := range params.CompetitionSessionIDs {
-			builders = append(builders, transaction.transaction.PrizegivingCompetition.Create().
+			builders = append(builders, view.tx.transaction.PrizegivingCompetition.Create().
 				SetEventID(params.EventID).
 				SetPrizegivingID(found.ID).
 				SetCompetitionSessionID(competitionSessionID))
 		}
-		if _, err = transaction.transaction.PrizegivingCompetition.CreateBulk(builders...).
+		if _, err = view.tx.transaction.PrizegivingCompetition.CreateBulk(builders...).
 			Save(ctx); err != nil {
 			if ent.IsConstraintError(err) {
 				return PrizegivingPlan{}, ErrCompetitionPrizegivingAssignment
@@ -522,7 +522,7 @@ func (transaction *CommandTx) SavePrizegivingPlan(
 			return PrizegivingPlan{}, opaqueError("assign Prizegiving Competitions", err)
 		}
 	}
-	updated, err := transaction.transaction.Prizegiving.UpdateOne(found).
+	updated, err := view.tx.transaction.Prizegiving.UpdateOne(found).
 		Where(
 			prizegiving.RevisionEQ(params.ExpectedRevision),
 			prizegiving.LockedEQ(false),
@@ -610,7 +610,7 @@ func (transaction *CommandTx) validatePrizegivingCompetitionAssignments(
 }
 
 // LockPrizegivingPlan freezes one exact successful Preflight snapshot.
-func (transaction *CommandTx) LockPrizegivingPlan(
+func (view ResultsTx) LockPrizegivingPlan(
 	ctx context.Context,
 	eventID, ceremonySessionID, expectedRevision int,
 	lock PrizegivingPreflightLock,
@@ -621,7 +621,7 @@ func (transaction *CommandTx) LockPrizegivingPlan(
 		return PrizegivingPlan{}, err
 	}
 
-	found, err := transaction.transaction.Prizegiving.Query().
+	found, err := view.tx.transaction.Prizegiving.Query().
 		Where(
 			prizegiving.EventIDEQ(eventID),
 			prizegiving.CeremonySessionIDEQ(ceremonySessionID),
@@ -639,7 +639,7 @@ func (transaction *CommandTx) LockPrizegivingPlan(
 	if found.Revision != expectedRevision {
 		return storedPrizegivingPlan(found), ErrPrizegivingPlanRevision
 	}
-	updated, err := transaction.transaction.Prizegiving.UpdateOne(found).
+	updated, err := view.tx.transaction.Prizegiving.UpdateOne(found).
 		Where(
 			prizegiving.RevisionEQ(expectedRevision),
 			prizegiving.LockedEQ(false),

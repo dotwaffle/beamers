@@ -35,7 +35,7 @@ func TestPrizegivingPlanAssignmentIsUniqueAndLockIsImmutable(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin Prizegiving designation: %v", err)
 		}
-		if _, err = transaction.DesignatePrizegiving(ctx, DesignatePrizegivingParams{
+		if _, err = transaction.Results().DesignatePrizegiving(ctx, DesignatePrizegivingParams{
 			EventID: event.ID, CeremonySessionID: ceremony,
 			CreatedByAccountID: 7, Now: now,
 		}); err != nil {
@@ -50,7 +50,7 @@ func TestPrizegivingPlanAssignmentIsUniqueAndLockIsImmutable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Prizegiving plan: %v", err)
 	}
-	first, err := firstTransaction.SavePrizegivingPlan(ctx, SavePrizegivingPlanParams{
+	first, err := firstTransaction.Results().SavePrizegivingPlan(ctx, SavePrizegivingPlanParams{
 		EventID: event.ID, CeremonySessionID: firstCeremony.ID,
 		ExpectedRevision: 0, CompetitionSessionIDs: []int{competition.ID},
 		Sequence: []PrizegivingResultItem{{
@@ -80,7 +80,7 @@ func TestPrizegivingPlanAssignmentIsUniqueAndLockIsImmutable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Prizegiving Preflight state load: %v", err)
 	}
-	preflightState, err := preflightTransaction.LoadPrizegivingPreflightState(
+	preflightState, err := preflightTransaction.Results().LoadPrizegivingPreflightState(
 		ctx,
 		event.ID,
 		firstCeremony.ID,
@@ -126,7 +126,7 @@ func TestPrizegivingPlanAssignmentIsUniqueAndLockIsImmutable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin conflicting Prizegiving plan: %v", err)
 	}
-	_, err = secondTransaction.SavePrizegivingPlan(ctx, SavePrizegivingPlanParams{
+	_, err = secondTransaction.Results().SavePrizegivingPlan(ctx, SavePrizegivingPlanParams{
 		EventID: event.ID, CeremonySessionID: secondCeremony.ID,
 		ExpectedRevision: 0, CompetitionSessionIDs: []int{competition.ID},
 		Sequence: []PrizegivingResultItem{{
@@ -152,7 +152,7 @@ func TestPrizegivingPlanAssignmentIsUniqueAndLockIsImmutable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Prizegiving lock: %v", err)
 	}
-	locked, err := lockTransaction.LockPrizegivingPlan(
+	locked, err := lockTransaction.Results().LockPrizegivingPlan(
 		ctx,
 		event.ID,
 		firstCeremony.ID,
@@ -185,7 +185,7 @@ func TestPrizegivingPlanAssignmentIsUniqueAndLockIsImmutable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin locked Prizegiving edit: %v", err)
 	}
-	_, err = editTransaction.SavePrizegivingPlan(ctx, SavePrizegivingPlanParams{
+	_, err = editTransaction.Results().SavePrizegivingPlan(ctx, SavePrizegivingPlanParams{
 		EventID: event.ID, CeremonySessionID: firstCeremony.ID,
 		ExpectedRevision: 1, Template: first.Template,
 	})
@@ -222,7 +222,7 @@ func TestPrizegivingDefaultsOrderAndPreviewUsesLockedSources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Prizegiving designation: %v", err)
 	}
-	if _, err = designation.DesignatePrizegiving(ctx, DesignatePrizegivingParams{
+	if _, err = designation.Results().DesignatePrizegiving(ctx, DesignatePrizegivingParams{
 		EventID: event.ID, CeremonySessionID: ceremony.ID,
 		CreatedByAccountID: 7, Now: now,
 	}); err != nil {
@@ -269,7 +269,7 @@ func TestPrizegivingDefaultsOrderAndPreviewUsesLockedSources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Event Awards: %v", err)
 	}
-	eventAwards, err := awardsTransaction.SaveEventAwardsDraft(
+	eventAwards, err := awardsTransaction.Results().SaveEventAwardsDraft(
 		ctx,
 		SaveEventAwardsDraftParams{
 			EventID: event.ID, ExpectedRevision: 0,
@@ -295,7 +295,7 @@ func TestPrizegivingDefaultsOrderAndPreviewUsesLockedSources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Prizegiving plan: %v", err)
 	}
-	plan, err := planTransaction.SavePrizegivingPlan(ctx, SavePrizegivingPlanParams{
+	plan, err := planTransaction.Results().SavePrizegivingPlan(ctx, SavePrizegivingPlanParams{
 		EventID: event.ID, CeremonySessionID: ceremony.ID,
 		CompetitionSessionIDs: []int{late.ID, early.ID},
 		Sequence: []PrizegivingResultItem{
@@ -354,7 +354,7 @@ func TestPrizegivingDefaultsOrderAndPreviewUsesLockedSources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Prizegiving lock: %v", err)
 	}
-	locked, err := lockTransaction.LockPrizegivingPlan(
+	locked, err := lockTransaction.Results().LockPrizegivingPlan(
 		ctx,
 		event.ID,
 		ceremony.ID,

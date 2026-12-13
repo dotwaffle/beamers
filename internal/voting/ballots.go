@@ -74,7 +74,7 @@ func (service *Service) Configure(
 			Facts: authz.Event(input.EventID), Refusals: ballotRejections,
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[Window], error) {
-			window, err := transaction.ConfigureVoting(ctx, store.ConfigureVotingParams{
+			window, err := transaction.Voting().ConfigureVoting(ctx, store.ConfigureVotingParams{
 				EventID: input.EventID, SessionID: input.SessionID,
 				ExpectedRevision: input.ExpectedRevision,
 				MethodOverride:   input.MethodOverride, SelfVoteOverride: input.SelfVoteOverride,
@@ -157,10 +157,10 @@ func (service *Service) changeWindow(
 				err    error
 			)
 			if open {
-				window, err = transaction.OpenVotingWindow(ctx, params)
+				window, err = transaction.Voting().OpenVotingWindow(ctx, params)
 			} else {
 				params.CreatedByAccountID = actor.ID
-				window, err = transaction.CloseVotingWindow(ctx, params)
+				window, err = transaction.Voting().CloseVotingWindow(ctx, params)
 			}
 			if err != nil {
 				return ballotFailure[Window](err), nil
@@ -198,7 +198,7 @@ func (service *Service) Vote(
 			return result, ballotReceiptError(outcome)
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[struct{}], error) {
-			_, castErr := transaction.CastVote(ctx, store.CastVoteParams{
+			_, castErr := transaction.Voting().CastVote(ctx, store.CastVoteParams{
 				EventID: input.EventID, SessionID: input.SessionID,
 				AccountID: actor.ID, EntryID: input.EntryID, Value: input.Value,
 				ExpectedRevision: input.ExpectedRevision, Now: identity.Now,

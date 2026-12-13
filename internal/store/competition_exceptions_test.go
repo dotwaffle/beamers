@@ -121,7 +121,7 @@ func TestCompetitionEntryReplayDeferAndResolution(t *testing.T) {
 
 	third = client.CompetitionEntry.GetX(fixtureContext, third.ID)
 	failure := beginCommand(t, installation, operatorContext)
-	thirdFailure, err := failure.RecordCompetitionTechnicalFailure(
+	thirdFailure, err := failure.Competition().RecordCompetitionTechnicalFailure(
 		operatorContext,
 		TechnicalFailureParams{
 			EventID: event.ID, SessionID: competition.ID, EntryID: third.ID,
@@ -153,7 +153,7 @@ func TestCompetitionEntryReplayDeferAndResolution(t *testing.T) {
 	); err != nil {
 		t.Fatalf("save Ready Results fixture: %v", err)
 	}
-	if _, err = draftTransaction.MarkCompetitionResultsReady(
+	if _, err = draftTransaction.Results().MarkCompetitionResultsReady(
 		producerContext,
 		MarkCompetitionResultsReadyParams{
 			EventID: event.ID, SessionID: competition.ID, ExpectedRevision: 1,
@@ -176,7 +176,7 @@ func TestCompetitionEntryReplayDeferAndResolution(t *testing.T) {
 		t.Fatalf("End preflight = %+v", preflight)
 	}
 	unconfirmed := beginCommand(t, installation, producerContext)
-	if _, err = unconfirmed.EndSession(
+	if _, err = unconfirmed.Sessions().EndSession(
 		producerContext, event.ID, competition.ID, 0, false, "", now,
 	); !errors.Is(err, ErrDeferredEntriesConfirmation) {
 		t.Fatalf("unconfirmed End error = %v", err)
@@ -185,7 +185,7 @@ func TestCompetitionEntryReplayDeferAndResolution(t *testing.T) {
 		t.Fatalf("roll back unconfirmed End: %v", err)
 	}
 	ending := beginCommand(t, installation, producerContext)
-	if _, err = ending.EndSession(
+	if _, err = ending.Sessions().EndSession(
 		producerContext, event.ID, competition.ID, 0, true, preflight.Fingerprint, now,
 	); err != nil {
 		t.Fatalf("confirmed End: %v", err)
@@ -274,7 +274,7 @@ func takeProgramItem(
 ) ProgramChannelState {
 	t.Helper()
 	command := beginCommand(t, installation, ctx)
-	state, err := command.TakeProgramItem(ctx, params)
+	state, err := command.Program().TakeProgramItem(ctx, params)
 	if err != nil {
 		t.Fatalf("Take Program Item: %v", err)
 	}
@@ -292,7 +292,7 @@ func deferCompetitionEntry(
 ) CompetitionEntry {
 	t.Helper()
 	command := beginCommand(t, installation, ctx)
-	entry, err := command.DeferCompetitionEntry(ctx, params)
+	entry, err := command.Program().DeferCompetitionEntry(ctx, params)
 	if err != nil {
 		t.Fatalf("Defer Competition Entry: %v", err)
 	}
@@ -310,7 +310,7 @@ func resolveCompetitionEntry(
 ) CompetitionEntry {
 	t.Helper()
 	command := beginCommand(t, installation, ctx)
-	entry, err := command.ResolveCompetitionEntry(ctx, params)
+	entry, err := command.Competition().ResolveCompetitionEntry(ctx, params)
 	if err != nil {
 		t.Fatalf("Resolve Competition Entry: %v", err)
 	}

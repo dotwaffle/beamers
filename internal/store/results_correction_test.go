@@ -37,7 +37,7 @@ func TestResultsCorrectionLifecycleIsAppendOnlyAndReviewBound(t *testing.T) {
 		PublicNote: "Placement corrected.", CreatedByAccountID: 7, Now: now,
 	}
 	transaction := beginCommand(t, installation, ctx)
-	draft, err := transaction.AppendResultsCorrection(ctx, params)
+	draft, err := transaction.Results().AppendResultsCorrection(ctx, params)
 	if err != nil {
 		t.Fatalf("append Results Correction Draft: %v", err)
 	}
@@ -51,7 +51,7 @@ func TestResultsCorrectionLifecycleIsAppendOnlyAndReviewBound(t *testing.T) {
 	params.Status = ResultsCorrectionReady
 	params.Now = now.Add(time.Minute)
 	transaction = beginCommand(t, installation, ctx)
-	ready, err := transaction.AppendResultsCorrection(ctx, params)
+	ready, err := transaction.Results().AppendResultsCorrection(ctx, params)
 	if err != nil {
 		t.Fatalf("append Ready Results Correction: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestResultsCorrectionLifecycleIsAppendOnlyAndReviewBound(t *testing.T) {
 	changed.PublicNote = "Changed after review."
 	changed.PublishedResultsRevision = 4
 	transaction = beginCommand(t, installation, ctx)
-	if _, err = transaction.AppendResultsCorrection(
+	if _, err = transaction.Results().AppendResultsCorrection(
 		ctx,
 		changed,
 	); !errors.Is(err, ErrResultsCorrectionTransition) {
@@ -81,7 +81,7 @@ func TestResultsCorrectionLifecycleIsAppendOnlyAndReviewBound(t *testing.T) {
 	params.PublishedResultsRevision = 4
 	params.Now = now.Add(2 * time.Minute)
 	transaction = beginCommand(t, installation, ctx)
-	published, err := transaction.AppendResultsCorrection(ctx, params)
+	published, err := transaction.Results().AppendResultsCorrection(ctx, params)
 	if err != nil {
 		t.Fatalf("append Published Results Correction: %v", err)
 	}
@@ -134,7 +134,7 @@ func TestResultsCorrectionTextCountsCharacters(t *testing.T) {
 		{name: "public note", crewReason: 1, publicNote: 10001},
 	} {
 		transaction := beginCommand(t, installation, ctx)
-		if _, err := transaction.AppendResultsCorrection(
+		if _, err := transaction.Results().AppendResultsCorrection(
 			ctx, params(refusal.crewReason, refusal.publicNote),
 		); err == nil {
 			t.Errorf("Results Correction with a %s of 10001 characters was accepted", refusal.name)
@@ -145,7 +145,7 @@ func TestResultsCorrectionTextCountsCharacters(t *testing.T) {
 	}
 
 	transaction := beginCommand(t, installation, ctx)
-	appended, err := transaction.AppendResultsCorrection(ctx, params(10000, 10000))
+	appended, err := transaction.Results().AppendResultsCorrection(ctx, params(10000, 10000))
 	if err != nil {
 		t.Fatalf("append Results Correction at the character limits: %v", err)
 	}

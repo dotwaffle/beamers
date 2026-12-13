@@ -87,13 +87,13 @@ func (service *Service) Save(
 			params.Awards = current.Awards
 			override := false
 			if current.VotingTallyID > 0 {
-				tally, tallyErr := transaction.LoadVotingTally(
+				tally, tallyErr := transaction.Results().LoadVotingTally(
 					actor.Context(ctx), input.EventID, input.SessionID,
 				)
 				if tallyErr != nil {
 					return command.Execution[Draft]{}, tallyErr
 				}
-				_, eligible, stateErr := transaction.LoadCompetitionResultsReviewState(
+				_, eligible, stateErr := transaction.Results().LoadCompetitionResultsReviewState(
 					actor.Context(ctx), input.EventID, input.SessionID,
 				)
 				if stateErr != nil {
@@ -165,7 +165,7 @@ func (service *Service) MarkReady(
 			return draft(stored), nil
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[Draft], error) {
-			current, storedEntries, loadErr := transaction.LoadCompetitionResultsReviewState(
+			current, storedEntries, loadErr := transaction.Results().LoadCompetitionResultsReviewState(
 				actor.Context(ctx), input.EventID, input.SessionID,
 			)
 			if loadErr != nil {
@@ -183,7 +183,7 @@ func (service *Service) MarkReady(
 			if reviewErr := Review(draft(current), entries); reviewErr != nil {
 				return command.Execution[Draft]{}, reviewErr
 			}
-			stored, markErr := transaction.MarkCompetitionResultsReady(
+			stored, markErr := transaction.Results().MarkCompetitionResultsReady(
 				actor.Context(ctx), store.MarkCompetitionResultsReadyParams{
 					EventID: input.EventID, SessionID: input.SessionID,
 					ExpectedRevision:    input.ExpectedRevision,

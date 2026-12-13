@@ -599,7 +599,7 @@ func overrideTargetMatchesAssignment(
 }
 
 // ConfigureStageMessages replaces Event presets and the default expiry duration.
-func (transaction *CommandTx) ConfigureStageMessages(
+func (view DisplaysTx) ConfigureStageMessages(
 	ctx context.Context,
 	params ConfigureStageMessagesParams,
 ) (StageMessageConfiguration, error) {
@@ -631,7 +631,7 @@ func (transaction *CommandTx) ConfigureStageMessages(
 	if len(encoded) > maxStageMessagePresetsBytes {
 		return StageMessageConfiguration{}, ErrDisplayOverrideInput
 	}
-	found, err := transaction.transaction.Event.Query().
+	found, err := view.tx.transaction.Event.Query().
 		Where(event.IDEQ(params.EventID)).
 		Only(ctx)
 	if ent.IsNotFound(err) {
@@ -659,7 +659,7 @@ func (transaction *CommandTx) ConfigureStageMessages(
 }
 
 // ActivateStageMessage resolves one preset or free-form crew Overlay.
-func (transaction *CommandTx) ActivateStageMessage(
+func (view DisplaysTx) ActivateStageMessage(
 	ctx context.Context,
 	params ActivateStageMessageParams,
 ) (DisplayOverride, error) {
@@ -667,10 +667,10 @@ func (transaction *CommandTx) ActivateStageMessage(
 		return DisplayOverride{}, err
 	}
 
-	if err := transaction.requireActiveEvent(ctx, params.EventID); err != nil {
+	if err := view.tx.requireActiveEvent(ctx, params.EventID); err != nil {
 		return DisplayOverride{}, err
 	}
-	foundEvent, err := transaction.transaction.Event.Get(ctx, params.EventID)
+	foundEvent, err := view.tx.transaction.Event.Get(ctx, params.EventID)
 	if ent.IsNotFound(err) {
 		return DisplayOverride{}, ErrDisplayOverrideNotFound
 	}
@@ -684,7 +684,7 @@ func (transaction *CommandTx) ActivateStageMessage(
 	if !canOperateDisplayGroup(ctx, params.EventID, resolved.TargetGroupKey) {
 		return DisplayOverride{}, ErrDisplayOverrideScope
 	}
-	return transaction.activateDisplayOverride(
+	return view.tx.activateDisplayOverride(
 		ctx,
 		params.EventID,
 		resolved.TargetGroupKey,
@@ -700,7 +700,7 @@ func (transaction *CommandTx) ActivateStageMessage(
 }
 
 // ActivateTechnicalDifficulties creates one display-only Replace Override.
-func (transaction *CommandTx) ActivateTechnicalDifficulties(
+func (view DisplaysTx) ActivateTechnicalDifficulties(
 	ctx context.Context,
 	params ActivateTechnicalDifficultiesParams,
 ) (DisplayOverride, error) {
@@ -708,7 +708,7 @@ func (transaction *CommandTx) ActivateTechnicalDifficulties(
 		return DisplayOverride{}, err
 	}
 
-	if err := transaction.requireActiveEvent(ctx, params.EventID); err != nil {
+	if err := view.tx.requireActiveEvent(ctx, params.EventID); err != nil {
 		return DisplayOverride{}, err
 	}
 	params, err := normalizeTechnicalDifficulties(params)
@@ -718,7 +718,7 @@ func (transaction *CommandTx) ActivateTechnicalDifficulties(
 	if !canOperateDisplayGroup(ctx, params.EventID, params.TargetGroupKey) {
 		return DisplayOverride{}, ErrDisplayOverrideScope
 	}
-	return transaction.activateDisplayOverride(
+	return view.tx.activateDisplayOverride(
 		ctx,
 		params.EventID,
 		params.TargetGroupKey,
@@ -734,7 +734,7 @@ func (transaction *CommandTx) ActivateTechnicalDifficulties(
 }
 
 // ActivatePriorityOverride creates an Urgent Notice or Emergency Alert.
-func (transaction *CommandTx) ActivatePriorityOverride(
+func (view DisplaysTx) ActivatePriorityOverride(
 	ctx context.Context,
 	params ActivatePriorityOverrideParams,
 ) (DisplayOverride, error) {
@@ -742,7 +742,7 @@ func (transaction *CommandTx) ActivatePriorityOverride(
 		return DisplayOverride{}, err
 	}
 
-	if err := transaction.requireActiveEvent(ctx, params.EventID); err != nil {
+	if err := view.tx.requireActiveEvent(ctx, params.EventID); err != nil {
 		return DisplayOverride{}, err
 	}
 	params, err := normalizePriorityOverride(params)
@@ -750,7 +750,7 @@ func (transaction *CommandTx) ActivatePriorityOverride(
 		return DisplayOverride{}, err
 	}
 	targets, err := resolveOverrideTargets(
-		ctx, transaction.transaction.Client(), params.EventID, params.Target,
+		ctx, view.tx.transaction.Client(), params.EventID, params.Target,
 	)
 	if err != nil {
 		return DisplayOverride{}, err
@@ -768,7 +768,7 @@ func (transaction *CommandTx) ActivatePriorityOverride(
 			return DisplayOverride{}, ErrDisplayOverrideRevision
 		}
 	}
-	create := transaction.transaction.DisplayOverride.Create().
+	create := view.tx.transaction.DisplayOverride.Create().
 		SetEventID(params.EventID).
 		SetTargetGroupKey(displayOverrideTargetKey(params.Target)).
 		SetTargetType(displayoverride.TargetType(params.Target.Type)).
@@ -788,7 +788,7 @@ func (transaction *CommandTx) ActivatePriorityOverride(
 		return DisplayOverride{}, opaqueError("activate priority Display Override", err)
 	}
 	if params.Presentation == DisplayOverrideReplace {
-		if err := transaction.reconcilePrizegivingRevealPauses(
+		if err := view.tx.reconcilePrizegivingRevealPauses(
 			ctx,
 			params.EventID,
 			params.Now,
@@ -998,7 +998,7 @@ func (transaction *CommandTx) selectDisplayOverride(
 }
 
 // ClearDisplayOverride clears one exact activation without mutating normal Display state.
-func (transaction *CommandTx) ClearDisplayOverride(
+func (view DisplaysTx) ClearDisplayOverride(
 	ctx context.Context,
 	eventID, overrideID, expectedRevision int,
 	now time.Time,
@@ -1008,7 +1008,7 @@ func (transaction *CommandTx) ClearDisplayOverride(
 		return DisplayOverride{}, err
 	}
 
-	found, err := transaction.transaction.DisplayOverride.Query().
+	found, err := view.tx.transaction.DisplayOverride.Query().
 		Where(
 			displayoverride.IDEQ(overrideID),
 			displayoverride.EventIDEQ(eventID),
@@ -1035,14 +1035,14 @@ func (transaction *CommandTx) ClearDisplayOverride(
 		return DisplayOverride{}, opaqueError("clear Display Override", err)
 	}
 	if DisplayOverrideKind(found.Kind.String()) != DisplayOverrideStageMessage {
-		if _, err = transaction.transaction.DisplayOverrideState.Delete().
+		if _, err = view.tx.transaction.DisplayOverrideState.Delete().
 			Where(displayoverridestate.OverrideIDEQ(found.ID)).
 			Exec(ctx); err != nil {
 			return DisplayOverride{}, opaqueError("clear current Display Override selections", err)
 		}
 	}
 	if DisplayOverridePresentation(found.Presentation.String()) == DisplayOverrideReplace {
-		if err := transaction.reconcilePrizegivingRevealPauses(
+		if err := view.tx.reconcilePrizegivingRevealPauses(
 			ctx,
 			eventID,
 			now,
@@ -1056,7 +1056,7 @@ func (transaction *CommandTx) ClearDisplayOverride(
 // PersistDegradedEmergencyAlert installs one previously accepted process-owned
 // Emergency Alert transition without re-resolving authority or target
 // membership after storage recovery.
-func (transaction *CommandTx) PersistDegradedEmergencyAlert(
+func (view DisplaysTx) PersistDegradedEmergencyAlert(
 	ctx context.Context,
 	outcome DisplayOverride,
 ) (DisplayOverride, error) {
@@ -1079,9 +1079,9 @@ func (transaction *CommandTx) PersistDegradedEmergencyAlert(
 		if outcome.Revision != 1 {
 			return DisplayOverride{}, ErrDisplayOverrideRevision
 		}
-		return transaction.insertDegradedEmergencyAlert(ctx, outcome)
+		return view.tx.insertDegradedEmergencyAlert(ctx, outcome)
 	}
-	found, err := transaction.transaction.DisplayOverride.Get(ctx, outcome.ID)
+	found, err := view.tx.transaction.DisplayOverride.Get(ctx, outcome.ID)
 	if ent.IsNotFound(err) {
 		return DisplayOverride{}, ErrDisplayOverrideNotFound
 	}
@@ -1101,7 +1101,7 @@ func (transaction *CommandTx) PersistDegradedEmergencyAlert(
 	if err != nil {
 		return DisplayOverride{}, opaqueError("persist degraded Emergency clear", err)
 	}
-	if err := transaction.reconcilePrizegivingRevealPauses(
+	if err := view.tx.reconcilePrizegivingRevealPauses(
 		ctx,
 		outcome.EventID,
 		outcome.ClearedAt,

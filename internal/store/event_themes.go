@@ -29,7 +29,7 @@ type EventThemeRevision struct {
 }
 
 // CreateEventThemeRevision appends one immutable Draft inside a command.
-func (transaction *CommandTx) CreateEventThemeRevision(
+func (view ThemesTx) CreateEventThemeRevision(
 	ctx context.Context,
 	eventID int,
 	config themevalue.EventConfig,
@@ -40,7 +40,7 @@ func (transaction *CommandTx) CreateEventThemeRevision(
 		return EventThemeRevision{}, err
 	}
 
-	created, err := transaction.transaction.EventThemeRevision.Create().
+	created, err := view.tx.transaction.EventThemeRevision.Create().
 		SetEventID(eventID).
 		SetConfig(config).
 		SetCreatedByAccountID(createdByAccountID).
@@ -53,7 +53,7 @@ func (transaction *CommandTx) CreateEventThemeRevision(
 }
 
 // ActivateEventThemeRevision selects one exact Revision or full inheritance.
-func (transaction *CommandTx) ActivateEventThemeRevision(
+func (view ThemesTx) ActivateEventThemeRevision(
 	ctx context.Context,
 	eventID int,
 	revisionID int,
@@ -65,7 +65,7 @@ func (transaction *CommandTx) ActivateEventThemeRevision(
 
 	var selected EventThemeRevision
 	if revisionID > 0 {
-		found, err := transaction.transaction.EventThemeRevision.Get(
+		found, err := view.tx.transaction.EventThemeRevision.Get(
 			ctx,
 			revisionID,
 		)
@@ -86,7 +86,7 @@ func (transaction *CommandTx) ActivateEventThemeRevision(
 			event.ActiveThemeRevisionIDEQ(expectedActiveRevisionID),
 		)
 	}
-	update := transaction.transaction.Event.UpdateOneID(eventID).Where(predicates...)
+	update := view.tx.transaction.Event.UpdateOneID(eventID).Where(predicates...)
 	if revisionID == 0 {
 		update.ClearActiveThemeRevisionID()
 	} else {
@@ -114,7 +114,7 @@ func (installationStore *SQLite) LoadEventThemeRevision(
 }
 
 // LoadEventThemeRevision returns one immutable Draft inside a command.
-func (transaction *CommandTx) LoadEventThemeRevision(
+func (view ThemesTx) LoadEventThemeRevision(
 	ctx context.Context,
 	eventID int,
 	revisionID int,
@@ -125,7 +125,7 @@ func (transaction *CommandTx) LoadEventThemeRevision(
 
 	return loadEventThemeRevision(
 		ctx,
-		transaction.transaction.Client(),
+		view.tx.transaction.Client(),
 		eventID,
 		revisionID,
 	)
@@ -174,14 +174,14 @@ func (installationStore *SQLite) ListEventThemeRevisions(
 }
 
 // ListActiveEventThemeConfigs returns every currently selected Event override.
-func (transaction *CommandTx) ListActiveEventThemeConfigs(
+func (view ThemesTx) ListActiveEventThemeConfigs(
 	ctx context.Context,
 ) ([]themevalue.EventConfig, error) {
 	if err := requireActor(ctx, "CommandTx.ListActiveEventThemeConfigs"); err != nil {
 		return []themevalue.EventConfig(nil), err
 	}
 
-	found, err := transaction.transaction.Event.Query().
+	found, err := view.tx.transaction.Event.Query().
 		Where(event.ActiveThemeRevisionIDNotNil()).
 		All(ctx)
 	if err != nil {
@@ -189,7 +189,7 @@ func (transaction *CommandTx) ListActiveEventThemeConfigs(
 	}
 	configs := make([]themevalue.EventConfig, 0, len(found))
 	for _, item := range found {
-		revision, loadErr := transaction.LoadEventThemeRevision(
+		revision, loadErr := view.LoadEventThemeRevision(
 			ctx,
 			item.ID,
 			*item.ActiveThemeRevisionID,

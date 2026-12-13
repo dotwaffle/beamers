@@ -348,7 +348,7 @@ func entryReopenWindowActive(
 }
 
 // SaveAttachmentVersion appends metadata and its credential-attributed Audit Entry.
-func (transaction *CommandTx) SaveAttachmentVersion(
+func (view CompetitionTx) SaveAttachmentVersion(
 	ctx context.Context,
 	params SaveAttachmentVersionParams,
 ) (AttachmentVersion, error) {
@@ -360,7 +360,7 @@ func (transaction *CommandTx) SaveAttachmentVersion(
 	case "Account":
 		owned, err := accountOwnsUploadTarget(
 			ctx,
-			transaction.transaction.Client(),
+			view.tx.transaction.Client(),
 			params.Authorization.EventID,
 			params.Authorization.TargetType,
 			params.Authorization.TargetID,
@@ -374,7 +374,7 @@ func (transaction *CommandTx) SaveAttachmentVersion(
 		}
 		open, err := uploadTargetOpen(
 			ctx,
-			transaction.transaction.Client(),
+			view.tx.transaction.Client(),
 			params.Authorization,
 			params.Now,
 		)
@@ -384,11 +384,11 @@ func (transaction *CommandTx) SaveAttachmentVersion(
 		if !open {
 			return AttachmentVersion{}, ErrUploadClosed
 		}
-		if quotaErr := transaction.requireAccountAttachmentQuota(ctx, params); quotaErr != nil {
+		if quotaErr := view.tx.requireAccountAttachmentQuota(ctx, params); quotaErr != nil {
 			return AttachmentVersion{}, quotaErr
 		}
 	case "Crew":
-		if err := transaction.validateUploadTarget(
+		if err := view.tx.validateUploadTarget(
 			ctx, params.Authorization.EventID,
 			params.Authorization.TargetType, params.Authorization.TargetID,
 		); err != nil {
@@ -397,14 +397,14 @@ func (transaction *CommandTx) SaveAttachmentVersion(
 	default:
 		return AttachmentVersion{}, ErrUploadTargetNotFound
 	}
-	logical, err := transaction.transaction.Attachment.Query().Where(
+	logical, err := view.tx.transaction.Attachment.Query().Where(
 		attachment.EventIDEQ(params.Authorization.EventID),
 		attachment.OwnerTypeEQ(attachment.OwnerType(params.Authorization.TargetType)),
 		attachment.OwnerIDEQ(params.Authorization.TargetID),
 		attachment.NameEQ(params.Name),
 	).Only(ctx)
 	if ent.IsNotFound(err) {
-		logical, err = transaction.transaction.Attachment.Create().
+		logical, err = view.tx.transaction.Attachment.Create().
 			SetEventID(params.Authorization.EventID).
 			SetOwnerType(attachment.OwnerType(params.Authorization.TargetType)).
 			SetOwnerID(params.Authorization.TargetID).
@@ -415,7 +415,7 @@ func (transaction *CommandTx) SaveAttachmentVersion(
 	if err != nil {
 		return AttachmentVersion{}, opaqueError("load Attachment", err)
 	}
-	latest, err := transaction.transaction.AttachmentVersion.Query().Where(
+	latest, err := view.tx.transaction.AttachmentVersion.Query().Where(
 		attachmentversion.AttachmentIDEQ(logical.ID),
 	).Order(ent.Desc(attachmentversion.FieldVersion)).First(ctx)
 	version := 1
@@ -424,7 +424,7 @@ func (transaction *CommandTx) SaveAttachmentVersion(
 	} else if !ent.IsNotFound(err) {
 		return AttachmentVersion{}, opaqueError("load latest Attachment Version", err)
 	}
-	existingVersions, err := transaction.transaction.AttachmentVersion.Query().
+	existingVersions, err := view.tx.transaction.AttachmentVersion.Query().
 		Where(attachmentversion.HasAttachmentWith(
 			attachment.EventIDEQ(params.Authorization.EventID),
 			attachment.OwnerTypeEQ(attachment.OwnerType(params.Authorization.TargetType)),
@@ -435,7 +435,7 @@ func (transaction *CommandTx) SaveAttachmentVersion(
 		return AttachmentVersion{}, opaqueError("count owner Attachment Versions", err)
 	}
 	primary := existingVersions == 0
-	create := transaction.transaction.AttachmentVersion.Create().
+	create := view.tx.transaction.AttachmentVersion.Create().
 		SetAttachmentID(logical.ID).
 		SetVersion(version).
 		SetOriginalFilename(params.OriginalFilename).
@@ -453,7 +453,7 @@ func (transaction *CommandTx) SaveAttachmentVersion(
 		return AttachmentVersion{}, opaqueError("create Attachment Version", err)
 	}
 	if params.Authorization.TargetType == UploadTargetEntry {
-		if _, updateErr := transaction.transaction.CompetitionEntry.UpdateOneID(params.Authorization.TargetID).
+		if _, updateErr := view.tx.transaction.CompetitionEntry.UpdateOneID(params.Authorization.TargetID).
 			AddContentRevision(1).
 			AddRevision(1).
 			Save(ctx); updateErr != nil {
@@ -793,7 +793,7 @@ func attachmentVersion(logical *ent.Attachment, version *ent.AttachmentVersion) 
 }
 
 // CreateReopenWindow grants one existing target a bounded upload exception.
-func (transaction *CommandTx) CreateReopenWindow(
+func (view CompetitionTx) CreateReopenWindow(
 	ctx context.Context,
 	eventID int,
 	targetType UploadTargetKind,
@@ -807,10 +807,10 @@ func (transaction *CommandTx) CreateReopenWindow(
 		return ReopenWindow{}, err
 	}
 
-	if err := transaction.validateUploadTarget(ctx, eventID, targetType, targetID); err != nil {
+	if err := view.tx.validateUploadTarget(ctx, eventID, targetType, targetID); err != nil {
 		return ReopenWindow{}, err
 	}
-	created, err := transaction.transaction.ReopenWindow.Create().
+	created, err := view.tx.transaction.ReopenWindow.Create().
 		SetEventID(eventID).
 		SetTargetType(reopenwindow.TargetType(targetType)).
 		SetTargetID(targetID).
@@ -827,7 +827,7 @@ func (transaction *CommandTx) CreateReopenWindow(
 }
 
 // UpdateReopenWindow closes early or extends one bounded exception.
-func (transaction *CommandTx) UpdateReopenWindow(
+func (view CompetitionTx) UpdateReopenWindow(
 	ctx context.Context,
 	eventID, windowID, expectedRevision int,
 	expiresAt time.Time,
@@ -838,7 +838,7 @@ func (transaction *CommandTx) UpdateReopenWindow(
 		return ReopenWindow{}, err
 	}
 
-	window, err := transaction.transaction.ReopenWindow.Query().Where(
+	window, err := view.tx.transaction.ReopenWindow.Query().Where(
 		reopenwindow.IDEQ(windowID), reopenwindow.EventIDEQ(eventID),
 	).Only(ctx)
 	if ent.IsNotFound(err) {

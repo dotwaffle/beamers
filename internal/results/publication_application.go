@@ -164,7 +164,7 @@ func (service *Service) ReleaseStandaloneResults(
 		Apply: auditResultsRejections(func(
 			transaction *store.CommandTx,
 		) (command.Execution[Publication], error) {
-			current, loadErr := transaction.LoadResultsPublication(
+			current, loadErr := transaction.Results().LoadResultsPublication(
 				actor.Context(ctx),
 				input.EventID,
 				store.ResultsPublicationStandalone,
@@ -176,7 +176,7 @@ func (service *Service) ReleaseStandaloneResults(
 			if current.Status == store.ResultsPublicationFinal {
 				return publicationExecution(publicationFromStore(current))
 			}
-			state, loadErr := transaction.LoadStandaloneResultsReleaseState(
+			state, loadErr := transaction.Results().LoadStandaloneResultsReleaseState(
 				actor.Context(ctx),
 				input.EventID,
 				input.CompetitionSessionID,
@@ -319,7 +319,7 @@ func (service *Service) ReleaseStandaloneEventAwards(
 		Apply: auditResultsRejections(func(
 			transaction *store.CommandTx,
 		) (command.Execution[Publication], error) {
-			current, loadErr := transaction.LoadResultsPublication(
+			current, loadErr := transaction.Results().LoadResultsPublication(
 				actor.Context(ctx),
 				input.EventID,
 				store.ResultsPublicationEventAwards,
@@ -331,7 +331,7 @@ func (service *Service) ReleaseStandaloneEventAwards(
 			if current.Status == store.ResultsPublicationFinal {
 				return publicationExecution(publicationFromStore(current))
 			}
-			draft, loadErr := transaction.LoadEventAwardsDraft(
+			draft, loadErr := transaction.Results().LoadEventAwardsDraft(
 				actor.Context(ctx),
 				input.EventID,
 			)
@@ -493,7 +493,7 @@ func (service *Service) advancePrizegivingPublication(
 	now time.Time,
 	trigger prizegivingPublicationTrigger,
 ) (Publication, bool, error) {
-	plan, err := transaction.LoadPrizegivingPlan(
+	plan, err := transaction.Results().LoadPrizegivingPlan(
 		ctx,
 		eventID,
 		ceremonySessionID,
@@ -515,7 +515,7 @@ func (service *Service) advancePrizegivingPublication(
 	if trigger.CueFired && plan.ReleasePolicy != ResultsAllAtCue {
 		return Publication{}, false, ErrResultsReleasePolicy
 	}
-	current, err := transaction.LoadResultsPublication(
+	current, err := transaction.Results().LoadResultsPublication(
 		ctx,
 		eventID,
 		store.ResultsPublicationPrizegiving,
@@ -664,15 +664,15 @@ func appendScopedResultsPublication(
 	transaction *store.CommandTx,
 	params store.AppendResultsPublicationParams,
 ) (store.ResultsPublication, error) {
-	scoped, err := transaction.AppendResultsPublication(ctx, params)
+	scoped, err := transaction.Results().AppendResultsPublication(ctx, params)
 	if err != nil {
 		return store.ResultsPublication{}, err
 	}
-	state, err := transaction.LoadEventResultsAggregateState(ctx, params.EventID)
+	state, err := transaction.Results().LoadEventResultsAggregateState(ctx, params.EventID)
 	if err != nil {
 		return store.ResultsPublication{}, err
 	}
-	current, err := transaction.LoadResultsPublication(
+	current, err := transaction.Results().LoadResultsPublication(
 		ctx,
 		params.EventID,
 		store.ResultsPublicationEvent,
@@ -694,7 +694,7 @@ func appendScopedResultsPublication(
 	aggregateParams.RenderedHTML = rendered.HTML
 	aggregateParams.RenderedText = rendered.Text
 	aggregateParams.RenderedJSON = rendered.JSON
-	if _, err = transaction.AppendResultsPublication(ctx, aggregateParams); err != nil {
+	if _, err = transaction.Results().AppendResultsPublication(ctx, aggregateParams); err != nil {
 		return store.ResultsPublication{}, err
 	}
 	return scoped, nil
@@ -919,7 +919,7 @@ func freezeResultsRenderSource(
 	if len(lock.RenderSource) != 0 {
 		return lock, nil
 	}
-	source, err := transaction.LoadResultsPublicationRenderSource(ctx, eventID, lock)
+	source, err := transaction.Results().LoadResultsPublicationRenderSource(ctx, eventID, lock)
 	if err != nil {
 		return store.PrizegivingPreflightLock{}, err
 	}
@@ -939,7 +939,7 @@ func renderResultsPublication(
 	lock store.PrizegivingPreflightLock,
 	publishedAt time.Time,
 ) (RenderedPublicResults, error) {
-	source, err := transaction.LoadResultsPublicationRenderSource(ctx, eventID, lock)
+	source, err := transaction.Results().LoadResultsPublicationRenderSource(ctx, eventID, lock)
 	if err != nil {
 		return RenderedPublicResults{}, err
 	}

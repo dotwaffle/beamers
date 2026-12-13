@@ -42,7 +42,7 @@ func TestAccountCompetitionSubmissionsHonorPolicyOwnershipAndReopenWindows(t *te
 	secondAccount := createSubmissionTestAccount(t, client, ctx, "bob", "Bob")
 
 	create := beginSubmissionTestCommand(t, installation, ctx)
-	_, err := create.CreateSubmittedCompetitionEntry(
+	_, err := create.Competition().CreateSubmittedCompetitionEntry(
 		ctx,
 		CreateSubmittedCompetitionEntryParams{
 			EventID: event.ID, SessionID: competition.ID, AccountID: firstAccount.ID,
@@ -55,7 +55,7 @@ func TestAccountCompetitionSubmissionsHonorPolicyOwnershipAndReopenWindows(t *te
 	rollbackSubmissionTestCommand(t, create)
 
 	configureAll := beginSubmissionTestCommand(t, installation, ctx)
-	policy, err := configureAll.ConfigureCompetitionSubmissionEligibility(
+	policy, err := configureAll.Competition().ConfigureCompetitionSubmissionEligibility(
 		ctx,
 		ConfigureSubmissionEligibilityParams{
 			EventID: event.ID, SessionID: competition.ID,
@@ -67,7 +67,7 @@ func TestAccountCompetitionSubmissionsHonorPolicyOwnershipAndReopenWindows(t *te
 	}
 	commitSubmissionTestCommand(t, configureAll)
 	createAll := beginSubmissionTestCommand(t, installation, ctx)
-	allAccountsEntry, err := createAll.CreateSubmittedCompetitionEntry(
+	allAccountsEntry, err := createAll.Competition().CreateSubmittedCompetitionEntry(
 		ctx,
 		CreateSubmittedCompetitionEntryParams{
 			EventID: event.ID, SessionID: competition.ID, AccountID: secondAccount.ID,
@@ -79,7 +79,7 @@ func TestAccountCompetitionSubmissionsHonorPolicyOwnershipAndReopenWindows(t *te
 	}
 	commitSubmissionTestCommand(t, createAll)
 	tighten := beginSubmissionTestCommand(t, installation, ctx)
-	policy, err = tighten.ConfigureCompetitionSubmissionEligibility(
+	policy, err = tighten.Competition().ConfigureCompetitionSubmissionEligibility(
 		ctx,
 		ConfigureSubmissionEligibilityParams{
 			EventID: event.ID, SessionID: competition.ID,
@@ -97,7 +97,7 @@ func TestAccountCompetitionSubmissionsHonorPolicyOwnershipAndReopenWindows(t *te
 		SetCreatedAt(now).
 		SaveX(ctx)
 	create = beginSubmissionTestCommand(t, installation, ctx)
-	entry, err := create.CreateSubmittedCompetitionEntry(
+	entry, err := create.Competition().CreateSubmittedCompetitionEntry(
 		ctx,
 		CreateSubmittedCompetitionEntryParams{
 			EventID: event.ID, SessionID: competition.ID, AccountID: firstAccount.ID,
@@ -116,7 +116,7 @@ func TestAccountCompetitionSubmissionsHonorPolicyOwnershipAndReopenWindows(t *te
 	client.VotingEligibility.Delete().ExecX(ctx)
 
 	update := beginSubmissionTestCommand(t, installation, ctx)
-	updated, err := update.UpdateSubmittedCompetitionEntry(
+	updated, err := update.Competition().UpdateSubmittedCompetitionEntry(
 		ctx,
 		UpdateSubmittedCompetitionEntryParams{
 			EventID: event.ID, SessionID: competition.ID, EntryID: entry.ID,
@@ -133,7 +133,7 @@ func TestAccountCompetitionSubmissionsHonorPolicyOwnershipAndReopenWindows(t *te
 	commitSubmissionTestCommand(t, update)
 
 	wrongOwner := beginSubmissionTestCommand(t, installation, ctx)
-	_, err = wrongOwner.UpdateSubmittedCompetitionEntry(
+	_, err = wrongOwner.Competition().UpdateSubmittedCompetitionEntry(
 		ctx,
 		UpdateSubmittedCompetitionEntryParams{
 			EventID: event.ID, SessionID: competition.ID, EntryID: entry.ID,
@@ -147,7 +147,7 @@ func TestAccountCompetitionSubmissionsHonorPolicyOwnershipAndReopenWindows(t *te
 	rollbackSubmissionTestCommand(t, wrongOwner)
 
 	closed := beginSubmissionTestCommand(t, installation, ctx)
-	_, err = closed.UpdateSubmittedCompetitionEntry(
+	_, err = closed.Competition().UpdateSubmittedCompetitionEntry(
 		ctx,
 		UpdateSubmittedCompetitionEntryParams{
 			EventID: event.ID, SessionID: competition.ID, EntryID: entry.ID,
@@ -170,7 +170,7 @@ func TestAccountCompetitionSubmissionsHonorPolicyOwnershipAndReopenWindows(t *te
 		SetCreatedAt(deadline).
 		SaveX(ctx)
 	reopened := beginSubmissionTestCommand(t, installation, ctx)
-	_, err = reopened.UpdateSubmittedCompetitionEntry(
+	_, err = reopened.Competition().UpdateSubmittedCompetitionEntry(
 		ctx,
 		UpdateSubmittedCompetitionEntryParams{
 			EventID: event.ID, SessionID: competition.ID, EntryID: entry.ID,
@@ -184,7 +184,7 @@ func TestAccountCompetitionSubmissionsHonorPolicyOwnershipAndReopenWindows(t *te
 	commitSubmissionTestCommand(t, reopened)
 
 	upload := beginSubmissionTestCommand(t, installation, ctx)
-	version, err := upload.SaveAttachmentVersion(
+	version, err := upload.Competition().SaveAttachmentVersion(
 		ctx,
 		SaveAttachmentVersionParams{
 			Authorization: UploadAuthorization{
@@ -216,7 +216,7 @@ func TestAccountCompetitionSubmissionsHonorPolicyOwnershipAndReopenWindows(t *te
 		{name: "no limit", limit: 0},
 	} {
 		limited := beginSubmissionTestCommand(t, installation, ctx)
-		_, err = limited.SaveAttachmentVersion(
+		_, err = limited.Competition().SaveAttachmentVersion(
 			ctx,
 			SaveAttachmentVersionParams{
 				Authorization: UploadAuthorization{
@@ -237,7 +237,7 @@ func TestAccountCompetitionSubmissionsHonorPolicyOwnershipAndReopenWindows(t *te
 	}
 
 	wrongUpload := beginSubmissionTestCommand(t, installation, ctx)
-	_, err = wrongUpload.SaveAttachmentVersion(
+	_, err = wrongUpload.Competition().SaveAttachmentVersion(
 		ctx,
 		SaveAttachmentVersionParams{
 			Authorization: UploadAuthorization{
@@ -263,7 +263,7 @@ func TestAccountCompetitionSubmissionsHonorPolicyOwnershipAndReopenWindows(t *te
 		SetDisposition(competitionentry.DispositionPending).
 		SaveX(ctx)
 	assign := beginSubmissionTestCommand(t, installation, ctx)
-	assigned, err := assign.AssignCompetitionEntrySubmitter(
+	assigned, err := assign.Competition().AssignCompetitionEntrySubmitter(
 		ctx,
 		AssignCompetitionEntrySubmitterParams{
 			EventID: event.ID, SessionID: competition.ID, EntryID: crewManaged.ID,
@@ -296,7 +296,7 @@ func TestAccountCompetitionSubmissionsHonorPolicyOwnershipAndReopenWindows(t *te
 		SetSubmissionDeadline(deadline.Add(time.Hour)).
 		SaveX(ctx)
 	privateCreate := beginSubmissionTestCommand(t, installation, ctx)
-	_, err = privateCreate.CreateSubmittedCompetitionEntry(
+	_, err = privateCreate.Competition().CreateSubmittedCompetitionEntry(
 		ctx,
 		CreateSubmittedCompetitionEntryParams{
 			EventID: event.ID, SessionID: privateCompetition.ID,

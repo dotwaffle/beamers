@@ -370,7 +370,7 @@ type UpdateAccountProfileParams struct {
 // UpdateAccountProfile replaces one Account's profile and released Entry
 // selection inside a command transaction, so the change carries a Command
 // Receipt and Audit Entry like every other user-attributed mutation.
-func (transaction *CommandTx) UpdateAccountProfile(
+func (view AccessTx) UpdateAccountProfile(
 	ctx context.Context,
 	params UpdateAccountProfileParams,
 ) (AccountProfile, error) {
@@ -381,7 +381,7 @@ func (transaction *CommandTx) UpdateAccountProfile(
 	entryIDs := slices.Compact(slices.Sorted(slices.Values(params.EntryIDs)))
 	selectedEntries := make([]profilevalue.Entry, 0, len(entryIDs))
 	if len(entryIDs) != 0 {
-		released, releaseErr := transaction.transaction.ReleasedProfileEntry.Query().All(ctx)
+		released, releaseErr := view.tx.transaction.ReleasedProfileEntry.Query().All(ctx)
 		if releaseErr != nil {
 			return AccountProfile{}, opaqueError("read released Profile Entries", releaseErr)
 		}
@@ -400,18 +400,18 @@ func (transaction *CommandTx) UpdateAccountProfile(
 			)
 		}
 	}
-	if _, err := transaction.transaction.Account.UpdateOneID(params.AccountID).
+	if _, err := view.tx.transaction.Account.UpdateOneID(params.AccountID).
 		SetName(params.DisplayName).
 		Save(ctx); err != nil {
 		return AccountProfile{}, opaqueError("update Account Profile", err)
 	}
-	found, err := transaction.transaction.AccountProfile.Query().
+	found, err := view.tx.transaction.AccountProfile.Query().
 		Where(accountprofile.AccountIDEQ(params.AccountID)).
 		Only(ctx)
 	var stored *ent.AccountProfile
 	switch {
 	case ent.IsNotFound(err):
-		stored, err = transaction.transaction.AccountProfile.Create().
+		stored, err = view.tx.transaction.AccountProfile.Create().
 			SetAccountID(params.AccountID).
 			SetNormalizedHandle(params.AccountHandle).
 			SetDisplayName(params.DisplayName).
@@ -454,7 +454,7 @@ type DisabledAccount struct {
 }
 
 // DisableAccount retires an enabled Account and revokes all current access atomically.
-func (transaction *CommandTx) DisableAccount(
+func (view AccessTx) DisableAccount(
 	ctx context.Context,
 	accountID int,
 	now time.Time,
@@ -464,7 +464,7 @@ func (transaction *CommandTx) DisableAccount(
 	}
 
 	authorizedContext := ctx
-	target, err := transaction.transaction.Account.Query().Where(
+	target, err := view.tx.transaction.Account.Query().Where(
 		account.IDEQ(accountID),
 		account.DisabledAtIsNil(),
 	).Only(authorizedContext)
@@ -476,38 +476,38 @@ func (transaction *CommandTx) DisableAccount(
 	}
 	if target.Administrator {
 		if lastErr := requireAnotherUsableAdministrator(
-			authorizedContext, transaction.transaction.Client(), accountID,
+			authorizedContext, view.tx.transaction.Client(), accountID,
 		); lastErr != nil {
 			return DisabledAccount{}, lastErr
 		}
 	}
 	placeholder := "\x1fdisabled-account-" + strconv.Itoa(accountID)
-	if _, deleteErr := transaction.transaction.AccountProfile.Delete().
+	if _, deleteErr := view.tx.transaction.AccountProfile.Delete().
 		Where(accountprofile.AccountIDEQ(accountID)).
 		Exec(authorizedContext); deleteErr != nil {
 		return DisabledAccount{}, opaqueError("detach Account Profile", deleteErr)
 	}
-	if _, deleteErr := transaction.transaction.FavoriteSession.Delete().
+	if _, deleteErr := view.tx.transaction.FavoriteSession.Delete().
 		Where(favoritesession.AccountIDEQ(accountID)).
 		Exec(ctx); deleteErr != nil {
 		return DisabledAccount{}, opaqueError("detach Favorite Sessions", deleteErr)
 	}
-	if _, deleteErr := transaction.transaction.RecoveryCode.Delete().
+	if _, deleteErr := view.tx.transaction.RecoveryCode.Delete().
 		Where(recoverycode.AccountIDEQ(accountID)).
 		Exec(ctx); deleteErr != nil {
 		return DisabledAccount{}, opaqueError("detach Recovery Codes", deleteErr)
 	}
-	if _, deleteErr := transaction.transaction.RecoveryToken.Delete().
+	if _, deleteErr := view.tx.transaction.RecoveryToken.Delete().
 		Where(recoverytoken.AccountIDEQ(accountID)).
 		Exec(ctx); deleteErr != nil {
 		return DisabledAccount{}, opaqueError("detach Recovery Tokens", deleteErr)
 	}
-	if _, deleteErr := transaction.transaction.HostSetupToken.Delete().
+	if _, deleteErr := view.tx.transaction.HostSetupToken.Delete().
 		Where(hostsetuptoken.AccountIDEQ(accountID)).
 		Exec(ctx); deleteErr != nil {
 		return DisabledAccount{}, opaqueError("detach Host Setup Tokens", deleteErr)
 	}
-	updated, err := transaction.transaction.Account.Update().Where(
+	updated, err := view.tx.transaction.Account.Update().Where(
 		account.IDEQ(accountID),
 		account.DisabledAtIsNil(),
 	).
@@ -520,31 +520,31 @@ func (transaction *CommandTx) DisableAccount(
 	if updated != 1 {
 		return DisabledAccount{}, ErrDisableAccountNotFound
 	}
-	if _, err := transaction.transaction.AccountSession.Update().Where(
+	if _, err := view.tx.transaction.AccountSession.Update().Where(
 		accountsession.AccountIDEQ(accountID),
 		accountsession.RevokedAtIsNil(),
 	).SetRevokedAt(now).Save(ctx); err != nil {
 		return DisabledAccount{}, opaqueError("revoke Account sessions", err)
 	}
-	if _, err := transaction.transaction.PasswordCredential.Update().Where(
+	if _, err := view.tx.transaction.PasswordCredential.Update().Where(
 		passwordcredential.AccountIDEQ(accountID),
 		passwordcredential.RevokedAtIsNil(),
 	).SetRevokedAt(now).Save(ctx); err != nil {
 		return DisabledAccount{}, opaqueError("revoke Account credentials", err)
 	}
-	if _, err := transaction.transaction.WebAuthnCredential.Update().Where(
+	if _, err := view.tx.transaction.WebAuthnCredential.Update().Where(
 		webauthncredential.AccountIDEQ(accountID),
 		webauthncredential.RevokedAtIsNil(),
 	).SetRevokedAt(now).Save(ctx); err != nil {
 		return DisabledAccount{}, opaqueError("revoke Account WebAuthn Credentials", err)
 	}
-	if _, err := transaction.transaction.FederatedIdentity.Update().Where(
+	if _, err := view.tx.transaction.FederatedIdentity.Update().Where(
 		federatedidentity.AccountIDEQ(accountID),
 		federatedidentity.RevokedAtIsNil(),
 	).SetRevokedAt(now).Save(ctx); err != nil {
 		return DisabledAccount{}, opaqueError("revoke Account Federated Identities", err)
 	}
-	if _, err := transaction.transaction.EventGrant.Delete().Where(
+	if _, err := view.tx.transaction.EventGrant.Delete().Where(
 		eventgrant.AccountIDEQ(accountID),
 	).Exec(ctx); err != nil {
 		return DisabledAccount{}, opaqueError("revoke Account Event Grants", err)
@@ -591,7 +591,7 @@ func requireAnotherUsableAdministrator(
 }
 
 // CreateAccount mutates Account state without owning command lifecycle evidence.
-func (transaction *CommandTx) CreateAccount(
+func (view AccessTx) CreateAccount(
 	ctx context.Context,
 	params CreateAccountParams,
 ) (AccountCredential, error) {
@@ -599,7 +599,7 @@ func (transaction *CommandTx) CreateAccount(
 		return AccountCredential{}, err
 	}
 
-	created, err := transaction.transaction.Account.Create().
+	created, err := view.tx.transaction.Account.Create().
 		SetName(params.Name).
 		SetNormalizedName(params.NormalizedName).
 		SetWebauthnUserHandle(params.WebAuthnUserHandle).
@@ -612,7 +612,7 @@ func (transaction *CommandTx) CreateAccount(
 	if err != nil {
 		return AccountCredential{}, opaqueError("create Account", err)
 	}
-	if _, credentialErr := transaction.transaction.PasswordCredential.Create().
+	if _, credentialErr := view.tx.transaction.PasswordCredential.Create().
 		SetAccountID(created.ID).
 		SetPasswordHash(params.PasswordHash).
 		SetCreatedAt(params.Now).
@@ -825,7 +825,7 @@ func (installation *SQLite) ListAccounts(ctx context.Context) ([]AccountCredenti
 }
 
 // ReplaceRecoveryCodes invalidates prior codes and stores one replacement digest set.
-func (transaction *CommandTx) ReplaceRecoveryCodes(
+func (view AccessTx) ReplaceRecoveryCodes(
 	ctx context.Context,
 	accountID int,
 	codeHashes []string,
@@ -835,26 +835,26 @@ func (transaction *CommandTx) ReplaceRecoveryCodes(
 		return err
 	}
 
-	if _, err := transaction.transaction.RecoveryCode.Delete().
+	if _, err := view.tx.transaction.RecoveryCode.Delete().
 		Where(recoverycode.AccountIDEQ(accountID)).
 		Exec(ctx); err != nil {
 		return opaqueError("replace prior Recovery Codes", err)
 	}
 	builders := make([]*ent.RecoveryCodeCreate, 0, len(codeHashes))
 	for _, codeHash := range codeHashes {
-		builders = append(builders, transaction.transaction.RecoveryCode.Create().
+		builders = append(builders, view.tx.transaction.RecoveryCode.Create().
 			SetAccountID(accountID).
 			SetCodeHash(codeHash).
 			SetCreatedAt(now))
 	}
-	if _, err := transaction.transaction.RecoveryCode.CreateBulk(builders...).Save(ctx); err != nil {
+	if _, err := view.tx.transaction.RecoveryCode.CreateBulk(builders...).Save(ctx); err != nil {
 		return opaqueError("store Recovery Codes", err)
 	}
 	return nil
 }
 
 // IssueRecoveryToken records one short-lived token and revokes the target's sessions.
-func (transaction *CommandTx) IssueRecoveryToken(
+func (view AccessTx) IssueRecoveryToken(
 	ctx context.Context,
 	params RecoveryTokenParams,
 ) error {
@@ -863,7 +863,7 @@ func (transaction *CommandTx) IssueRecoveryToken(
 	}
 
 	authorizedContext := ctx
-	target, err := transaction.transaction.Account.Query().Where(
+	target, err := view.tx.transaction.Account.Query().Where(
 		account.IDEQ(params.AccountID),
 		account.DisabledAtIsNil(),
 	).Only(authorizedContext)
@@ -875,17 +875,17 @@ func (transaction *CommandTx) IssueRecoveryToken(
 	}
 	if target.Administrator {
 		if lastErr := requireAnotherUsableAdministrator(
-			authorizedContext, transaction.transaction.Client(), params.AccountID,
+			authorizedContext, view.tx.transaction.Client(), params.AccountID,
 		); lastErr != nil {
 			return lastErr
 		}
 	}
-	if _, err = transaction.transaction.RecoveryToken.Delete().
+	if _, err = view.tx.transaction.RecoveryToken.Delete().
 		Where(recoverytoken.AccountIDEQ(params.AccountID)).
 		Exec(ctx); err != nil {
 		return opaqueError("replace prior Recovery Tokens", err)
 	}
-	if _, err = transaction.transaction.RecoveryToken.Create().
+	if _, err = view.tx.transaction.RecoveryToken.Create().
 		SetAccountID(params.AccountID).
 		SetTokenHash(params.TokenHash).
 		SetCreatedAt(params.Now).
@@ -893,7 +893,7 @@ func (transaction *CommandTx) IssueRecoveryToken(
 		Save(ctx); err != nil {
 		return opaqueError("store Recovery Token", err)
 	}
-	if _, err = transaction.transaction.AccountSession.Update().
+	if _, err = view.tx.transaction.AccountSession.Update().
 		Where(
 			accountsession.AccountIDEQ(params.AccountID),
 			accountsession.RevokedAtIsNil(),
@@ -924,7 +924,7 @@ func (installation *SQLite) FindRecoveryTarget(
 
 // RecoverAccount consumes one Account or Administrator recovery credential,
 // replaces the password, and creates the only post-recovery session.
-func (transaction *CommandTx) RecoverAccount(
+func (view AccessTx) RecoverAccount(
 	ctx context.Context,
 	params RecoverAccountParams,
 ) (AccountCredential, error) {
@@ -932,7 +932,7 @@ func (transaction *CommandTx) RecoverAccount(
 		return AccountCredential{}, err
 	}
 
-	client := transaction.transaction.Client()
+	client := view.tx.transaction.Client()
 	found, codeID, tokenID, err := findRecoveryAccount(
 		ctx,
 		client,

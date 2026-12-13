@@ -117,7 +117,7 @@ func (installation *SQLite) IssueDisplayEnrollment(
 }
 
 // ClaimDisplayEnrollment consumes one code and creates its Display identity and credential.
-func (transaction *CommandTx) ClaimDisplayEnrollment(
+func (view DisplaysTx) ClaimDisplayEnrollment(
 	ctx context.Context,
 	codeHash string,
 	name string,
@@ -128,7 +128,7 @@ func (transaction *CommandTx) ClaimDisplayEnrollment(
 		return Display{}, err
 	}
 
-	enrollment, err := transaction.transaction.DisplayEnrollment.Query().Where(
+	enrollment, err := view.tx.transaction.DisplayEnrollment.Query().Where(
 		displayenrollment.CodeHashEQ(codeHash),
 		displayenrollment.UsedAtIsNil(),
 		displayenrollment.ExpiresAtGT(now),
@@ -141,7 +141,7 @@ func (transaction *CommandTx) ClaimDisplayEnrollment(
 	}
 	var claimed *ent.Display
 	if displayID == 0 {
-		claimed, err = transaction.transaction.Display.Create().
+		claimed, err = view.tx.transaction.Display.Create().
 			SetName(name).
 			SetCreatedAt(now).
 			SetEnrolledAt(now).
@@ -150,14 +150,14 @@ func (transaction *CommandTx) ClaimDisplayEnrollment(
 			return Display{}, opaqueError("create enrolled Display", err)
 		}
 	} else {
-		claimed, err = transaction.transaction.Display.Get(ctx, displayID)
+		claimed, err = view.tx.transaction.Display.Get(ctx, displayID)
 		if ent.IsNotFound(err) {
 			return Display{}, ErrDisplayNotFound
 		}
 		if err != nil {
 			return Display{}, opaqueError("load Display for re-Enrollment", err)
 		}
-		active, credentialErr := transaction.transaction.DisplayCredential.Query().Where(
+		active, credentialErr := view.tx.transaction.DisplayCredential.Query().Where(
 			displaycredential.DisplayIDEQ(displayID),
 			displaycredential.RevokedAtIsNil(),
 		).Exist(ctx)
@@ -168,14 +168,14 @@ func (transaction *CommandTx) ClaimDisplayEnrollment(
 			return Display{}, ErrDisplayAlreadyEnrolled
 		}
 	}
-	if _, credentialErr := transaction.transaction.DisplayCredential.Create().
+	if _, credentialErr := view.tx.transaction.DisplayCredential.Create().
 		SetDisplayID(claimed.ID).
 		SetTokenHash(enrollment.CredentialHash).
 		SetCreatedAt(now).
 		Save(ctx); credentialErr != nil {
 		return Display{}, opaqueError("create Display credential", credentialErr)
 	}
-	updated, err := transaction.transaction.DisplayEnrollment.Update().Where(
+	updated, err := view.tx.transaction.DisplayEnrollment.Update().Where(
 		displayenrollment.IDEQ(enrollment.ID),
 		displayenrollment.UsedAtIsNil(),
 	).SetUsedAt(now).Save(ctx)
@@ -215,7 +215,7 @@ func (installation *SQLite) FindDisplayByCredential(
 }
 
 // AssignDisplay creates or replaces one Event-specific Assignment.
-func (transaction *CommandTx) AssignDisplay(
+func (view DisplaysTx) AssignDisplay(
 	ctx context.Context,
 	assignment DisplayAssignment,
 	now time.Time,
@@ -224,21 +224,21 @@ func (transaction *CommandTx) AssignDisplay(
 		return DisplayAssignment{}, err
 	}
 
-	if exists, err := transaction.transaction.Display.Query().Where(
+	if exists, err := view.tx.transaction.Display.Query().Where(
 		display.IDEQ(assignment.DisplayID),
 	).Exist(ctx); err != nil {
 		return DisplayAssignment{}, opaqueError("find Display for Assignment", err)
 	} else if !exists {
 		return DisplayAssignment{}, ErrDisplayNotFound
 	}
-	if exists, err := transaction.transaction.Event.Query().Where(
+	if exists, err := view.tx.transaction.Event.Query().Where(
 		event.IDEQ(assignment.EventID),
 	).Exist(ctx); err != nil {
 		return DisplayAssignment{}, opaqueError("find Event for Display Assignment", err)
 	} else if !exists {
 		return DisplayAssignment{}, ErrDisplayAssignmentReference
 	}
-	if exists, err := transaction.transaction.Location.Query().Where(
+	if exists, err := view.tx.transaction.Location.Query().Where(
 		location.IDEQ(assignment.LocationID),
 		location.EventIDEQ(assignment.EventID),
 	).Exist(ctx); err != nil {
@@ -246,7 +246,7 @@ func (transaction *CommandTx) AssignDisplay(
 	} else if !exists {
 		return DisplayAssignment{}, ErrDisplayAssignmentReference
 	}
-	published, err := transaction.transaction.LocationPublishedVersion.Query().Where(
+	published, err := view.tx.transaction.LocationPublishedVersion.Query().Where(
 		locationpublishedversion.LocationIDEQ(assignment.LocationID),
 	).Order(ent.Desc(locationpublishedversion.FieldPublishedRevision)).First(ctx)
 	if ent.IsNotFound(err) || err == nil && published.Retired {
@@ -255,13 +255,13 @@ func (transaction *CommandTx) AssignDisplay(
 	if err != nil {
 		return DisplayAssignment{}, opaqueError("load Published Location for Display Assignment", err)
 	}
-	existing, err := transaction.transaction.DisplayAssignment.Query().Where(
+	existing, err := view.tx.transaction.DisplayAssignment.Query().Where(
 		displayassignment.DisplayIDEQ(assignment.DisplayID),
 		displayassignment.EventIDEQ(assignment.EventID),
 	).Only(ctx)
 	switch {
 	case ent.IsNotFound(err):
-		_, err = transaction.transaction.DisplayAssignment.Create().
+		_, err = view.tx.transaction.DisplayAssignment.Create().
 			SetDisplayID(assignment.DisplayID).
 			SetEventID(assignment.EventID).
 			SetLocationID(assignment.LocationID).
@@ -271,7 +271,7 @@ func (transaction *CommandTx) AssignDisplay(
 			SetUpdatedAt(now).
 			Save(ctx)
 	case err == nil:
-		_, err = transaction.transaction.DisplayAssignment.UpdateOneID(existing.ID).
+		_, err = view.tx.transaction.DisplayAssignment.UpdateOneID(existing.ID).
 			SetLocationID(assignment.LocationID).
 			SetViewKey(assignment.ViewKey).
 			SetDisplayGroupKeys(assignment.DisplayGroupKeys).
@@ -281,10 +281,10 @@ func (transaction *CommandTx) AssignDisplay(
 	if err != nil {
 		return DisplayAssignment{}, opaqueError("save Display Assignment", err)
 	}
-	if syncErr := transaction.syncDisplayOverridesForAssignment(ctx, assignment, now); syncErr != nil {
+	if syncErr := view.tx.syncDisplayOverridesForAssignment(ctx, assignment, now); syncErr != nil {
 		return DisplayAssignment{}, syncErr
 	}
-	if pauseErr := transaction.reconcilePrizegivingRevealPauses(
+	if pauseErr := view.tx.reconcilePrizegivingRevealPauses(
 		ctx,
 		assignment.EventID,
 		now,

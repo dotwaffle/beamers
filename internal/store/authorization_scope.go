@@ -62,7 +62,7 @@ func (transaction *CommandTx) SessionLaneScope(
 //
 // A Session with no open Run has no snapshot to judge, and is refused rather
 // than judged against something else.
-func (transaction *CommandTx) LiveSessionLaneScope(
+func (view SessionsTx) LiveSessionLaneScope(
 	ctx context.Context,
 	eventID, sessionID int,
 ) (authz.Facts, error) {
@@ -70,7 +70,7 @@ func (transaction *CommandTx) LiveSessionLaneScope(
 		return authz.Facts{}, err
 	}
 
-	laneIDs, err := liveSessionSnapshotLaneIDs(ctx, transaction.transaction, eventID, sessionID)
+	laneIDs, err := liveSessionSnapshotLaneIDs(ctx, view.tx.transaction, eventID, sessionID)
 	if err != nil {
 		return authz.Facts{}, err
 	}
@@ -126,7 +126,7 @@ func liveSessionSnapshotLaneIDs(
 // or Event structural checks previewSessionTarget runs before it, and any
 // opaque store failure) propagates unchanged, so a technical fault cannot
 // be mistaken for "no additional Lanes" and under-scope the check.
-func (transaction *CommandTx) AdjustSessionTargetLaneScope(
+func (view SessionsTx) AdjustSessionTargetLaneScope(
 	ctx context.Context,
 	eventID, sessionID int,
 	adjustment sessiontarget.Adjustment,
@@ -136,12 +136,12 @@ func (transaction *CommandTx) AdjustSessionTargetLaneScope(
 		return authz.Facts{}, err
 	}
 
-	laneIDs, err := liveSessionSnapshotLaneIDs(ctx, transaction.transaction, eventID, sessionID)
+	laneIDs, err := liveSessionSnapshotLaneIDs(ctx, view.tx.transaction, eventID, sessionID)
 	if err != nil {
 		return authz.Facts{}, err
 	}
 	preview, previewErr := previewSessionTarget(
-		ctx, transaction.transaction.Client(), eventID, sessionID, adjustment, now,
+		ctx, view.tx.transaction.Client(), eventID, sessionID, adjustment, now,
 	)
 	switch {
 	case previewErr == nil:
@@ -174,7 +174,7 @@ func isSessionTargetPreviewDomainError(err error) bool {
 // guard's full semantics instead. A preview domain failure propagates
 // unchanged, matching the guard, which never reached its scope check when
 // the preview itself failed.
-func (transaction *CommandTx) PullForwardLaneScope(
+func (view SessionsTx) PullForwardLaneScope(
 	ctx context.Context,
 	eventID, sessionID int,
 ) (authz.Facts, error) {
@@ -182,7 +182,7 @@ func (transaction *CommandTx) PullForwardLaneScope(
 		return authz.Facts{}, err
 	}
 
-	preview, err := previewPullForward(ctx, transaction.transaction.Client(), eventID, sessionID)
+	preview, err := previewPullForward(ctx, view.tx.transaction.Client(), eventID, sessionID)
 	if err != nil {
 		return authz.Facts{}, err
 	}
@@ -210,7 +210,7 @@ func (transaction *CommandTx) PullForwardLaneScope(
 // cannot itself be invalid input, a Reinstate preview's own domain checks
 // (ErrReinstatePlacement) are cheap to classify directly, so there is no
 // narrower "structural vs domain" failure to distinguish.
-func (transaction *CommandTx) ReinstateLaneScope(
+func (view SessionsTx) ReinstateLaneScope(
 	ctx context.Context,
 	eventID, sessionID int,
 	forecastStart time.Time,
@@ -221,7 +221,7 @@ func (transaction *CommandTx) ReinstateLaneScope(
 	}
 
 	preview, err := previewReinstateSession(
-		ctx, transaction.transaction.Client(), eventID, sessionID,
+		ctx, view.tx.transaction.Client(), eventID, sessionID,
 		forecastStart, laneIDs, locationIDs,
 	)
 	if err != nil {
@@ -247,7 +247,7 @@ func unionLaneIDs(a, b []int) []int {
 // StageMessageScope resolves the Display Group key a Stage Message will
 // activate against, which the Event's presets can supply when the command does
 // not name one.
-func (transaction *CommandTx) StageMessageScope(
+func (view DisplaysTx) StageMessageScope(
 	ctx context.Context,
 	params ActivateStageMessageParams,
 ) (authz.Facts, error) {
@@ -255,10 +255,10 @@ func (transaction *CommandTx) StageMessageScope(
 		return authz.Facts{}, err
 	}
 
-	if err := transaction.requireActiveEvent(ctx, params.EventID); err != nil {
+	if err := view.tx.requireActiveEvent(ctx, params.EventID); err != nil {
 		return authz.Facts{}, err
 	}
-	foundEvent, err := transaction.transaction.Event.Get(ctx, params.EventID)
+	foundEvent, err := view.tx.transaction.Event.Get(ctx, params.EventID)
 	if ent.IsNotFound(err) {
 		return authz.Facts{}, ErrDisplayOverrideNotFound
 	}
@@ -274,7 +274,7 @@ func (transaction *CommandTx) StageMessageScope(
 
 // TechnicalDifficultiesScope resolves the Display Group key a Technical
 // Difficulties Override will activate against.
-func (transaction *CommandTx) TechnicalDifficultiesScope(
+func (view DisplaysTx) TechnicalDifficultiesScope(
 	ctx context.Context,
 	params ActivateTechnicalDifficultiesParams,
 ) (authz.Facts, error) {
@@ -282,7 +282,7 @@ func (transaction *CommandTx) TechnicalDifficultiesScope(
 		return authz.Facts{}, err
 	}
 
-	if err := transaction.requireActiveEvent(ctx, params.EventID); err != nil {
+	if err := view.tx.requireActiveEvent(ctx, params.EventID); err != nil {
 		return authz.Facts{}, err
 	}
 	normalized, err := normalizeTechnicalDifficulties(params)
@@ -294,7 +294,7 @@ func (transaction *CommandTx) TechnicalDifficultiesScope(
 
 // PriorityOverrideScope resolves the scope facts an Urgent Notice or Emergency
 // Alert is judged against.
-func (transaction *CommandTx) PriorityOverrideScope(
+func (view DisplaysTx) PriorityOverrideScope(
 	ctx context.Context,
 	params ActivatePriorityOverrideParams,
 ) (authz.Facts, error) {
@@ -302,7 +302,7 @@ func (transaction *CommandTx) PriorityOverrideScope(
 		return authz.Facts{}, err
 	}
 
-	if err := transaction.requireActiveEvent(ctx, params.EventID); err != nil {
+	if err := view.tx.requireActiveEvent(ctx, params.EventID); err != nil {
 		return authz.Facts{}, err
 	}
 	normalized, err := normalizePriorityOverride(params)
@@ -310,14 +310,14 @@ func (transaction *CommandTx) PriorityOverrideScope(
 		return authz.Facts{}, err
 	}
 	return DisplayOverrideTargetScope(
-		ctx, transaction.transaction.Client(), params.EventID, normalized.Target,
+		ctx, view.tx.transaction.Client(), params.EventID, normalized.Target,
 	)
 }
 
 // ClearDisplayOverrideScope resolves the target of the Override being cleared,
 // and demands the EmergencyAlert Capability when that Override is an Emergency
 // Alert.
-func (transaction *CommandTx) ClearDisplayOverrideScope(
+func (view DisplaysTx) ClearDisplayOverrideScope(
 	ctx context.Context,
 	eventID, overrideID int,
 ) (authz.Facts, error) {
@@ -325,7 +325,7 @@ func (transaction *CommandTx) ClearDisplayOverrideScope(
 		return authz.Facts{}, err
 	}
 
-	found, err := transaction.transaction.DisplayOverride.Query().
+	found, err := view.tx.transaction.DisplayOverride.Query().
 		Where(
 			displayoverride.IDEQ(overrideID),
 			displayoverride.EventIDEQ(eventID),
@@ -339,7 +339,7 @@ func (transaction *CommandTx) ClearDisplayOverrideScope(
 	}
 	projected := displayOverride(found)
 	facts, err := DisplayOverrideTargetScope(
-		ctx, transaction.transaction.Client(), eventID, projected.Target,
+		ctx, view.tx.transaction.Client(), eventID, projected.Target,
 	)
 	if err != nil {
 		return authz.Facts{}, err
@@ -390,7 +390,7 @@ func DisplayOverrideTargetScope(
 // repointing a Program Channel to different consuming Displays changes who may
 // operate it. A channel feeding no keyed Display resolves to no keys, which
 // only the Producer shortcut passes.
-func (transaction *CommandTx) ProgramChannelScope(
+func (view ProgramTx) ProgramChannelScope(
 	ctx context.Context,
 	eventID, sessionID int,
 ) (authz.Facts, error) {
@@ -399,7 +399,7 @@ func (transaction *CommandTx) ProgramChannelScope(
 	}
 
 	groupKeys, err := programChannelConsumingDisplayGroupKeys(
-		ctx, transaction.transaction.Client(), eventID, sessionID,
+		ctx, view.tx.transaction.Client(), eventID, sessionID,
 	)
 	if err != nil {
 		return authz.Facts{}, err

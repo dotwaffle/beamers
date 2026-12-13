@@ -163,7 +163,7 @@ func (service *Service) CreateDraft(
 			if validationErr := themevalue.ValidateDraft(input.Config); validationErr != nil {
 				return rejectRevision("invalid_theme", validationErr), nil
 			}
-			created, createErr := transaction.CreateInstallationThemeRevision(
+			created, createErr := transaction.Themes().CreateInstallationThemeRevision(
 				actor.Context(ctx),
 				input.Config,
 				actor.ID,
@@ -217,7 +217,7 @@ func (service *Service) Activate(
 		Apply: func(transaction *store.CommandTx) (command.Execution[Revision], error) {
 			selected := builtInRevision()
 			if input.RevisionID > 0 {
-				stored, loadErr := transaction.LoadInstallationThemeRevision(
+				stored, loadErr := transaction.Themes().LoadInstallationThemeRevision(
 					actor.Context(ctx),
 					input.RevisionID,
 				)
@@ -232,7 +232,7 @@ func (service *Service) Activate(
 			if len(themevalue.ActivationFindings(selected.Config)) > 0 {
 				return rejectRevision("activation_blocked", ErrActivationBlocked), nil
 			}
-			eventConfigs, loadErr := transaction.ListActiveEventThemeConfigs(actor.Context(ctx))
+			eventConfigs, loadErr := transaction.Themes().ListActiveEventThemeConfigs(actor.Context(ctx))
 			if loadErr != nil {
 				return command.Execution[Revision]{}, loadErr
 			}
@@ -241,7 +241,7 @@ func (service *Service) Activate(
 					return rejectRevision("activation_blocked", ErrActivationBlocked), nil
 				}
 			}
-			stored, activateErr := transaction.ActivateInstallationThemeRevision(
+			stored, activateErr := transaction.Themes().ActivateInstallationThemeRevision(
 				actor.Context(ctx),
 				input.RevisionID,
 				input.ExpectedActiveRevisionID,

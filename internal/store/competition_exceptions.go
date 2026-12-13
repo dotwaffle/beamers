@@ -72,14 +72,14 @@ type CompetitionEndPreflight struct {
 // returns before its first write, and writes nothing. A caller records a
 // refusal of this check. An error of DeferCompetitionEntry after a passed
 // check is a failure of the write itself.
-func (transaction *CommandTx) CheckDeferCompetitionEntry(
+func (view ProgramTx) CheckDeferCompetitionEntry(
 	ctx context.Context,
 	params DeferCompetitionEntryParams,
 ) error {
 	if err := requireActor(ctx, "CommandTx.CheckDeferCompetitionEntry"); err != nil {
 		return err
 	}
-	_, _, err := transaction.planDeferCompetitionEntry(ctx, params)
+	_, _, err := view.tx.planDeferCompetitionEntry(ctx, params)
 	return err
 }
 
@@ -116,7 +116,7 @@ func (transaction *CommandTx) planDeferCompetitionEntry(
 }
 
 // DeferCompetitionEntry advances the canonical cursor and appends one retry occurrence.
-func (transaction *CommandTx) DeferCompetitionEntry(
+func (view ProgramTx) DeferCompetitionEntry(
 	ctx context.Context,
 	params DeferCompetitionEntryParams,
 ) (CompetitionEntry, error) {
@@ -124,14 +124,14 @@ func (transaction *CommandTx) DeferCompetitionEntry(
 		return CompetitionEntry{}, err
 	}
 
-	entry, index, err := transaction.planDeferCompetitionEntry(ctx, params)
+	entry, index, err := view.tx.planDeferCompetitionEntry(ctx, params)
 	if err != nil {
 		if entry != nil {
 			return competitionEntry(entry), err
 		}
 		return CompetitionEntry{}, err
 	}
-	latestDeferred, err := transaction.transaction.CompetitionEntry.Query().
+	latestDeferred, err := view.tx.transaction.CompetitionEntry.Query().
 		Where(
 			competitionentry.CompetitionSessionIDEQ(params.SessionID),
 			competitionentry.DeferredSequenceNotNil(),
@@ -153,7 +153,7 @@ func (transaction *CommandTx) DeferCompetitionEntry(
 	if err != nil {
 		return CompetitionEntry{}, opaqueError("defer Competition Entry", err)
 	}
-	if _, err = transaction.transaction.Session.UpdateOneID(params.SessionID).
+	if _, err = view.tx.transaction.Session.UpdateOneID(params.SessionID).
 		Where(session.ProgramOutputRevisionEQ(params.ExpectedProgramRevision)).
 		SetProgramCursor(index).
 		AddProgramOutputRevision(1).
@@ -166,7 +166,7 @@ func (transaction *CommandTx) DeferCompetitionEntry(
 }
 
 // RecordCompetitionTechnicalFailure records a bounded cause only.
-func (transaction *CommandTx) RecordCompetitionTechnicalFailure(
+func (view CompetitionTx) RecordCompetitionTechnicalFailure(
 	ctx context.Context,
 	params TechnicalFailureParams,
 ) (CompetitionEntry, error) {
@@ -174,7 +174,7 @@ func (transaction *CommandTx) RecordCompetitionTechnicalFailure(
 		return CompetitionEntry{}, err
 	}
 
-	entry, err := transaction.competitionEntry(ctx, params.EventID, params.SessionID, params.EntryID)
+	entry, err := view.tx.competitionEntry(ctx, params.EventID, params.SessionID, params.EntryID)
 	if err != nil {
 		return CompetitionEntry{}, err
 	}
@@ -195,7 +195,7 @@ func (transaction *CommandTx) RecordCompetitionTechnicalFailure(
 }
 
 // ResolveCompetitionEntry records one final judging, visibility, and hold decision.
-func (transaction *CommandTx) ResolveCompetitionEntry(
+func (view CompetitionTx) ResolveCompetitionEntry(
 	ctx context.Context,
 	params ResolveCompetitionEntryParams,
 ) (CompetitionEntry, error) {
@@ -203,13 +203,13 @@ func (transaction *CommandTx) ResolveCompetitionEntry(
 		return CompetitionEntry{}, err
 	}
 
-	_, competition, err := transaction.competitionConfiguration(
+	_, competition, err := view.tx.competitionConfiguration(
 		ctx, params.EventID, params.SessionID,
 	)
 	if err != nil {
 		return CompetitionEntry{}, err
 	}
-	entry, err := transaction.competitionEntry(ctx, params.EventID, params.SessionID, params.EntryID)
+	entry, err := view.tx.competitionEntry(ctx, params.EventID, params.SessionID, params.EntryID)
 	if err != nil {
 		return CompetitionEntry{}, err
 	}
@@ -269,7 +269,7 @@ func (transaction *CommandTx) ResolveCompetitionEntry(
 	if err != nil {
 		return CompetitionEntry{}, opaqueError("resolve Competition Entry", err)
 	}
-	if err := transaction.SupersedeCompetitionResultsDraft(
+	if err := view.SupersedeCompetitionResultsDraft(
 		ctx, params.EventID, params.SessionID, params.Now,
 	); err != nil {
 		return CompetitionEntry{}, err
@@ -278,7 +278,7 @@ func (transaction *CommandTx) ResolveCompetitionEntry(
 }
 
 // SetCompetitionEntryReleaseHold changes only the reversible release gate.
-func (transaction *CommandTx) SetCompetitionEntryReleaseHold(
+func (view CompetitionTx) SetCompetitionEntryReleaseHold(
 	ctx context.Context,
 	params SetCompetitionEntryReleaseHoldParams,
 ) (CompetitionEntry, error) {
@@ -286,7 +286,7 @@ func (transaction *CommandTx) SetCompetitionEntryReleaseHold(
 		return CompetitionEntry{}, err
 	}
 
-	entry, err := transaction.competitionEntry(ctx, params.EventID, params.SessionID, params.EntryID)
+	entry, err := view.tx.competitionEntry(ctx, params.EventID, params.SessionID, params.EntryID)
 	if err != nil {
 		return CompetitionEntry{}, err
 	}
@@ -382,7 +382,7 @@ func (transaction *CommandTx) confirmCompetitionEnd(
 			return opaqueError("mark Competition Entry Not Presented", err)
 		}
 	}
-	return transaction.SupersedeCompetitionResultsDraft(ctx, eventID, sessionID, now)
+	return transaction.Competition().SupersedeCompetitionResultsDraft(ctx, eventID, sessionID, now)
 }
 
 func competitionEndPreflight(

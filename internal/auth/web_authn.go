@@ -203,7 +203,7 @@ func (service *Service) FinishWebAuthnRegistration(
 				return command.Execution[WebAuthnCredential]{},
 					errors.New("encode WebAuthn Credential")
 			}
-			created, createErr := transaction.AddWebAuthnCredential(
+			created, createErr := transaction.Access().AddWebAuthnCredential(
 				actor.Context(ctx),
 				actor.ID,
 				credential.ID,
@@ -505,7 +505,7 @@ func (service *Service) RemovePassword(
 			return original, restoreRejected(decodeErr)
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[struct{}], error) {
-			credentialID, removeErr := transaction.RemovePassword(
+			credentialID, removeErr := transaction.Access().RemovePassword(
 				actor.Context(ctx),
 				actor.ID,
 				identity.Now,
@@ -566,7 +566,7 @@ func (service *Service) RevokeWebAuthnCredential(
 			return original, restoreRejected(decodeErr)
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[struct{}], error) {
-			revokeErr := transaction.RevokeWebAuthnCredential(
+			revokeErr := transaction.Access().RevokeWebAuthnCredential(
 				actor.Context(ctx),
 				actor.ID,
 				credentialID,

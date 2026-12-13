@@ -169,7 +169,7 @@ func (service *Service) applyTimedRevealPass(
 		}
 		return command.Execution[Publication]{}, err
 	}
-	current, err := transaction.LoadResultsPublication(
+	current, err := transaction.Results().LoadResultsPublication(
 		ctx, input.EventID, store.ResultsPublicationPrizegiving, input.SessionID,
 	)
 	if err != nil {
@@ -190,7 +190,7 @@ func (service *Service) applyTimedRevealPass(
 		service.timedReveals.disagreement(ctx, input.EventID, input.SessionID)
 		return command.Execution[Publication]{}, errTimedRevealNothing
 	}
-	if settleErr := transaction.SettleTimedReveals(ctx, store.SettleTimedRevealsParams{
+	if settleErr := transaction.Results().SettleTimedReveals(ctx, store.SettleTimedRevealsParams{
 		EventID: input.EventID, SessionID: input.SessionID,
 		Items: prizegivingItemRefInputs(added), ObservedAt: now,
 	}); settleErr != nil {

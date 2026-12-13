@@ -156,7 +156,7 @@ func (service *Service) SavePrizegivingPlan(
 			sequence := input.Sequence
 			publicationOrder := input.PublicationOrder
 			if len(sequence) == 0 && len(publicationOrder) == 0 {
-				state, loadErr := transaction.LoadPrizegivingDefaultOrderState(
+				state, loadErr := transaction.Results().LoadPrizegivingDefaultOrderState(
 					actor.Context(ctx),
 					input.EventID,
 					input.CeremonySessionID,
@@ -169,7 +169,7 @@ func (service *Service) SavePrizegivingPlan(
 					prizegivingDefaultOrderInput(state),
 				)
 			}
-			stored, saveErr := transaction.SavePrizegivingPlan(
+			stored, saveErr := transaction.Results().SavePrizegivingPlan(
 				actor.Context(ctx),
 				store.SavePrizegivingPlanParams{
 					EventID: input.EventID, CeremonySessionID: input.CeremonySessionID,
@@ -232,7 +232,7 @@ func (service *Service) RunPrizegivingPreflight(
 			return result, nil
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[PrizegivingPreflight], error) {
-			state, loadErr := transaction.LoadPrizegivingPreflightState(
+			state, loadErr := transaction.Results().LoadPrizegivingPreflightState(
 				actor.Context(ctx),
 				input.EventID,
 				input.CeremonySessionID,
@@ -267,7 +267,7 @@ func (service *Service) RunPrizegivingPreflight(
 				), nil
 			}
 			storedLock := prizegivingLockInput(lock)
-			renderSource, sourceErr := transaction.LoadResultsPublicationRenderSource(
+			renderSource, sourceErr := transaction.Results().LoadResultsPublicationRenderSource(
 				actor.Context(ctx),
 				input.EventID,
 				storedLock,
@@ -281,7 +281,7 @@ func (service *Service) RunPrizegivingPreflight(
 					"encode Prizegiving render source",
 				)
 			}
-			stored, lockErr := transaction.LockPrizegivingPlan(
+			stored, lockErr := transaction.Results().LockPrizegivingPlan(
 				actor.Context(ctx),
 				input.EventID,
 				input.CeremonySessionID,

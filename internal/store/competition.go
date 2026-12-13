@@ -441,7 +441,7 @@ func (installation *SQLite) PreflightCompetitionStart(
 }
 
 // PreflightCompetitionStart applies automation inside a Start command transaction.
-func (transaction *CommandTx) PreflightCompetitionStart(
+func (view SessionsTx) PreflightCompetitionStart(
 	ctx context.Context,
 	eventID, sessionID int,
 ) (CompetitionPreflight, error) {
@@ -449,7 +449,7 @@ func (transaction *CommandTx) PreflightCompetitionStart(
 		return CompetitionPreflight{}, err
 	}
 
-	return loadCompetitionPreflight(ctx, transaction.transaction.Client(), eventID, sessionID, true)
+	return loadCompetitionPreflight(ctx, view.tx.transaction.Client(), eventID, sessionID, true)
 }
 
 func loadCompetitionPreflight(
@@ -580,23 +580,23 @@ func loadCompetitionPreflight(
 }
 
 // CreateCompetitionEntry creates one Entry using the effective default disposition.
-func (transaction *CommandTx) CreateCompetitionEntry(ctx context.Context, params CreateCompetitionEntryParams) (CompetitionEntry, error) {
+func (view CompetitionTx) CreateCompetitionEntry(ctx context.Context, params CreateCompetitionEntryParams) (CompetitionEntry, error) {
 	if err := requireActor(ctx, "CommandTx.CreateCompetitionEntry"); err != nil {
 		return CompetitionEntry{}, err
 	}
 
-	state, _, err := transaction.competitionConfiguration(ctx, params.EventID, params.SessionID)
+	state, _, err := view.tx.competitionConfiguration(ctx, params.EventID, params.SessionID)
 	if err != nil {
 		return CompetitionEntry{}, err
 	}
 	if !params.Now.Before(state.SubmissionDeadline) {
 		return CompetitionEntry{}, ErrCompetitionSubmissionClosed
 	}
-	return transaction.createCompetitionEntry(ctx, params, 0, state.EffectiveDefaultDisposition)
+	return view.tx.createCompetitionEntry(ctx, params, 0, state.EffectiveDefaultDisposition)
 }
 
 // CreateSubmittedCompetitionEntry creates one Account-owned Entry under current policy.
-func (transaction *CommandTx) CreateSubmittedCompetitionEntry(
+func (view CompetitionTx) CreateSubmittedCompetitionEntry(
 	ctx context.Context,
 	params CreateSubmittedCompetitionEntryParams,
 ) (CompetitionEntry, error) {
@@ -604,7 +604,7 @@ func (transaction *CommandTx) CreateSubmittedCompetitionEntry(
 		return CompetitionEntry{}, err
 	}
 
-	state, _, err := transaction.competitionConfiguration(
+	state, _, err := view.tx.competitionConfiguration(
 		ctx,
 		params.EventID,
 		params.SessionID,
@@ -620,7 +620,7 @@ func (transaction *CommandTx) CreateSubmittedCompetitionEntry(
 	}
 	eligible, err := accountSubmissionEligible(
 		ctx,
-		transaction.transaction.Client(),
+		view.tx.transaction.Client(),
 		params.EventID,
 		params.AccountID,
 		state.EffectiveSubmissionEligibility,
@@ -631,7 +631,7 @@ func (transaction *CommandTx) CreateSubmittedCompetitionEntry(
 	if !eligible {
 		return CompetitionEntry{}, ErrCompetitionSubmissionIneligible
 	}
-	return transaction.createCompetitionEntry(
+	return view.tx.createCompetitionEntry(
 		ctx,
 		CreateCompetitionEntryParams{
 			EventID: params.EventID, SessionID: params.SessionID,
@@ -663,7 +663,7 @@ func (transaction *CommandTx) createCompetitionEntry(
 	if err != nil {
 		return CompetitionEntry{}, opaqueError("create Competition Entry", err)
 	}
-	if err := transaction.SupersedeCompetitionResultsDraft(
+	if err := transaction.Competition().SupersedeCompetitionResultsDraft(
 		ctx, params.EventID, params.SessionID, params.Now,
 	); err != nil {
 		return CompetitionEntry{}, err
@@ -672,19 +672,19 @@ func (transaction *CommandTx) createCompetitionEntry(
 }
 
 // UpdateCompetitionEntry changes retained Entry content before the Deadline.
-func (transaction *CommandTx) UpdateCompetitionEntry(ctx context.Context, params UpdateCompetitionEntryParams) (CompetitionEntry, error) {
+func (view CompetitionTx) UpdateCompetitionEntry(ctx context.Context, params UpdateCompetitionEntryParams) (CompetitionEntry, error) {
 	if err := requireActor(ctx, "CommandTx.UpdateCompetitionEntry"); err != nil {
 		return CompetitionEntry{}, err
 	}
 
-	state, _, err := transaction.competitionConfiguration(ctx, params.EventID, params.SessionID)
+	state, _, err := view.tx.competitionConfiguration(ctx, params.EventID, params.SessionID)
 	if err != nil {
 		return CompetitionEntry{}, err
 	}
 	if !params.Now.Before(state.SubmissionDeadline) {
 		return CompetitionEntry{}, ErrCompetitionSubmissionClosed
 	}
-	entry, err := transaction.competitionEntry(ctx, params.EventID, params.SessionID, params.EntryID)
+	entry, err := view.tx.competitionEntry(ctx, params.EventID, params.SessionID, params.EntryID)
 	if err != nil {
 		return CompetitionEntry{}, err
 	}
@@ -694,7 +694,7 @@ func (transaction *CommandTx) UpdateCompetitionEntry(ctx context.Context, params
 	if entry.Revision != params.ExpectedRevision {
 		return competitionEntry(entry), ErrCompetitionEntryRevision
 	}
-	updated, err := transaction.transaction.CompetitionEntry.UpdateOne(entry).
+	updated, err := view.tx.transaction.CompetitionEntry.UpdateOne(entry).
 		SetName(params.Name).
 		SetPublicDetails(params.PublicDetails).
 		SetCrewNotes(params.CrewNotes).
@@ -704,7 +704,7 @@ func (transaction *CommandTx) UpdateCompetitionEntry(ctx context.Context, params
 	if err != nil {
 		return CompetitionEntry{}, opaqueError("update Competition Entry", err)
 	}
-	if err := transaction.SupersedeCompetitionResultsDraft(
+	if err := view.SupersedeCompetitionResultsDraft(
 		ctx, params.EventID, params.SessionID, params.Now,
 	); err != nil {
 		return CompetitionEntry{}, err
@@ -713,7 +713,7 @@ func (transaction *CommandTx) UpdateCompetitionEntry(ctx context.Context, params
 }
 
 // UpdateSubmittedCompetitionEntry changes only Account-maintained public content.
-func (transaction *CommandTx) UpdateSubmittedCompetitionEntry(
+func (view CompetitionTx) UpdateSubmittedCompetitionEntry(
 	ctx context.Context,
 	params UpdateSubmittedCompetitionEntryParams,
 ) (CompetitionEntry, error) {
@@ -721,14 +721,14 @@ func (transaction *CommandTx) UpdateSubmittedCompetitionEntry(
 		return CompetitionEntry{}, err
 	}
 
-	if _, _, err := transaction.competitionConfiguration(
+	if _, _, err := view.tx.competitionConfiguration(
 		ctx,
 		params.EventID,
 		params.SessionID,
 	); err != nil {
 		return CompetitionEntry{}, err
 	}
-	entry, err := transaction.competitionEntry(
+	entry, err := view.tx.competitionEntry(
 		ctx,
 		params.EventID,
 		params.SessionID,
@@ -743,7 +743,7 @@ func (transaction *CommandTx) UpdateSubmittedCompetitionEntry(
 	}
 	open, err := uploadTargetOpen(
 		ctx,
-		transaction.transaction.Client(),
+		view.tx.transaction.Client(),
 		UploadAuthorization{
 			EventID: params.EventID, TargetType: UploadTargetEntry, TargetID: params.EntryID,
 		},
@@ -758,7 +758,7 @@ func (transaction *CommandTx) UpdateSubmittedCompetitionEntry(
 	if !entry.FirstPresentedAt.IsZero() {
 		return competitionEntry(entry), ErrPresentedEntryDisposition
 	}
-	updated, err := transaction.transaction.CompetitionEntry.UpdateOne(entry).
+	updated, err := view.tx.transaction.CompetitionEntry.UpdateOne(entry).
 		SetName(params.Name).
 		SetPublicDetails(params.PublicDetails).
 		AddContentRevision(1).
@@ -767,7 +767,7 @@ func (transaction *CommandTx) UpdateSubmittedCompetitionEntry(
 	if err != nil {
 		return CompetitionEntry{}, opaqueError("update submitted Competition Entry", err)
 	}
-	if err := transaction.SupersedeCompetitionResultsDraft(
+	if err := view.SupersedeCompetitionResultsDraft(
 		ctx,
 		params.EventID,
 		params.SessionID,
@@ -779,7 +779,7 @@ func (transaction *CommandTx) UpdateSubmittedCompetitionEntry(
 }
 
 // AssignCompetitionEntrySubmitter assigns one enabled Account to a Crew Managed Entry.
-func (transaction *CommandTx) AssignCompetitionEntrySubmitter(
+func (view CompetitionTx) AssignCompetitionEntrySubmitter(
 	ctx context.Context,
 	params AssignCompetitionEntrySubmitterParams,
 ) (CompetitionEntry, error) {
@@ -787,7 +787,7 @@ func (transaction *CommandTx) AssignCompetitionEntrySubmitter(
 		return CompetitionEntry{}, err
 	}
 
-	entry, err := transaction.competitionEntry(
+	entry, err := view.tx.competitionEntry(
 		ctx,
 		params.EventID,
 		params.SessionID,
@@ -802,7 +802,7 @@ func (transaction *CommandTx) AssignCompetitionEntrySubmitter(
 	if entry.SubmitterAccountID != nil {
 		return competitionEntry(entry), ErrCompetitionEntryAssigned
 	}
-	enabled, err := transaction.transaction.Account.Query().
+	enabled, err := view.tx.transaction.Account.Query().
 		Where(account.IDEQ(params.AccountID), account.DisabledAtIsNil()).
 		Exist(ctx)
 	if err != nil {
@@ -822,7 +822,7 @@ func (transaction *CommandTx) AssignCompetitionEntrySubmitter(
 }
 
 // ConfigureCompetitionSubmissionEligibility changes one optional Competition override.
-func (transaction *CommandTx) ConfigureCompetitionSubmissionEligibility(
+func (view CompetitionTx) ConfigureCompetitionSubmissionEligibility(
 	ctx context.Context,
 	params ConfigureSubmissionEligibilityParams,
 ) (SubmissionEligibility, error) {
@@ -830,7 +830,7 @@ func (transaction *CommandTx) ConfigureCompetitionSubmissionEligibility(
 		return SubmissionEligibility{}, err
 	}
 
-	state, found, err := transaction.competitionConfiguration(
+	state, found, err := view.tx.competitionConfiguration(
 		ctx,
 		params.EventID,
 		params.SessionID,
@@ -853,7 +853,7 @@ func (transaction *CommandTx) ConfigureCompetitionSubmissionEligibility(
 	if err != nil {
 		return SubmissionEligibility{}, opaqueError("configure Submission Eligibility", err)
 	}
-	event, err := transaction.transaction.Event.Get(ctx, params.EventID)
+	event, err := view.tx.transaction.Event.Get(ctx, params.EventID)
 	if err != nil {
 		return SubmissionEligibility{}, opaqueError("load Submission Eligibility Event", err)
 	}
@@ -865,7 +865,7 @@ func (transaction *CommandTx) ConfigureCompetitionSubmissionEligibility(
 }
 
 // ConfigureCompetitionReadiness updates independent Competition Start policies.
-func (transaction *CommandTx) ConfigureCompetitionReadiness(
+func (view CompetitionTx) ConfigureCompetitionReadiness(
 	ctx context.Context,
 	params ConfigureCompetitionReadinessParams,
 ) (CompetitionReadiness, error) {
@@ -873,14 +873,14 @@ func (transaction *CommandTx) ConfigureCompetitionReadiness(
 		return CompetitionReadiness{}, err
 	}
 
-	_, found, err := transaction.competitionConfiguration(ctx, params.EventID, params.SessionID)
+	_, found, err := view.tx.competitionConfiguration(ctx, params.EventID, params.SessionID)
 	if err != nil {
 		return CompetitionReadiness{}, err
 	}
 	if found.ReadinessRevision != params.ExpectedReadinessRevision {
 		return competitionReadiness(found), ErrCompetitionReadinessRevision
 	}
-	updated, err := transaction.transaction.Session.UpdateOne(found).
+	updated, err := view.tx.transaction.Session.UpdateOne(found).
 		SetRequireEntryReview(params.RequireEntryReview).
 		SetFileDeliveryRequired(params.FileDeliveryRequired).
 		AddReadinessRevision(1).
@@ -892,7 +892,7 @@ func (transaction *CommandTx) ConfigureCompetitionReadiness(
 }
 
 // ReviewCompetitionEntry confirms one exact current Entry content revision.
-func (transaction *CommandTx) ReviewCompetitionEntry(
+func (view CompetitionTx) ReviewCompetitionEntry(
 	ctx context.Context,
 	params ReviewCompetitionEntryParams,
 ) (CompetitionEntry, error) {
@@ -900,12 +900,12 @@ func (transaction *CommandTx) ReviewCompetitionEntry(
 		return CompetitionEntry{}, err
 	}
 
-	if _, _, err := transaction.competitionConfiguration(
+	if _, _, err := view.tx.competitionConfiguration(
 		ctx, params.EventID, params.SessionID,
 	); err != nil {
 		return CompetitionEntry{}, err
 	}
-	entry, err := transaction.competitionEntry(
+	entry, err := view.tx.competitionEntry(
 		ctx, params.EventID, params.SessionID, params.EntryID,
 	)
 	if err != nil {
@@ -914,7 +914,7 @@ func (transaction *CommandTx) ReviewCompetitionEntry(
 	if entry.Revision != params.ExpectedRevision {
 		return competitionEntry(entry), ErrCompetitionEntryRevision
 	}
-	versions, err := transaction.transaction.AttachmentVersion.Query().
+	versions, err := view.tx.transaction.AttachmentVersion.Query().
 		Where(attachmentversion.HasAttachmentWith(
 			attachment.EventIDEQ(params.EventID),
 			attachment.OwnerTypeEQ(attachment.OwnerTypeEntry),
@@ -932,7 +932,7 @@ func (transaction *CommandTx) ReviewCompetitionEntry(
 			return CompetitionEntry{}, opaqueError("finalize reviewed Entry Attachment", err)
 		}
 	}
-	updated, err := transaction.transaction.CompetitionEntry.UpdateOne(entry).
+	updated, err := view.tx.transaction.CompetitionEntry.UpdateOne(entry).
 		SetReviewedContentRevision(entry.ContentRevision).
 		SetReviewedByAccountID(params.ReviewerAccountID).
 		SetReviewedAt(params.Now).
@@ -945,7 +945,7 @@ func (transaction *CommandTx) ReviewCompetitionEntry(
 }
 
 // SetEntryAttachmentReadiness changes Final and Primary independently.
-func (transaction *CommandTx) SetEntryAttachmentReadiness(
+func (view CompetitionTx) SetEntryAttachmentReadiness(
 	ctx context.Context,
 	params SetEntryAttachmentReadinessParams,
 ) (AttachmentReadiness, error) {
@@ -953,17 +953,17 @@ func (transaction *CommandTx) SetEntryAttachmentReadiness(
 		return AttachmentReadiness{}, err
 	}
 
-	if _, _, err := transaction.competitionConfiguration(
+	if _, _, err := view.tx.competitionConfiguration(
 		ctx, params.EventID, params.SessionID,
 	); err != nil {
 		return AttachmentReadiness{}, err
 	}
-	if _, err := transaction.competitionEntry(
+	if _, err := view.tx.competitionEntry(
 		ctx, params.EventID, params.SessionID, params.EntryID,
 	); err != nil {
 		return AttachmentReadiness{}, err
 	}
-	version, err := transaction.transaction.AttachmentVersion.Query().
+	version, err := view.tx.transaction.AttachmentVersion.Query().
 		Where(attachmentversion.IDEQ(params.AttachmentVersionID)).
 		WithAttachment().
 		Only(ctx)
@@ -982,7 +982,7 @@ func (transaction *CommandTx) SetEntryAttachmentReadiness(
 		return attachmentReadiness(version), ErrAttachmentReadinessRevision
 	}
 	if params.Primary {
-		otherPrimaries, queryErr := transaction.transaction.AttachmentVersion.Query().
+		otherPrimaries, queryErr := view.tx.transaction.AttachmentVersion.Query().
 			Where(
 				attachmentversion.IDNEQ(version.ID),
 				attachmentversion.PrimaryEQ(true),
@@ -1013,7 +1013,7 @@ func (transaction *CommandTx) SetEntryAttachmentReadiness(
 	if err != nil {
 		return AttachmentReadiness{}, opaqueError("set Entry Attachment readiness", err)
 	}
-	if _, err = transaction.transaction.CompetitionEntry.UpdateOneID(params.EntryID).
+	if _, err = view.tx.transaction.CompetitionEntry.UpdateOneID(params.EntryID).
 		AddContentRevision(1).
 		AddRevision(1).
 		Save(ctx); err != nil {
@@ -1023,7 +1023,7 @@ func (transaction *CommandTx) SetEntryAttachmentReadiness(
 }
 
 // ChangeCompetitionEntryDisposition changes participation with a live override.
-func (transaction *CommandTx) ChangeCompetitionEntryDisposition(
+func (view CompetitionTx) ChangeCompetitionEntryDisposition(
 	ctx context.Context,
 	params ChangeCompetitionEntryDispositionParams,
 ) (CompetitionEntry, error) {
@@ -1031,7 +1031,7 @@ func (transaction *CommandTx) ChangeCompetitionEntryDisposition(
 		return CompetitionEntry{}, err
 	}
 
-	state, found, err := transaction.competitionConfiguration(ctx, params.EventID, params.SessionID)
+	state, found, err := view.tx.competitionConfiguration(ctx, params.EventID, params.SessionID)
 	if err != nil {
 		return CompetitionEntry{}, err
 	}
@@ -1045,7 +1045,7 @@ func (transaction *CommandTx) ChangeCompetitionEntryDisposition(
 	if presentationBegan && !params.ConfirmedLive {
 		return CompetitionEntry{}, ErrLiveDispositionConfirmation
 	}
-	entry, err := transaction.competitionEntry(ctx, params.EventID, params.SessionID, params.EntryID)
+	entry, err := view.tx.competitionEntry(ctx, params.EventID, params.SessionID, params.EntryID)
 	if err != nil {
 		return CompetitionEntry{}, err
 	}
@@ -1055,7 +1055,7 @@ func (transaction *CommandTx) ChangeCompetitionEntryDisposition(
 	if entry.Revision != params.ExpectedRevision {
 		return competitionEntry(entry), ErrCompetitionEntryRevision
 	}
-	update := transaction.transaction.CompetitionEntry.UpdateOne(entry).
+	update := view.tx.transaction.CompetitionEntry.UpdateOne(entry).
 		SetDisposition(competitionentry.Disposition(params.Disposition)).
 		AddRevision(1)
 	if params.Disposition == "Rejected" {
@@ -1065,7 +1065,7 @@ func (transaction *CommandTx) ChangeCompetitionEntryDisposition(
 	if err != nil {
 		return CompetitionEntry{}, opaqueError("change Competition Entry disposition", err)
 	}
-	if err := transaction.SupersedeCompetitionResultsDraft(
+	if err := view.SupersedeCompetitionResultsDraft(
 		ctx, params.EventID, params.SessionID, params.Now,
 	); err != nil {
 		return CompetitionEntry{}, err
