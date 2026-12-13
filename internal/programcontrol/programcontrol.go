@@ -68,6 +68,9 @@ var (
 	// ErrControlGeneration means the command names ownership state of
 	// another Service, such as one before a restart, a Restore or an upgrade.
 	ErrControlGeneration = errors.New("program control generation is stale")
+	// ErrTimedRevealSettlement means the host could not publish completed
+	// timed Results before a Result action. No receipt records the action.
+	ErrTimedRevealSettlement = results.ErrTimedRevealSettlement
 )
 
 // ControlAction selects one explicit ownership transition.
@@ -1371,7 +1374,7 @@ func (service *Service) ActOnResult(
 	input ResultActionInput,
 ) (TakeResult, error) {
 	identity := service.resultIdentity(actor, input)
-	return service.runChannelCommand(ctx, actor, channelCommand{
+	durableCommand := channelCommand{
 		identity: identity, eventID: input.EventID, sessionID: input.SessionID,
 		generation: input.ControlGeneration,
 		notify:     func(takeReceipt) { service.notifyOutput(false) },
@@ -1379,11 +1382,29 @@ func (service *Service) ActOnResult(
 			transaction *store.CommandTx,
 			control controlState,
 		) (command.Execution[takeReceipt], error) {
+			// Each attempt decides at the clock that it reads after the
+			// writer is held, and stamps no earlier than its arrival.
+			now := service.now().UTC()
 			return service.applyResultAction(ctx, actor, resultApplication{
-				input: input, now: identity.Now, control: control, transaction: transaction,
+				input: input, now: now, stampAt: latest(identity.Now, now),
+				control: control, transaction: transaction,
 			})
 		},
+	}
+	return results.SettleDue(ctx, service.publications, results.SettleRequest{
+		EventID: input.EventID, SessionID: input.SessionID,
+		Caller: results.CallerResultAction, CommandID: input.CommandID,
+	}, func(bool) (TakeResult, error) {
+		return service.runChannelCommand(ctx, actor, durableCommand)
 	})
+}
+
+// latest returns the later of two instants.
+func latest(first, second time.Time) time.Time {
+	if second.After(first) {
+		return second
+	}
+	return first
 }
 
 // orRejection returns the rejection of a command, or its failure.
@@ -1429,8 +1450,12 @@ func (service *Service) notifyOutput(voting bool) {
 
 // resultApplication is the complete context of one durable Result action.
 type resultApplication struct {
-	input       ResultActionInput
-	now         time.Time
+	input ResultActionInput
+	// now is the writer clock. Every decision about completion uses it.
+	now time.Time
+	// stampAt is the time of the stage timestamps that the action stores.
+	// It is never earlier than the arrival of the command.
+	stampAt     time.Time
 	control     controlState
 	transaction *store.CommandTx
 }
@@ -1455,7 +1480,7 @@ func (service *Service) applyResultAction(
 		return takeRejection(current, control, code, validationErr), nil
 	}
 	nextState, presentation, transitionErr := transitionResult(resultTransitionInput{
-		action: input.Action, selected: selected, channel: current, now: application.now,
+		action: input.Action, selected: selected, channel: current, now: application.stampAt,
 	})
 	if transitionErr != nil {
 		code = rejectionResultTransition
@@ -1468,6 +1493,15 @@ func (service *Service) applyResultAction(
 		actor.Context(ctx), input.EventID, input.SessionID,
 	); checkErr != nil {
 		return checkedRejection(current, control, checkErr)
+	}
+	// The host publishes each Result that completed by time before this
+	// action writes, so the action publishes only what its own write makes
+	// Ready.
+	if dueErr := service.publications.RequireTimedRevealsSettled(
+		actor.Context(ctx), application.transaction,
+		input.EventID, input.SessionID, application.now, results.InspectionReturn,
+	); dueErr != nil {
+		return command.Execution[takeReceipt]{}, dueErr
 	}
 	updated, err := persistResultAction(ctx, actor, resultPersistence{
 		input: input, now: application.now, transaction: application.transaction,

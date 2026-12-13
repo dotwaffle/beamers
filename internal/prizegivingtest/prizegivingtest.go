@@ -38,15 +38,28 @@ var Start = time.Date(2026, 8, 21, 14, 0, 0, 0, time.UTC)
 
 // Clock is a fake wall clock that is safe for concurrent use.
 type Clock struct {
-	mu  sync.Mutex
-	now time.Time
+	mu   sync.Mutex
+	now  time.Time
+	read chan struct{}
 }
 
 // Now returns the clock value.
 func (clock *Clock) Now() time.Time {
 	clock.mu.Lock()
 	defer clock.mu.Unlock()
+	if clock.read != nil {
+		close(clock.read)
+		clock.read = nil
+	}
 	return clock.now
+}
+
+// NextRead returns a channel that closes at the next read of the clock.
+func (clock *Clock) NextRead() <-chan struct{} {
+	clock.mu.Lock()
+	defer clock.mu.Unlock()
+	clock.read = make(chan struct{})
+	return clock.read
 }
 
 // Set sets the clock value.
@@ -219,6 +232,31 @@ func (fixture *Fixture) Take(t testing.TB, ceremony int) programcontrol.TakeResu
 	return taken
 }
 
+// TakeItem selects the Result of Competition competition (0 is A, 1 is B)
+// of one Ceremony as Preview and takes it.
+func (fixture *Fixture) TakeItem(t testing.TB, ceremony, competition int) programcontrol.TakeResult {
+	t.Helper()
+	sessionID := fixture.Ceremonies[ceremony].ID
+	competitionID := fixture.Ceremonies[ceremony].Competitions[competition]
+	state := fixture.Current(t, ceremony)
+	var selected programcontrol.Item
+	for _, item := range state.Channel.Items {
+		if item.Result != nil && item.Result.Ref.CompetitionSessionID == competitionID {
+			selected = item
+		}
+	}
+	if selected.Result == nil {
+		t.Fatalf("no Result Item for Competition %d", competitionID)
+	}
+	if _, err := fixture.Program.SelectPreview(t.Context(), fixture.Actor, programcontrol.SelectPreviewInput{
+		EventID: fixture.EventID, SessionID: sessionID, Item: selected,
+		CommandID: fixture.CommandID("select"), ExpectedRevision: state.ControlRevision,
+	}); err != nil {
+		t.Fatalf("select Preview: %v", err)
+	}
+	return fixture.Take(t, ceremony)
+}
+
 // ResultAction returns the input of a Result action on the Program Output of
 // one Ceremony, with the current guard values.
 func (fixture *Fixture) ResultAction(
@@ -313,6 +351,40 @@ func (fixture *Fixture) CommandIDOf(t testing.TB, action string) string {
 		}
 	})
 	return commandID
+}
+
+// ReceiptTime returns the time of the Command Receipt of commandID.
+func (fixture *Fixture) ReceiptTime(t testing.TB, commandID string) time.Time {
+	t.Helper()
+	var created time.Time
+	fixture.withDatabase(t, func(database *sql.DB) {
+		if err := database.QueryRowContext(
+			t.Context(), `SELECT created_at FROM command_receipts WHERE command_id = ?`, commandID,
+		).Scan(&created); err != nil {
+			t.Fatalf("load the receipt time of %s: %v", commandID, err)
+		}
+	})
+	return created
+}
+
+// AddedByHost reports whether the first Prizegiving revision that holds
+// the Result of competitionID records no Account. It fails when no revision
+// holds it.
+func (fixture *Fixture) AddedByHost(t testing.TB, competitionID int) bool {
+	t.Helper()
+	var host bool
+	fixture.withDatabase(t, func(database *sql.DB) {
+		if err := database.QueryRowContext(t.Context(),
+			`SELECT created_by_account_id IS NULL FROM results_publications
+			 WHERE scope = 'Prizegiving' AND EXISTS (
+				SELECT 1 FROM json_each(items)
+				WHERE json_extract(value, '$.competition_session_id') = ?)
+			 ORDER BY revision LIMIT 1`, competitionID,
+		).Scan(&host); err != nil {
+			t.Fatalf("load the revision that adds Competition %d: %v", competitionID, err)
+		}
+	})
+	return host
 }
 
 // StoredStates returns the stored Result Item states of one Ceremony.
@@ -560,6 +632,102 @@ func (fixture *Fixture) activate(t testing.TB) {
 		Confirmation: preflight.Confirmation,
 	}); err != nil {
 		t.Fatalf("activate Event: %v", err)
+	}
+}
+
+// LiveStateRevision returns the live state revision of one Session.
+func (fixture *Fixture) LiveStateRevision(t testing.TB, sessionID int) int {
+	t.Helper()
+	return fixture.Count(t, `SELECT live_state_revision FROM sessions WHERE id = ?`, sessionID)
+}
+
+// Lifecycle returns the lifecycle of one Session.
+func (fixture *Fixture) Lifecycle(t testing.TB, sessionID int) string {
+	t.Helper()
+	var lifecycle string
+	fixture.withDatabase(t, func(database *sql.DB) {
+		if err := database.QueryRowContext(
+			t.Context(), `SELECT lifecycle FROM sessions WHERE id = ?`, sessionID,
+		).Scan(&lifecycle); err != nil {
+			t.Fatalf("load Session lifecycle: %v", err)
+		}
+	})
+	return lifecycle
+}
+
+// EndInput returns a new End command for one Session.
+func (fixture *Fixture) EndInput(t testing.TB, sessionID int) sessioncontrol.EndInput {
+	t.Helper()
+	return sessioncontrol.EndInput{
+		EventID: fixture.EventID, SessionID: sessionID, CommandID: fixture.CommandID("end"),
+		ExpectedLiveStateRevision: fixture.LiveStateRevision(t, sessionID),
+	}
+}
+
+// CancelInput returns a new confirmed Cancel command for one Session.
+func (fixture *Fixture) CancelInput(t testing.TB, sessionID int) sessioncontrol.CancelInput {
+	t.Helper()
+	return sessioncontrol.CancelInput{
+		EventID: fixture.EventID, SessionID: sessionID, CommandID: fixture.CommandID("cancel"),
+		ExpectedLiveStateRevision: fixture.LiveStateRevision(t, sessionID), Confirmed: true,
+	}
+}
+
+// AddProgramDisplay assigns one enrolled Display to the Location of one
+// Ceremony with the view that consumes its Program Output.
+func (fixture *Fixture) AddProgramDisplay(t testing.TB, ceremony int) {
+	t.Helper()
+	locationName := "Hall " + strconv.Itoa(ceremony)
+	at := fixture.Clock.Now()
+	fixture.withDatabase(t, func(database *sql.DB) {
+		var locationID int
+		if err := database.QueryRowContext(
+			t.Context(), `SELECT location_id FROM location_drafts WHERE name = ?`, locationName,
+		).Scan(&locationID); err != nil {
+			t.Fatalf("load Ceremony Location: %v", err)
+		}
+		display, err := database.ExecContext(t.Context(),
+			`INSERT INTO displays (name, created_at, enrolled_at) VALUES (?, ?, ?)`,
+			"Program "+strconv.Itoa(ceremony), at, at)
+		if err != nil {
+			t.Fatalf("create Display: %v", err)
+		}
+		displayID, err := display.LastInsertId()
+		if err != nil {
+			t.Fatalf("read Display ID: %v", err)
+		}
+		if _, err = database.ExecContext(t.Context(),
+			`INSERT INTO display_assignments
+				(view_key, created_at, updated_at, display_id, event_id, location_id, display_group_keys)
+				VALUES ('competition-output', ?, ?, ?, ?, ?, '["main"]')`,
+			at, at, displayID, fixture.EventID, locationID); err != nil {
+			t.Fatalf("assign Display: %v", err)
+		}
+	})
+}
+
+// ReplaceProgramOutput activates an Urgent Notice that replaces the
+// Program Output of one Ceremony at the clock value for duration.
+func (fixture *Fixture) ReplaceProgramOutput(t testing.TB, ceremony int, duration time.Duration) {
+	t.Helper()
+	ctx := fixture.Actor.Context(t.Context())
+	transaction, err := fixture.Storage.BeginCommand(ctx)
+	if err != nil {
+		t.Fatalf("begin Override: %v", err)
+	}
+	defer func() { _ = transaction.Rollback() }()
+	if _, err = transaction.ActivatePriorityOverride(ctx, store.ActivatePriorityOverrideParams{
+		EventID: fixture.EventID,
+		Target: store.DisplayOverrideTarget{
+			Type: store.DisplayOverrideTargetProgramChannel, ID: fixture.Ceremonies[ceremony].ID,
+		},
+		Kind: store.DisplayOverrideUrgentNotice, Presentation: store.DisplayOverrideReplace,
+		Text: "Full", Duration: duration, Now: fixture.Clock.Now(),
+	}); err != nil {
+		t.Fatalf("activate Override: %v", err)
+	}
+	if err = transaction.Commit(); err != nil {
+		t.Fatalf("commit Override: %v", err)
 	}
 }
 

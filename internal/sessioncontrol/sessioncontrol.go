@@ -46,6 +46,9 @@ var (
 	ErrPrizegivingResultsUnresolved = store.ErrPrizegivingResultsUnresolved
 	// ErrCommandConflict means a Command ID was reused for different work.
 	ErrCommandConflict = store.ErrCommandConflict
+	// ErrTimedRevealSettlement means the host could not publish completed
+	// timed Results before a Ceremony End. No receipt records the End.
+	ErrTimedRevealSettlement = results.ErrTimedRevealSettlement
 	// ErrLiveDetailConfirmation means a correction was not explicitly confirmed.
 	ErrLiveDetailConfirmation = errors.New("live detail correction requires confirmation")
 	// ErrLiveDetailFields means a correction selected unsupported or invalid detail fields.
@@ -421,37 +424,63 @@ func (service *Service) End(
 	if err != nil {
 		return State{}, errors.New("encode End Session command")
 	}
-	return service.execute(
-		ctx, actor,
-		sessionCommand{EventID: input.EventID, SessionID: input.SessionID, CommandID: input.CommandID,
-			Action: "EndSession", Payload: string(payload)},
-		func(transaction *store.CommandTx, now time.Time) (store.LiveSessionState, error) {
-			ended, endErr := transaction.EndSession(
-				actor.Context(ctx),
-				input.EventID,
-				input.SessionID,
-				input.ExpectedLiveStateRevision,
-				input.ConfirmedDeferredEntries,
-				input.DeferredEntriesFingerprint,
-				now,
-			)
-			if endErr != nil {
-				return ended, endErr
-			}
-			_, _, publicationErr := service.publications.CompletePrizegivingPublication(
-				actor.Context(ctx),
-				actor,
-				transaction,
-				results.CompletePrizegivingPublicationInput{
-					EventID: input.EventID, CeremonySessionID: input.SessionID, Now: now,
-				},
-			)
-			if publicationErr != nil {
-				return store.LiveSessionState{}, publicationErr
-			}
-			return ended, nil
+	// Each attempt is the same command: the identity time is the arrival.
+	end := sessionCommand{
+		EventID: input.EventID, SessionID: input.SessionID, CommandID: input.CommandID,
+		Action: "EndSession", Payload: string(payload),
+		ArrivedAt: service.now().UTC(), clockInApply: true,
+	}
+	return results.SettleDue(ctx, service.publications, results.SettleRequest{
+		EventID: input.EventID, SessionID: input.SessionID,
+		Caller: results.CallerEnd, CommandID: input.CommandID,
+	}, func(bool) (State, error) {
+		return service.execute(ctx, actor, end, func(
+			transaction *store.CommandTx,
+			now time.Time,
+		) (store.LiveSessionState, error) {
+			return service.endTransition(ctx, actor, input, transaction, now)
+		})
+	})
+}
+
+// endTransition ends one Session at the writer clock. Before it writes, the
+// host publishes each Result that completed by time.
+func (service *Service) endTransition(
+	ctx context.Context,
+	actor auth.Account,
+	input EndInput,
+	transaction *store.CommandTx,
+	now time.Time,
+) (store.LiveSessionState, error) {
+	if dueErr := service.publications.RequireTimedRevealsSettled(
+		actor.Context(ctx), transaction, input.EventID, input.SessionID, now, results.InspectionReturn,
+	); dueErr != nil {
+		return store.LiveSessionState{}, dueErr
+	}
+	ended, endErr := transaction.EndSession(
+		actor.Context(ctx),
+		input.EventID,
+		input.SessionID,
+		input.ExpectedLiveStateRevision,
+		input.ConfirmedDeferredEntries,
+		input.DeferredEntriesFingerprint,
+		now,
+	)
+	if endErr != nil {
+		return ended, endErr
+	}
+	_, _, publicationErr := service.publications.CompletePrizegivingPublication(
+		actor.Context(ctx),
+		actor,
+		transaction,
+		results.CompletePrizegivingPublicationInput{
+			EventID: input.EventID, CeremonySessionID: input.SessionID, Now: now,
 		},
 	)
+	if publicationErr != nil {
+		return store.LiveSessionState{}, publicationErr
+	}
+	return ended, nil
 }
 
 // Cancel immediately cancels a Scheduled or Live Session.
@@ -467,29 +496,98 @@ func (service *Service) Cancel(
 	if err != nil {
 		return State{}, errors.New("encode Cancel Session command")
 	}
-	return service.execute(
-		ctx, actor,
-		sessionCommand{
+	// Each attempt is the same command: the identity time is the arrival.
+	arrivedAt := service.now().UTC()
+	return results.SettleDue(ctx, service.publications, results.SettleRequest{
+		EventID: input.EventID, SessionID: input.SessionID,
+		Caller: results.CallerCancel, CommandID: input.CommandID,
+		Final: true, Reserve: cancelSettlementReserve, MinimumPass: cancelMinimumPass,
+	}, func(final bool) (State, error) {
+		// loss is the set of completed Results that the final attempt
+		// leaves unpublished. Only a committed Cancel reports it.
+		var loss cancelLoss
+		cancel := sessionCommand{
 			EventID: input.EventID, SessionID: input.SessionID,
 			CommandID: input.CommandID, Action: "CancelSession", Payload: string(payload),
-		},
-		func(transaction *store.CommandTx, now time.Time) (store.LiveSessionState, error) {
-			if !input.Confirmed {
-				return store.LiveSessionState{}, ErrCancelConfirmation
+			ArrivedAt: arrivedAt, clockInApply: true,
+		}
+		if final {
+			cancel.applied = func() {
+				service.publications.RecordCancelLoss(
+					ctx, input.EventID, input.SessionID, input.CommandID, loss.items, loss.known,
+				)
 			}
-			if utf8.RuneCountInString(input.PublicCancellationMessage) > 10000 ||
-				utf8.RuneCountInString(input.CrewNotes) > 10000 {
-				return store.LiveSessionState{}, ErrCancellationText
-			}
-			return transaction.CancelSession(actor.Context(ctx), store.CancelSessionParams{
-				EventID: input.EventID, SessionID: input.SessionID,
-				ExpectedLiveStateRevision: input.ExpectedLiveStateRevision,
-				PublicMessage:             input.PublicCancellationMessage,
-				CrewNotes:                 input.CrewNotes,
-				Now:                       now,
+		}
+		return service.execute(ctx, actor, cancel, func(
+			transaction *store.CommandTx,
+			now time.Time,
+		) (store.LiveSessionState, error) {
+			return service.cancelTransition(ctx, actor, cancelAttempt{
+				input: input, transaction: transaction, now: now, final: final, loss: &loss,
 			})
-		},
-	)
+		})
+	})
+}
+
+const (
+	// cancelSettlementReserve is the time before the request deadline that
+	// Cancel keeps for its final attempt.
+	cancelSettlementReserve = 3 * time.Second
+	// cancelMinimumPass is the least time that Cancel gives one host pass.
+	cancelMinimumPass = time.Second
+)
+
+// cancelLoss is the set of completed Results that a final Cancel attempt
+// found unpublished. known is false when the attempt could not inspect
+// them.
+type cancelLoss struct {
+	items []results.ResultItemRef
+	known bool
+}
+
+// cancelAttempt is the context of one Cancel attempt.
+type cancelAttempt struct {
+	input       CancelInput
+	transaction *store.CommandTx
+	now         time.Time
+	final       bool
+	loss        *cancelLoss
+}
+
+// cancelTransition cancels one Session at the writer clock. A first attempt
+// refuses, unrecorded, when the host must publish completed Results first.
+// The final attempt cancels and keeps what is left unpublished.
+func (service *Service) cancelTransition(
+	ctx context.Context,
+	actor auth.Account,
+	attempt cancelAttempt,
+) (store.LiveSessionState, error) {
+	input := attempt.input
+	if !input.Confirmed {
+		return store.LiveSessionState{}, ErrCancelConfirmation
+	}
+	if utf8.RuneCountInString(input.PublicCancellationMessage) > 10000 ||
+		utf8.RuneCountInString(input.CrewNotes) > 10000 {
+		return store.LiveSessionState{}, ErrCancellationText
+	}
+	if attempt.final {
+		due, dueErr := service.publications.TimedRevealsDue(
+			actor.Context(ctx), attempt.transaction, input.EventID, input.SessionID, attempt.now,
+		)
+		*attempt.loss = cancelLoss{items: due, known: dueErr == nil}
+	} else if dueErr := service.publications.RequireTimedRevealsSettled(
+		actor.Context(ctx), attempt.transaction,
+		input.EventID, input.SessionID, attempt.now, results.InspectionFallback,
+	); dueErr != nil {
+		return store.LiveSessionState{}, dueErr
+	}
+	return attempt.transaction.CancelSession(actor.Context(ctx), store.CancelSessionParams{
+		EventID: input.EventID, SessionID: input.SessionID,
+		ExpectedLiveStateRevision: input.ExpectedLiveStateRevision,
+		PublicMessage:             input.PublicCancellationMessage,
+		CrewNotes:                 input.CrewNotes,
+		Now:                       attempt.now,
+	})
 }
 
 // PreviewAdjustTarget returns all effects without mutating live state.
@@ -1182,6 +1280,14 @@ type sessionCommand struct {
 	CommandID string
 	Action    string
 	Payload   string
+	// ArrivedAt is the identity time of the command. Zero means the time of
+	// the execute call.
+	ArrivedAt time.Time
+	// clockInApply passes the writer clock, read in Apply, to the
+	// transition in place of the identity time.
+	clockInApply bool
+	// applied runs only after a fresh commit of the command.
+	applied func()
 }
 
 func (service *Service) execute(
@@ -1190,14 +1296,19 @@ func (service *Service) execute(
 	input sessionCommand,
 	transition func(*store.CommandTx, time.Time) (store.LiveSessionState, error),
 ) (State, error) {
+	arrivedAt := input.ArrivedAt
+	if arrivedAt.IsZero() {
+		arrivedAt = service.now().UTC()
+	}
 	identity := store.CommandIdentity{
 		ActorAccountID: actor.ID, CommandID: input.CommandID,
 		PayloadHash: command.PayloadHash(input.Payload), Action: input.Action,
-		TargetType: "Session", TargetID: strconv.Itoa(input.SessionID), Now: service.now().UTC(),
+		TargetType: "Session", TargetID: strconv.Itoa(input.SessionID), Now: arrivedAt,
 	}
 	ctx = actor.Context(ctx)
 	return command.Execute(ctx, command.Plan[State]{
 		Storage: service.storage, Identity: identity, Notify: service.notifyLive,
+		Applied: input.applied,
 		Authorization: command.Authorization{
 			EventID: input.EventID,
 			LoadFacts: func(ctx context.Context, transaction *store.CommandTx) (authz.Facts, error) {
@@ -1213,7 +1324,12 @@ func (service *Service) execute(
 			return state(original), nil
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[State], error) {
-			stored, transitionErr := transition(transaction, identity.Now)
+			now := identity.Now
+			if input.clockInApply {
+				// The clock is read after BEGIN IMMEDIATE holds the writer.
+				now = service.now().UTC()
+			}
+			stored, transitionErr := transition(transaction, now)
 			if transitionErr != nil {
 				code, rejected := rejectionCode(transitionErr)
 				if !rejected {

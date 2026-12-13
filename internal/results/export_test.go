@@ -40,3 +40,12 @@ func SetPassSeams(
 
 // ExecutePass is the default command runner of the host pass.
 var ExecutePass = command.Execute[Publication]
+
+// SetTimedRevealsDueFault makes TimedRevealsDue return the result of fault
+// until the test ends. A test that calls it must not run in parallel.
+func SetTimedRevealsDueFault(t *testing.T, fault func() ([]ResultItemRef, error)) {
+	t.Helper()
+	previous := timedRevealsDueFault
+	t.Cleanup(func() { timedRevealsDueFault = previous })
+	timedRevealsDueFault = fault
+}

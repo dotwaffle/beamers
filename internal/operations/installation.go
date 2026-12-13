@@ -102,6 +102,20 @@ type OpenConfig struct {
 	RundownPosition func() uint64
 }
 
+// publicationNotifier returns the callback of each host pass that publishes
+// timed Results. A pass changes what Displays and the Program console show,
+// so it notifies both hubs.
+func publicationNotifier(config OpenConfig) func() {
+	return func() {
+		if config.NotifyDisplays != nil {
+			config.NotifyDisplays()
+		}
+		if config.NotifyProgram != nil {
+			config.NotifyProgram()
+		}
+	}
+}
+
 // Initialize creates a new installation with the committed schema.
 func Initialize(ctx context.Context, dataDir string) error {
 	return InitializeWithConfig(ctx, OpenConfig{DataDir: dataDir})
@@ -306,14 +320,7 @@ func OpenInstallationWithConfig(
 		return nil, errors.Join(err, installation.Close())
 	}
 	installation.presentation = presentationService
-	resultsService, err := results.New(storage, now, func() {
-		if config.NotifyDisplays != nil {
-			config.NotifyDisplays()
-		}
-		if config.NotifyProgram != nil {
-			config.NotifyProgram()
-		}
-	})
+	resultsService, err := results.New(storage, now, publicationNotifier(config))
 	if err != nil {
 		return nil, errors.Join(err, installation.Close())
 	}

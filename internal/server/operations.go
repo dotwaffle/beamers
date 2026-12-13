@@ -988,6 +988,8 @@ func operationError(err error) (int, string, bool) {
 	case errors.Is(err, schedulebaseline.ErrNonActiveAcknowledgment),
 		errors.Is(err, errBaselineConfirmation):
 		return http.StatusUnprocessableEntity, "Check the Public Schedule Baseline details and try again.", true
+	case errors.Is(err, sessioncontrol.ErrTimedRevealSettlement):
+		return http.StatusServiceUnavailable, "Results are being published. Try again.", true
 	case errors.Is(err, sessioncontrol.ErrLiveStateRevisionConflict):
 		return http.StatusConflict, "Session changed; reload and try again.", true
 	case errors.Is(err, sessioncontrol.ErrCompetitionPreflightBlocked):

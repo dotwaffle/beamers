@@ -366,7 +366,8 @@ func TestProgramJSONCommandRefusalsNeedARecord(t *testing.T) {
 	t.Parallel()
 	route := accountJSONRoute[struct{}, struct{}]{errors: programJSONCommandErrors}
 	for _, rule := range programJSONCommandErrors {
-		if errors.Is(rule.err, errProgramAccountMismatch) {
+		if errors.Is(rule.err, errProgramAccountMismatch) ||
+			errors.Is(rule.err, programcontrol.ErrTimedRevealSettlement) {
 			continue
 		}
 		if failure := route.failure(rule.err); failure.body.Code != jsonCodeInternal || failure.body.Recorded {
@@ -383,6 +384,19 @@ func TestProgramJSONCommandRefusalsNeedARecord(t *testing.T) {
 	failure := route.failure(errProgramAccountMismatch)
 	if failure.status != http.StatusConflict || failure.body.Code != jsonCodeAccountMismatch || failure.body.Recorded {
 		t.Fatalf("Account mismatch = %d %+v", failure.status, failure.body)
+	}
+}
+
+// TestHostConflictIsNotARecordedCrewRefusal pins the answer to a Result
+// action that the host could not settle: no receipt records it, so the
+// answer is unavailable with no recorded member, and the console keeps the
+// command to send again.
+func TestHostConflictIsNotARecordedCrewRefusal(t *testing.T) {
+	t.Parallel()
+	route := accountJSONRoute[struct{}, struct{}]{errors: programJSONCommandErrors}
+	failure := route.failure(programcontrol.ErrTimedRevealSettlement)
+	if failure.status != http.StatusServiceUnavailable || failure.body.Code != jsonCodeUnavailable || failure.body.Recorded {
+		t.Fatalf("settlement failure = %d %+v, want 503 unavailable unrecorded", failure.status, failure.body)
 	}
 }
 
