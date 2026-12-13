@@ -268,7 +268,7 @@ type programJSONHandlers struct {
 // the same contracts, so during an upgrade these paths answer maintenance
 // in the JSON form.
 func programJSONRouteContracts() map[string]routeContract {
-	commands := accountJSONContract(routeContract{maxBodyBytes: maxProgramControlRPCBodyBytes})
+	commands := accountJSONContract(routeContract{maxBodyBytes: maxProgramCommandBodyBytes})
 	return map[string]routeContract{
 		"/crew/program/{sessionID}/channel":        accountJSONContract(routeContract{mutatesOnRead: true}),
 		"/crew/program/{sessionID}/control":        commands,
@@ -666,7 +666,7 @@ func programJSONChannelFrom(
 }
 
 // consumingDeliveryState narrows a Display's delivery state to the three
-// cases that an operator can act on, as the Connect projection does.
+// cases that an operator can act on.
 func consumingDeliveryState(state string) string {
 	switch state {
 	case displays.DeliveryApplied, displays.DeliveryOffline:

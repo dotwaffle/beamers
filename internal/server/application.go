@@ -1038,9 +1038,7 @@ func (application *application) buildHandler(
 		application.config.DisplayStream,
 		application.config.ProgramStream,
 		application.config.ListenerAddress,
-		application.config.TracerProvider,
 		application.config.MeterProvider,
-		application.config.Propagator,
 		application.config.BuildVersion,
 		application.config.Logger,
 	); err != nil {

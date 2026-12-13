@@ -472,7 +472,7 @@ func TestProgramJSONRouteContracts(t *testing.T) {
 		if !ok || contract.kind != crewInterface || !contract.jsonErrors || contract.mutatesOnRead != read {
 			t.Errorf("%s contract = %+v", pattern, contract)
 		}
-		if !read && contract.maxBodyBytes != maxProgramControlRPCBodyBytes {
+		if !read && contract.maxBodyBytes != maxProgramCommandBodyBytes {
 			t.Errorf("%s body limit = %d", pattern, contract.maxBodyBytes)
 		}
 	}

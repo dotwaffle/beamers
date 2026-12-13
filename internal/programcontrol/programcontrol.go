@@ -593,24 +593,6 @@ func (service *Service) Current(
 	return service.currentAt(ctx, actor, eventID, sessionID, service.now().UTC())
 }
 
-// ReconcileAndCurrent commits elapsed publication before returning current state.
-func (service *Service) ReconcileAndCurrent(
-	ctx context.Context,
-	actor auth.Account,
-	eventID, sessionID int,
-) (State, error) {
-	if !authz.Holds(actor.Identity(), eventID, authz.OperateProgramChannel) {
-		return State{}, ErrOperatorRequired
-	}
-	now := service.now().UTC()
-	if err := service.reconcileProgressivePublication(
-		ctx, actor, eventID, sessionID, now,
-	); err != nil {
-		return State{}, err
-	}
-	return service.currentAt(ctx, actor, eventID, sessionID, now)
-}
-
 // ControlView commits elapsed publication, then returns the control View
 // from one store snapshot. The titles, the Entry revisions and the Entry
 // Order fingerprint therefore describe the same Entry rows, and a command

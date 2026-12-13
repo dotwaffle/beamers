@@ -10,21 +10,17 @@ import (
 	"strconv"
 	"time"
 
-	"connectrpc.com/connect"
 	"go.opentelemetry.io/otel/metric"
-	"go.opentelemetry.io/otel/propagation"
-	"go.opentelemetry.io/otel/trace"
 
-	"github.com/dotwaffle/beamers/gen/beamers/program/v1/programv1connect"
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/displays"
 	"github.com/dotwaffle/beamers/internal/displaystream"
-	"github.com/dotwaffle/beamers/internal/programconnect"
 	"github.com/dotwaffle/beamers/internal/programcontrol"
 	"github.com/dotwaffle/beamers/internal/programview"
 )
 
-const maxProgramControlRPCBodyBytes = 64 << 10
+// maxProgramCommandBodyBytes bounds one Program control JSON command.
+const maxProgramCommandBodyBytes = 64 << 10
 
 func registerProgramControlRoutes(
 	mux *routeMux,
@@ -34,29 +30,10 @@ func registerProgramControlRoutes(
 	displayStream *displaystream.Hub,
 	programStream *displaystream.Hub,
 	listenerAddress net.Addr,
-	tracerProvider trace.TracerProvider,
 	meterProvider metric.MeterProvider,
-	propagator propagation.TextMapPropagator,
 	buildVersion string,
 	logger *slog.Logger,
 ) error {
-	adapter, err := programconnect.NewHandler(service, displayService, displayStream)
-	if err != nil {
-		return err
-	}
-	if err := registerConnectRoute(mux, connectRouteConfig{
-		name: "Program control", authentication: authentication, listenerAddress: listenerAddress,
-		tracerProvider: tracerProvider, meterProvider: meterProvider, propagator: propagator,
-		errorInterceptor:      programconnect.ErrorInterceptor(),
-		validationInterceptor: programconnect.ValidationInterceptor(),
-		maxBodyBytes:          maxProgramControlRPCBodyBytes,
-		contract:              crewRoute(),
-		build: func(options ...connect.HandlerOption) (string, http.Handler) {
-			return programv1connect.NewProgramControlServiceHandler(adapter, options...)
-		},
-	}); err != nil {
-		return err
-	}
 	responses, counterErr := newJSONResponseCounter(meterProvider)
 	if counterErr != nil {
 		return counterErr
