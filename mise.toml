@@ -9,7 +9,6 @@ govulncheck = "go:golang.org/x/vuln/cmd/govulncheck"
 [tools]
 actionlint = "latest"
 atlas = "latest"
-buf = "latest"
 go = "latest"
 golangci-lint = "latest"
 govulncheck = "latest"
@@ -35,7 +34,6 @@ rumdl fmt .
 description = "Run static analysis"
 run = """
 actionlint
-buf lint
 golangci-lint run
 rumdl check .
 shellcheck scripts/*.sh
