@@ -113,7 +113,7 @@ func TestCompetitionPreflightUsesOneReadSnapshot(t *testing.T) {
 	}
 	result := make(chan preflightResult, 1)
 	go func() {
-		preflight, preflightErr := installation.PreflightCompetitionStart(
+		preflight, preflightErr := installation.Competition().PreflightCompetitionStart(
 			producerContext,
 			event.ID,
 			competition.ID,

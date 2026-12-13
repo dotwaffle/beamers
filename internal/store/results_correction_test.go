@@ -93,7 +93,7 @@ func TestResultsCorrectionLifecycleIsAppendOnlyAndReviewBound(t *testing.T) {
 		published.PublishedResultsRevision != 4 {
 		t.Fatalf("Published Results Correction = %+v", published)
 	}
-	loaded, err := installation.LoadResultsCorrection(
+	loaded, err := installation.Results().LoadResultsCorrection(
 		ctx,
 		event.ID,
 		ResultsPublicationPrizegiving,

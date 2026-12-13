@@ -62,7 +62,7 @@ func (service *Service) GetEventAwards(
 	if !authz.Holds(actor.Identity(), eventID, authz.ViewResults) {
 		return EventAwardsDraft{}, ErrViewRequired
 	}
-	found, err := service.storage.LoadEventAwardsDraft(actor.Context(ctx), eventID)
+	found, err := service.storage.Results().LoadEventAwardsDraft(actor.Context(ctx), eventID)
 	if err != nil {
 		return EventAwardsDraft{}, err
 	}

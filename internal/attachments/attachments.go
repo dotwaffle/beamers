@@ -318,7 +318,7 @@ func (service *Service) AuthorizeAccountUpload(
 		(targetType != TargetEntry && targetType != TargetPresentation) {
 		return ErrUploadTargetNotFound
 	}
-	owned, err := service.storage.AccountOwnsUploadTarget(
+	owned, err := service.storage.Competition().AccountOwnsUploadTarget(
 		actor.Context(ctx),
 		eventID,
 		targetType,
@@ -590,7 +590,7 @@ func (service *Service) storeFile(body io.Reader) (storedFile, error) {
 
 func (service *Service) reconcileFiles(ctx context.Context) (returnErr error) {
 	ctx = systemactor.NewContext(ctx, systemactor.HostMaintenance)
-	referenced, err := service.storage.ReferencedAttachmentStorageKeys(ctx)
+	referenced, err := service.storage.Competition().ReferencedAttachmentStorageKeys(ctx)
 	if err != nil {
 		return err
 	}
@@ -650,7 +650,7 @@ func (service *Service) removeIfUnreferenced(
 	key string,
 ) (returnErr error) {
 	ctx = systemactor.NewContext(ctx, systemactor.HostMaintenance)
-	referenced, err := service.storage.ReferencedAttachmentStorageKeys(ctx)
+	referenced, err := service.storage.Competition().ReferencedAttachmentStorageKeys(ctx)
 	if err != nil {
 		return err
 	}
@@ -698,7 +698,7 @@ func (service *Service) ReadVersion(
 	if eventID <= 0 || versionID <= 0 || actor.EventRoles[eventID] == "" {
 		return Version{}, nil, ErrUploadTargetNotFound
 	}
-	stored, err := service.storage.LoadAttachmentVersion(actor.Context(ctx), eventID, versionID)
+	stored, err := service.storage.Competition().LoadAttachmentVersion(actor.Context(ctx), eventID, versionID)
 	if err != nil {
 		return Version{}, nil, err
 	}
@@ -725,7 +725,7 @@ func (service *Service) CompetitionCrewState(
 	if actor.EventRoles[eventID] == "" {
 		return CrewState{}, ErrProducerRequired
 	}
-	stored, err := service.storage.LoadCompetitionAttachmentCrewState(
+	stored, err := service.storage.Competition().LoadCompetitionAttachmentCrewState(
 		actor.Context(ctx), eventID, sessionID,
 	)
 	if err != nil {
@@ -758,7 +758,7 @@ func (service *Service) CrewReopenWindows(
 	if actor.EventRoles[eventID] == "" {
 		return nil, ErrProducerRequired
 	}
-	return service.storage.LoadReopenWindows(
+	return service.storage.Competition().LoadReopenWindows(
 		actor.Context(ctx),
 		eventID,
 		targetType,
@@ -774,7 +774,7 @@ func (service *Service) SubmittedState(
 	if actor.ID <= 0 {
 		return AccountState{}, ErrUploadTargetNotFound
 	}
-	stored, err := service.storage.LoadAccountAttachmentState(actor.Context(ctx), actor.ID)
+	stored, err := service.storage.Competition().LoadAccountAttachmentState(actor.Context(ctx), actor.ID)
 	if err != nil {
 		return AccountState{}, err
 	}
@@ -950,7 +950,7 @@ func (service *Service) PreviewReleaseCue(
 	if !authz.Holds(actor.Identity(), eventID, authz.ManageAttachments) {
 		return store.AttachmentReleaseCuePreview{}, ErrProducerRequired
 	}
-	return service.storage.PreviewEventAttachmentReleaseCue(actor.Context(ctx), eventID)
+	return service.storage.Competition().PreviewEventAttachmentReleaseCue(actor.Context(ctx), eventID)
 }
 
 // FireReleaseCue releases cue-governed files without changing Results state.
@@ -1022,7 +1022,7 @@ func (service *Service) ReadReleasedVersion(
 		return ReleasedVersion{}, nil, ErrNotReleased
 	}
 	ctx = systemactor.NewContext(ctx, systemactor.PublicVisitor)
-	stored, err := service.storage.LoadReleasedAttachmentVersion(ctx, versionID)
+	stored, err := service.storage.Competition().LoadReleasedAttachmentVersion(ctx, versionID)
 	if err != nil {
 		return ReleasedVersion{}, nil, err
 	}

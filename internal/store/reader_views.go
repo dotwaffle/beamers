@@ -59,3 +59,17 @@ type ProgramReader struct{ s *SQLite }
 
 // Program returns the Program view of the installation.
 func (installationStore *SQLite) Program() ProgramReader { return ProgramReader{s: installationStore} }
+
+// CompetitionReader groups the reads for Competitions, Entries, and Attachments.
+type CompetitionReader struct{ s *SQLite }
+
+// Competition returns the Competition view of the installation.
+func (installationStore *SQLite) Competition() CompetitionReader {
+	return CompetitionReader{s: installationStore}
+}
+
+// ResultsReader groups the reads for Results, awards, and Prizegiving.
+type ResultsReader struct{ s *SQLite }
+
+// Results returns the Results view of the installation.
+func (installationStore *SQLite) Results() ResultsReader { return ResultsReader{s: installationStore} }

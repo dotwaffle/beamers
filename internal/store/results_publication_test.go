@@ -223,7 +223,7 @@ func TestResultsPublicationRenderSourceFreezesEventLocaleAndContentLanguage(t *t
 		SetContentLanguage("fr").
 		SaveX(hostMaintenanceContext(t.Context()))
 
-	source, err := installation.LoadResultsPublicationRenderSource(
+	source, err := installation.Results().LoadResultsPublicationRenderSource(
 		hostMaintenanceContext(t.Context()),
 		event.ID,
 		PrizegivingPreflightLock{},
@@ -239,7 +239,7 @@ func TestResultsPublicationRenderSourceFreezesEventLocaleAndContentLanguage(t *t
 		t.Fatalf("Results Publication Event metadata = %+v", source)
 	}
 
-	legacy, err := installation.LoadResultsPublicationRenderSource(
+	legacy, err := installation.Results().LoadResultsPublicationRenderSource(
 		hostMaintenanceContext(t.Context()),
 		event.ID,
 		PrizegivingPreflightLock{
@@ -254,7 +254,7 @@ func TestResultsPublicationRenderSourceFreezesEventLocaleAndContentLanguage(t *t
 		legacy.EventName != "Frozen Event" {
 		t.Fatalf("legacy Results Publication Event metadata = %+v", legacy)
 	}
-	if _, err = installation.LoadResultsPublicationRenderSource(
+	if _, err = installation.Results().LoadResultsPublicationRenderSource(
 		hostMaintenanceContext(t.Context()),
 		event.ID,
 		PrizegivingPreflightLock{

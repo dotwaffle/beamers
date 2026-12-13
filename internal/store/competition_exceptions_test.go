@@ -166,7 +166,7 @@ func TestCompetitionEntryReplayDeferAndResolution(t *testing.T) {
 		t.Fatalf("commit Ready Results fixture: %v", err)
 	}
 
-	preflight, err := installation.PreflightCompetitionEnd(
+	preflight, err := installation.Competition().PreflightCompetitionEnd(
 		producerContext, event.ID, competition.ID,
 	)
 	if err != nil {
@@ -193,7 +193,7 @@ func TestCompetitionEntryReplayDeferAndResolution(t *testing.T) {
 	if err = ending.Commit(); err != nil {
 		t.Fatalf("commit confirmed End: %v", err)
 	}
-	superseded, err := installation.LoadCompetitionResultsDraft(
+	superseded, err := installation.Results().LoadCompetitionResultsDraft(
 		producerContext, event.ID, competition.ID,
 	)
 	if err != nil || superseded.Revision != 2 || superseded.Ready {

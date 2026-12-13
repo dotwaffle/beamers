@@ -128,7 +128,7 @@ func TestCompetitionResultsDraftRevisionsClearReady(t *testing.T) {
 	if secondDraft.Revision != 2 || secondDraft.Ready {
 		t.Fatalf("second Results Draft = %+v", secondDraft)
 	}
-	current, err := installation.LoadCompetitionResultsDraft(
+	current, err := installation.Results().LoadCompetitionResultsDraft(
 		producerContext,
 		event.ID,
 		competition.ID,
@@ -146,7 +146,7 @@ func TestCompetitionResultsDraftRevisionsClearReady(t *testing.T) {
 			},
 		},
 	})
-	visible, err := installation.LoadCompetitionResultsDraft(
+	visible, err := installation.Results().LoadCompetitionResultsDraft(
 		viewContext,
 		event.ID,
 		competition.ID,
@@ -181,7 +181,7 @@ func TestCompetitionResultsDraftRevisionsClearReady(t *testing.T) {
 		t.Fatalf("commit managed Results Draft: %v", err)
 	}
 
-	if _, err = installation.LoadCompetitionResultsDraft(
+	if _, err = installation.Results().LoadCompetitionResultsDraft(
 		t.Context(), event.ID, competition.ID,
 	); err == nil {
 		t.Fatal("missing viewer read an unreleased Results Draft")
@@ -444,7 +444,7 @@ func TestEventAwardsDraftKeepsReadinessPerReleasePath(t *testing.T) {
 			},
 		},
 	})
-	visible, err := installation.LoadEventAwardsDraft(viewContext, event.ID)
+	visible, err := installation.Results().LoadEventAwardsDraft(viewContext, event.ID)
 	if err != nil || visible.Revision != 2 {
 		t.Fatalf("View Event Awards = %+v, %v", visible, err)
 	}
@@ -457,7 +457,7 @@ func TestEventAwardsDraftKeepsReadinessPerReleasePath(t *testing.T) {
 	if _, err = client.Prizegiving.Query().Only(t.Context()); err == nil {
 		t.Fatal("missing viewer read Prizegiving designation")
 	}
-	if _, err = installation.LoadEventAwardsDraft(t.Context(), event.ID); err == nil {
+	if _, err = installation.Results().LoadEventAwardsDraft(t.Context(), event.ID); err == nil {
 		t.Fatal("missing viewer read Event Awards")
 	}
 

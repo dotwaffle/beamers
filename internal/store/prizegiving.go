@@ -214,7 +214,7 @@ func (view ResultsTx) LoadStandaloneResultsReleaseState(
 }
 
 // LoadPrizegivingPlan returns one designated Prizegiving's current plan.
-func (installation *SQLite) LoadPrizegivingPlan(
+func (view ResultsReader) LoadPrizegivingPlan(
 	ctx context.Context,
 	eventID, ceremonySessionID int,
 ) (PrizegivingPlan, error) {
@@ -222,7 +222,7 @@ func (installation *SQLite) LoadPrizegivingPlan(
 		return PrizegivingPlan{}, err
 	}
 
-	found, err := installation.client.Prizegiving.Query().
+	found, err := view.s.client.Prizegiving.Query().
 		Where(
 			prizegiving.EventIDEQ(eventID),
 			prizegiving.CeremonySessionIDEQ(ceremonySessionID),
@@ -238,7 +238,7 @@ func (installation *SQLite) LoadPrizegivingPlan(
 }
 
 // LoadPrizegivingPreview returns the exact immutable sources locked by Preflight.
-func (installation *SQLite) LoadPrizegivingPreview(
+func (view ResultsReader) LoadPrizegivingPreview(
 	ctx context.Context,
 	eventID, ceremonySessionID int,
 ) (PrizegivingPreviewState, error) {
@@ -246,7 +246,7 @@ func (installation *SQLite) LoadPrizegivingPreview(
 		return PrizegivingPreviewState{}, err
 	}
 
-	plan, err := installation.LoadPrizegivingPlan(ctx, eventID, ceremonySessionID)
+	plan, err := view.LoadPrizegivingPlan(ctx, eventID, ceremonySessionID)
 	if err != nil {
 		return PrizegivingPreviewState{}, err
 	}
@@ -262,7 +262,7 @@ func (installation *SQLite) LoadPrizegivingPreview(
 	for _, source := range plan.Lock.CompetitionSources {
 		draft, loadErr := loadCompetitionResultsDraftByID(
 			ctx,
-			installation.client,
+			view.s.client,
 			source.DraftID,
 		)
 		if loadErr != nil {
@@ -280,7 +280,7 @@ func (installation *SQLite) LoadPrizegivingPreview(
 	if plan.Lock.EventAwardsDraftRevision == 0 {
 		return state, nil
 	}
-	awardsDraft, err := installation.client.EventAwardsDraft.Query().
+	awardsDraft, err := view.s.client.EventAwardsDraft.Query().
 		Where(
 			eventawardsdraft.EventIDEQ(eventID),
 			eventawardsdraft.RevisionEQ(plan.Lock.EventAwardsDraftRevision),

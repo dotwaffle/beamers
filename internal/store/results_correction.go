@@ -118,7 +118,7 @@ func (view ResultsTx) AppendResultsCorrection(
 }
 
 // LoadResultsCorrection returns the latest correction lifecycle revision.
-func (installation *SQLite) LoadResultsCorrection(
+func (view ResultsReader) LoadResultsCorrection(
 	ctx context.Context,
 	eventID int,
 	scope ResultsPublicationScope,
@@ -130,7 +130,7 @@ func (installation *SQLite) LoadResultsCorrection(
 
 	found, _, err := loadResultsCorrection(
 		ctx,
-		installation.client,
+		view.s.client,
 		eventID,
 		scope,
 		scopeSessionID,
@@ -139,7 +139,7 @@ func (installation *SQLite) LoadResultsCorrection(
 }
 
 // ListResultsCorrectionHistory returns every immutable lifecycle revision.
-func (installation *SQLite) ListResultsCorrectionHistory(
+func (view ResultsReader) ListResultsCorrectionHistory(
 	ctx context.Context,
 	eventID int,
 	scope ResultsPublicationScope,
@@ -149,7 +149,7 @@ func (installation *SQLite) ListResultsCorrectionHistory(
 		return []ResultsCorrection(nil), err
 	}
 
-	found, err := installation.client.ResultsCorrection.Query().
+	found, err := view.s.client.ResultsCorrection.Query().
 		Where(
 			resultscorrection.EventIDEQ(eventID),
 			resultscorrection.ScopeEQ(resultscorrection.Scope(scope)),

@@ -261,7 +261,7 @@ func (service *Service) PreflightStandaloneEventAwards(
 	if !authz.Holds(actor.Identity(), eventID, authz.ManageResults) {
 		return StandaloneEventAwardsPreflight{}, ErrProducerRequired
 	}
-	draft, err := service.storage.LoadEventAwardsDraft(actor.Context(ctx), eventID)
+	draft, err := service.storage.Results().LoadEventAwardsDraft(actor.Context(ctx), eventID)
 	if err != nil {
 		return StandaloneEventAwardsPreflight{}, err
 	}

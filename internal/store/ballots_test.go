@@ -380,7 +380,7 @@ func TestCloseVotingWindowCreatesAggregateTallyAndResultsDraft(t *testing.T) {
 	if closed.State != "Closed" {
 		t.Fatalf("closed Voting Window = %+v", closed)
 	}
-	tally, err := storage.LoadVotingTally(ctx, foundEvent.ID, competition.ID)
+	tally, err := storage.Results().LoadVotingTally(ctx, foundEvent.ID, competition.ID)
 	if err != nil {
 		t.Fatalf("load Voting Tally: %v", err)
 	}
@@ -401,7 +401,7 @@ func TestCloseVotingWindowCreatesAggregateTallyAndResultsDraft(t *testing.T) {
 		tally.Entries[2].Count != 2 {
 		t.Fatalf("Voting Tally Entries = %+v", tally.Entries)
 	}
-	draft, err := storage.LoadCompetitionResultsDraft(ctx, foundEvent.ID, competition.ID)
+	draft, err := storage.Results().LoadCompetitionResultsDraft(ctx, foundEvent.ID, competition.ID)
 	if err != nil {
 		t.Fatalf("load seeded Results Draft: %v", err)
 	}

@@ -282,7 +282,7 @@ func (view CompetitionTx) FireEventAttachmentReleaseCue(
 }
 
 // PreviewEventAttachmentReleaseCue returns the exact current manual-cue impact.
-func (installationStore *SQLite) PreviewEventAttachmentReleaseCue(
+func (view CompetitionReader) PreviewEventAttachmentReleaseCue(
 	ctx context.Context,
 	eventID int,
 ) (AttachmentReleaseCuePreview, error) {
@@ -290,7 +290,7 @@ func (installationStore *SQLite) PreviewEventAttachmentReleaseCue(
 		return AttachmentReleaseCuePreview{}, err
 	}
 
-	return attachmentReleaseCuePreview(ctx, installationStore.client, eventID)
+	return attachmentReleaseCuePreview(ctx, view.s.client, eventID)
 }
 
 type attachmentReleaseCuePreviewVersion struct {
@@ -543,7 +543,7 @@ func (installationStore *SQLite) loadReleasedAttachmentVersions(
 }
 
 // LoadFinalFileVersions lists one Event's public Final Versions with export labels.
-func (installationStore *SQLite) LoadFinalFileVersions(
+func (view CompetitionReader) LoadFinalFileVersions(
 	ctx context.Context,
 	eventID int,
 ) ([]FinalFileVersion, error) {
@@ -551,14 +551,14 @@ func (installationStore *SQLite) LoadFinalFileVersions(
 		return []FinalFileVersion(nil), err
 	}
 
-	foundEvent, err := installationStore.client.Event.Get(ctx, eventID)
+	foundEvent, err := view.s.client.Event.Get(ctx, eventID)
 	if ent.IsNotFound(err) {
 		return nil, ErrUploadTargetNotFound
 	}
 	if err != nil {
 		return nil, opaqueError("load Final Files Export Event", err)
 	}
-	released, err := installationStore.loadReleasedAttachmentVersions(
+	released, err := view.s.loadReleasedAttachmentVersions(
 		ctx, eventID, foundEvent,
 	)
 	if err != nil {
@@ -569,7 +569,7 @@ func (installationStore *SQLite) LoadFinalFileVersions(
 		sessionID := version.OwnerID
 		entryID, entryName := 0, ""
 		if version.OwnerType == UploadTargetEntry {
-			entry, queryErr := installationStore.client.CompetitionEntry.Get(
+			entry, queryErr := view.s.client.CompetitionEntry.Get(
 				ctx, version.OwnerID,
 			)
 			if queryErr != nil {
@@ -577,7 +577,7 @@ func (installationStore *SQLite) LoadFinalFileVersions(
 			}
 			sessionID, entryID, entryName = entry.CompetitionSessionID, entry.ID, entry.Name
 		}
-		published, queryErr := installationStore.client.SessionPublishedVersion.Query().
+		published, queryErr := view.s.client.SessionPublishedVersion.Query().
 			Where(sessionpublishedversion.SessionIDEQ(sessionID)).
 			Order(ent.Desc(sessionpublishedversion.FieldPublishedRevision)).
 			WithTracks().
@@ -588,7 +588,7 @@ func (installationStore *SQLite) LoadFinalFileVersions(
 		tracks := make([]FinalFileTrack, 0, len(published.Edges.Tracks))
 		// ponytail: exports are infrequent; batch Track labels if large Events make this measurable.
 		for _, identity := range published.Edges.Tracks {
-			label, labelErr := installationStore.client.TrackPublishedVersion.Query().
+			label, labelErr := view.s.client.TrackPublishedVersion.Query().
 				Where(trackpublishedversion.TrackIDEQ(identity.ID)).
 				Order(ent.Desc(trackpublishedversion.FieldPublishedRevision)).
 				First(ctx)
@@ -618,7 +618,7 @@ func (installationStore *SQLite) LoadFinalFileVersions(
 }
 
 // LoadReleasedAttachmentVersion returns one exact attendee-safe immutable version.
-func (installationStore *SQLite) LoadReleasedAttachmentVersion(
+func (view CompetitionReader) LoadReleasedAttachmentVersion(
 	ctx context.Context,
 	versionID int,
 ) (AttachmentVersion, error) {
@@ -626,7 +626,7 @@ func (installationStore *SQLite) LoadReleasedAttachmentVersion(
 		return AttachmentVersion{}, err
 	}
 
-	versions, err := installationStore.LoadReleasedAttachmentVersions(ctx)
+	versions, err := view.s.LoadReleasedAttachmentVersions(ctx)
 	if err != nil {
 		return AttachmentVersion{}, err
 	}

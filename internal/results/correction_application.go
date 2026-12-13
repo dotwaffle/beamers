@@ -127,7 +127,7 @@ func (service *Service) GetCorrection(
 	if !authz.Holds(actor.Identity(), eventID, authz.ViewResults) {
 		return Correction{}, ErrViewRequired
 	}
-	found, err := service.storage.LoadResultsCorrection(
+	found, err := service.storage.Results().LoadResultsCorrection(
 		actor.Context(ctx),
 		eventID,
 		store.ResultsPublicationScope(scope),
@@ -155,7 +155,7 @@ func (service *Service) GetCorrectionHistory(
 	if !authz.Holds(actor.Identity(), eventID, authz.ViewResults) {
 		return CorrectionHistory{}, ErrViewRequired
 	}
-	storedCorrections, err := service.storage.ListResultsCorrectionHistory(
+	storedCorrections, err := service.storage.Results().ListResultsCorrectionHistory(
 		actor.Context(ctx),
 		eventID,
 		store.ResultsPublicationScope(scope),
@@ -164,7 +164,7 @@ func (service *Service) GetCorrectionHistory(
 	if err != nil {
 		return CorrectionHistory{}, err
 	}
-	storedPublications, err := service.storage.ListResultsPublicationHistory(
+	storedPublications, err := service.storage.Results().ListResultsPublicationHistory(
 		actor.Context(ctx),
 		eventID,
 		store.ResultsPublicationScope(scope),

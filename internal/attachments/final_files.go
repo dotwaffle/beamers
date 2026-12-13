@@ -85,7 +85,7 @@ func (service *Service) PlanFinalFiles(
 			return FinalFilesPlan{}, err
 		}
 	}
-	versions, err := service.storage.LoadFinalFileVersions(ctx, eventID)
+	versions, err := service.storage.Competition().LoadFinalFileVersions(ctx, eventID)
 	if err != nil {
 		return FinalFilesPlan{}, err
 	}
@@ -226,7 +226,7 @@ func (service *Service) finalFilesContent(
 	eventID int,
 	versionID int,
 ) ([]byte, error) {
-	stored, err := service.storage.LoadAttachmentVersion(ctx, eventID, versionID)
+	stored, err := service.storage.Competition().LoadAttachmentVersion(ctx, eventID, versionID)
 	if err != nil {
 		return nil, err
 	}

@@ -275,7 +275,7 @@ func (view ResultsTx) LoadResultsPublicationRenderSource(
 }
 
 // LoadResultsPublicationRenderSource resolves one lock for side-effect-free Preview.
-func (installation *SQLite) LoadResultsPublicationRenderSource(
+func (view ResultsReader) LoadResultsPublicationRenderSource(
 	ctx context.Context,
 	eventID int,
 	lock PrizegivingPreflightLock,
@@ -286,7 +286,7 @@ func (installation *SQLite) LoadResultsPublicationRenderSource(
 
 	return loadResultsPublicationRenderSource(
 		ctx,
-		installation.client,
+		view.s.client,
 		eventID,
 		lock,
 	)
@@ -455,7 +455,7 @@ func (installation *SQLite) LoadResultsPublication(
 }
 
 // LoadResultsPublicationRevision returns one immutable historical publication.
-func (installation *SQLite) LoadResultsPublicationRevision(
+func (view ResultsReader) LoadResultsPublicationRevision(
 	ctx context.Context,
 	eventID int,
 	scope ResultsPublicationScope,
@@ -465,7 +465,7 @@ func (installation *SQLite) LoadResultsPublicationRevision(
 		return ResultsPublication{}, false, err
 	}
 
-	found, err := installation.client.ResultsPublication.Query().
+	found, err := view.s.client.ResultsPublication.Query().
 		Where(
 			resultspublication.EventIDEQ(eventID),
 			resultspublication.ScopeEQ(resultspublication.Scope(scope)),
@@ -486,7 +486,7 @@ func (installation *SQLite) LoadResultsPublicationRevision(
 }
 
 // ListResultsPublicationHistory returns every immutable scope revision.
-func (installation *SQLite) ListResultsPublicationHistory(
+func (view ResultsReader) ListResultsPublicationHistory(
 	ctx context.Context,
 	eventID int,
 	scope ResultsPublicationScope,
@@ -496,7 +496,7 @@ func (installation *SQLite) ListResultsPublicationHistory(
 		return []ResultsPublication(nil), err
 	}
 
-	found, err := installation.client.ResultsPublication.Query().
+	found, err := view.s.client.ResultsPublication.Query().
 		Where(
 			resultspublication.EventIDEQ(eventID),
 			resultspublication.ScopeEQ(resultspublication.Scope(scope)),

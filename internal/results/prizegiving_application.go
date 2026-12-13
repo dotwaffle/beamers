@@ -106,7 +106,7 @@ func (service *Service) GetPrizegivingPlan(
 	if !authz.Holds(actor.Identity(), eventID, authz.ViewResults) {
 		return PrizegivingPlan{}, ErrViewRequired
 	}
-	found, err := service.storage.LoadPrizegivingPlan(
+	found, err := service.storage.Results().LoadPrizegivingPlan(
 		actor.Context(ctx),
 		eventID,
 		ceremonySessionID,
@@ -321,7 +321,7 @@ func (service *Service) PreviewPrizegiving(
 	if !authz.Holds(actor.Identity(), eventID, authz.ViewResults) {
 		return PrizegivingPreview{}, ErrViewRequired
 	}
-	found, err := service.storage.LoadPrizegivingPreview(
+	found, err := service.storage.Results().LoadPrizegivingPreview(
 		actor.Context(ctx),
 		eventID,
 		ceremonySessionID,
@@ -348,7 +348,7 @@ func (service *Service) PreviewPrizegiving(
 	if err != nil {
 		return PrizegivingPreview{}, err
 	}
-	renderSource, err := service.storage.LoadResultsPublicationRenderSource(
+	renderSource, err := service.storage.Results().LoadResultsPublicationRenderSource(
 		actor.Context(ctx),
 		eventID,
 		found.Plan.Lock,

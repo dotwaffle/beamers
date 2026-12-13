@@ -52,7 +52,7 @@ func (service *Service) PublicArtifact(
 		}
 		return publicArtifact(found), true, nil
 	}
-	found, exists, err := service.storage.LoadResultsPublicationRevision(
+	found, exists, err := service.storage.Results().LoadResultsPublicationRevision(
 		ctx,
 		eventID,
 		storeScope,

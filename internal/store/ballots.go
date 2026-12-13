@@ -383,7 +383,7 @@ func (transaction *CommandTx) createVotingTally(
 }
 
 // LoadVotingTally returns aggregate evidence without Account-level Votes.
-func (installation *SQLite) LoadVotingTally(
+func (view ResultsReader) LoadVotingTally(
 	ctx context.Context,
 	eventID, sessionID int,
 ) (VotingTally, error) {
@@ -391,7 +391,7 @@ func (installation *SQLite) LoadVotingTally(
 		return VotingTally{}, err
 	}
 
-	found, err := installation.client.VotingTally.Query().Where(
+	found, err := view.s.client.VotingTally.Query().Where(
 		votingtally.EventIDEQ(eventID),
 		votingtally.CompetitionSessionIDEQ(sessionID),
 	).Only(ctx)

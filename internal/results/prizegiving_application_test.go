@@ -835,7 +835,7 @@ func TestStandaloneResultsReleaseRequiresReadyUnassignedCompetition(t *testing.T
 		!strings.Contains(eventPublication.RenderedJSON, `"previous_revision": 1`) {
 		t.Fatalf("corrected Event Results Publication = %+v, %v", eventPublication, err)
 	}
-	original, found, err := storage.LoadResultsPublicationRevision(
+	original, found, err := storage.Results().LoadResultsPublicationRevision(
 		systemactor.NewContext(t.Context(), systemactor.HostMaintenance),
 		eventID,
 		store.ResultsPublicationStandalone,
