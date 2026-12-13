@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strconv"
@@ -121,8 +122,8 @@ type Fixture struct {
 
 // Open builds a Fixture. Each Ceremony is Live, its plan is Locked, and the
 // actor owns its Program Channel.
-func Open(t testing.TB, options Options) *Fixture {
-	t.Helper()
+func Open(tb testing.TB, options Options) *Fixture {
+	tb.Helper()
 	if options.Ceremonies == 0 {
 		options.Ceremonies = 1
 	}
@@ -132,40 +133,40 @@ func Open(t testing.TB, options Options) *Fixture {
 	if options.Method == "" {
 		options.Method = results.RevealSequentialPodium
 	}
-	fixture := &Fixture{DataDir: t.TempDir(), Clock: &Clock{now: Start}}
-	host := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
+	fixture := &Fixture{DataDir: tb.TempDir(), Clock: &Clock{now: Start}}
+	host := systemactor.NewContext(tb.Context(), systemactor.HostMaintenance)
 	if err := store.Initialize(host, fixture.DataDir); err != nil {
-		t.Fatalf("initialize storage: %v", err)
+		tb.Fatalf("initialize storage: %v", err)
 	}
 	storage, err := store.Open(host, fixture.DataDir)
 	if err != nil {
-		t.Fatalf("open storage: %v", err)
+		tb.Fatalf("open storage: %v", err)
 	}
 	fixture.Storage = storage
-	t.Cleanup(func() {
+	tb.Cleanup(func() {
 		if closeErr := fixture.Storage.Close(); closeErr != nil {
-			t.Errorf("close storage: %v", closeErr)
+			tb.Errorf("close storage: %v", closeErr)
 		}
 	})
-	fixture.bootstrap(t)
-	fixture.publishSessions(t, options.Ceremonies)
-	fixture.NewServices(t)
+	fixture.bootstrap(tb)
+	fixture.publishSessions(tb, options.Ceremonies)
+	fixture.NewServices(tb)
 	for index := range fixture.Ceremonies {
-		fixture.lockPlan(t, index, options)
+		fixture.lockPlan(tb, index, options)
 	}
-	fixture.activate(t)
+	fixture.activate(tb)
 	for index, ceremony := range fixture.Ceremonies {
-		if _, err := fixture.Sessions.Start(t.Context(), fixture.Actor, sessioncontrol.StartInput{
+		if _, err := fixture.Sessions.Start(tb.Context(), fixture.Actor, sessioncontrol.StartInput{
 			EventID: fixture.EventID, SessionID: ceremony.ID,
 			CommandID: "start-ceremony-" + strconv.Itoa(index),
 		}); err != nil {
-			t.Fatalf("start Ceremony: %v", err)
+			tb.Fatalf("start Ceremony: %v", err)
 		}
-		if _, err := fixture.Program.Control(t.Context(), fixture.Actor, programcontrol.ControlInput{
+		if _, err := fixture.Program.Control(tb.Context(), fixture.Actor, programcontrol.ControlInput{
 			EventID: fixture.EventID, SessionID: ceremony.ID,
 			Action: programcontrol.ControlClaim, CommandID: "claim-ceremony-" + strconv.Itoa(index),
 		}); err != nil {
-			t.Fatalf("claim Program Channel: %v", err)
+			tb.Fatalf("claim Program Channel: %v", err)
 		}
 	}
 	return fixture
@@ -173,8 +174,8 @@ func Open(t testing.TB, options Options) *Fixture {
 
 // NewServices builds the Results, Program, and Session services again, as
 // a process start does. Program Channel ownership is lost.
-func (fixture *Fixture) NewServices(t testing.TB) {
-	t.Helper()
+func (fixture *Fixture) NewServices(tb testing.TB) {
+	tb.Helper()
 	notifyDisplays := func() { fixture.DisplayNotifications.Add(1) }
 	notifyProgram := func() { fixture.ProgramNotifications.Add(1) }
 	resultsService, err := results.New(fixture.Storage, fixture.Clock.Now, func() {
@@ -183,20 +184,20 @@ func (fixture *Fixture) NewServices(t testing.TB) {
 		notifyProgram()
 	})
 	if err != nil {
-		t.Fatalf("create Results service: %v", err)
+		tb.Fatalf("create Results service: %v", err)
 	}
 	fixture.Results = resultsService
 	fixture.Program, err = programcontrol.New(
 		fixture.Storage, resultsService, fixture.Clock.Now, notifyDisplays, notifyProgram, nil,
 	)
 	if err != nil {
-		t.Fatalf("create Program control: %v", err)
+		tb.Fatalf("create Program control: %v", err)
 	}
 	fixture.Sessions, err = sessioncontrol.New(
 		fixture.Storage, resultsService, fixture.Clock.Now, notifyDisplays, nil,
 	)
 	if err != nil {
-		t.Fatalf("create Session control: %v", err)
+		tb.Fatalf("create Session control: %v", err)
 	}
 }
 
@@ -206,20 +207,20 @@ func (fixture *Fixture) CommandID(prefix string) string {
 }
 
 // Current returns the Program state of one Ceremony with no write.
-func (fixture *Fixture) Current(t testing.TB, ceremony int) programcontrol.State {
-	t.Helper()
-	state, err := fixture.Program.Current(t.Context(), fixture.Actor, fixture.EventID, fixture.Ceremonies[ceremony].ID)
+func (fixture *Fixture) Current(tb testing.TB, ceremony int) programcontrol.State {
+	tb.Helper()
+	state, err := fixture.Program.Current(tb.Context(), fixture.Actor, fixture.EventID, fixture.Ceremonies[ceremony].ID)
 	if err != nil {
-		t.Fatalf("load Program state: %v", err)
+		tb.Fatalf("load Program state: %v", err)
 	}
 	return state
 }
 
 // Take takes the Preview of one Ceremony.
-func (fixture *Fixture) Take(t testing.TB, ceremony int) programcontrol.TakeResult {
-	t.Helper()
-	state := fixture.Current(t, ceremony)
-	taken, err := fixture.Program.Take(t.Context(), fixture.Actor, programcontrol.TakeInput{
+func (fixture *Fixture) Take(tb testing.TB, ceremony int) programcontrol.TakeResult {
+	tb.Helper()
+	state := fixture.Current(tb, ceremony)
+	taken, err := fixture.Program.Take(tb.Context(), fixture.Actor, programcontrol.TakeInput{
 		EventID: fixture.EventID, SessionID: fixture.Ceremonies[ceremony].ID,
 		CommandID:               fixture.CommandID("take"),
 		ExpectedRevision:        state.Channel.Revision,
@@ -227,18 +228,18 @@ func (fixture *Fixture) Take(t testing.TB, ceremony int) programcontrol.TakeResu
 		Item:                    state.Preview,
 	})
 	if err != nil {
-		t.Fatalf("Take Result: %v", err)
+		tb.Fatalf("Take Result: %v", err)
 	}
 	return taken
 }
 
 // TakeItem selects the Result of Competition competition (0 is A, 1 is B)
 // of one Ceremony as Preview and takes it.
-func (fixture *Fixture) TakeItem(t testing.TB, ceremony, competition int) programcontrol.TakeResult {
-	t.Helper()
+func (fixture *Fixture) TakeItem(tb testing.TB, ceremony, competition int) programcontrol.TakeResult {
+	tb.Helper()
 	sessionID := fixture.Ceremonies[ceremony].ID
 	competitionID := fixture.Ceremonies[ceremony].Competitions[competition]
-	state := fixture.Current(t, ceremony)
+	state := fixture.Current(tb, ceremony)
 	var selected programcontrol.Item
 	for _, item := range state.Channel.Items {
 		if item.Result != nil && item.Result.Ref.CompetitionSessionID == competitionID {
@@ -246,26 +247,26 @@ func (fixture *Fixture) TakeItem(t testing.TB, ceremony, competition int) progra
 		}
 	}
 	if selected.Result == nil {
-		t.Fatalf("no Result Item for Competition %d", competitionID)
+		tb.Fatalf("no Result Item for Competition %d", competitionID)
 	}
-	if _, err := fixture.Program.SelectPreview(t.Context(), fixture.Actor, programcontrol.SelectPreviewInput{
+	if _, err := fixture.Program.SelectPreview(tb.Context(), fixture.Actor, programcontrol.SelectPreviewInput{
 		EventID: fixture.EventID, SessionID: sessionID, Item: selected,
 		CommandID: fixture.CommandID("select"), ExpectedRevision: state.ControlRevision,
 	}); err != nil {
-		t.Fatalf("select Preview: %v", err)
+		tb.Fatalf("select Preview: %v", err)
 	}
-	return fixture.Take(t, ceremony)
+	return fixture.Take(tb, ceremony)
 }
 
 // ResultAction returns the input of a Result action on the Program Output of
 // one Ceremony, with the current guard values.
 func (fixture *Fixture) ResultAction(
-	t testing.TB,
+	tb testing.TB,
 	ceremony int,
 	action programcontrol.ResultAction,
 ) programcontrol.ResultActionInput {
-	t.Helper()
-	state := fixture.Current(t, ceremony)
+	tb.Helper()
+	state := fixture.Current(tb, ceremony)
 	return programcontrol.ResultActionInput{
 		EventID: fixture.EventID, SessionID: fixture.Ceremonies[ceremony].ID,
 		CommandID:               fixture.CommandID(strings.ToLower(string(action))),
@@ -278,90 +279,90 @@ func (fixture *Fixture) ResultAction(
 
 // Act runs one Result action on the Program Output of one Ceremony.
 func (fixture *Fixture) Act(
-	t testing.TB,
+	tb testing.TB,
 	ceremony int,
 	action programcontrol.ResultAction,
 ) programcontrol.TakeResult {
-	t.Helper()
-	done, err := fixture.Program.ActOnResult(t.Context(), fixture.Actor, fixture.ResultAction(t, ceremony, action))
+	tb.Helper()
+	done, err := fixture.Program.ActOnResult(tb.Context(), fixture.Actor, fixture.ResultAction(tb, ceremony, action))
 	if err != nil {
-		t.Fatalf("%s Result: %v", action, err)
+		tb.Fatalf("%s Result: %v", action, err)
 	}
 	return done
 }
 
 // TakeAndReveal takes the Preview of one Ceremony and starts its Reveal at
 // the clock value.
-func (fixture *Fixture) TakeAndReveal(t testing.TB, ceremony int) programcontrol.TakeResult {
-	t.Helper()
-	fixture.Take(t, ceremony)
-	return fixture.Act(t, ceremony, programcontrol.ResultReveal)
+func (fixture *Fixture) TakeAndReveal(tb testing.TB, ceremony int) programcontrol.TakeResult {
+	tb.Helper()
+	fixture.Take(tb, ceremony)
+	return fixture.Act(tb, ceremony, programcontrol.ResultReveal)
 }
 
 // Publication returns the current Prizegiving publication of one Ceremony.
-func (fixture *Fixture) Publication(t testing.TB, ceremony int) store.ResultsPublication {
-	t.Helper()
+func (fixture *Fixture) Publication(tb testing.TB, ceremony int) store.ResultsPublication {
+	tb.Helper()
 	found, err := fixture.Storage.LoadResultsPublication(
-		systemactor.NewContext(t.Context(), systemactor.HostMaintenance),
+		systemactor.NewContext(tb.Context(), systemactor.HostMaintenance),
 		fixture.EventID, store.ResultsPublicationPrizegiving, fixture.Ceremonies[ceremony].ID,
 	)
 	if err != nil {
-		t.Fatalf("load Prizegiving publication: %v", err)
+		tb.Fatalf("load Prizegiving publication: %v", err)
 	}
 	return found
 }
 
 // Count runs one count query on the database file.
-func (fixture *Fixture) Count(t testing.TB, query string, args ...any) int {
-	t.Helper()
+func (fixture *Fixture) Count(tb testing.TB, query string, args ...any) int {
+	tb.Helper()
 	var count int
-	fixture.withDatabase(t, func(database *sql.DB) {
-		if err := database.QueryRowContext(t.Context(), query, args...).Scan(&count); err != nil {
-			t.Fatalf("count %q: %v", query, err)
+	fixture.withDatabase(tb, func(database *sql.DB) {
+		if err := database.QueryRowContext(tb.Context(), query, args...).Scan(&count); err != nil {
+			tb.Fatalf("count %q: %v", query, err)
 		}
 	})
 	return count
 }
 
 // HostReceipts counts the Command Receipts of host passes.
-func (fixture *Fixture) HostReceipts(t testing.TB) int {
-	t.Helper()
-	return fixture.Count(t,
+func (fixture *Fixture) HostReceipts(tb testing.TB) int {
+	tb.Helper()
+	return fixture.Count(tb,
 		`SELECT count(*) FROM command_receipts WHERE action = 'CompleteTimedResultReveal'
 		 AND actor_kind = 'Host' AND actor_host_user = 'server'`)
 }
 
 // HostAudits counts the Audit Entries of host passes with the given result.
-func (fixture *Fixture) HostAudits(t testing.TB, result string) int {
-	t.Helper()
-	return fixture.Count(t,
+func (fixture *Fixture) HostAudits(tb testing.TB, result string) int {
+	tb.Helper()
+	return fixture.Count(tb,
 		`SELECT count(*) FROM audit_entries WHERE action = 'CompleteTimedResultReveal'
 		 AND actor_kind = 'Host' AND result = ?`, result)
 }
 
 // CommandIDOf returns the command ID of the one receipt of action.
-func (fixture *Fixture) CommandIDOf(t testing.TB, action string) string {
-	t.Helper()
+func (fixture *Fixture) CommandIDOf(tb testing.TB, action string) string {
+	tb.Helper()
 	var commandID string
-	fixture.withDatabase(t, func(database *sql.DB) {
+	fixture.withDatabase(tb, func(database *sql.DB) {
 		if err := database.QueryRowContext(
-			t.Context(), `SELECT command_id FROM command_receipts WHERE action = ?`, action,
+			tb.Context(), `SELECT command_id FROM command_receipts WHERE action = ?`, action,
 		).Scan(&commandID); err != nil {
-			t.Fatalf("load the command ID of %s: %v", action, err)
+			tb.Fatalf("load the command ID of %s: %v", action, err)
 		}
 	})
 	return commandID
 }
 
 // ReceiptTime returns the time of the Command Receipt of commandID.
-func (fixture *Fixture) ReceiptTime(t testing.TB, commandID string) time.Time {
-	t.Helper()
+func (fixture *Fixture) ReceiptTime(tb testing.TB, commandID string) time.Time {
+	tb.Helper()
 	var created time.Time
-	fixture.withDatabase(t, func(database *sql.DB) {
+	fixture.withDatabase(tb, func(database *sql.DB) {
 		if err := database.QueryRowContext(
-			t.Context(), `SELECT created_at FROM command_receipts WHERE command_id = ?`, commandID,
+			tb.Context(), `SELECT created_at FROM command_receipts WHERE command_id = ?`, commandID,
 		).Scan(&created); err != nil {
-			t.Fatalf("load the receipt time of %s: %v", commandID, err)
+			tb.Fatalf("load the receipt time of %s: %v", commandID, err)
 		}
 	})
 	return created
@@ -370,83 +371,97 @@ func (fixture *Fixture) ReceiptTime(t testing.TB, commandID string) time.Time {
 // AddedByHost reports whether the first Prizegiving revision that holds
 // the Result of competitionID records no Account. It fails when no revision
 // holds it.
-func (fixture *Fixture) AddedByHost(t testing.TB, competitionID int) bool {
-	t.Helper()
+func (fixture *Fixture) AddedByHost(tb testing.TB, competitionID int) bool {
+	tb.Helper()
 	var host bool
-	fixture.withDatabase(t, func(database *sql.DB) {
-		if err := database.QueryRowContext(t.Context(),
+	fixture.withDatabase(tb, func(database *sql.DB) {
+		if err := database.QueryRowContext(tb.Context(),
 			`SELECT created_by_account_id IS NULL FROM results_publications
 			 WHERE scope = 'Prizegiving' AND EXISTS (
 				SELECT 1 FROM json_each(items)
 				WHERE json_extract(value, '$.competition_session_id') = ?)
 			 ORDER BY revision LIMIT 1`, competitionID,
 		).Scan(&host); err != nil {
-			t.Fatalf("load the revision that adds Competition %d: %v", competitionID, err)
+			tb.Fatalf("load the revision that adds Competition %d: %v", competitionID, err)
 		}
 	})
 	return host
 }
 
 // StoredStates returns the stored Result Item states of one Ceremony.
-func (fixture *Fixture) StoredStates(t testing.TB, ceremony int) []prizegivingvalue.StageState {
-	t.Helper()
+func (fixture *Fixture) StoredStates(tb testing.TB, ceremony int) []prizegivingvalue.StageState {
+	tb.Helper()
 	var encoded string
-	fixture.withDatabase(t, func(database *sql.DB) {
+	fixture.withDatabase(tb, func(database *sql.DB) {
 		if err := database.QueryRowContext(
-			t.Context(), `SELECT item_states FROM prizegivings WHERE ceremony_session_id = ?`,
+			tb.Context(), `SELECT item_states FROM prizegivings WHERE ceremony_session_id = ?`,
 			fixture.Ceremonies[ceremony].ID,
 		).Scan(&encoded); err != nil {
-			t.Fatalf("load stored Result states: %v", err)
+			tb.Fatalf("load stored Result states: %v", err)
 		}
 	})
 	var states []prizegivingvalue.StageState
 	if err := json.Unmarshal([]byte(encoded), &states); err != nil {
-		t.Fatalf("decode stored Result states: %v", err)
+		tb.Fatalf("decode stored Result states: %v", err)
 	}
 	return states
 }
 
 // SetActiveEvent sets the Active Event in the database file directly. A nil
 // value clears it.
-func (fixture *Fixture) SetActiveEvent(t testing.TB, eventID any) {
-	t.Helper()
-	fixture.Exec(t, `UPDATE installations SET active_event_id = ?`, eventID)
+func (fixture *Fixture) SetActiveEvent(tb testing.TB, eventID any) {
+	tb.Helper()
+	fixture.Exec(tb, `UPDATE installations SET active_event_id = ?`, eventID)
 }
 
 // Exec runs one statement on the database file.
-func (fixture *Fixture) Exec(t testing.TB, statement string, args ...any) {
-	t.Helper()
-	fixture.withDatabase(t, func(database *sql.DB) {
-		if _, err := database.ExecContext(t.Context(), statement, args...); err != nil {
-			t.Fatalf("run %q: %v", statement, err)
+func (fixture *Fixture) Exec(tb testing.TB, statement string, args ...any) {
+	tb.Helper()
+	fixture.withDatabase(tb, func(database *sql.DB) {
+		if _, err := database.ExecContext(tb.Context(), statement, args...); err != nil {
+			tb.Fatalf("run %q: %v", statement, err)
 		}
 	})
 }
 
-func (fixture *Fixture) withDatabase(t testing.TB, use func(*sql.DB)) {
-	t.Helper()
+// ExecContext runs one statement on the database file and returns its
+// error. A goroutine other than the test goroutine can call it.
+func (fixture *Fixture) ExecContext(ctx context.Context, statement string, args ...any) error {
 	database, err := sql.Open(
 		"sqlite",
 		"file:"+filepath.Join(fixture.DataDir, "beamers.db")+"?mode=rw&_pragma=busy_timeout(5000)",
 	)
 	if err != nil {
-		t.Fatalf("open raw SQLite database: %v", err)
+		return err
+	}
+	_, err = database.ExecContext(ctx, statement, args...)
+	return errors.Join(err, database.Close())
+}
+
+func (fixture *Fixture) withDatabase(tb testing.TB, use func(*sql.DB)) {
+	tb.Helper()
+	database, err := sql.Open(
+		"sqlite",
+		"file:"+filepath.Join(fixture.DataDir, "beamers.db")+"?mode=rw&_pragma=busy_timeout(5000)",
+	)
+	if err != nil {
+		tb.Fatalf("open raw SQLite database: %v", err)
 	}
 	defer func() {
 		if closeErr := database.Close(); closeErr != nil {
-			t.Errorf("close raw SQLite database: %v", closeErr)
+			tb.Errorf("close raw SQLite database: %v", closeErr)
 		}
 	}()
 	use(database)
 }
 
-func (fixture *Fixture) bootstrap(t testing.TB) {
-	t.Helper()
-	host := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
+func (fixture *Fixture) bootstrap(tb testing.TB) {
+	tb.Helper()
+	host := systemactor.NewContext(tb.Context(), systemactor.HostMaintenance)
 	now := time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC)
 	bootstrapHash := strings.Repeat("b", 64)
 	if err := fixture.Storage.IssueBootstrap(host, bootstrapHash, now, now.Add(time.Hour)); err != nil {
-		t.Fatalf("issue bootstrap: %v", err)
+		tb.Fatalf("issue bootstrap: %v", err)
 	}
 	sessionToken := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte("s"), 32))
 	sessionDigest := sha256.Sum256([]byte(sessionToken))
@@ -456,41 +471,41 @@ func (fixture *Fixture) bootstrap(t testing.TB) {
 		SessionCrew: true, Now: now, SessionExpiry: now.Add(time.Hour),
 	})
 	if err != nil {
-		t.Fatalf("bootstrap Administrator: %v", err)
+		tb.Fatalf("bootstrap Administrator: %v", err)
 	}
 	fixture.Actor = auth.Account{ID: created.ID, Name: created.Name, Administrator: true}
 	eventService, err := events.New(fixture.Storage, func() time.Time { return now }, nil, nil)
 	if err != nil {
-		t.Fatalf("create Event service: %v", err)
+		tb.Fatalf("create Event service: %v", err)
 	}
-	event, err := eventService.Create(t.Context(), fixture.Actor, events.CreateInput{
+	event, err := eventService.Create(tb.Context(), fixture.Actor, events.CreateInput{
 		Name: "Revision 2026", PlannedStartDate: "2026-08-21",
 		PlannedEndDate: "2026-08-23", Timezone: "Europe/Berlin",
 		EventLocale: "de-DE", EventDayBoundary: "06:00",
 		CommandID: "create-timed-reveal-event",
 	})
 	if err != nil {
-		t.Fatalf("create Event: %v", err)
+		tb.Fatalf("create Event: %v", err)
 	}
 	if _, err = eventService.GrantEventAccess(
-		t.Context(), fixture.Actor, event.ID, fixture.Actor.ID, "Producer", "grant-timed-reveal-producer",
+		tb.Context(), fixture.Actor, event.ID, fixture.Actor.ID, "Producer", "grant-timed-reveal-producer",
 	); err != nil {
-		t.Fatalf("grant Producer: %v", err)
+		tb.Fatalf("grant Producer: %v", err)
 	}
 	fixture.Actor.EventRoles = map[int]viewer.Role{event.ID: viewer.Producer}
 	fixture.EventID = event.ID
 }
 
-func (fixture *Fixture) publishSessions(t testing.TB, ceremonies int) {
-	t.Helper()
+func (fixture *Fixture) publishSessions(tb testing.TB, ceremonies int) {
+	tb.Helper()
 	now := fixture.Clock.Now
 	commands, err := rundown.NewCommands(fixture.Storage, now, nil, nil)
 	if err != nil {
-		t.Fatalf("create Rundown commands: %v", err)
+		tb.Fatalf("create Rundown commands: %v", err)
 	}
 	queries, err := rundown.NewQueries(fixture.Storage, nil)
 	if err != nil {
-		t.Fatalf("create Rundown queries: %v", err)
+		tb.Fatalf("create Rundown queries: %v", err)
 	}
 	start := time.Date(2026, 8, 21, 10, 0, 0, 0, time.UTC)
 	input := rundown.EditDraftInput{EventID: fixture.EventID, CommandID: "create-timed-reveal-sessions"}
@@ -524,32 +539,32 @@ func (fixture *Fixture) publishSessions(t testing.TB, ceremonies int) {
 			Lanes: []rundown.TargetRef{{Ref: "lane-" + suffix}},
 		})
 	}
-	edited, err := commands.EditDraft(t.Context(), fixture.Actor, input)
+	edited, err := commands.EditDraft(tb.Context(), fixture.Actor, input)
 	if err != nil {
-		t.Fatalf("create Ceremony sessions: %v", err)
+		tb.Fatalf("create Ceremony sessions: %v", err)
 	}
 	changeIDs := make([]int, 0, len(edited.Changes))
 	for _, change := range edited.Changes {
 		changeIDs = append(changeIDs, change.ID)
 	}
-	preview, err := queries.PublishPreview(t.Context(), fixture.Actor, rundown.PublishPreviewInput{
+	preview, err := queries.PublishPreview(tb.Context(), fixture.Actor, rundown.PublishPreviewInput{
 		EventID: fixture.EventID, ChangeIDs: changeIDs,
 	})
 	if err != nil {
-		t.Fatalf("preview Ceremony sessions: %v", err)
+		tb.Fatalf("preview Ceremony sessions: %v", err)
 	}
-	if _, err = commands.Publish(t.Context(), fixture.Actor, rundown.PublishInput{
+	if _, err = commands.Publish(tb.Context(), fixture.Actor, rundown.PublishInput{
 		EventID: fixture.EventID, CommandID: "publish-timed-reveal-sessions",
 		Confirmation: rundown.PublishConfirmation{
 			DraftRevision: preview.DraftRevision, PublishedRevision: preview.PublishedRevision,
 			ChangeIDs: preview.ChangeIDs, Fingerprint: preview.Fingerprint,
 		},
 	}); err != nil {
-		t.Fatalf("publish Ceremony sessions: %v", err)
+		tb.Fatalf("publish Ceremony sessions: %v", err)
 	}
-	crew, err := queries.CrewRundown(t.Context(), fixture.Actor, fixture.EventID)
+	crew, err := queries.CrewRundown(tb.Context(), fixture.Actor, fixture.EventID)
 	if err != nil {
-		t.Fatalf("load Ceremony sessions: %v", err)
+		tb.Fatalf("load Ceremony sessions: %v", err)
 	}
 	ids := make(map[string]int, len(crew.Sessions))
 	for _, session := range crew.Sessions {
@@ -564,32 +579,32 @@ func (fixture *Fixture) publishSessions(t testing.TB, ceremonies int) {
 	}
 }
 
-func (fixture *Fixture) lockPlan(t testing.TB, index int, options Options) {
-	t.Helper()
+func (fixture *Fixture) lockPlan(tb testing.TB, index int, options Options) {
+	tb.Helper()
 	ceremony := fixture.Ceremonies[index]
 	prefix := "ceremony-" + strconv.Itoa(index)
 	service := fixture.Results
-	if _, err := service.DesignatePrizegiving(t.Context(), fixture.Actor, results.DesignatePrizegivingInput{
+	if _, err := service.DesignatePrizegiving(tb.Context(), fixture.Actor, results.DesignatePrizegivingInput{
 		EventID: fixture.EventID, CeremonySessionID: ceremony.ID, CommandID: "designate-" + prefix,
 	}); err != nil {
-		t.Fatalf("designate Prizegiving: %v", err)
+		tb.Fatalf("designate Prizegiving: %v", err)
 	}
 	items := make([]results.ResultItem, 0, 2)
 	for position, competitionID := range ceremony.Competitions {
-		draft, err := service.Save(t.Context(), fixture.Actor, results.SaveInput{
+		draft, err := service.Save(tb.Context(), fixture.Actor, results.SaveInput{
 			EventID: fixture.EventID, SessionID: competitionID,
 			CommandID: "save-" + prefix + "-" + strconv.Itoa(position), Disposition: results.Publish,
 			Score: results.ScorePolicy{Type: results.None},
 		})
 		if err != nil {
-			t.Fatalf("save Results: %v", err)
+			tb.Fatalf("save Results: %v", err)
 		}
-		if _, err = service.MarkReady(t.Context(), fixture.Actor, results.MarkReadyInput{
+		if _, err = service.MarkReady(tb.Context(), fixture.Actor, results.MarkReadyInput{
 			EventID: fixture.EventID, SessionID: competitionID,
 			CommandID:        "ready-" + prefix + "-" + strconv.Itoa(position),
 			ExpectedRevision: draft.Revision,
 		}); err != nil {
-			t.Fatalf("mark Results Ready: %v", err)
+			tb.Fatalf("mark Results Ready: %v", err)
 		}
 		items = append(items, results.ResultItem{
 			Kind: results.ResultItemCompetition, CompetitionSessionID: competitionID,
@@ -600,120 +615,120 @@ func (fixture *Fixture) lockPlan(t testing.TB, index int, options Options) {
 	if options.Reversed {
 		order = []results.ResultItemRef{items[1].Ref(1), items[0].Ref(2)}
 	}
-	plan, err := service.SavePrizegivingPlan(t.Context(), fixture.Actor, results.SavePrizegivingPlanInput{
+	plan, err := service.SavePrizegivingPlan(tb.Context(), fixture.Actor, results.SavePrizegivingPlanInput{
 		EventID: fixture.EventID, CeremonySessionID: ceremony.ID, CommandID: "plan-" + prefix,
 		CompetitionSessionIDs: ceremony.Competitions[:],
 		Sequence:              items, PublicationOrder: order, ReleasePolicy: options.Policy,
 		Template: results.TextTemplate{Revision: 1, Source: "{{.EventTitle}}\n"},
 	})
 	if err != nil {
-		t.Fatalf("save Prizegiving plan: %v", err)
+		tb.Fatalf("save Prizegiving plan: %v", err)
 	}
-	if _, err = service.RunPrizegivingPreflight(t.Context(), fixture.Actor, results.RunPrizegivingPreflightInput{
+	if _, err = service.RunPrizegivingPreflight(tb.Context(), fixture.Actor, results.RunPrizegivingPreflightInput{
 		EventID: fixture.EventID, CeremonySessionID: ceremony.ID,
 		CommandID: "lock-" + prefix, ExpectedRevision: plan.Revision,
 	}); err != nil {
-		t.Fatalf("lock Prizegiving plan: %v", err)
+		tb.Fatalf("lock Prizegiving plan: %v", err)
 	}
 }
 
-func (fixture *Fixture) activate(t testing.TB) {
-	t.Helper()
+func (fixture *Fixture) activate(tb testing.TB) {
+	tb.Helper()
 	service, err := activation.New(fixture.Storage, fixture.Clock.Now, nil, nil)
 	if err != nil {
-		t.Fatalf("create Activation service: %v", err)
+		tb.Fatalf("create Activation service: %v", err)
 	}
-	preflight, err := service.Preflight(t.Context(), fixture.Actor, fixture.EventID)
+	preflight, err := service.Preflight(tb.Context(), fixture.Actor, fixture.EventID)
 	if err != nil {
-		t.Fatalf("preflight Event activation: %v", err)
+		tb.Fatalf("preflight Event activation: %v", err)
 	}
-	if _, err = service.Activate(t.Context(), fixture.Actor, activation.ActivateInput{
+	if _, err = service.Activate(tb.Context(), fixture.Actor, activation.ActivateInput{
 		EventID: fixture.EventID, CommandID: "activate-timed-reveal-event",
 		Confirmation: preflight.Confirmation,
 	}); err != nil {
-		t.Fatalf("activate Event: %v", err)
+		tb.Fatalf("activate Event: %v", err)
 	}
 }
 
 // LiveStateRevision returns the live state revision of one Session.
-func (fixture *Fixture) LiveStateRevision(t testing.TB, sessionID int) int {
-	t.Helper()
-	return fixture.Count(t, `SELECT live_state_revision FROM sessions WHERE id = ?`, sessionID)
+func (fixture *Fixture) LiveStateRevision(tb testing.TB, sessionID int) int {
+	tb.Helper()
+	return fixture.Count(tb, `SELECT live_state_revision FROM sessions WHERE id = ?`, sessionID)
 }
 
 // Lifecycle returns the lifecycle of one Session.
-func (fixture *Fixture) Lifecycle(t testing.TB, sessionID int) string {
-	t.Helper()
+func (fixture *Fixture) Lifecycle(tb testing.TB, sessionID int) string {
+	tb.Helper()
 	var lifecycle string
-	fixture.withDatabase(t, func(database *sql.DB) {
+	fixture.withDatabase(tb, func(database *sql.DB) {
 		if err := database.QueryRowContext(
-			t.Context(), `SELECT lifecycle FROM sessions WHERE id = ?`, sessionID,
+			tb.Context(), `SELECT lifecycle FROM sessions WHERE id = ?`, sessionID,
 		).Scan(&lifecycle); err != nil {
-			t.Fatalf("load Session lifecycle: %v", err)
+			tb.Fatalf("load Session lifecycle: %v", err)
 		}
 	})
 	return lifecycle
 }
 
 // EndInput returns a new End command for one Session.
-func (fixture *Fixture) EndInput(t testing.TB, sessionID int) sessioncontrol.EndInput {
-	t.Helper()
+func (fixture *Fixture) EndInput(tb testing.TB, sessionID int) sessioncontrol.EndInput {
+	tb.Helper()
 	return sessioncontrol.EndInput{
 		EventID: fixture.EventID, SessionID: sessionID, CommandID: fixture.CommandID("end"),
-		ExpectedLiveStateRevision: fixture.LiveStateRevision(t, sessionID),
+		ExpectedLiveStateRevision: fixture.LiveStateRevision(tb, sessionID),
 	}
 }
 
 // CancelInput returns a new confirmed Cancel command for one Session.
-func (fixture *Fixture) CancelInput(t testing.TB, sessionID int) sessioncontrol.CancelInput {
-	t.Helper()
+func (fixture *Fixture) CancelInput(tb testing.TB, sessionID int) sessioncontrol.CancelInput {
+	tb.Helper()
 	return sessioncontrol.CancelInput{
 		EventID: fixture.EventID, SessionID: sessionID, CommandID: fixture.CommandID("cancel"),
-		ExpectedLiveStateRevision: fixture.LiveStateRevision(t, sessionID), Confirmed: true,
+		ExpectedLiveStateRevision: fixture.LiveStateRevision(tb, sessionID), Confirmed: true,
 	}
 }
 
 // AddProgramDisplay assigns one enrolled Display to the Location of one
 // Ceremony with the view that consumes its Program Output.
-func (fixture *Fixture) AddProgramDisplay(t testing.TB, ceremony int) {
-	t.Helper()
+func (fixture *Fixture) AddProgramDisplay(tb testing.TB, ceremony int) {
+	tb.Helper()
 	locationName := "Hall " + strconv.Itoa(ceremony)
 	at := fixture.Clock.Now()
-	fixture.withDatabase(t, func(database *sql.DB) {
+	fixture.withDatabase(tb, func(database *sql.DB) {
 		var locationID int
 		if err := database.QueryRowContext(
-			t.Context(), `SELECT location_id FROM location_drafts WHERE name = ?`, locationName,
+			tb.Context(), `SELECT location_id FROM location_drafts WHERE name = ?`, locationName,
 		).Scan(&locationID); err != nil {
-			t.Fatalf("load Ceremony Location: %v", err)
+			tb.Fatalf("load Ceremony Location: %v", err)
 		}
-		display, err := database.ExecContext(t.Context(),
+		display, err := database.ExecContext(tb.Context(),
 			`INSERT INTO displays (name, created_at, enrolled_at) VALUES (?, ?, ?)`,
 			"Program "+strconv.Itoa(ceremony), at, at)
 		if err != nil {
-			t.Fatalf("create Display: %v", err)
+			tb.Fatalf("create Display: %v", err)
 		}
 		displayID, err := display.LastInsertId()
 		if err != nil {
-			t.Fatalf("read Display ID: %v", err)
+			tb.Fatalf("read Display ID: %v", err)
 		}
-		if _, err = database.ExecContext(t.Context(),
+		if _, err = database.ExecContext(tb.Context(),
 			`INSERT INTO display_assignments
 				(view_key, created_at, updated_at, display_id, event_id, location_id, display_group_keys)
 				VALUES ('competition-output', ?, ?, ?, ?, ?, '["main"]')`,
 			at, at, displayID, fixture.EventID, locationID); err != nil {
-			t.Fatalf("assign Display: %v", err)
+			tb.Fatalf("assign Display: %v", err)
 		}
 	})
 }
 
 // ReplaceProgramOutput activates an Urgent Notice that replaces the
 // Program Output of one Ceremony at the clock value for duration.
-func (fixture *Fixture) ReplaceProgramOutput(t testing.TB, ceremony int, duration time.Duration) {
-	t.Helper()
-	ctx := fixture.Actor.Context(t.Context())
+func (fixture *Fixture) ReplaceProgramOutput(tb testing.TB, ceremony int, duration time.Duration) {
+	tb.Helper()
+	ctx := fixture.Actor.Context(tb.Context())
 	transaction, err := fixture.Storage.BeginCommand(ctx)
 	if err != nil {
-		t.Fatalf("begin Override: %v", err)
+		tb.Fatalf("begin Override: %v", err)
 	}
 	defer func() { _ = transaction.Rollback() }()
 	if _, err = transaction.ActivatePriorityOverride(ctx, store.ActivatePriorityOverrideParams{
@@ -724,10 +739,10 @@ func (fixture *Fixture) ReplaceProgramOutput(t testing.TB, ceremony int, duratio
 		Kind: store.DisplayOverrideUrgentNotice, Presentation: store.DisplayOverrideReplace,
 		Text: "Full", Duration: duration, Now: fixture.Clock.Now(),
 	}); err != nil {
-		t.Fatalf("activate Override: %v", err)
+		tb.Fatalf("activate Override: %v", err)
 	}
 	if err = transaction.Commit(); err != nil {
-		t.Fatalf("commit Override: %v", err)
+		tb.Fatalf("commit Override: %v", err)
 	}
 }
 

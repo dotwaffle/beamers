@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/metric"
@@ -70,6 +71,95 @@ type Installation struct {
 	sessionControl   *sessioncontrol.Service
 	themes           *themes.Service
 	voting           *voting.Service
+	timedReveals     timedRevealRuns
+}
+
+// timedRevealRuns is the lifetime of the timed Reveal reconciler of one
+// Installation. At most one run is not stopped, and each run starts only
+// after the earlier run exits.
+type timedRevealRuns struct {
+	mu sync.Mutex
+	// cancel stops the current run. It is nil when no run is active.
+	cancel context.CancelCauseFunc
+	// done closes when the last started run exits.
+	done   chan struct{}
+	closed bool
+}
+
+// Test seams. A test sets them through export_test.go.
+var (
+	// runTimedReveals runs one reconciler.
+	runTimedReveals = (*programcontrol.Service).RunTimedReveals
+	// closeStorage closes the storage of an Installation.
+	closeStorage = (*store.SQLite).Close
+)
+
+// StartTimedReveals starts the timed Reveal reconciler. It does not block,
+// so a caller can hold its own mutex. It does nothing in recovery mode,
+// after Close, and while a run that is not stopped exists. The run context
+// comes from context.Background, so it carries no request value and no
+// request deadline.
+func (installation *Installation) StartTimedReveals(config programcontrol.TimedRevealConfig) {
+	if installation == nil || installation.programControl == nil {
+		return
+	}
+	runs := &installation.timedReveals
+	runs.mu.Lock()
+	defer runs.mu.Unlock()
+	if runs.closed || runs.cancel != nil {
+		return
+	}
+	ctx, cancel := context.WithCancelCause(context.Background())
+	earlier, done := runs.done, make(chan struct{})
+	runs.cancel, runs.done = cancel, done
+	service := installation.programControl
+	go func() {
+		defer close(done)
+		// The earlier run must exit first, also when this run is already
+		// stopped, so that a chain of runs exits in order.
+		if earlier != nil {
+			<-earlier
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		_ = runTimedReveals(service, ctx, config)
+	}()
+}
+
+// StopTimedReveals stops the current reconciler run. It does not wait.
+func (installation *Installation) StopTimedReveals() {
+	if installation == nil {
+		return
+	}
+	runs := &installation.timedReveals
+	runs.mu.Lock()
+	defer runs.mu.Unlock()
+	if runs.cancel != nil {
+		runs.cancel(programcontrol.ErrTimedRevealsStopped)
+		runs.cancel = nil
+	}
+}
+
+// WaitTimedReveals waits until the last reconciler run exits or ctx ends.
+// When ctx ends first, the run is not joined.
+func (installation *Installation) WaitTimedReveals(ctx context.Context) error {
+	if installation == nil {
+		return nil
+	}
+	runs := &installation.timedReveals
+	runs.mu.Lock()
+	done := runs.done
+	runs.mu.Unlock()
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
 }
 
 // Capacity is the durable installation shape compared with the tested envelope.
@@ -594,7 +684,21 @@ func (installation *Installation) Close() error {
 	if installation == nil {
 		return nil
 	}
-	return errors.Join(installation.storage.Close(), closeAccess(installation.releaseAccess))
+	runs := &installation.timedReveals
+	runs.mu.Lock()
+	runs.closed = true
+	if runs.cancel != nil {
+		runs.cancel(programcontrol.ErrTimedRevealsStopped)
+		runs.cancel = nil
+	}
+	done := runs.done
+	runs.mu.Unlock()
+	// The reconciler uses storage, so it must exit first. The pass timeout
+	// makes this wait short, but it is a cooperative bound.
+	if done != nil {
+		<-done
+	}
+	return errors.Join(closeStorage(installation.storage), closeAccess(installation.releaseAccess))
 }
 
 func configuredAccessRoots(config OpenConfig) []string {

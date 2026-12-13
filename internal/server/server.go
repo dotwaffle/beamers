@@ -344,6 +344,9 @@ func Run(ctx context.Context, config Config) error {
 	}
 	if startupErr == nil && upgrade == nil {
 		application.startScheduledBackup() //nolint:contextcheck // The scheduled Backup follows the application, and shutdown stops it.
+		application.mu.Lock()
+		application.startTimedRevealsLocked()
+		application.mu.Unlock()
 	}
 	if upgrade != nil && !upgrade.Plan().RequiresApproval {
 		result, upgradeErr := application.applyPreparedUpgrade(

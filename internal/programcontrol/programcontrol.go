@@ -273,6 +273,9 @@ type Service struct {
 	// generation names the ownership state of this Service. It never
 	// changes, and a new Service never reuses it.
 	generation string
+	// timedRevealWake asks the timed Reveal reconciler for a scan. Its
+	// buffer of 1 keeps a wake that comes during a scan or a pass.
+	timedRevealWake chan struct{}
 }
 
 // New creates a Program control service. Its empty control map deliberately
@@ -297,8 +300,9 @@ func New(
 	return &Service{
 		storage: storage, publications: publications, now: now,
 		notifyDisplays: notifyDisplays, notifyProgram: notifyProgram, notifyVoting: notifyVoting,
-		controls:   make(map[int]*channelControl),
-		generation: rand.Text(),
+		controls:        make(map[int]*channelControl),
+		generation:      rand.Text(),
+		timedRevealWake: make(chan struct{}, 1),
 	}, nil
 }
 
@@ -1377,7 +1381,11 @@ func (service *Service) ActOnResult(
 	durableCommand := channelCommand{
 		identity: identity, eventID: input.EventID, sessionID: input.SessionID,
 		generation: input.ControlGeneration,
-		notify:     func(takeReceipt) { service.notifyOutput(false) },
+		notify: func(takeReceipt) {
+			service.notifyOutput(false)
+			// A Reveal makes a new deadline for the reconciler.
+			service.wakeTimedReveals()
+		},
 		apply: func(
 			transaction *store.CommandTx,
 			control controlState,

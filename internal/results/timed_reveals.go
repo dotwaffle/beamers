@@ -282,3 +282,34 @@ func (telemetry timedRevealTelemetry) disagreement(ctx context.Context, eventID,
 		slog.Int("event_id", eventID), slog.Int("session_id", sessionID),
 	)
 }
+
+// OutstandingInScan returns the progressive Result Items that a host pass
+// would add for one scan entry. It uses the same rule as the pass and the
+// crew check.
+func OutstandingInScan(entry store.TimedRevealCeremony) []ResultItemRef {
+	states := make([]ResultItemStageState, 0, len(entry.States))
+	for _, state := range entry.States {
+		states = append(states, ResultItemStageState{
+			Ref:                  prizegivingItemRefs([]store.PrizegivingResultItemRef{state.Ref})[0],
+			Status:               state.Status,
+			Release:              state.Release,
+			TakenAt:              state.TakenAt,
+			RevealStartedAt:      state.RevealStartedAt,
+			RevealDuration:       state.RevealDuration,
+			RevealPausedAt:       state.RevealPausedAt,
+			RevealPausedDuration: state.RevealPausedDuration,
+			RevealCompletedAt:    state.RevealCompletedAt,
+			SkippedAt:            state.SkippedAt,
+		})
+	}
+	return OutstandingProgressive(PublicationInput{
+		Policy: entry.ReleasePolicy,
+		Order:  prizegivingItemRefs(entry.PublicationOrder),
+		States: states,
+		Current: Publication{
+			Revision: entry.Publication.Revision,
+			Status:   PublicationStatus(entry.Publication.Status),
+			Items:    prizegivingItemRefs(entry.Publication.Items),
+		},
+	})
+}
