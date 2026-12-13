@@ -159,7 +159,7 @@ func assertDemoAccountJourney(t *testing.T, client *http.Client, address, handle
 	case "producer":
 		pages = []pageExpectation{
 			{"/backstage/events/1/competitions/2/entries", []string{"Attendee Shader", "attendee-shader.zip"}},
-			{"/backstage/events/1/results", []string{"Oldschool Demo", "Final"}},
+			{"/backstage/events/1/results", []string{"Oldschool Demo", "Publication revision"}},
 			{"/backstage/events/1/theme", []string{"Active:", "Event Theme Revision #1", "(active)"}},
 			{
 				"/backstage/events/1/voting-keys",

@@ -3,10 +3,13 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"html"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -357,6 +360,71 @@ func TestResultsCorrectionFormFitsCharacterLimits(t *testing.T) {
 		t.Errorf("saved Results Correction has a Crew Reason of %d characters, a public note of %d characters, and %d items, want 10000, 10000, and 1 with a 10000-character explanation",
 			utf8.RuneCountInString(correction.Proposal.CrewReason), utf8.RuneCountInString(correction.Proposal.PublicNote),
 			len(correction.Proposal.Items))
+	}
+	fixture.publishSecondFullSizeCorrection(t)
+}
+
+// publishSecondFullSizeCorrection publishes the saved Results Correction.
+// Then it saves a second Correction from the Results page with every text
+// field at its limit. The page gives the corrected Results JSON of the
+// published Correction, so that JSON must not hold the earlier public note.
+func (fixture backstageFormFixture) publishSecondFullSizeCorrection(t *testing.T) {
+	t.Helper()
+	path := fmt.Sprintf("/backstage/events/%d/results", fixture.eventID)
+	target := url.Values{
+		"correction_scope":            {string(results.PublicationScopeStandalone)},
+		"correction_scope_session_id": {strconv.Itoa(fixture.competitionID)},
+	}
+	for _, step := range []struct{ action, revision string }{
+		{"review-results-correction", "1"},
+		{"publish-results-correction", "2"},
+	} {
+		values := url.Values{
+			"action": {step.action}, "command_id": {"form-limit-" + step.action},
+			"expected_correction_revision": {step.revision},
+		}
+		maps.Copy(values, target)
+		if status, _ := fixture.postBackstageForm(t, path, values); status != http.StatusOK {
+			t.Fatalf("%s: status = %d, want %d", step.action, status, http.StatusOK)
+		}
+	}
+	page := fixture.getBackstagePage(t, path)
+	form := func(pattern string) string {
+		t.Helper()
+		match := regexp.MustCompile(pattern).FindStringSubmatch(page)
+		if match == nil {
+			t.Fatalf("Results page has no match for %s: %q", pattern, page)
+		}
+		return html.UnescapeString(match[1])
+	}
+	var corrected results.PublicResultsPublication
+	if err := json.Unmarshal(
+		[]byte(form(`(?s)name="corrected_results_json"[^>]*>([^<]*)</textarea>`)), &corrected,
+	); err != nil || len(corrected.Items) != 1 || corrected.Items[0].NoPublicResults == nil {
+		t.Fatalf("Results page gives no corrected Results item, error %v", err)
+	}
+	values := url.Values{
+		"action":                       {"save-results-correction"},
+		"command_id":                   {"form-limit-save-second-correction"},
+		"expected_correction_revision": {form(`name="expected_correction_revision" value="(\d+)"`)},
+		"base_publication_revision":    {form(`name="base_publication_revision" value="(\d+)"`)},
+		"corrected_results_json":       {form(`(?s)name="corrected_results_json"[^>]*>([^<]*)</textarea>`)},
+		"crew_reason":                  {fourByteText(10000)},
+		"public_note":                  {fourByteText(10000)},
+	}
+	maps.Copy(values, target)
+	status, bodyBytes := fixture.postBackstageForm(t, path, values)
+	if status != http.StatusOK {
+		t.Fatalf("second save-results-correction form of %d bytes: status = %d, want %d", bodyBytes, status, http.StatusOK)
+	}
+	second, err := fixture.installation.Results().GetCorrection(
+		t.Context(), fixture.administrator, fixture.eventID,
+		results.PublicationScopeStandalone, fixture.competitionID,
+	)
+	if err != nil || second.Status != results.CorrectionDraft ||
+		len(second.Proposal.Items) != 1 || second.Proposal.Items[0].NoPublicResults == nil ||
+		utf8.RuneCountInString(second.Proposal.Items[0].NoPublicResults.Explanation) != 10000 {
+		t.Fatalf("second Results Correction = %+v, error %v, want a Draft with the 10000-character explanation", second.Status, err)
 	}
 }
 

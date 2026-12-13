@@ -72,10 +72,12 @@ type WorkspacePrizegiving struct {
 
 // WorkspaceCorrection contains current correction and immutable publication state.
 type WorkspaceCorrection struct {
-	Scope                   PublicationScope
-	ScopeSessionID          int
-	Current                 Correction
-	PublicationRevision     int
+	Scope               PublicationScope
+	ScopeSessionID      int
+	Current             Correction
+	PublicationRevision int
+	// CorrectedResultsJSON is the editable JSON object of the corrected
+	// Results. It holds only the "items" array.
 	CorrectedResultsJSON    string
 	PublicationHistoryCount int
 	Publications            []PublicationHistoryRevision
@@ -328,24 +330,27 @@ func (service *Service) workspaceCorrection(
 	if err != nil {
 		return nil, err
 	}
-	correctedJSON := latest.JSON
+	var model PublicResultsPublication
+	if unmarshalErr := json.Unmarshal([]byte(latest.JSON), &model); unmarshalErr != nil {
+		return nil, unmarshalErr
+	}
 	if current.Revision > 0 &&
 		(current.Status == CorrectionDraft || current.Status == CorrectionReady) {
-		var model PublicResultsPublication
-		if unmarshalErr := json.Unmarshal([]byte(latest.JSON), &model); unmarshalErr != nil {
-			return nil, unmarshalErr
-		}
 		model.Items = current.Proposal.Items
-		encoded, marshalErr := json.MarshalIndent(model, "", "  ")
-		if marshalErr != nil {
-			return nil, marshalErr
-		}
-		correctedJSON = string(encoded)
+	}
+	// A save reads only the items. The other publication fields, such as
+	// the public note of the previous Correction, would count again
+	// against the body limit of the form.
+	correctedJSON, err := json.MarshalIndent(struct {
+		Items []PublicResultsItem `json:"items"`
+	}{model.Items}, "", "  ")
+	if err != nil {
+		return nil, err
 	}
 	return &WorkspaceCorrection{
 		Scope: scope, ScopeSessionID: sessionID,
 		Current: current, PublicationRevision: latest.Revision,
-		CorrectedResultsJSON:    correctedJSON,
+		CorrectedResultsJSON:    string(correctedJSON),
 		PublicationHistoryCount: len(history.Publications),
 		Publications:            history.Publications,
 	}, nil
