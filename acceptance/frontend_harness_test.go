@@ -3,14 +3,18 @@ package acceptance_test
 import (
 	"bytes"
 	"errors"
+	"html"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 var frontendCSRFInput = regexp.MustCompile(`name="csrf_token" value="([^"]+)"`)
@@ -539,4 +543,404 @@ func frontendResponseCookie(
 	}
 	t.Fatalf("response has no %s cookie: %v", name, header.Values("Set-Cookie"))
 	return nil
+}
+
+var (
+	frontendFormTag     = regexp.MustCompile(`(?s)<form\b.*?</form>`)
+	frontendInputTag    = regexp.MustCompile(`(?s)<input\b[^>]*>`)
+	frontendTextareaTag = regexp.MustCompile(`(?s)<textarea\b([^>]*)>(.*?)</textarea>`)
+	frontendSelectTag   = regexp.MustCompile(`(?s)<select\b([^>]*)>(.*?)</select>`)
+	frontendOptionTag   = regexp.MustCompile(`(?s)<option\b([^>]*)>`)
+	frontendQuoted      = regexp.MustCompile(`"[^"]*"`)
+	frontendDraftChange = regexp.MustCompile(`data-draft-change="(\d+)"`)
+)
+
+// frontendAttribute returns the unescaped value of one attribute of a tag.
+func frontendAttribute(tag, name string) (string, bool) {
+	match := regexp.MustCompile(`\s` + regexp.QuoteMeta(name) + `="([^"]*)"`).FindStringSubmatch(tag)
+	if match == nil {
+		return "", false
+	}
+	return html.UnescapeString(match[1]), true
+}
+
+// frontendBooleanAttribute reports whether a tag has a boolean attribute,
+// such as checked or selected, outside its quoted values.
+func frontendBooleanAttribute(tag, name string) bool {
+	unquoted := frontendQuoted.ReplaceAllString(tag, `""`)
+	return regexp.MustCompile(`\s` + regexp.QuoteMeta(name) + `(\s|/|>|=|$)`).MatchString(unquoted)
+}
+
+// frontendForm returns the first form of the page that contains every
+// marker.
+func frontendForm(t *testing.T, body string, markers ...string) string {
+	t.Helper()
+	for _, form := range frontendFormTag.FindAllString(body, -1) {
+		if !slices.ContainsFunc(markers, func(marker string) bool { return !strings.Contains(form, marker) }) {
+			return form
+		}
+	}
+	t.Fatalf("page has no form with %q: %q", markers, body)
+	return ""
+}
+
+// frontendFormFields returns what a browser submits for a form: each named
+// input, the checked boxes, the selected option of each select, and each
+// textarea. Buttons are left out.
+func frontendFormFields(form string) url.Values {
+	values := make(url.Values)
+	for _, tag := range frontendInputTag.FindAllString(form, -1) {
+		name, named := frontendAttribute(tag, "name")
+		if !named {
+			continue
+		}
+		value, _ := frontendAttribute(tag, "value")
+		switch inputType, _ := frontendAttribute(tag, "type"); inputType {
+		case "submit", "button", "reset", "image", "file":
+		case "checkbox", "radio":
+			if frontendBooleanAttribute(tag, "checked") {
+				values.Add(name, value)
+			}
+		default:
+			values.Add(name, value)
+		}
+	}
+	for _, match := range frontendTextareaTag.FindAllStringSubmatch(form, -1) {
+		if name, named := frontendAttribute(match[1], "name"); named {
+			values.Add(name, html.UnescapeString(match[2]))
+		}
+	}
+	for _, match := range frontendSelectTag.FindAllStringSubmatch(form, -1) {
+		name, named := frontendAttribute(match[1], "name")
+		options := frontendOptionTag.FindAllStringSubmatch(match[2], -1)
+		if !named || len(options) == 0 {
+			continue
+		}
+		// A select with no selected option submits its first option.
+		chosen := options[0][1]
+		for _, option := range options {
+			if frontendBooleanAttribute(option[1], "selected") {
+				chosen = option[1]
+				break
+			}
+		}
+		value, _ := frontendAttribute(chosen, "value")
+		values.Add(name, value)
+	}
+	return values
+}
+
+// withoutRedirects returns a copy of the client that returns a redirect
+// as the answer, so a helper can check the exact 303 of a form command.
+// The copy shares the cookie jar and the transport.
+func withoutRedirects(client *http.Client) *http.Client {
+	copied := *client
+	copied.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &copied
+}
+
+// postFrontendCommand posts a command form and fails the test unless the
+// answer is 303 See Other.
+func postFrontendCommand(
+	t *testing.T,
+	client *http.Client,
+	address, path, label string,
+	values url.Values,
+) {
+	t.Helper()
+	answer := postFrontendForm(t, withoutRedirects(client), address, path, values)
+	if answer.status != http.StatusSeeOther {
+		t.Fatalf("%s = %d %q", label, answer.status, answer.body)
+	}
+}
+
+// eventLocalMinute formats an instant as the Event-local minute that a
+// Planning time field takes. The form has no seconds, so the test fails on
+// an instant that is not a whole minute.
+func eventLocalMinute(t *testing.T, instant time.Time, timezone string) string {
+	t.Helper()
+	if instant.IsZero() {
+		return ""
+	}
+	if !instant.Equal(instant.Truncate(time.Minute)) {
+		t.Fatalf("Planning time %s is not a whole minute", instant)
+	}
+	location, err := time.LoadLocation(timezone)
+	if err != nil {
+		t.Fatalf("load Event timezone %q: %v", timezone, err)
+	}
+	return instant.In(location).Format("2006-01-02T15:04")
+}
+
+// planningPagePath returns the Planning page of an Event.
+func planningPagePath(eventID int64) string {
+	return "/backstage/events/" + strconv.FormatInt(eventID, 10) + "/planning"
+}
+
+// planningSession holds the fields of a new Draft Session for the Planning
+// form. A zero Lane, Location or Track ID names the new structure of the
+// same edit. The form takes times as Event-local minutes.
+type planningSession struct {
+	Title, Speaker, Type, Visibility   string
+	PublicDetails, CrewNotes           string
+	Start, End                         time.Time
+	TimingPolicy                       string
+	MinimumDuration                    time.Duration
+	StartBoundary, EndBoundary         string
+	UploadDeadline, SubmissionDeadline time.Time
+	EntryDefault                       string
+	LaneID, LocationID, TrackID        int64
+	Timezone                           string
+}
+
+// values returns the Draft form fields of the Session.
+func (session planningSession) values(t *testing.T) url.Values {
+	t.Helper()
+	values := url.Values{
+		"session_title":                     {session.Title},
+		"session_speaker":                   {session.Speaker},
+		"session_type":                      {session.Type},
+		"audience_visibility":               {session.Visibility},
+		"public_details":                    {session.PublicDetails},
+		"crew_notes":                        {session.CrewNotes},
+		"planned_start":                     {eventLocalMinute(t, session.Start, session.Timezone)},
+		"planned_end":                       {eventLocalMinute(t, session.End, session.Timezone)},
+		"timing_policy":                     {session.TimingPolicy},
+		"minimum_duration":                  {session.MinimumDuration.String()},
+		"start_boundary":                    {session.StartBoundary},
+		"end_boundary":                      {session.EndBoundary},
+		"upload_deadline":                   {eventLocalMinute(t, session.UploadDeadline, session.Timezone)},
+		"submission_deadline":               {eventLocalMinute(t, session.SubmissionDeadline, session.Timezone)},
+		"session_entry_default_disposition": {session.EntryDefault},
+	}
+	for field, id := range map[string]int64{
+		"session_lane_id": session.LaneID, "session_location_id": session.LocationID,
+		"session_track_id": session.TrackID,
+	} {
+		if id != 0 {
+			values.Set(field, strconv.FormatInt(id, 10))
+		}
+	}
+	return values
+}
+
+// planningChangeIDs returns the IDs of every change in the Draft change
+// history of a Planning page.
+func planningChangeIDs(body string) []int64 {
+	var ids []int64
+	for _, match := range frontendDraftChange.FindAllStringSubmatch(body, -1) {
+		id, err := strconv.ParseInt(match[1], 10, 64)
+		if err == nil {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// planningSubmitDraft posts one Draft edit form of the Planning page and
+// returns the IDs of the changes it added, in ascending order. The page
+// gives the CSRF token and the expected Draft revision.
+func planningSubmitDraft(
+	t *testing.T,
+	client *http.Client,
+	address string,
+	eventID int64,
+	commandID string,
+	form string,
+	fields url.Values,
+) []int64 {
+	t.Helper()
+	path := planningPagePath(eventID)
+	before := getFrontendPage(t, client, address, path)
+	values := frontendFormFields(frontendForm(t, before.body, form))
+	maps.Copy(values, fields)
+	values.Set("command_id", commandID)
+	postFrontendCommand(t, client, address, path, "Draft edit "+commandID, values)
+	after := getFrontendPage(t, client, address, path)
+	known := planningChangeIDs(before.body)
+	var added []int64
+	for _, id := range planningChangeIDs(after.body) {
+		if !slices.Contains(known, id) {
+			added = append(added, id)
+		}
+	}
+	if len(added) == 0 {
+		t.Fatalf("Draft edit %s added no Draft change", commandID)
+	}
+	slices.Sort(added)
+	return added
+}
+
+// planningDraft posts the Draft structure form of the Planning page with
+// the fields and returns the IDs of the changes it added.
+func planningDraft(
+	t *testing.T,
+	client *http.Client,
+	address string,
+	eventID int64,
+	commandID string,
+	fields url.Values,
+) []int64 {
+	t.Helper()
+	return planningSubmitDraft(t, client, address, eventID, commandID, `id="draft-location-name"`, fields)
+}
+
+// planningEditSession posts the editor form of one Draft Session of Event
+// 1 with the overrides. The rest of the form is sent as the page shows it, so only
+// the overridden fields change. It returns the IDs of the added changes.
+func planningEditSession(
+	t *testing.T,
+	client *http.Client,
+	address string,
+	sessionID int64,
+	commandID string,
+	overrides url.Values,
+) []int64 {
+	t.Helper()
+	return planningSubmitDraft(
+		t, client, address, 1, commandID,
+		`name="session_id" value="`+strconv.FormatInt(sessionID, 10)+`"`,
+		overrides,
+	)
+}
+
+// planningPublish previews the Publish of the Draft changes, then confirms
+// the preview. The confirmation also publishes each change that the
+// preview includes automatically.
+func planningPublish(
+	t *testing.T,
+	client *http.Client,
+	address string,
+	eventID int64,
+	commandID string,
+	changeIDs []int64,
+) {
+	t.Helper()
+	path := planningPagePath(eventID)
+	page := getFrontendPage(t, client, address, path)
+	request := url.Values{"csrf_token": {requireFrontendCSRF(t, page)}, "action": {"publish-preview"}}
+	for _, id := range changeIDs {
+		request.Add("change_id", strconv.FormatInt(id, 10))
+	}
+	preview := postFrontendForm(t, withoutRedirects(client), address, path, request)
+	if preview.status != http.StatusOK {
+		t.Fatalf("Publish Preview of %v = %d %q", changeIDs, preview.status, preview.body)
+	}
+	confirmation := frontendFormFields(frontendForm(t, preview.body, `name="action" value="publish"`))
+	confirmation.Set("command_id", commandID)
+	postFrontendCommand(t, client, address, path, "Publish "+commandID, confirmation)
+}
+
+// planningPublishAll publishes every Effective Draft change of the Event.
+func planningPublishAll(t *testing.T, client *http.Client, address string, eventID int64, commandID string) {
+	t.Helper()
+	page := getFrontendPage(t, client, address, planningPagePath(eventID))
+	choices := frontendFormFields(frontendForm(t, page.body, `name="action" value="publish-preview"`))
+	var changeIDs []int64
+	for _, value := range choices["change_id"] {
+		id, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			t.Fatalf("Publish Preview offers change %q: %v", value, err)
+		}
+		changeIDs = append(changeIDs, id)
+	}
+	planningPublish(t, client, address, eventID, commandID, changeIDs)
+}
+
+// planningStructureID returns the ID of the Draft Location, Lane or Track
+// that a select of the Draft structure form names.
+func planningStructureID(t *testing.T, body, field, name string) int64 {
+	t.Helper()
+	form := frontendForm(t, body, `id="draft-location-name"`)
+	for _, match := range frontendSelectTag.FindAllStringSubmatch(form, -1) {
+		if selectName, _ := frontendAttribute(match[1], "name"); selectName != field {
+			continue
+		}
+		options := regexp.MustCompile(`<option\b([^>]*)>([^<]*)</option>`).FindAllStringSubmatch(match[2], -1)
+		for _, option := range options {
+			if html.UnescapeString(option[2]) != name {
+				continue
+			}
+			value, _ := frontendAttribute(option[1], "value")
+			id, err := strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				t.Fatalf("%s option %q has ID %q", field, name, value)
+			}
+			return id
+		}
+	}
+	t.Fatalf("Planning page has no %s option %q", field, name)
+	return 0
+}
+
+// planningFirstStructureID returns the ID of the first Draft Location,
+// Lane or Track of Event 1 that a select of the Draft structure form
+// offers.
+func planningFirstStructureID(t *testing.T, client *http.Client, address, field string) int64 {
+	t.Helper()
+	form := frontendForm(t, getFrontendPage(t, client, address, planningPagePath(1)).body, `id="draft-location-name"`)
+	for _, match := range frontendSelectTag.FindAllStringSubmatch(form, -1) {
+		if selectName, _ := frontendAttribute(match[1], "name"); selectName != field {
+			continue
+		}
+		for _, option := range frontendOptionTag.FindAllStringSubmatch(match[2], -1) {
+			if value, _ := frontendAttribute(option[1], "value"); value != "" {
+				id, err := strconv.ParseInt(value, 10, 64)
+				if err != nil {
+					t.Fatalf("%s option has ID %q", field, value)
+				}
+				return id
+			}
+		}
+	}
+	t.Fatalf("Planning page offers no %s", field)
+	return 0
+}
+
+// planningSessionIDs returns the Draft Session IDs of a Planning page by
+// title.
+func planningSessionIDs(t *testing.T, body string) map[string]int64 {
+	t.Helper()
+	ids := make(map[string]int64)
+	for _, match := range regexp.MustCompile(`<span>Session #(\d+): ([^<]*)</span>`).FindAllStringSubmatch(body, -1) {
+		id, err := strconv.ParseInt(match[1], 10, 64)
+		if err != nil {
+			t.Fatalf("parse Draft Session ID %q: %v", match[1], err)
+		}
+		ids[html.UnescapeString(match[2])] = id
+	}
+	return ids
+}
+
+// planningSessionID returns the ID of the Draft Session of Event 1 with
+// the title.
+func planningSessionID(t *testing.T, client *http.Client, address, title string) int64 {
+	t.Helper()
+	page := getFrontendPage(t, client, address, planningPagePath(1))
+	id, ok := planningSessionIDs(t, page.body)[title]
+	if !ok {
+		t.Fatalf("Planning page lists no Session %q", title)
+	}
+	return id
+}
+
+// activateEvent activates an Event through the Administration preflight
+// and activation forms.
+func activateEvent(t *testing.T, client *http.Client, address string, eventID int64, commandID string) {
+	t.Helper()
+	const path = "/backstage/administration"
+	page := getFrontendPage(t, client, address, path)
+	preflight := postFrontendForm(t, withoutRedirects(client), address, path, url.Values{
+		"csrf_token": {requireFrontendCSRF(t, page)},
+		"action":     {"preflight"},
+		"event_id":   {strconv.FormatInt(eventID, 10)},
+	})
+	if preflight.status != http.StatusOK {
+		t.Fatalf("Activation Preflight of Event %d = %d %q", eventID, preflight.status, preflight.body)
+	}
+	confirmation := frontendFormFields(frontendForm(t, preflight.body, `name="action" value="activate"`))
+	confirmation.Set("command_id", commandID)
+	postFrontendCommand(t, client, address, path, "activation "+commandID, confirmation)
 }

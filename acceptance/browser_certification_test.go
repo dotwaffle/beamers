@@ -24,9 +24,7 @@ import (
 
 	"connectrpc.com/connect"
 
-	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	competitionv1 "github.com/dotwaffle/beamers/gen/beamers/competition/v1"
 	"github.com/dotwaffle/beamers/gen/beamers/competition/v1/competitionv1connect"
@@ -1588,78 +1586,30 @@ func prepareBrowserPrizegiving(
 	server *runningServer,
 ) int64 {
 	t.Helper()
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, client, server.address)
-	current, err := rundownClient.GetCrewRundown(
-		t.Context(),
-		connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("load Rundown before browser Prizegiving: %v", err)
-	}
 	plannedStart := time.Date(2099, 8, 21, 14, 0, 0, 0, time.UTC)
-	location := &rundownv1.TargetRef{
-		Target: &rundownv1.TargetRef_Id{Id: current.Msg.GetLocations()[0].GetId()},
-	}
-	lane := &rundownv1.TargetRef{
-		Target: &rundownv1.TargetRef_Id{Id: current.Msg.GetLanes()[0].GetId()},
-	}
-	edited, err := rundownClient.EditDraft(
-		t.Context(),
-		connect.NewRequest(&rundownv1.EditDraftRequest{
-			EventId: 1, CommandId: "add-browser-prizegiving",
-			ExpectedDraftRevision: current.Msg.GetDraftRevision(),
-			Sessions: []*rundownv1.SessionDraft{
-				{
-					Ref: "browser-prizegiving-source", Title: "Browser Prizegiving Source",
-					Type:                    rundownv1.SessionType_SESSION_TYPE_COMPETITION,
-					AudienceVisibility:      rundownv1.AudienceVisibility_AUDIENCE_VISIBILITY_PUBLIC,
-					PlannedStart:            timestamppb.New(plannedStart.Add(-time.Hour)),
-					PlannedEnd:              timestamppb.New(plannedStart),
-					TimingPolicy:            rundownv1.TimingPolicy_TIMING_POLICY_FIXED_END,
-					MinimumDuration:         durationpb.New(30 * time.Minute),
-					StartBoundary:           rundownv1.Boundary_BOUNDARY_HARD,
-					EndBoundary:             rundownv1.Boundary_BOUNDARY_HARD,
-					Lanes:                   []*rundownv1.TargetRef{lane},
-					Locations:               []*rundownv1.TargetRef{location},
-					SubmissionDeadline:      timestamppb.New(plannedStart.Add(-90 * time.Minute)),
-					EntryDefaultDisposition: rundownv1.EntryDisposition_ENTRY_DISPOSITION_INCLUDED,
-				},
-				{
-					Ref: "browser-prizegiving", Title: "Browser Prizegiving",
-					Type:               rundownv1.SessionType_SESSION_TYPE_CEREMONY,
-					AudienceVisibility: rundownv1.AudienceVisibility_AUDIENCE_VISIBILITY_PUBLIC,
-					PlannedStart:       timestamppb.New(plannedStart),
-					PlannedEnd:         timestamppb.New(plannedStart.Add(time.Hour)),
-					TimingPolicy:       rundownv1.TimingPolicy_TIMING_POLICY_FIXED_END,
-					MinimumDuration:    durationpb.New(30 * time.Minute),
-					StartBoundary:      rundownv1.Boundary_BOUNDARY_HARD,
-					EndBoundary:        rundownv1.Boundary_BOUNDARY_HARD,
-					Lanes:              []*rundownv1.TargetRef{lane},
-					Locations:          []*rundownv1.TargetRef{location},
-				},
-			},
-		}),
-	)
-	if err != nil {
-		t.Fatalf("add browser Prizegiving Sessions: %v", err)
-	}
-	publishEditedDraft(t, rundownClient, edited.Msg, "publish-browser-prizegiving")
-	current, err = rundownClient.GetCrewRundown(
-		t.Context(),
-		connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("reload browser Prizegiving Sessions: %v", err)
-	}
-	var competitionID, ceremonyID int64
-	for _, session := range current.Msg.GetSessions() {
-		switch session.GetTitle() {
-		case "Browser Prizegiving Source":
-			competitionID = session.GetId()
-		case "Browser Prizegiving":
-			ceremonyID = session.GetId()
-		}
-	}
+	laneID := planningFirstStructureID(t, client, server.address, "session_lane_id")
+	locationID := planningFirstStructureID(t, client, server.address, "session_location_id")
+	// The form adds one Session per edit, so the two Sessions of the
+	// Prizegiving are two edits and one Publish.
+	changes := planningDraft(t, client, server.address, 1, "add-browser-prizegiving", planningSession{
+		Title: "Browser Prizegiving Source", Type: "Competition", Visibility: "Public",
+		Start: plannedStart.Add(-time.Hour), End: plannedStart,
+		TimingPolicy: "FixedEnd", MinimumDuration: 30 * time.Minute,
+		StartBoundary: "Hard", EndBoundary: "Hard",
+		LaneID: laneID, LocationID: locationID,
+		SubmissionDeadline: plannedStart.Add(-90 * time.Minute), EntryDefault: "Included",
+		Timezone: "Europe/Berlin",
+	}.values(t))
+	changes = append(changes, planningDraft(t, client, server.address, 1, "add-browser-prizegiving-ceremony", planningSession{
+		Title: "Browser Prizegiving", Type: "Ceremony", Visibility: "Public",
+		Start: plannedStart, End: plannedStart.Add(time.Hour),
+		TimingPolicy: "FixedEnd", MinimumDuration: 30 * time.Minute,
+		StartBoundary: "Hard", EndBoundary: "Hard",
+		LaneID: laneID, LocationID: locationID, Timezone: "Europe/Berlin",
+	}.values(t))...)
+	planningPublish(t, client, server.address, 1, "publish-browser-prizegiving", changes)
+	sessions := planningSessionIDs(t, getFrontendPage(t, client, server.address, planningPagePath(1)).body)
+	competitionID, ceremonyID := sessions["Browser Prizegiving Source"], sessions["Browser Prizegiving"]
 	if competitionID == 0 || ceremonyID == 0 {
 		t.Fatalf("browser Prizegiving Session IDs = competition %d, ceremony %d",
 			competitionID, ceremonyID)

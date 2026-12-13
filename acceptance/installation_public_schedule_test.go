@@ -630,7 +630,10 @@ func TestPublicScheduleEncodesFiltersAndLocalTimeInURL(t *testing.T) {
 
 func TestPublicScheduleNormalizesActualStartWithoutChangingCrewHistory(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
-	communicatedStart := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	// The Planning form takes whole minutes. The minute that holds the
+	// start keeps the exact start inside the two-minute normalization
+	// window and distinct from it.
+	communicatedStart := time.Now().UTC().Truncate(time.Minute)
 	sessionID := prepareCommunicatedTimeSchedule(t, administrator, server, communicatedStart)
 	operator := provisionOperator(t, administrator, server)
 	client := connectClient(sessionv1connect.NewSessionControlServiceClient, operator, server.address)
@@ -677,7 +680,9 @@ func TestPublicScheduleNormalizesActualStartWithoutChangingCrewHistory(t *testin
 
 func TestPublicScheduleNormalizesActualEndWithoutChangingCrewHistory(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
-	communicatedEnd := time.Now().UTC().Add(time.Minute).Truncate(time.Second)
+	// The Planning form takes whole minutes, so the communicated End is
+	// the next whole minute, inside the two-minute normalization window.
+	communicatedEnd := time.Now().UTC().Add(time.Minute).Truncate(time.Minute)
 	sessionID := prepareCommunicatedTimeSchedule(
 		t, administrator, server, communicatedEnd.Add(-30*time.Minute),
 	)

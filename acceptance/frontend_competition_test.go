@@ -19,8 +19,6 @@ import (
 	"github.com/dotwaffle/beamers/gen/beamers/competition/v1/competitionv1connect"
 	programv1 "github.com/dotwaffle/beamers/gen/beamers/program/v1"
 	"github.com/dotwaffle/beamers/gen/beamers/program/v1/programv1connect"
-	rundownv1 "github.com/dotwaffle/beamers/gen/beamers/rundown/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/rundown/v1/rundownv1connect"
 )
 
 func TestBrowserManagesCompetitionEntries(t *testing.T) {
@@ -738,7 +736,7 @@ func TestBrowserManagesCompetitionEntries(t *testing.T) {
 		administrator,
 		server,
 		competitionID,
-		time.Now().UTC().Add(-time.Minute),
+		time.Now().UTC().Add(-time.Minute).Truncate(time.Minute),
 	)
 	page = getFrontendPage(t, administrator, server.address, path)
 	closed := postFrontendForm(t, administrator, server.address, path, url.Values{
@@ -1020,20 +1018,12 @@ func exercisePresentationSubmissionFlow(
 		}
 	}
 
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, administrator, server.address)
-	current, err := rundownClient.GetCrewRundown(
-		t.Context(),
-		connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("load Rundown before Presentation deadline: %v", err)
-	}
 	setPresentationUploadDeadline(
 		t,
-		rundownClient,
-		current.Msg.GetDraftRevision(),
+		administrator,
+		server,
 		presentationID,
-		time.Now().UTC().Add(-time.Minute),
+		time.Now().UTC().Add(-time.Minute).Truncate(time.Minute),
 	)
 	blairPage = getFrontendPage(t, blair, server.address, submissionsPath)
 	closed := postFrontendForm(t, blair, server.address, submissionsPath, url.Values{
@@ -1532,7 +1522,7 @@ func TestAccountSubmissionsHonorPolicyOwnershipAndReopenWindows(t *testing.T) {
 		administrator,
 		server,
 		competitionID,
-		time.Now().UTC().Add(-time.Minute),
+		time.Now().UTC().Add(-time.Minute).Truncate(time.Minute),
 	)
 	alexPage = getFrontendPage(t, alex, server.address, submissionsPath)
 	closed := postFrontendForm(t, alex, server.address, submissionsPath, url.Values{
