@@ -170,8 +170,8 @@ func TestBrowserPreviewsAdjustsCancelsAndReinstatesSession(t *testing.T) {
 			t.Fatalf("Adjust Target Preview lacks %q: %d %q", want, preview.status, preview.body)
 		}
 	}
-	adjustment := frontendNamedValues(
-		preview.body,
+	adjustment := frontendFormValues(
+		t, preview.body, adjustTargetForm,
 		"session_id",
 		"expected_live_state_revision",
 		"adjustment",
@@ -203,8 +203,8 @@ func TestBrowserPreviewsAdjustsCancelsAndReinstatesSession(t *testing.T) {
 		"adjust-target-" + strconv.FormatInt(sessionID, 10) + "-confirmed": "Confirm Adjust Target",
 	})
 
-	staleAdjustment := frontendNamedValues(
-		unconfirmedAdjustment.body,
+	staleAdjustment := frontendFormValues(
+		t, unconfirmedAdjustment.body, adjustTargetForm,
 		"session_id",
 		"expected_live_state_revision",
 		"adjustment",
@@ -229,8 +229,8 @@ func TestBrowserPreviewsAdjustsCancelsAndReinstatesSession(t *testing.T) {
 		"adjust-target-" + strconv.FormatInt(sessionID, 10) + "-confirmed": "review and confirm",
 	})
 
-	hardBoundaryAdjustment := frontendNamedValues(
-		staleTarget.body,
+	hardBoundaryAdjustment := frontendFormValues(
+		t, staleTarget.body, adjustTargetForm,
 		"session_id",
 		"expected_live_state_revision",
 		"adjustment",
@@ -264,8 +264,8 @@ func TestBrowserPreviewsAdjustsCancelsAndReinstatesSession(t *testing.T) {
 			"-hard-boundary-confirmed": "Confirm Hard Boundary movement",
 	})
 
-	adjustment = frontendNamedValues(
-		missingHardBoundary.body,
+	adjustment = frontendFormValues(
+		t, missingHardBoundary.body, adjustTargetForm,
 		"session_id",
 		"expected_live_state_revision",
 		"adjustment",
@@ -529,6 +529,132 @@ func TestBrowserPreviewsAdjustsCancelsAndReinstatesSession(t *testing.T) {
 	if !strings.Contains(reinstatedArticle, `data-tone="neutral">Scheduled</span>`) ||
 		!strings.Contains(reinstatedArticle, "revision <code>4</code>") {
 		t.Fatalf("reinstated browser Session = %d %q", page.status, reinstatedArticle)
+	}
+	server.stop(t)
+}
+
+// frontendFormValues returns the hidden values of the first form on the
+// page that contains marker.
+func frontendFormValues(t *testing.T, body, marker string, names ...string) url.Values {
+	t.Helper()
+	for _, form := range regexp.MustCompile(`(?s)<form\b.*?</form>`).FindAllString(body, -1) {
+		if strings.Contains(form, marker) {
+			return frontendNamedValues(form, names...)
+		}
+	}
+	t.Fatalf("page has no form with %q: %q", marker, body)
+	return nil
+}
+
+// adjustTargetForm marks the Adjust Target confirmation form.
+const adjustTargetForm = `name="action" value="adjust-target"`
+
+// TestBrowserAdjustsTargetByPreset drives the Adjust Target presets of the
+// Operations page. The service checks a preset against the presets that
+// the Event configures, both at preview and at confirmation. A custom
+// adjustment of the same duration is not a preset.
+func TestBrowserAdjustsTargetByPreset(t *testing.T) {
+	producer, server := startAuthenticatedAdministratorWithPublicListener(t)
+	sessionID := prepareActiveSchedule(t, producer, server)
+	producer.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	path := "/backstage/events/1/operations"
+	session := strconv.FormatInt(sessionID, 10)
+	page := getFrontendPage(t, producer, server.address, path)
+	if started := postFrontendForm(t, producer, server.address, path, url.Values{
+		"csrf_token": {requireFrontendCSRF(t, page)}, "action": {"start-session"},
+		"command_id": {"browser-start-before-preset"}, "session_id": {session},
+		"expected_live_state_revision": {"0"},
+	}); started.status != http.StatusSeeOther {
+		t.Fatalf("start before preset adjustment = %d %q", started.status, started.body)
+	}
+	page = getFrontendPage(t, producer, server.address, path)
+	// Each preset button posts its configured duration as a preset.
+	for label, adjustment := range map[string]string{"-5m0s": "-5m0s", "+5m0s": "5m0s", "+10m0s": "10m0s"} {
+		values := frontendFormValues(t, page.body, "Preview preset "+label+"</button>",
+			"action", "session_id", "adjustment", "preset")
+		if values.Get("action") != "preview-adjust-target" || values.Get("session_id") != session ||
+			values.Get("adjustment") != adjustment || values.Get("preset") != "true" {
+			t.Fatalf("preset button %s posts %v", label, values)
+		}
+	}
+	if buttons := strings.Count(page.body, "Preview preset "); buttons != 3 {
+		t.Fatalf("Operations page has %d preset buttons, want three", buttons)
+	}
+	previewTarget := func(adjustment string, preset bool) frontendResponse {
+		t.Helper()
+		values := url.Values{
+			"csrf_token": {requireFrontendCSRF(t, page)}, "action": {"preview-adjust-target"},
+			"session_id": {session}, "expected_live_state_revision": {"1"},
+			"adjustment": {adjustment},
+		}
+		if preset {
+			values.Set("preset", "true")
+		}
+		return postFrontendForm(t, producer, server.address, path, values)
+	}
+	confirmation := func(preview frontendResponse) url.Values {
+		t.Helper()
+		values := frontendFormValues(t, preview.body, adjustTargetForm,
+			"session_id", "expected_live_state_revision", "adjustment", "preset",
+			"preview_fingerprint", "command_id")
+		values.Set("csrf_token", requireFrontendCSRF(t, preview))
+		values.Set("action", "adjust-target")
+		values.Set("confirmed", "true")
+		values.Set("hard_boundary_confirmed", "true")
+		return values
+	}
+	for adjustment, want := range map[string]string{
+		"-5m0s": "Configured preset -5m0s.", "5m0s": "Configured preset +5m0s.",
+	} {
+		preview := previewTarget(adjustment, true)
+		if preview.status != http.StatusOK || !strings.Contains(preview.body, want) {
+			t.Fatalf("preset %s preview = %d %q", adjustment, preview.status, preview.body)
+		}
+		if values := confirmation(preview); values.Get("preset") != "true" || values.Get("adjustment") != adjustment {
+			t.Fatalf("preset %s confirmation carries %v", adjustment, values)
+		}
+	}
+	if unconfigured := previewTarget("7m0s", true); unconfigured.status != http.StatusUnprocessableEntity {
+		t.Fatalf("unconfigured preset preview = %d %q", unconfigured.status, unconfigured.body)
+	}
+	for _, adjustment := range []string{"5m0s", "7m0s"} {
+		custom := previewTarget(adjustment, false)
+		if custom.status != http.StatusOK || !strings.Contains(custom.body, "Custom adjustment +"+adjustment+".") {
+			t.Fatalf("custom %s preview = %d %q", adjustment, custom.status, custom.body)
+		}
+		if values := confirmation(custom); values.Has("preset") {
+			t.Fatalf("custom %s confirmation carries a preset: %v", adjustment, values)
+		}
+	}
+
+	// The Event drops the +10m preset after the preview and before the
+	// confirmation, so the confirmation is refused and changes nothing.
+	stale := confirmation(previewTarget("10m0s", true))
+	if changed := requestJSONMethod(
+		t.Context(), http.MethodPut, producer, server.address, "/crew/events/1",
+		map[string]any{
+			"name": "BeamConf 2099", "public": true, "public_slug": "beamconf-2099",
+			"planned_start_date": "2099-08-21", "planned_end_date": "2099-08-23",
+			"timezone": "Europe/Berlin", "event_locale": "en-GB",
+			"content_language": "en-GB", "event_day_boundary": "06:00",
+			"target_adjustment_presets_seconds": []int{-300, 300},
+			"expected_revision":                 2, "command_id": "drop-preset",
+		},
+	); changed.err != nil || changed.status != http.StatusOK {
+		t.Fatalf("drop the +10m preset = %d %q, %v", changed.status, changed.body, changed.err)
+	}
+	if refused := postFrontendForm(t, producer, server.address, path, stale); refused.status != http.StatusUnprocessableEntity {
+		t.Fatalf("Adjust Target after the preset was dropped = %d %q", refused.status, refused.body)
+	}
+	page = getFrontendPage(t, producer, server.address, path)
+	if strings.Contains(page.body, "Preview preset +10m0s") {
+		t.Fatalf("Operations page still offers the dropped preset: %q", page.body)
+	}
+	adjusted := postFrontendForm(t, producer, server.address, path, confirmation(previewTarget("5m0s", true)))
+	if adjusted.status != http.StatusSeeOther {
+		t.Fatalf("Adjust Target by the +5m preset = %d %q", adjusted.status, adjusted.body)
 	}
 	server.stop(t)
 }

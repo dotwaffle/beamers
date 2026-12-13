@@ -48,6 +48,7 @@ type operationPreview struct {
 	sessionID     int
 	revision      int
 	adjustment    time.Duration
+	preset        bool
 	target        *sessioncontrol.TargetPreview
 	end           *competition.EndPreflight
 	forecastStart time.Time
@@ -551,11 +552,10 @@ func (handlers operationHandlers) previewTarget(
 		request.Context(),
 		actor,
 		sessioncontrol.PreviewAdjustTargetInput{
-			EventID: eventID, SessionID: preview.sessionID,
-			Adjustment: sessioncontrol.TargetAdjustment{Duration: adjustment},
+			EventID: eventID, SessionID: preview.sessionID, Adjustment: adjustment,
 		},
 	)
-	preview.adjustment, preview.target = adjustment, &found
+	preview.adjustment, preview.preset, preview.target = adjustment.Duration, adjustment.Preset, &found
 	return err
 }
 
@@ -576,7 +576,7 @@ func (handlers operationHandlers) adjustTarget(
 			EventID: eventID, SessionID: preview.sessionID,
 			CommandID:                 request.Form.Get("command_id"),
 			ExpectedLiveStateRevision: preview.revision,
-			Adjustment:                sessioncontrol.TargetAdjustment{Duration: adjustment},
+			Adjustment:                adjustment,
 			PreviewFingerprint:        request.Form.Get("preview_fingerprint"),
 			Confirmed:                 request.Form.Get("confirmed") == "true",
 			HardBoundaryConfirmed:     request.Form.Get("hard_boundary_confirmed") == "true",
@@ -917,12 +917,17 @@ func operationIDs(values []string, field, label string) ([]int, error) {
 	return ids, nil
 }
 
-func operationAdjustment(request *http.Request) (time.Duration, error) {
+// operationAdjustment reads a Target adjustment. A preset form sends
+// preset=true, so the service checks the duration against the presets
+// that the Event configures when it previews and when it adjusts.
+func operationAdjustment(request *http.Request) (sessioncontrol.TargetAdjustment, error) {
 	adjustment, err := time.ParseDuration(request.Form.Get("adjustment"))
 	if err != nil {
-		return 0, errInvalidOperationInput
+		return sessioncontrol.TargetAdjustment{}, errInvalidOperationInput
 	}
-	return adjustment, nil
+	return sessioncontrol.TargetAdjustment{
+		Duration: adjustment, Preset: request.Form.Get("preset") == "true",
+	}, nil
 }
 
 func operationPlacement(request *http.Request) ([]int, []int, error) {
@@ -1130,6 +1135,7 @@ func (handlers operationHandlers) render(
 			PreviewSessionID:      preview.sessionID,
 			PreviewRevision:       preview.revision,
 			Adjustment:            preview.adjustment,
+			AdjustmentPreset:      preview.preset,
 			ReinstatePreview:      preview.reinstatement,
 			PullForwardPreview:    preview.pullForward,
 			BaselinePreview:       preview.baseline,

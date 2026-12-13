@@ -37,6 +37,7 @@ type OperationsPage struct {
 	PreviewSessionID      int
 	PreviewRevision       int
 	Adjustment            time.Duration
+	AdjustmentPreset      bool
 	ReinstatePreview      *sessioncontrol.ReinstatePreview
 	PullForwardPreview    *sessioncontrol.PullForwardPreview
 	BaselinePreview       *schedulebaseline.Preview
@@ -47,6 +48,34 @@ type OperationsPage struct {
 	SubmittedAction       string
 	Form                  url.Values
 	Errors                FormErrors
+}
+
+// TargetPreset is one configured Adjust Target preset: Adjustment is the
+// form value and Label is the button text with its sign.
+type TargetPreset struct {
+	Adjustment string
+	Label      string
+}
+
+// TargetPresets returns the Adjust Target presets that the Event
+// configures, in the configured order.
+func TargetPresets(seconds []int) []TargetPreset {
+	presets := make([]TargetPreset, 0, len(seconds))
+	for _, value := range seconds {
+		adjustment := time.Duration(value) * time.Second
+		presets = append(presets, TargetPreset{
+			Adjustment: adjustment.String(), Label: targetAdjustmentLabel(adjustment),
+		})
+	}
+	return presets
+}
+
+// targetAdjustmentLabel shows an adjustment with its sign.
+func targetAdjustmentLabel(adjustment time.Duration) string {
+	if adjustment > 0 {
+		return "+" + adjustment.String()
+	}
+	return adjustment.String()
 }
 
 func OperationFieldID(action string, id int, field string) string {
@@ -172,6 +201,21 @@ templ Operations(page OperationsPage) {
 										@FieldError(page.Errors, OperationFieldID("preview-adjust-target", session.ID, "adjustment"))
 										<button type="submit">Preview Adjust Target</button>
 									</form>
+									if presets := TargetPresets(page.Event.TargetAdjustmentPresetsSeconds); len(presets) > 0 {
+										<div class="cluster" role="group" aria-label="Adjust Target presets">
+											for _, preset := range presets {
+												<form method="post" action={ operationsPath(page.Event.ID) }>
+													<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
+													<input type="hidden" name="action" value="preview-adjust-target"/>
+													<input type="hidden" name="session_id" value={ strconv.Itoa(session.ID) }/>
+													<input type="hidden" name="expected_live_state_revision" value={ strconv.Itoa(session.LiveStateRevision) }/>
+													<input type="hidden" name="adjustment" value={ preset.Adjustment }/>
+													<input type="hidden" name="preset" value="true"/>
+													<button type="submit">Preview preset { preset.Label }</button>
+												</form>
+											}
+										</div>
+									}
 								}
 								if session.Lifecycle == rundown.SessionCanceled && page.CanProduce &&
 									page.OperableSessionIDs[session.ID] {
@@ -237,6 +281,11 @@ templ Operations(page OperationsPage) {
 					if page.TargetPreview != nil {
 						<section>
 							<h2>Adjust Target Preview</h2>
+							if page.AdjustmentPreset {
+								<p>Configured preset { targetAdjustmentLabel(page.Adjustment) }.</p>
+							} else {
+								<p>Custom adjustment { targetAdjustmentLabel(page.Adjustment) }.</p>
+							}
 							<p>
 								<span>Current target </span>
 								@EventTime(page.TargetPreview.CurrentTarget, page.Event.Timezone, page.Event.EventLocale)
@@ -254,6 +303,9 @@ templ Operations(page OperationsPage) {
 								<input type="hidden" name="session_id" value={ strconv.Itoa(page.PreviewSessionID) }/>
 								<input type="hidden" name="expected_live_state_revision" value={ strconv.Itoa(page.PreviewRevision) }/>
 								<input type="hidden" name="adjustment" value={ page.Adjustment.String() }/>
+								if page.AdjustmentPreset {
+									<input type="hidden" name="preset" value="true"/>
+								}
 								<input type="hidden" name="preview_fingerprint" value={ page.TargetPreview.Fingerprint }/>
 								<input type="hidden" name="command_id" value={ page.CommandIDs["adjust-target:"+strconv.Itoa(page.PreviewSessionID)] }/>
 								<label for={ OperationFieldID("adjust-target", page.PreviewSessionID, "confirmed") }>
