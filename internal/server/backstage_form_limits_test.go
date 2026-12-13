@@ -277,11 +277,12 @@ func TestEntryFormsFitCharacterLimits(t *testing.T) {
 	requireEntry("update-entry", created.ID, name)
 }
 
-// TestResultsCorrectionFormFitsCharacterLimits proves that the Results
-// save-results-correction form accepts a corrected explanation, a Crew
-// Reason and a public note of 10,000 four-byte letters each.
-func TestResultsCorrectionFormFitsCharacterLimits(t *testing.T) {
-	fixture := openBackstageFormFixture(t)
+// releaseStandaloneResults releases No Public Results for the fixture
+// Competition and returns the first standalone publication.
+func (fixture backstageFormFixture) releaseStandaloneResults(
+	t *testing.T,
+) (results.PublicationHistoryRevision, results.PublicResultsPublication) {
+	t.Helper()
 	service := fixture.installation.Results()
 	if _, err := service.Save(t.Context(), fixture.administrator, results.SaveInput{
 		EventID: fixture.eventID, SessionID: fixture.competitionID,
@@ -311,6 +312,16 @@ func TestResultsCorrectionFormFitsCharacterLimits(t *testing.T) {
 	if len(model.Items) != 1 || model.Items[0].NoPublicResults == nil {
 		t.Fatalf("standalone publication has %d items, want one No Public Results item", len(model.Items))
 	}
+	return publication, model
+}
+
+// TestResultsCorrectionFormFitsCharacterLimits proves that the Results
+// save-results-correction form accepts a corrected explanation, a Crew
+// Reason and a public note of 10,000 four-byte letters each.
+func TestResultsCorrectionFormFitsCharacterLimits(t *testing.T) {
+	fixture := openBackstageFormFixture(t)
+	service := fixture.installation.Results()
+	publication, model := fixture.releaseStandaloneResults(t)
 	model.Items[0].NoPublicResults.Explanation = fourByteText(10000)
 	corrected, err := json.Marshal(model)
 	if err != nil {

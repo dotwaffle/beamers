@@ -934,7 +934,9 @@ templ ResultsCorrection(page ResultsPage, correction ResultsCorrectionPage) {
 				@Badge(correctionStatusTone(correction.Current.Status), string(correction.Current.Status))
 			</p>
 		}
-		if page.Producer && correction.Current.Status != results.CorrectionReady {
+		// A save of a Ready correction makes a new Draft revision, so the
+		// Ready revision can no longer be published.
+		if page.Producer {
 			<form method="post">
 				<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
 				<input type="hidden" name="action" value="save-results-correction"/>
