@@ -18,6 +18,7 @@ import (
 )
 
 func TestOpenInstallationRollsBackInterruptedRestoreBeforeReadiness(t *testing.T) {
+	t.Parallel()
 	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	sourceDataDir := filepath.Join(t.TempDir(), "source")
 	if err := Initialize(ctx, sourceDataDir); err != nil {
@@ -76,6 +77,7 @@ func TestOpenInstallationRollsBackInterruptedRestoreBeforeReadiness(t *testing.T
 }
 
 func TestForceLiveIsRejectedWithoutLiveState(t *testing.T) {
+	t.Parallel()
 	plan := UpgradePlan{
 		RequiresApproval: true,
 		PreviewDigest:    "exact-preview",
@@ -97,6 +99,7 @@ func TestForceLiveIsRejectedWithoutLiveState(t *testing.T) {
 // a reason of as many four-byte characters as the Audit Entry reason
 // holds, and refuses one character more before the upgrade starts.
 func TestUpgradeApprovalLimitsReason(t *testing.T) {
+	t.Parallel()
 	plan := UpgradePlan{
 		LiveBlockers:     []string{"Live Session"},
 		RequiresApproval: true,
@@ -119,6 +122,7 @@ func TestUpgradeApprovalLimitsReason(t *testing.T) {
 }
 
 func TestThemeActivationUsesInstallationDisplayNotification(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 7, 29, 12, 0, 0, 0, time.UTC)
 	dataDir := t.TempDir()
 	if err := Initialize(t.Context(), dataDir); err != nil {

@@ -133,6 +133,7 @@ func requireVerifiedRollbackBackup(t *testing.T, dataDir string, result UpgradeR
 // kept outside the data directory, the cutover leaves no state behind, the
 // installation opens with its data, and the Backup restores that data.
 func TestApplyUpgradeKeepsARestorableRollbackBackup(t *testing.T) {
+	t.Parallel()
 	dataDir := initializeUpgradeInstallation(t)
 	addStagedEvent(t, filepath.Join(dataDir, "beamers.db"))
 	content := []byte("slides of the original generation")
@@ -189,6 +190,7 @@ func TestApplyUpgradeKeepsARestorableRollbackBackup(t *testing.T) {
 // approval in an Audit Entry that the installed database keeps. A
 // force-live upgrade records its own action.
 func TestApplyApprovedUpgradeRecordsItsAuditEntry(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name       string
 		blockers   []string
@@ -203,6 +205,7 @@ func TestApplyApprovedUpgradeRecordsItsAuditEntry(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			dataDir := initializeUpgradeInstallation(t)
 			upgrade := currentSchemaUpgrade(t, dataDir, true, test.blockers)
 			result, err := upgrade.Apply(t.Context(), UpgradeApproval{
@@ -247,6 +250,7 @@ func TestApplyApprovedUpgradeRecordsItsAuditEntry(t *testing.T) {
 // refused approval takes no Backup, changes nothing, and releases the
 // installation.
 func TestApplyRefusesAnIncompleteApprovalBeforeTheBackup(t *testing.T) {
+	t.Parallel()
 	dataDir := initializeUpgradeInstallation(t)
 	upgrade := currentSchemaUpgrade(t, dataDir, true, nil)
 	_, err := upgrade.Apply(t.Context(), UpgradeApproval{
@@ -271,6 +275,7 @@ func TestApplyRefusesAnIncompleteApprovalBeforeTheBackup(t *testing.T) {
 // in place, the rollback Backup is kept and named, and no staging state
 // stays.
 func TestApplyKeepsTheOriginalWhenTheStagedMigrationFails(t *testing.T) {
+	t.Parallel()
 	dataDir := initializeUpgradeInstallation(t)
 	databasePath := filepath.Join(dataDir, "beamers.db")
 	addStagedEvent(t, databasePath)
@@ -302,6 +307,7 @@ func TestApplyKeepsTheOriginalWhenTheStagedMigrationFails(t *testing.T) {
 // installation as it was. The Backup fails because the database names an
 // Attachment that the Attachment Store does not hold.
 func TestApplyRemovesAFailedBackup(t *testing.T) {
+	t.Parallel()
 	dataDir := initializeUpgradeInstallation(t)
 	databasePath := filepath.Join(dataDir, "beamers.db")
 	addMissingAttachment(t, databasePath)
@@ -424,6 +430,7 @@ func countLinkedAttachmentVersions(t *testing.T, path, storageKey string) int {
 // the failed database for inspection, remove the journal, and keep the
 // rollback Backup.
 func TestApplyRollsBackWhenTheInstalledDatabaseFailsValidation(t *testing.T) {
+	t.Parallel()
 	dataDir := initializeUpgradeInstallation(t)
 	databasePath := filepath.Join(dataDir, "beamers.db")
 	upgrade := currentSchemaUpgrade(t, dataDir, false, nil)
