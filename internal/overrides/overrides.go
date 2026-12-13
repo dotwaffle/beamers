@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/authz"
@@ -254,9 +255,9 @@ func (service *Service) SendStageMessage(
 	if rejectionLacksCommandIdentity(input.CommandID, validationErr) {
 		return Override{}, validationErr
 	}
-	targetID := input.TargetGroupKey
+	targetID := receiptKey(input.TargetGroupKey)
 	if targetID == "" {
-		targetID = "preset:" + input.PresetKey
+		targetID = "preset:" + receiptKey(input.PresetKey)
 	}
 	params := store.ActivateStageMessageParams{
 		EventID: input.EventID, PresetKey: input.PresetKey, Text: input.Text,
@@ -296,7 +297,7 @@ func (service *Service) ActivateTechnicalDifficulties(
 	if rejectionLacksCommandIdentity(input.CommandID, validationErr) {
 		return Override{}, validationErr
 	}
-	targetID := input.TargetGroupKey
+	targetID := receiptKey(input.TargetGroupKey)
 	if targetID == "" {
 		targetID = "unresolved"
 	}
@@ -436,10 +437,27 @@ func priorityParams(
 }
 
 func displayTargetID(target Target) string {
-	if target.Key != "" {
-		return target.Key
+	if key := receiptKey(target.Key); key != "" {
+		return key
 	}
 	return strconv.Itoa(target.ID)
+}
+
+// maximumReceiptKeyCharacters is the longest key that a receipt target
+// holds. A valid key has at most 100 characters, so a longer key is
+// always refused.
+const maximumReceiptKeyCharacters = 100
+
+// receiptKey returns the part of a receipt target that comes from a key.
+// It trims the key in the same way as the store does, and it cuts a key
+// that is too long, so that the receipt target of a refused command stays
+// inside the receipt limit.
+func receiptKey(key string) string {
+	key = strings.TrimSpace(key)
+	if utf8.RuneCountInString(key) <= maximumReceiptKeyCharacters {
+		return key
+	}
+	return string([]rune(key)[:maximumReceiptKeyCharacters])
 }
 
 func validTechnicalDifficultiesInput(input TechnicalDifficultiesInput) bool {
