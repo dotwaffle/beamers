@@ -144,7 +144,8 @@ func TestBrowserPreviewsAdjustsCancelsAndReinstatesSession(t *testing.T) {
 			"adjustment":                   {refused},
 		})
 		if outOfRange.status != http.StatusUnprocessableEntity ||
-			!strings.Contains(outOfRange.body, `value="`+refused+`"`) {
+			!strings.Contains(outOfRange.body, `value="`+refused+`"`) ||
+			strings.Contains(outOfRange.body, adjustTargetForm) {
 			t.Fatalf("target adjustment %s = %d %q", refused, outOfRange.status, outOfRange.body)
 		}
 		assertAccessibleFormErrors(t, outOfRange, map[string]string{
@@ -616,7 +617,10 @@ func TestBrowserAdjustsTargetByPreset(t *testing.T) {
 			t.Fatalf("preset %s confirmation carries %v", adjustment, values)
 		}
 	}
-	if unconfigured := previewTarget("7m0s", true); unconfigured.status != http.StatusUnprocessableEntity {
+	// A refused preview offers no confirmation.
+	if unconfigured := previewTarget("7m0s", true); unconfigured.status != http.StatusUnprocessableEntity ||
+		strings.Contains(unconfigured.body, adjustTargetForm) ||
+		strings.Contains(unconfigured.body, "Configured preset") {
 		t.Fatalf("unconfigured preset preview = %d %q", unconfigured.status, unconfigured.body)
 	}
 	for _, adjustment := range []string{"5m0s", "7m0s"} {
@@ -652,7 +656,21 @@ func TestBrowserAdjustsTargetByPreset(t *testing.T) {
 	if strings.Contains(page.body, "Preview preset +10m0s") {
 		t.Fatalf("Operations page still offers the dropped preset: %q", page.body)
 	}
-	adjusted := postFrontendForm(t, producer, server.address, path, confirmation(previewTarget("5m0s", true)))
+	// A stale confirmation refreshes the preview, and the refreshed
+	// preview keeps the preset.
+	staleFingerprint := confirmation(previewTarget("5m0s", true))
+	staleFingerprint.Set("preview_fingerprint", "stale-preset-preview")
+	refreshed := postFrontendForm(t, producer, server.address, path, staleFingerprint)
+	if refreshed.status != http.StatusConflict ||
+		!strings.Contains(refreshed.body, "Configured preset +5m0s.") {
+		t.Fatalf("stale preset confirmation = %d %q", refreshed.status, refreshed.body)
+	}
+	refreshedConfirmation := confirmation(refreshed)
+	if refreshedConfirmation.Get("preset") != "true" || refreshedConfirmation.Get("adjustment") != "5m0s" ||
+		refreshedConfirmation.Get("preview_fingerprint") == "stale-preset-preview" {
+		t.Fatalf("refreshed preset confirmation carries %v", refreshedConfirmation)
+	}
+	adjusted := postFrontendForm(t, producer, server.address, path, refreshedConfirmation)
 	if adjusted.status != http.StatusSeeOther {
 		t.Fatalf("Adjust Target by the +5m preset = %d %q", adjusted.status, adjusted.body)
 	}

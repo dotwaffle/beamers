@@ -555,8 +555,12 @@ func (handlers operationHandlers) previewTarget(
 			EventID: eventID, SessionID: preview.sessionID, Adjustment: adjustment,
 		},
 	)
+	if err != nil {
+		// A refused preview has no target to confirm.
+		return err
+	}
 	preview.adjustment, preview.preset, preview.target = adjustment.Duration, adjustment.Preset, &found
-	return err
+	return nil
 }
 
 func (handlers operationHandlers) adjustTarget(
