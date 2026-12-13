@@ -25,14 +25,14 @@ func (SessionDraft) Hooks() []ent.Hook {
 func (SessionDraft) Fields() []ent.Field {
 	return []ent.Field{
 		field.Int("session_id").Unique().Immutable(),
-		field.String("title").NotEmpty().MaxLen(200),
-		field.String("speaker").Optional().MaxLen(200),
+		field.String("title").NotEmpty().MaxRuneLen(200),
+		field.String("speaker").Optional().MaxRuneLen(200),
 		field.Enum("type").Values(
 			"Presentation", "Competition", "Break", "Activity", "Ceremony", "Performance", "Hold",
 		),
 		field.Enum("audience_visibility").Values("Public", "CrewOnly"),
-		field.String("public_details").Optional().MaxLen(10000),
-		field.String("crew_notes").Optional().MaxLen(10000),
+		field.String("public_details").Optional().MaxRuneLen(10000),
+		field.String("crew_notes").Optional().MaxRuneLen(10000),
 		field.Time("planned_start"),
 		field.Time("planned_end"),
 		field.Enum("timing_policy").Values("FixedEnd", "FixedDuration", "ManualEnd"),

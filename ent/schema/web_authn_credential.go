@@ -24,7 +24,7 @@ func (WebAuthnCredential) Fields() []ent.Field {
 	return []ent.Field{
 		field.Int("account_id").Immutable(),
 		field.Bytes("credential_id").NotEmpty().Immutable().Sensitive(),
-		field.String("name").NotEmpty().MaxLen(200),
+		field.String("name").NotEmpty().MaxRuneLen(200),
 		field.Bytes("credential").NotEmpty().Sensitive(),
 		field.String("attachment").Optional(),
 		field.Time("created_at").Default(time.Now).Immutable(),

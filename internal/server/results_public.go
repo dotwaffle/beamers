@@ -44,7 +44,7 @@ func registerResultsRoutes(
 		tracerProvider: tracerProvider, meterProvider: meterProvider, propagator: propagator,
 		errorInterceptor:      resultsconnect.ErrorInterceptor(),
 		validationInterceptor: resultsconnect.ValidationInterceptor(),
-		maxBodyBytes:          maxResultsRPCBodyBytes,
+		maxBodyBytes:          maxResultsBodyBytes,
 		contract:              crewRoute(),
 		build: func(options ...connect.HandlerOption) (string, http.Handler) {
 			return resultsv1connect.NewResultsServiceHandler(adapter, options...)

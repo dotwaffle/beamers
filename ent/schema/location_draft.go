@@ -20,7 +20,7 @@ func (LocationDraft) Mixin() []ent.Mixin {
 func (LocationDraft) Fields() []ent.Field {
 	return []ent.Field{
 		field.Int("location_id").Unique().Immutable(),
-		field.String("name").NotEmpty().MaxLen(200),
+		field.String("name").NotEmpty().MaxRuneLen(200),
 		field.Bool("retired").Default(false),
 	}
 }

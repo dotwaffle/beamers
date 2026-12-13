@@ -20,7 +20,7 @@ func (TrackDraft) Mixin() []ent.Mixin {
 func (TrackDraft) Fields() []ent.Field {
 	return []ent.Field{
 		field.Int("track_id").Unique().Immutable(),
-		field.String("name").NotEmpty().MaxLen(200),
+		field.String("name").NotEmpty().MaxRuneLen(200),
 		field.Bool("retired").Default(false),
 	}
 }

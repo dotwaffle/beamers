@@ -24,7 +24,7 @@ func (AttachmentVersion) Fields() []ent.Field {
 	return []ent.Field{
 		field.Int("attachment_id").Immutable(),
 		field.Int("version").Positive().Immutable(),
-		field.String("original_filename").NotEmpty().MaxLen(255).Immutable(),
+		field.String("original_filename").NotEmpty().MaxRuneLen(255).Immutable(),
 		field.String("media_type").Optional().MaxLen(255).Immutable(),
 		field.Int64("size_bytes").NonNegative().Immutable(),
 		field.String("sha256").NotEmpty().MaxLen(64).Immutable(),

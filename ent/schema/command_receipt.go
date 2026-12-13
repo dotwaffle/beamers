@@ -27,7 +27,7 @@ func (CommandReceipt) Fields() []ent.Field {
 		field.Int("actor_upload_link_id").Optional().Immutable(),
 		// The operating-system user, when the actor is the host.
 		field.String("actor_host_user").Optional().MaxLen(200).Immutable(),
-		field.String("command_id").NotEmpty().MaxLen(200).Unique().Immutable(),
+		field.String("command_id").NotEmpty().MaxRuneLen(200).Unique().Immutable(),
 		field.String("payload_hash").NotEmpty().MaxLen(64).Immutable(),
 		field.String("action").NotEmpty().MaxLen(100).Immutable(),
 		field.String("target_type").NotEmpty().MaxLen(100).Immutable(),

@@ -21,7 +21,7 @@ func (Display) Mixin() []ent.Mixin {
 // Fields defines durable Display identity.
 func (Display) Fields() []ent.Field {
 	return []ent.Field{
-		field.String("name").NotEmpty().MaxLen(200),
+		field.String("name").NotEmpty().MaxRuneLen(200),
 		field.Time("created_at").Default(time.Now).Immutable(),
 		field.Time("enrolled_at").Immutable(),
 		field.String("applied_protocol_version").Default(""),

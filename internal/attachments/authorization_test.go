@@ -154,8 +154,18 @@ func TestUploadRowAdmitsBothCallers(t *testing.T) {
 // openAttachmentAuthorizationTest returns storage, a Producer, and one Event.
 func openAttachmentAuthorizationTest(t *testing.T) (*store.SQLite, auth.Account, int) {
 	t.Helper()
+	return openAttachmentAuthorizationTestIn(t, t.TempDir())
+}
 
-	dataDir := t.TempDir()
+// openAttachmentAuthorizationTestIn is openAttachmentAuthorizationTest with
+// a caller-chosen data directory, for a test that changes the database
+// directly.
+func openAttachmentAuthorizationTestIn(
+	t *testing.T,
+	dataDir string,
+) (*store.SQLite, auth.Account, int) {
+	t.Helper()
+
 	systemCtx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
 	if err := store.Initialize(systemCtx, dataDir); err != nil {
 		t.Fatalf("initialize Attachment store: %v", err)

@@ -21,6 +21,12 @@ import (
 	"github.com/dotwaffle/beamers/internal/sessioncontrol"
 )
 
+// maxOperationsFormBodyBytes bounds one Operations form. The largest text is
+// in the cancel-session form: a public message and Crew notes of 10,000
+// characters each. At 12 bytes for each character that is 240,000 bytes.
+// The 8 KiB form limit stays as the allowance for the other fields.
+const maxOperationsFormBodyBytes = maxEncodedCharacterBytes*(10_000+10_000) + maxAuthBodyBytes
+
 type operationHandlers struct {
 	browser     frontendHandlers
 	activation  *activation.Service
@@ -69,7 +75,7 @@ func registerOperationRoutes(
 		competition: competitionService, displays: displayService, stream: stream,
 	}
 	route := backstagePageRoute()
-	route.maxBodyBytes = maxAuthBodyBytes
+	route.maxBodyBytes = maxOperationsFormBodyBytes
 	mux.HandleFunc("/backstage/events/{eventID}/operations", route, handlers.operations)
 }
 

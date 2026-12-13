@@ -22,8 +22,8 @@ func (AccountProfile) Mixin() []ent.Mixin {
 func (AccountProfile) Fields() []ent.Field {
 	return []ent.Field{
 		field.Int("account_id").Unique().Immutable(),
-		field.String("normalized_handle").NotEmpty().MaxLen(200).Unique().Immutable(),
-		field.String("display_name").NotEmpty().MaxLen(200),
+		field.String("normalized_handle").NotEmpty().MaxRuneLen(200).Unique().Immutable(),
+		field.String("display_name").NotEmpty().MaxRuneLen(200),
 		field.Bool("published").Default(false),
 		field.JSON("selected_entries", []profilevalue.Entry{}).Optional(),
 	}

@@ -15,7 +15,13 @@ import (
 	"github.com/dotwaffle/beamers/internal/sessioncontrol"
 )
 
-const maxSessionControlRPCBodyBytes = 64 << 10
+// maxSessionControlRPCBodyBytes bounds one Session Control RPC. The largest
+// fixed text is in CancelSession: a public message and Crew notes of 10,000
+// characters each. A JSON client that escapes each four-byte character as
+// "\uXXXX\uXXXX" sends 12 bytes for it, so the text is 12 x (10,000 +
+// 10,000) = 240,000 bytes. The earlier 64 KiB limit stays as the allowance
+// for the other fields.
+const maxSessionControlRPCBodyBytes = maxEncodedCharacterBytes*(10_000+10_000) + 64<<10
 
 func registerSessionControlRoutes(
 	mux *routeMux,

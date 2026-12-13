@@ -116,6 +116,34 @@ func MarkAttachmentVersionFinal(ctx context.Context, path string, versionID int)
 	})
 }
 
+// RequireCompetitionEntryResolution marks one test Entry Not Presented with
+// a required resolution, which is the state that a confirmed End leaves for
+// a deferred Entry.
+func RequireCompetitionEntryResolution(ctx context.Context, path string, entryID int) error {
+	if entryID <= 0 {
+		return errors.New("competition Entry ID must be positive")
+	}
+	return mutateSchema(path, func(database *sql.DB) error {
+		result, err := database.ExecContext(
+			ctx,
+			"UPDATE competition_entries "+
+				"SET presentation_status = 'NotPresented', resolution_required = true WHERE id = ?",
+			entryID,
+		)
+		if err != nil {
+			return fmt.Errorf("require Competition Entry resolution: %w", err)
+		}
+		updated, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("read Competition Entry update count: %w", err)
+		}
+		if updated != 1 {
+			return fmt.Errorf("require Competition Entry resolution: updated %d rows", updated)
+		}
+		return nil
+	})
+}
+
 // FailSessionRunUpdates installs a test-only trigger that forces target adjustment rollback.
 func FailSessionRunUpdates(ctx context.Context, path string) error {
 	return mutateSchema(path, func(database *sql.DB) error {

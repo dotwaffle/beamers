@@ -23,7 +23,21 @@ import (
 	"github.com/dotwaffle/beamers/internal/rundown"
 )
 
-const maxResultsRPCBodyBytes = 128 << 10
+const (
+	// resultsBodyAllowanceBytes is the earlier Results request limit. It
+	// stays as the allowance for the fields that have no fixed size:
+	// hidden fields, Standings, Awards, and the corrected Results items.
+	// A request with many rows can still be too large.
+	resultsBodyAllowanceBytes = 128 << 10
+	// maxResultsBodyBytes bounds one Results RPC and one Backstage Results
+	// form. The largest fixed text is in a Results Draft: 10,000 + 10,000 +
+	// 1,000 + 100 characters for the Crew Reason, the public explanation,
+	// the tally override reason, and the score unit. At 12 bytes for each
+	// character that is 253,200 bytes. A Results Correction has 10,000 +
+	// 10,000 characters, 240,000 bytes.
+	maxResultsBodyBytes = maxEncodedCharacterBytes*(10_000+10_000+1_000+100) +
+		resultsBodyAllowanceBytes
+)
 
 type backstageResultsHandlers struct {
 	browser frontendHandlers
@@ -45,7 +59,7 @@ func registerResultsFrontendRoutes(
 		results: resultsService,
 	}
 	route := backstagePageRoute()
-	route.maxBodyBytes = maxResultsRPCBodyBytes
+	route.maxBodyBytes = maxResultsBodyBytes
 	mux.HandleFunc("/backstage/events/{eventID}/results", route, handlers.page)
 }
 

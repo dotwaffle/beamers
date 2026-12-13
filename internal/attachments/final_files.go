@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/dotwaffle/beamers/internal/store"
 	"github.com/dotwaffle/beamers/internal/systemactor"
@@ -280,20 +281,54 @@ func finalFilesFiles(version store.FinalFileVersion) []FinalFilesFile {
 	return files
 }
 
+const (
+	// maxExportComponentBytes is the longest file or directory name that
+	// common filesystems accept. A name of 200 four-byte characters is 800
+	// bytes, so a component that includes it must be cut.
+	maxExportComponentBytes = 255
+	// maxExportExtensionBytes limits an extension only when the full
+	// filename does not fit, so that the stem always keeps most of the
+	// room.
+	maxExportExtensionBytes = 32
+)
+
 func labeledPath(label, kind string, id int) string {
-	return fmt.Sprintf("%s--%s-%d", safePathComponent(label), kind, id)
+	return boundedComponent(safePathComponent(label), fmt.Sprintf("--%s-%d", kind, id))
 }
 
 func exportedFilename(original string, attachmentID, version int) string {
 	extension := path.Ext(original)
-	stem := strings.TrimSuffix(original, extension)
-	return fmt.Sprintf(
-		"%s--attachment-%d-version-%d%s",
-		safePathComponent(stem),
-		attachmentID,
-		version,
-		safeExtension(extension),
-	)
+	stem := safePathComponent(strings.TrimSuffix(original, extension))
+	extension = safeExtension(extension)
+	suffix := fmt.Sprintf("--attachment-%d-version-%d", attachmentID, version)
+	if len(stem)+len(suffix)+len(extension) > maxExportComponentBytes {
+		extension = strings.TrimRight(truncateUTF8(extension, maxExportExtensionBytes), "-")
+	}
+	return boundedComponent(stem, suffix+extension)
+}
+
+// boundedComponent cuts stem so that stem and suffix together fit in one
+// path component. The suffix holds the IDs and stays whole, so two stems
+// that differ only after the cut still give distinct components.
+func boundedComponent(stem, suffix string) string {
+	budget := maxExportComponentBytes - len(suffix)
+	if len(stem) > budget {
+		stem = strings.TrimRight(truncateUTF8(stem, budget), "-")
+	}
+	return stem + suffix
+}
+
+// truncateUTF8 returns the longest prefix of value that is at most
+// maxBytes long and does not split a character.
+func truncateUTF8(value string, maxBytes int) string {
+	if len(value) <= maxBytes {
+		return value
+	}
+	cut := max(maxBytes, 0)
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut]
 }
 
 func safePathComponent(value string) string {
