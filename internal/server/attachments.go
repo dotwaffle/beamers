@@ -15,6 +15,13 @@ import (
 	"github.com/dotwaffle/beamers/internal/command"
 )
 
+// maxReopenWindowBodyBytes bounds one Reopen Window JSON request. The
+// largest text is the reason of 1000 characters. A JSON client that escapes
+// each four-byte character as "\uXXXX\uXXXX" sends 12 bytes for it, so the
+// text is 12 x 1000 = 12,000 bytes. The 8 KiB JSON limit stays as the
+// allowance for the other fields.
+const maxReopenWindowBodyBytes = maxEncodedCharacterBytes*attachments.MaxReopenReasonCharacters + maxAuthBodyBytes
+
 type attachmentHandlers struct {
 	authentication     *auth.Service
 	attachments        *attachments.Service
@@ -224,7 +231,7 @@ func (handlers attachmentHandlers) createReopenWindow(response http.ResponseWrit
 		return
 	}
 	var input attachments.ReopenInput
-	if err = decodeAuthJSON(response, request, &input); err != nil {
+	if err = decodeAuthJSONLimit(response, request, &input, maxReopenWindowBodyBytes); err != nil {
 		http.Error(response, "invalid request", http.StatusBadRequest)
 		return
 	}

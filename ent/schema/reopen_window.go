@@ -24,7 +24,7 @@ func (ReopenWindow) Fields() []ent.Field {
 		field.Int("event_id").Immutable(),
 		field.Enum("target_type").Values("Presentation", "Entry").Immutable(),
 		field.Int("target_id").Positive().Immutable(),
-		field.String("reason").NotEmpty().MaxLen(1000).Immutable(),
+		field.String("reason").NotEmpty().MaxRuneLen(1000).Immutable(),
 		field.Time("expires_at"),
 		field.Time("closed_at").Optional(),
 		field.Int("created_by_account_id").Positive().Immutable(),

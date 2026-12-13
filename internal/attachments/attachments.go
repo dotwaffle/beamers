@@ -74,6 +74,9 @@ var (
 const (
 	maxAttachmentBytes = 64 << 20
 	maxReopenDuration  = 7 * 24 * time.Hour
+	// MaxReopenReasonCharacters is the most characters that a Reopen
+	// Window reason can have.
+	MaxReopenReasonCharacters = 1000
 )
 
 // TargetKind is the closed owner vocabulary for scoped attachments.
@@ -1091,6 +1094,7 @@ func (service *Service) CreateReopenWindow(
 	if input.EventID <= 0 || input.TargetID <= 0 ||
 		(input.TargetType != TargetPresentation && input.TargetType != TargetEntry) ||
 		strings.TrimSpace(input.Reason) == "" ||
+		utf8.RuneCountInString(strings.TrimSpace(input.Reason)) > MaxReopenReasonCharacters ||
 		!input.ExpiresAt.After(now) || input.ExpiresAt.After(now.Add(maxReopenDuration)) {
 		return store.ReopenWindow{}, ErrInvalidInput
 	}

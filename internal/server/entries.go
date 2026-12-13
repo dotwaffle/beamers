@@ -1115,10 +1115,16 @@ func entryFormErrors(err error, values url.Values) (int, frontend.FormErrors) {
 
 func createReopenWindowFormErrors(values url.Values, targetID int) frontend.FormErrors {
 	var result frontend.FormErrors
-	if strings.TrimSpace(values.Get("reason")) == "" {
+	reason := strings.TrimSpace(values.Get("reason"))
+	if reason == "" {
 		result = append(result, frontend.FormError{
 			FieldID: frontend.WorkflowFieldID("create-reopen-window", targetID, 0, 0, "reason"),
 			Label:   "Reopen reason", Message: "is required",
+		})
+	} else if utf8.RuneCountInString(reason) > attachments.MaxReopenReasonCharacters {
+		result = append(result, frontend.FormError{
+			FieldID: frontend.WorkflowFieldID("create-reopen-window", targetID, 0, 0, "reason"),
+			Label:   "Reopen reason", Message: "must be at most 1000 characters",
 		})
 	}
 	if _, err := time.Parse("2006-01-02T15:04", strings.TrimSpace(values.Get("expires_at"))); err != nil {
