@@ -11,6 +11,7 @@ import (
 )
 
 func TestActivateEventCommitsGenerationReceiptAndAuditTogether(t *testing.T) {
+	t.Parallel()
 	installationStore := openEventTestInstallation(t)
 	now := time.Date(2026, time.July, 22, 17, 0, 0, 0, time.UTC)
 	administrator := bootstrapEventTestAdministrator(t, installationStore, now)
@@ -66,6 +67,7 @@ func TestActivateEventCommitsGenerationReceiptAndAuditTogether(t *testing.T) {
 }
 
 func TestActivateEventRollbackLeavesNoRoutingChange(t *testing.T) {
+	t.Parallel()
 	installationStore := openEventTestInstallation(t)
 	now := time.Date(2026, time.July, 22, 17, 0, 0, 0, time.UTC)
 	administrator := bootstrapEventTestAdministrator(t, installationStore, now)

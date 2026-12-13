@@ -122,6 +122,7 @@ func TestSessionDraftProspectsApplyTheRules(t *testing.T) {
 // from the Location that the same edit gives the Lane, else the stored
 // one.
 func TestCreationProspectInfersTheLocationThatTheEditGivesItsLane(t *testing.T) {
+	t.Parallel()
 	stored := func(int) (int, error) { return 4, nil }
 	created := validSessionCreate()
 	created.Lanes = []DraftTarget{{ID: 3}, {Ref: "new"}}
@@ -204,6 +205,7 @@ func TestHistoryProspectsRestoreEachChangeInOrder(t *testing.T) {
 // Detail Correction check reads the corrected value of each selected
 // detail and keeps the others.
 func TestCorrectedSessionFactsApplyEachSelectedDetail(t *testing.T) {
+	t.Parallel()
 	stored := sessionFactsOfCreation(validSessionCreate())
 	stored.locationIDs = []int{4}
 	after := SessionDetails{Title: "Bad\x07title", Speaker: strings.Repeat("s", 201), PublicDetails: strings.Repeat("p", 10001)}

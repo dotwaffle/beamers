@@ -6,6 +6,7 @@ import (
 )
 
 func TestSetFavoriteSessionIgnoresOnlyDuplicate(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installation := &SQLite{client: client}
 	ctx := hostMaintenanceContext(t.Context())
@@ -29,6 +30,7 @@ func TestSetFavoriteSessionIgnoresOnlyDuplicate(t *testing.T) {
 }
 
 func TestDisableAccountDetachesFavoriteSessions(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installation := &SQLite{client: client}
 	ctx := hostMaintenanceContext(t.Context())

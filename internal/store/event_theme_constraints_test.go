@@ -8,6 +8,7 @@ import (
 )
 
 func TestEventThemeSelectionRejectsAnotherEventsRevision(t *testing.T) {
+	t.Parallel()
 	installation := openEventTestInstallation(t)
 	ctx := hostMaintenanceContext(t.Context())
 	createEvent := func(name string) int {

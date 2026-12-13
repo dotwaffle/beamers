@@ -9,6 +9,7 @@ import (
 )
 
 func TestResultsPublicationAppendIsImmutableAndRevisionChecked(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installation := &SQLite{client: client}
 	event := createSchemaTestEvent(t, client)
@@ -214,6 +215,7 @@ func TestEventResultsPublicationRejectsNonMonotonicAppend(t *testing.T) {
 }
 
 func TestResultsPublicationRenderSourceFreezesEventLocaleAndContentLanguage(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installation := &SQLite{client: client}
 	event := createSchemaTestEvent(t, client)
@@ -264,6 +266,7 @@ func TestResultsPublicationRenderSourceFreezesEventLocaleAndContentLanguage(t *t
 }
 
 func TestPartialResultsCorrectionPreservesLockedUnreleasedItems(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installation := &SQLite{client: client}
 	event := createSchemaTestEvent(t, client)
@@ -359,6 +362,7 @@ func TestPartialResultsCorrectionPreservesLockedUnreleasedItems(t *testing.T) {
 }
 
 func TestProgressiveResultsAppendMatchesRetainedItemsByIdentity(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installation := &SQLite{client: client}
 	event := createSchemaTestEvent(t, client)
@@ -431,6 +435,7 @@ func TestProgressiveResultsAppendMatchesRetainedItemsByIdentity(t *testing.T) {
 }
 
 func TestStandaloneResultsReleaseStateIncludesRequiredEntryResolution(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installation := &SQLite{client: client}
 	event := createSchemaTestEvent(t, client)

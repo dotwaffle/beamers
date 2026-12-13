@@ -12,6 +12,7 @@ import (
 )
 
 func TestCapturePublicScheduleBaselineCommitsAllPublicSessions(t *testing.T) {
+	t.Parallel()
 	installationStore := openEventTestInstallation(t)
 	now := time.Date(2026, time.July, 23, 18, 0, 0, 0, time.UTC)
 	administrator := bootstrapEventTestAdministrator(t, installationStore, now)
@@ -149,6 +150,7 @@ func TestCapturePublicScheduleBaselineCommitsAllPublicSessions(t *testing.T) {
 }
 
 func TestCapturePublicScheduleBaselineAllowsEmptyEvent(t *testing.T) {
+	t.Parallel()
 	installationStore := openEventTestInstallation(t)
 	now := time.Date(2026, time.July, 23, 18, 0, 0, 0, time.UTC)
 	administrator := bootstrapEventTestAdministrator(t, installationStore, now)
@@ -177,6 +179,7 @@ func TestCapturePublicScheduleBaselineAllowsEmptyEvent(t *testing.T) {
 }
 
 func TestCapturePublicScheduleBaselineRejectsStaleAndRepeatedCapture(t *testing.T) {
+	t.Parallel()
 	installationStore := openEventTestInstallation(t)
 	now := time.Date(2026, time.July, 23, 18, 0, 0, 0, time.UTC)
 	administrator := bootstrapEventTestAdministrator(t, installationStore, now)

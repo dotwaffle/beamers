@@ -12,6 +12,7 @@ import (
 )
 
 func TestCompetitionBallotPresentationPrivacyEditsAndFreeze(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	storage := &SQLite{client: client}
 	ctx := hostMaintenanceContext(t.Context())
@@ -262,6 +263,7 @@ func TestCompetitionBallotPresentationPrivacyEditsAndFreeze(t *testing.T) {
 }
 
 func TestCloseVotingWindowCreatesAggregateTallyAndResultsDraft(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	storage := &SQLite{client: client}
 	ctx := hostMaintenanceContext(t.Context())

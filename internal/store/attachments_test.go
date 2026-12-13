@@ -6,6 +6,7 @@ import (
 )
 
 func TestReopenWindowActiveUsesExplicitServerTime(t *testing.T) {
+	t.Parallel()
 	expiresAt := time.Date(2026, time.July, 23, 15, 0, 0, 0, time.UTC)
 	if !reopenWindowActive(expiresAt, time.Time{}, expiresAt.Add(-time.Nanosecond)) {
 		t.Fatal("Reopen Window is inactive before its expiry")
@@ -19,6 +20,7 @@ func TestReopenWindowActiveUsesExplicitServerTime(t *testing.T) {
 }
 
 func TestEntryReopenWindowMustFollowRejectionClosure(t *testing.T) {
+	t.Parallel()
 	rejectedAt := time.Date(2026, time.July, 23, 15, 0, 0, 0, time.UTC)
 	now := rejectedAt.Add(time.Minute)
 	if entryReopenWindowActive(

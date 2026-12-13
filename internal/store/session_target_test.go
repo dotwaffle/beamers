@@ -10,6 +10,7 @@ import (
 )
 
 func TestTimingStateCollectsAffectedLanesOnce(t *testing.T) {
+	t.Parallel()
 	state := timingState{Sessions: []timingripple.Session{
 		{ID: 1, LaneIDs: []int{2, 1}},
 		{ID: 2, LaneIDs: []int{2, 3}},

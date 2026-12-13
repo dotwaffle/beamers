@@ -14,6 +14,7 @@ import (
 // of a refused Command ID reuse holds a Command ID of 200 four-byte
 // characters, the longest that command.ValidateID accepts.
 func TestCommandConflictAuditHoldsLongestCommandID(t *testing.T) {
+	t.Parallel()
 	installation := openEventTestInstallation(t)
 	now := time.Date(2026, time.July, 22, 12, 0, 0, 0, time.UTC)
 	administrator := bootstrapEventTestAdministrator(t, installation, now)
@@ -53,6 +54,7 @@ func TestCommandConflictAuditHoldsLongestCommandID(t *testing.T) {
 // Entry holds a reason of MaxAuditReasonCharacters four-byte characters,
 // the limit that the upgrade approval checks.
 func TestUpgradeAuditHoldsLongestReason(t *testing.T) {
+	t.Parallel()
 	installation := openEventTestInstallation(t)
 	ctx := hostMaintenanceContext(t.Context())
 	reason := strings.Repeat("\U00020000", MaxAuditReasonCharacters)

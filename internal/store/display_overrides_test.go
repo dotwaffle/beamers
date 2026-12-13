@@ -12,6 +12,7 @@ import (
 )
 
 func TestStageMessageTargetsCrewAndReplacesCurrentMessage(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installationStore := &SQLite{client: client}
 	internalContext := hostMaintenanceContext(t.Context())
@@ -172,6 +173,7 @@ func TestStageMessageTargetsCrewAndReplacesCurrentMessage(t *testing.T) {
 }
 
 func TestStageMessageConfigurationReportsCorruptPresetJSON(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installationStore := &SQLite{client: client}
 	internalContext := hostMaintenanceContext(t.Context())
@@ -196,6 +198,7 @@ func TestStageMessageConfigurationReportsCorruptPresetJSON(t *testing.T) {
 }
 
 func TestTechnicalDifficultiesCanTargetPublicAndCrewDisplays(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installationStore := &SQLite{client: client}
 	internalContext := hostMaintenanceContext(t.Context())
@@ -280,6 +283,7 @@ func TestTechnicalDifficultiesCanTargetPublicAndCrewDisplays(t *testing.T) {
 }
 
 func TestCommandEvidenceProbeRollsBackAllRows(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installationStore := &SQLite{client: client}
 	internalContext := hostMaintenanceContext(t.Context())
@@ -298,6 +302,7 @@ func TestCommandEvidenceProbeRollsBackAllRows(t *testing.T) {
 }
 
 func TestCommandEvidenceProbeIgnoresCallerChosenCommandIDs(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installationStore := &SQLite{client: client}
 	internalContext := hostMaintenanceContext(t.Context())
@@ -324,6 +329,7 @@ func TestCommandEvidenceProbeIgnoresCallerChosenCommandIDs(t *testing.T) {
 }
 
 func TestPersistDegradedEmergencyAlertKeepsProcessIdentityAndClearOrder(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installationStore := &SQLite{client: client}
 	internalContext := hostMaintenanceContext(t.Context())
@@ -388,6 +394,7 @@ func TestPersistDegradedEmergencyAlertKeepsProcessIdentityAndClearOrder(t *testi
 }
 
 func TestPriorityOverridesResolveTargetsAndRequireEmergencyConfirmation(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installationStore := &SQLite{client: client}
 	internalContext := hostMaintenanceContext(t.Context())

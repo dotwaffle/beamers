@@ -67,8 +67,10 @@ func onlyFailure(t *testing.T, state PublishState, selected ...int) string {
 // change that fixes the rule alone, else every candidate together, else
 // an edit of the Draft.
 func TestPublishFixSearchFindsTheSmallestSelection(t *testing.T) {
+	t.Parallel()
 	start := ruleStart.Add(-2 * time.Hour)
 	t.Run("only together", func(t *testing.T) {
+		t.Parallel()
 		state := checkState(
 			sessionUpdate(1, 7, 1, "minimum_duration", "14400"),
 			sessionUpdate(2, 7, 2, "planned_start", timeValue(start.Add(-2*time.Hour))),
@@ -81,12 +83,14 @@ func TestPublishFixSearchFindsTheSmallestSelection(t *testing.T) {
 		}
 	})
 	t.Run("no Effective change fixes it", func(t *testing.T) {
+		t.Parallel()
 		state := checkState(sessionUpdate(1, 7, 1, "minimum_duration", "14400"))
 		if failure := onlyFailure(t, state, 1); !strings.HasSuffix(failure, "Edit the Draft first: no other Draft change fixes this.") {
 			t.Errorf("failure = %q, want the edit advice", failure)
 		}
 	})
 	t.Run("a candidate of a Live Session is left out", func(t *testing.T) {
+		t.Parallel()
 		state := checkState(
 			sessionUpdate(1, 7, 1, "minimum_duration", "7200"),
 			sessionUpdate(2, 7, 2, "planned_end", timeValue(start.Add(3*time.Hour))),
@@ -97,6 +101,7 @@ func TestPublishFixSearchFindsTheSmallestSelection(t *testing.T) {
 		}
 	})
 	t.Run("a candidate whose closure reaches a Conflicted change is left out", func(t *testing.T) {
+		t.Parallel()
 		end := sessionUpdate(2, 7, 2, "planned_end", timeValue(start.Add(3*time.Hour)))
 		end.Dependencies = []int{3}
 		conflicted := sessionUpdate(3, 7, 2, "title", `"Corrected"`)
@@ -107,6 +112,7 @@ func TestPublishFixSearchFindsTheSmallestSelection(t *testing.T) {
 		}
 	})
 	t.Run("an unrelated failure does not block the fix", func(t *testing.T) {
+		t.Parallel()
 		// Session Eight uses Lane Three, whose creation depends on a
 		// Conflicted change, so only an edit fixes Eight. Session Seven
 		// loses its Lane, and adding Lane Two fixes it.
@@ -139,6 +145,7 @@ func TestPublishFixSearchFindsTheSmallestSelection(t *testing.T) {
 // writers do. A legacy empty Location list recorded after a Location
 // addition leaves no Location.
 func TestPublishCheckAppliesChangesInDraftRevisionOrder(t *testing.T) {
+	t.Parallel()
 	state := checkState(
 		sessionUpdate(1, 7, 3, "locations", "[]"),
 		sessionUpdate(2, 7, 2, "locations:5", "true"),
@@ -156,6 +163,7 @@ func TestPublishCheckAppliesChangesInDraftRevisionOrder(t *testing.T) {
 // check and the writers share: a creation sets every fact, and each
 // change then sets its own.
 func TestPublishedSessionFactsBuildsTheVersion(t *testing.T) {
+	t.Parallel()
 	creation := validSessionCreate()
 	encoded := `{"Title":"Talk","Type":"Break","AudienceVisibility":"Public","PlannedStart":` + timeValue(creation.PlannedStart) +
 		`,"PlannedEnd":` + timeValue(creation.PlannedEnd) + `,"TimingPolicy":"FixedEnd","MinimumDurationSeconds":1800,` +
@@ -182,6 +190,7 @@ func TestPublishedSessionFactsBuildsTheVersion(t *testing.T) {
 // candidate that makes the rule hold but breaks another rule is not a
 // fix. An end before the start hides the minimum duration comparison.
 func TestPublishFixSearchRefusesAFixThatBreaksAnotherRule(t *testing.T) {
+	t.Parallel()
 	start := ruleStart.Add(-2 * time.Hour)
 	state := checkState(
 		sessionUpdate(1, 7, 1, "minimum_duration", "7200"),
@@ -200,6 +209,7 @@ func TestPublishFixSearchRefusesAFixThatBreaksAnotherRule(t *testing.T) {
 // without a Published version, and then its Location, which the Lane
 // creation names by ID with no recorded dependency.
 func TestPublishFixSearchAddsCreationsRecursively(t *testing.T) {
+	t.Parallel()
 	laneCreation := PendingDraftChange{
 		ID: 3, Kind: "CreateLane", TargetType: draftTargetLane, TargetID: 3, FactKey: draftFactEntity,
 		PayloadJSON: evidence(`{"Name":"Three","Location":{"ID":5}}`), Status: "Effective", DraftRevision: 1,
@@ -226,6 +236,7 @@ func TestPublishFixSearchAddsCreationsRecursively(t *testing.T) {
 // make the rule hold, and with a later repair it gave a second, larger
 // fix.
 func TestPublishFixSearchLeavesOutAMemberRemovalForARule(t *testing.T) {
+	t.Parallel()
 	state := checkState(
 		sessionUpdate(1, 7, 1, "lanes:1", "false"),
 		sessionUpdate(2, 7, 2, "lanes:2", "true"),
@@ -241,8 +252,10 @@ func TestPublishFixSearchLeavesOutAMemberRemovalForARule(t *testing.T) {
 // that a fix must leave without a failure: the Lanes that the Session
 // uses, and each other version that the fix changes.
 func TestPublishFixSearchChecksEveryVersionThatAFixWrites(t *testing.T) {
+	t.Parallel()
 	start := ruleStart.Add(-2 * time.Hour)
 	t.Run("a Lane that the Session uses", func(t *testing.T) {
+		t.Parallel()
 		// Lane Three moves to Location Five, which has no Published
 		// version, and Session Seven gets Lane Three and a minimum
 		// duration that only the end fixes.
@@ -270,6 +283,7 @@ func TestPublishFixSearchChecksEveryVersionThatAFixWrites(t *testing.T) {
 		}
 	})
 	t.Run("another Session that the fix changes", func(t *testing.T) {
+		t.Parallel()
 		// The end of Seven depends on a minimum duration of Eight that
 		// Eight cannot hold.
 		end := sessionUpdate(2, 7, 2, "planned_end", timeValue(start.Add(3*time.Hour)))
@@ -289,6 +303,7 @@ func TestPublishFixSearchChecksEveryVersionThatAFixWrites(t *testing.T) {
 // without explain, as a Publish runs it, names each failure without a
 // fix.
 func TestPublishCheckWithoutExplainSkipsTheFixSearch(t *testing.T) {
+	t.Parallel()
 	state := checkState(
 		sessionUpdate(1, 7, 1, "lanes:1", "false"),
 		sessionUpdate(2, 7, 2, "lanes:2", "true"),

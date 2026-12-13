@@ -116,6 +116,7 @@ func TestDisplayOverrideTextCountsCharacters(t *testing.T) {
 // encoded form does not fit the Event field, is refused as invalid input,
 // not as an internal error.
 func TestStageMessagePresetsFitTheirField(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installationStore := &SQLite{client: client}
 	event := createSchemaTestEvent(t, client)

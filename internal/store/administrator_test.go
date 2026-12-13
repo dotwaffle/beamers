@@ -63,6 +63,7 @@ func disableTestAccount(ctx context.Context, installation *SQLite, accountID int
 // Administrator who can sign in is never disabled, and that an Administrator
 // without an active credential does not count as one.
 func TestDisableAccountKeepsOneUsableAdministrator(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, time.December, 12, 10, 0, 0, 0, time.UTC)
 	tests := []struct {
 		name    string
@@ -109,6 +110,7 @@ func TestDisableAccountKeepsOneUsableAdministrator(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			installation, ctx := openAdministratorTestInstallation(t)
 			target := createTestAdministrator(ctx, t, installation.client, "target")
 			installation.client.PasswordCredential.Create().SetAccountID(target.ID).
@@ -127,6 +129,7 @@ func TestDisableAccountKeepsOneUsableAdministrator(t *testing.T) {
 // TestConcurrentDisablesKeepOneAdministrator proves that two Administrators
 // who disable each other at the same time cannot both succeed.
 func TestConcurrentDisablesKeepOneAdministrator(t *testing.T) {
+	t.Parallel()
 	installation, ctx := openAdministratorTestInstallation(t)
 	now := time.Date(2026, time.December, 12, 10, 0, 0, 0, time.UTC)
 	accounts := make([]*ent.Account, 0, 2)
@@ -165,6 +168,7 @@ func TestConcurrentDisablesKeepOneAdministrator(t *testing.T) {
 // TestValidateNoHostSetupTokensRefusesAToken proves the check that a Restore
 // runs on the database of an archive.
 func TestValidateNoHostSetupTokensRefusesAToken(t *testing.T) {
+	t.Parallel()
 	installation, ctx := openAdministratorTestInstallation(t)
 	snapshot := func(name string) string {
 		path := filepath.Join(t.TempDir(), name)

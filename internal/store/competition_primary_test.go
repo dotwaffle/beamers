@@ -18,6 +18,7 @@ import (
 // Primary: the one Final Version becomes the projected Primary, and the
 // read-only Preflight leaves the stored readiness as it is.
 func TestCompetitionPreflightProjectsTheSoleFinalVersionAsPrimary(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	if err := Initialize(hostMaintenanceContext(t.Context()), dataDir); err != nil {
 		t.Fatalf("initialize Competition Preflight database: %v", err)

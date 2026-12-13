@@ -7,6 +7,7 @@ import (
 )
 
 func TestHostInterfaceModeAuditRecordsOnlyTransitions(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installation := &SQLite{client: client}
 

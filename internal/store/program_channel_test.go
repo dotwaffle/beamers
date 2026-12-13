@@ -45,6 +45,7 @@ func TestLoadProgramChannelAtDoesNotQueueBehindTheWriter(t *testing.T) {
 }
 
 func TestTakeProgramItemCommitsOutputAndEntryLockTogether(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installation := &SQLite{client: client}
 	fixtureContext := hostMaintenanceContext(t.Context())
@@ -138,6 +139,7 @@ func TestTakeProgramItemCommitsOutputAndEntryLockTogether(t *testing.T) {
 }
 
 func TestTakePrizegivingResultCommitsUnrevealedProgramOutput(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installation := &SQLite{client: client}
 	fixtureContext := hostMaintenanceContext(t.Context())
@@ -414,6 +416,7 @@ func TestTakePrizegivingResultCommitsUnrevealedProgramOutput(t *testing.T) {
 }
 
 func TestProgramCompetitionResultsOmitsUnreleasedAndCrewOnlyData(t *testing.T) {
+	t.Parallel()
 	score := "17.5"
 	found := CompetitionResultsDraft{
 		NoPublicCrewReason: "private reason",
@@ -474,6 +477,7 @@ func TestProgramCompetitionResultsOmitsUnreleasedAndCrewOnlyData(t *testing.T) {
 }
 
 func TestUnlockedPrizegivingCannotEnd(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installation := &SQLite{client: client}
 	fixtureContext := hostMaintenanceContext(t.Context())

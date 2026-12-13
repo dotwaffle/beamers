@@ -19,6 +19,7 @@ import (
 )
 
 func TestCompetitionPreflightUsesOneReadSnapshot(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	if err := Initialize(hostMaintenanceContext(t.Context()), dataDir); err != nil {
 		t.Fatalf("initialize Competition Preflight database: %v", err)
@@ -185,6 +186,7 @@ func TestCompetitionPreflightUsesOneReadSnapshot(t *testing.T) {
 }
 
 func TestCompetitionDeadlineClosesEntryHistory(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installation := &SQLite{client: client}
 	fixtureContext := hostMaintenanceContext(t.Context())
@@ -263,6 +265,7 @@ func TestCompetitionDeadlineClosesEntryHistory(t *testing.T) {
 }
 
 func TestTakeCompetitionEntrySlideLocksRunOrderAndPresentation(t *testing.T) {
+	t.Parallel()
 	client := openEntTestClient(t)
 	installation := &SQLite{client: client}
 	fixtureContext := hostMaintenanceContext(t.Context())

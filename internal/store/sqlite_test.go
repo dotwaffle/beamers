@@ -13,6 +13,7 @@ import (
 )
 
 func TestBaselineMigrationInitializesCompleteSQLite(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	if err := Initialize(hostMaintenanceContext(t.Context()), dataDir); err != nil {
 		t.Fatalf("initialize clean database: %v", err)
@@ -109,6 +110,7 @@ func TestBaselineMigrationInitializesCompleteSQLite(t *testing.T) {
 }
 
 func TestTelemetryOpenTracesOperationsWithoutSQLOrDSN(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	if err := Initialize(hostMaintenanceContext(t.Context()), dataDir); err != nil {
 		t.Fatalf("initialize database: %v", err)
@@ -150,6 +152,7 @@ func TestTelemetryOpenTracesOperationsWithoutSQLOrDSN(t *testing.T) {
 }
 
 func TestMigrationPlanRejectsUnknownCommittedPrefix(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	if err := Initialize(hostMaintenanceContext(t.Context()), dataDir); err != nil {
 		t.Fatalf("initialize fixture database: %v", err)
@@ -177,6 +180,7 @@ func TestMigrationPlanRejectsUnknownCommittedPrefix(t *testing.T) {
 }
 
 func TestDeclaredForwardWriterRangeAllowsNewerSchema(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	if err := Initialize(hostMaintenanceContext(t.Context()), dataDir); err != nil {
 		t.Fatalf("initialize installation: %v", err)
@@ -223,6 +227,7 @@ func TestDeclaredForwardWriterRangeAllowsNewerSchema(t *testing.T) {
 }
 
 func TestUnclassifiedMigrationRecordsClosedCompatibilityRange(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	if err := Initialize(hostMaintenanceContext(t.Context()), dataDir); err != nil {
 		t.Fatalf("initialize fixture database: %v", err)
@@ -278,6 +283,7 @@ func TestUnclassifiedMigrationRecordsClosedCompatibilityRange(t *testing.T) {
 }
 
 func TestAuthenticationCredentialsExpire(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	if err := Initialize(hostMaintenanceContext(t.Context()), dataDir); err != nil {
 		t.Fatalf("initialize authentication database: %v", err)
