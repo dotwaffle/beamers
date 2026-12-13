@@ -444,11 +444,12 @@ function createConsole(env) {
     }
     switch (outcome.kind) {
       case "resolved":
-        // A fresh refusal under another generation proves nothing about an
+        // A refusal under another generation proves nothing about an
         // earlier attempt, which a Restore may have removed together with
-        // its receipt.
-        if (entry.uncertain && outcome.code !== undefined && !outcome.replayed &&
-            outcome.generationChanged) {
+        // its receipt. A replayed refusal does not prove it either: its
+        // receipt can come from a retry after the Restore whose answer was
+        // also lost.
+        if (entry.uncertain && outcome.code !== undefined && outcome.generationChanged) {
           unknownOutcome(entry, outcome.message);
           break;
         }

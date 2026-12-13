@@ -496,33 +496,37 @@ test("a refusal after an uncertain attempt leaves the outcome unknown", async ()
   assert.ok(env.pendingButton("Dismiss"));
 });
 
-test("a fresh refusal of another generation after uncertainty leaves the outcome unknown", async () => {
-  for (const code of ["control_generation_stale", "permission_denied"]) {
-    const {env} = await started();
-    env.commandAnswers.push(
-      new Error("timeout"),
-      refusal(409, code, "Refused", {recorded: true, replayed: false, generation_changed: true}),
-    );
-    await click(env.node("#take"));
-    await click(env.node("#take"));
-    assert.match(env.pendingText(), /Take: outcome unknown/, code);
-    assert.equal(env.pendingButton("Retry exact Take"), undefined, code);
-    assert.ok(env.pendingButton("Dismiss"), code);
-    await click(env.node("#take"));
-    assert.equal(env.posts().length, 2, code);
-  }
-  for (const members of [
-    {replayed: true, generation_changed: true},
-    {replayed: false, generation_changed: false},
+test("a refusal of another generation after uncertainty leaves the outcome unknown", async () => {
+  for (const [code, replayed] of [
+    ["control_generation_stale", false],
+    ["permission_denied", false],
+    ["control_generation_stale", true],
   ]) {
+    const name = `${code} replayed=${replayed}`;
     const {env} = await started();
     env.commandAnswers.push(
       new Error("timeout"),
-      refusal(409, "control_generation_stale", "Refused", {recorded: true, ...members}),
+      refusal(409, code, "Refused", {recorded: true, replayed, generation_changed: true}),
     );
     await click(env.node("#take"));
     await click(env.node("#take"));
-    assert.equal(env.pendingText(), "", JSON.stringify(members));
+    assert.match(env.pendingText(), /Take: outcome unknown/, name);
+    assert.equal(env.pendingButton("Retry exact Take"), undefined, name);
+    assert.ok(env.pendingButton("Dismiss"), name);
+    await click(env.node("#take"));
+    assert.equal(env.posts().length, 2, name);
+  }
+  {
+    const {env} = await started();
+    env.commandAnswers.push(
+      new Error("timeout"),
+      refusal(409, "control_generation_stale", "Refused", {
+        recorded: true, replayed: false, generation_changed: false,
+      }),
+    );
+    await click(env.node("#take"));
+    await click(env.node("#take"));
+    assert.equal(env.pendingText(), "");
   }
   const {env} = await started();
   env.commandAnswers.push(refusal(409, "control_generation_stale", "Refused", {
@@ -531,6 +535,32 @@ test("a fresh refusal of another generation after uncertainty leaves the outcome
   await click(env.node("#take"));
   assert.equal(env.pendingText(), "");
   assert.match(env.node("#program-notice").textContent, /Refused/);
+});
+
+// A Take commits in generation G1 and its answer is lost. A Restore makes
+// G2 and removes the Take with its receipt. The first retry records a
+// stale-generation refusal in G2, and its answer is lost too. The second
+// retry gets that receipt replayed, which proves nothing about the Take.
+test("a replayed refusal after a Restore and two lost answers leaves the outcome unknown", async () => {
+  const {env} = await started();
+  env.commandAnswers.push(
+    new Error("answer lost"),
+    new Error("answer lost"),
+    refusal(409, "control_generation_stale", "Program control changed", {
+      recorded: true, replayed: true, generation_changed: true,
+    }),
+  );
+  await click(env.node("#take"));
+  env.channel = channel({control_generation: "g2"});
+  await click(env.node("#take"));
+  await click(env.node("#take"));
+  assert.equal(env.posts().length, 3);
+  const bodies = new Set(env.posts().map((request) => request.init.body));
+  assert.equal(bodies.size, 1);
+  assert.match(env.pendingText(), /^Take: outcome unknown: check Program Output \(Program control changed\)/);
+  assert.equal(env.pendingButton("Retry exact Take"), undefined);
+  assert.ok(env.pendingButton("Dismiss"));
+  assert.equal(env.node("#take").textContent, "Retry exact Take");
 });
 
 test("a build change on a command reloads once and keeps an uncertain entry", async () => {
