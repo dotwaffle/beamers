@@ -156,8 +156,6 @@ func (handlers programViewHandlers) events(response http.ResponseWriter, request
 			if !open {
 				return
 			}
-			// Only the channel read reconciles, so the stream commits
-			// nothing.
 			state, err = handlers.service.Current(
 				request.Context(), actor, eventID, sessionID,
 			)

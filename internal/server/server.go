@@ -124,17 +124,10 @@ func Run(ctx context.Context, config Config) error {
 	if err != nil {
 		return err
 	}
-	openConfig := operations.OpenConfig{
-		DataDir: config.DataDir, AttachmentsDir: attachmentsDir,
-		NotifyDisplays: displayStream.Notify,
-		NotifySchedule: scheduleStream.Notify,
-		NotifyProgram:  programStream.Notify,
-		NotifyVoting:   votingStream.Notify,
-	}
-	if config.Telemetry != nil && config.Telemetry.Enabled() {
-		openConfig.TracerProvider = config.TracerProvider
-		openConfig.MeterProvider = config.MeterProvider
-	}
+	openConfig := initialOpenConfig(config, attachmentsDir, processStreams{
+		displays: displayStream, schedule: scheduleStream,
+		program: programStream, voting: votingStream,
+	})
 	upgrade, upgradeErr := operations.PrepareUpgrade(ctx, openConfig)
 	var installation *operations.Installation
 	if upgradeErr != nil {
@@ -667,6 +660,29 @@ func shutdownPhaseContext(
 		ctx,
 		time.Now().Add(remaining*time.Duration(numerator)/time.Duration(denominator)),
 	)
+}
+
+// processStreams are the notification hubs of the process.
+type processStreams struct {
+	displays, schedule, program, voting *displaystream.Hub
+}
+
+// initialOpenConfig returns the configuration of the installation that the
+// process opens at start.
+func initialOpenConfig(config Config, attachmentsDir string, streams processStreams) operations.OpenConfig {
+	openConfig := operations.OpenConfig{
+		DataDir: config.DataDir, AttachmentsDir: attachmentsDir,
+		NotifyDisplays: streams.displays.Notify,
+		NotifySchedule: streams.schedule.Notify,
+		NotifyProgram:  streams.program.Notify,
+		NotifyVoting:   streams.voting.Notify,
+		Logger:         config.Logger,
+	}
+	if config.Telemetry != nil && config.Telemetry.Enabled() {
+		openConfig.TracerProvider = config.TracerProvider
+		openConfig.MeterProvider = config.MeterProvider
+	}
+	return openConfig
 }
 
 func runFinalizers(
