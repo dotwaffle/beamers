@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -478,7 +479,9 @@ func addPublishImpact(
 		// The writers apply the changes of a Session in Draft revision
 		// order, not in this order. A legacy change replaces the whole
 		// list, so the final list here can differ from the Published one.
-		// Each member that a change adds is therefore affected.
+		// Each member that a change adds is therefore affected. The
+		// Preview counts every membership that a selected change touches,
+		// so it can name a member that the final list does not keep.
 		added := map[string]map[int]struct{}{"lanes": laneIDs, "locations": locationIDs}[family]
 		if !membership {
 			var ids []int
@@ -592,13 +595,16 @@ func addPublishImpact(
 	}
 	// A Location can hold more than one Lane. Find each affected Location
 	// first, so that each Lane in an affected Location is affected, in any
-	// map order.
-	for laneID, locationID := range laneLocations {
+	// Lane order. The Lanes are visited in ID order, so that a test can
+	// give both orders.
+	laneOrder := slices.Sorted(maps.Keys(laneLocations))
+	for _, laneID := range laneOrder {
 		if _, selectedLane := laneIDs[laneID]; selectedLane {
-			locationIDs[locationID] = struct{}{}
+			locationIDs[laneLocations[laneID]] = struct{}{}
 		}
 	}
-	for laneID, locationID := range laneLocations {
+	for _, laneID := range laneOrder {
+		locationID := laneLocations[laneID]
 		_, selectedLane := laneIDs[laneID]
 		_, selectedLocation := locationIDs[locationID]
 		if selectedLane || selectedLocation {

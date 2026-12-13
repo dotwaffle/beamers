@@ -121,12 +121,13 @@ func TestPublishImpactIncludesPreviousAndNextSelectedPlacement(t *testing.T) {
 
 // TestPublishImpactNamesEachLaneOfAnAffectedLocation pins that a change
 // of one Lane affects each other Lane in its Location, because they share
-// the Displays of the Location.
+// the Displays of the Location. The impact visits the Lanes in ID order,
+// so the two cases give the changed Lane before and after the other Lane.
 func TestPublishImpactNamesEachLaneOfAnAffectedLocation(t *testing.T) {
-	for range 20 {
+	for _, changed := range []int{1, 2} {
 		preview := PublishPreview{
 			ChangeIDs: []int{4},
-			Changes:   []DraftChange{{ID: 4, TargetType: "Lane", TargetID: 1, FactKey: "name"}},
+			Changes:   []DraftChange{{ID: 4, TargetType: "Lane", TargetID: changed, FactKey: "name"}},
 		}
 		err := addPublishImpact(&preview, store.CrewRundownState{
 			Lanes: []store.PublishedLane{
@@ -141,7 +142,7 @@ func TestPublishImpactNamesEachLaneOfAnAffectedLocation(t *testing.T) {
 		}
 		if !slices.Equal(preview.AffectedLanes, []string{"Lane #1", "Lane #2"}) ||
 			!slices.Equal(preview.AffectedDisplays, []string{"Display #1 Shared"}) {
-			t.Fatalf("shared Location impact = %+v", preview)
+			t.Errorf("impact of a change of Lane %d = %+v", changed, preview)
 		}
 	}
 }
