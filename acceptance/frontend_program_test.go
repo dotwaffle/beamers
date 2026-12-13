@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -562,6 +564,47 @@ func TestCrewSkipsToFinalThroughJSON(t *testing.T) {
 // TestAResultCommandPublishesBeforeAnyRead pins that the Result command
 // itself publishes a revealed Result. The test fetches the public revision
 // after Skip to final and before it reads the channel again.
+// TestProgramChannelRefusesAnUnknownStoredResultState proves that the
+// channel read answers 500 internal when the store holds a Result Release
+// that the documented shape does not name. The channel never sends a value
+// that a client cannot read.
+func TestProgramChannelRefusesAnUnknownStoredResultState(t *testing.T) {
+	administrator, server := startAuthenticatedAdministrator(t)
+	fixture := newProgramResultFixture(t, administrator, server)
+	database, err := sql.Open(
+		"sqlite", "file:"+filepath.Join(server.dataDir, "beamers.db")+"?mode=rw&_pragma=busy_timeout(5000)",
+	)
+	if err != nil {
+		t.Fatalf("open the Program database: %v", err)
+	}
+	changed, err := database.ExecContext(t.Context(),
+		`UPDATE prizegivings
+		SET item_states = CAST(replace(CAST(item_states AS TEXT), '"release":"', '"release":"Unknown') AS BLOB)
+		WHERE ceremony_session_id = ? AND CAST(item_states AS TEXT) LIKE '%"release":"%'`,
+		fixture.ceremonyID,
+	)
+	if err != nil {
+		t.Fatalf("store an unknown Result Release: %v", err)
+	}
+	if rows, rowsErr := changed.RowsAffected(); rowsErr != nil || rows != 1 {
+		t.Fatalf("store an unknown Result Release: %d rows, error %v", rows, rowsErr)
+	}
+	if err = database.Close(); err != nil {
+		t.Fatalf("close the Program database: %v", err)
+	}
+	answer := fixture.program.send(
+		http.MethodGet, fmt.Sprintf("/crew/program/%d/channel?event_id=1", fixture.ceremonyID),
+		fixture.program.build, "",
+	)
+	var failure struct {
+		Code string `json:"code"`
+	}
+	if answer.status != http.StatusInternalServerError ||
+		json.Unmarshal(answer.body, &failure) != nil || failure.Code != "internal" {
+		t.Fatalf("channel read with an unknown Result Release = %d %s, want 500 internal", answer.status, answer.body)
+	}
+}
+
 func TestAResultCommandPublishesBeforeAnyRead(t *testing.T) {
 	administrator, server := startAuthenticatedAdministratorWithPublicListener(t)
 	fixture := newProgramResultFixture(t, administrator, server)
