@@ -78,12 +78,19 @@ func (harness *discardHarness) historyStatuses() []string {
 }
 
 // refused asserts that the history command writes nothing and fails with
-// the error that a Draft edit to the same configuration gives. It runs
-// that edit last, because a refused edit can write.
+// the error that a Draft edit to the same configuration gives.
 func (harness *discardHarness) refused(name string, changeID int, refusedEdit func() error) {
 	harness.t.Helper()
+	editErr := refusedEdit()
+	var want, got *rundown.ValidationError
+	if !errors.As(editErr, &want) {
+		harness.t.Fatalf("the Draft edit error = %v, want a validation error", editErr)
+	}
 	revision, statuses, before := harness.revision(), harness.historyStatuses(), harness.draftSession()
 	_, err := harness.history(name, changeID)
+	if !errors.As(err, &got) || got.Field != want.Field || got.Message != want.Message {
+		harness.t.Errorf("%s change %d = %v, want the Draft edit error %v", name, changeID, err, editErr)
+	}
 	if after := harness.revision(); after != revision {
 		harness.t.Errorf("%s: Draft revision = %d, want %d", name, after, revision)
 	}
@@ -95,14 +102,6 @@ func (harness *discardHarness) refused(name string, changeID int, refusedEdit fu
 		!slices.Equal(after.LaneIDs, before.LaneIDs) {
 		harness.t.Errorf("%s: Draft Session = %s %v %v, want %s %v %v", name,
 			after.Type, after.SubmissionDeadline, after.LaneIDs, before.Type, before.SubmissionDeadline, before.LaneIDs)
-	}
-	editErr := refusedEdit()
-	var want, got *rundown.ValidationError
-	if !errors.As(editErr, &want) {
-		harness.t.Fatalf("the Draft edit error = %v, want a validation error", editErr)
-	}
-	if !errors.As(err, &got) || got.Field != want.Field || got.Message != want.Message {
-		harness.t.Errorf("%s change %d = %v, want the Draft edit error %v", name, changeID, err, editErr)
 	}
 }
 

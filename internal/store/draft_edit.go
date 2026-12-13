@@ -7,6 +7,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 	"strconv"
@@ -134,11 +135,14 @@ func (transaction *CommandTx) EditDraft(
 	if err != nil {
 		return EditDraftResult{}, opaqueError("load Rundown Draft", err)
 	}
+	// The command records a refusal from EditDraft together with the
+	// writes made before it, so every check runs before the Draft revision
+	// advances. After that, an error is opaque and rolls the command back.
 	if referenceErr := transaction.validateDraftReferences(ctx, params); referenceErr != nil {
 		return EditDraftResult{}, referenceErr
 	}
-	if configurationErr := transaction.validateSessionDraftConfigurations(ctx, params); configurationErr != nil {
-		return EditDraftResult{}, configurationErr
+	if sessionErr := transaction.validateSessionDraftUpdates(ctx, params); sessionErr != nil {
+		return EditDraftResult{}, sessionErr
 	}
 	if params.ExpectedDraftRevision > current.DraftRevision {
 		return EditDraftResult{}, ErrDraftRevisionConflict
@@ -322,41 +326,101 @@ func (transaction *CommandTx) EditDraft(
 	return result, nil
 }
 
-func (transaction *CommandTx) validateSessionDraftConfigurations(
+// validateSessionDraftUpdates refuses Session updates that would leave a
+// Session in a configuration that its type does not allow or without a
+// Lane. It applies every update of one Session in order, as the write does.
+func (transaction *CommandTx) validateSessionDraftUpdates(
 	ctx context.Context,
 	params EditDraftParams,
 ) error {
+	prospects := make(map[int]*sessionDraftProspect)
 	for _, input := range params.Sessions {
 		if input.ID <= 0 {
 			continue
 		}
-		state, err := transaction.transaction.SessionDraft.Query().
-			Where(
-				sessiondraft.SessionIDEQ(input.ID),
-				sessiondraft.HasSessionWith(session.EventIDEQ(params.EventID)),
-			).
-			Only(ctx)
-		if ent.IsNotFound(err) {
+		prospect, loaded := prospects[input.ID]
+		if !loaded {
+			state, err := transaction.transaction.SessionDraft.Query().
+				Where(
+					sessiondraft.SessionIDEQ(input.ID),
+					sessiondraft.HasSessionWith(session.EventIDEQ(params.EventID)),
+				).
+				Only(ctx)
+			if ent.IsNotFound(err) {
+				return ErrDraftReference
+			}
+			if err != nil {
+				return opaqueError("validate Session Draft configuration", err)
+			}
+			laneIDs, err := state.QueryLanes().IDs(ctx)
+			if err != nil {
+				return opaqueError("validate Session Draft Lanes", err)
+			}
+			prospect = &sessionDraftProspect{
+				configuration: sessionDraftConfigurationOf(state),
+				lanes:         make(map[DraftTarget]struct{}, len(laneIDs)),
+			}
+			for _, id := range laneIDs {
+				prospect.lanes[DraftTarget{ID: id}] = struct{}{}
+			}
+			prospects[input.ID] = prospect
+		}
+		if err := prospect.apply(input); err != nil {
+			return err
+		}
+	}
+	for _, prospect := range prospects {
+		if err := prospect.configuration.validate(); err != nil {
+			return err
+		}
+		if err := requireSessionDraftLane(len(prospect.lanes)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sessionDraftProspect is the Session Draft that the updates of one edit
+// make. A Lane that the edit creates is known by its reference.
+type sessionDraftProspect struct {
+	configuration sessionDraftConfiguration
+	lanes         map[DraftTarget]struct{}
+}
+
+func (prospect *sessionDraftProspect) apply(input SessionDraftCreate) error {
+	for _, selected := range input.UpdateFields {
+		switch selected {
+		case "type":
+			prospect.configuration.sessionType = input.Type
+		case "upload_deadline":
+			prospect.configuration.uploadDeadline = input.UploadDeadline
+		case "submission_deadline":
+			prospect.configuration.submissionDeadline = input.SubmissionDeadline
+		case "entry_default_disposition":
+			prospect.configuration.entryDefaultDisposition = input.EntryDefaultDisposition
+		}
+	}
+	for _, membership := range []struct {
+		field   string
+		targets []DraftTarget
+	}{
+		{"add_lanes", input.AddLanes}, {"remove_lanes", input.RemoveLanes},
+		{"add_locations", input.AddLocations}, {"remove_locations", input.RemoveLocations},
+		{"add_tracks", input.AddTracks}, {"remove_tracks", input.RemoveTracks},
+	} {
+		if !containsString(input.UpdateFields, membership.field) {
+			continue
+		}
+		if len(membership.targets) == 0 {
 			return ErrDraftReference
 		}
-		if err != nil {
-			return opaqueError("validate Session Draft configuration", err)
-		}
-		prospective := sessionDraftConfigurationOf(state)
-		for _, selected := range input.UpdateFields {
-			switch selected {
-			case "type":
-				prospective.sessionType = input.Type
-			case "upload_deadline":
-				prospective.uploadDeadline = input.UploadDeadline
-			case "submission_deadline":
-				prospective.submissionDeadline = input.SubmissionDeadline
-			case "entry_default_disposition":
-				prospective.entryDefaultDisposition = input.EntryDefaultDisposition
+		for _, target := range membership.targets {
+			switch membership.field {
+			case "add_lanes":
+				prospect.lanes[target] = struct{}{}
+			case "remove_lanes":
+				delete(prospect.lanes, target)
 			}
-		}
-		if err := prospective.validate(); err != nil {
-			return err
 		}
 	}
 	return nil
@@ -412,9 +476,22 @@ func (transaction *CommandTx) validateDraftReferences(ctx context.Context, param
 	locationIDs := make(map[int]struct{})
 	laneIDs := make(map[int]struct{})
 	trackIDs := make(map[int]struct{})
+	for _, item := range params.Locations {
+		if item.ID > 0 {
+			locationIDs[item.ID] = struct{}{}
+		}
+	}
 	for _, item := range params.Lanes {
+		if item.ID > 0 {
+			laneIDs[item.ID] = struct{}{}
+		}
 		if item.Location.ID > 0 {
 			locationIDs[item.Location.ID] = struct{}{}
+		}
+	}
+	for _, item := range params.Tracks {
+		if item.ID > 0 {
+			trackIDs[item.ID] = struct{}{}
 		}
 	}
 	for _, item := range params.Sessions {
@@ -616,7 +693,7 @@ func (transaction *CommandTx) updateLocationDraft(
 ) ([]DraftChangeResult, error) {
 	identity, err := transaction.transaction.Location.Query().Where(location.IDEQ(input.ID), location.EventIDEQ(params.EventID)).Only(ctx)
 	if err != nil {
-		return nil, ErrDraftReference
+		return nil, opaqueError("load Draft Location identity", err)
 	}
 	state, err := identity.QueryDraft().Only(ctx)
 	if err != nil {
@@ -644,7 +721,7 @@ func (transaction *CommandTx) updateLaneDraft(
 ) ([]DraftChangeResult, error) {
 	identity, err := transaction.transaction.Lane.Query().Where(lane.IDEQ(input.ID), lane.EventIDEQ(params.EventID)).Only(ctx)
 	if err != nil {
-		return nil, ErrDraftReference
+		return nil, opaqueError("load Draft Lane identity", err)
 	}
 	state, err := identity.QueryDraft().Only(ctx)
 	if err != nil {
@@ -695,7 +772,7 @@ func (transaction *CommandTx) updateTrackDraft(
 ) ([]DraftChangeResult, error) {
 	identity, err := transaction.transaction.Track.Query().Where(track.IDEQ(input.ID), track.EventIDEQ(params.EventID)).Only(ctx)
 	if err != nil {
-		return nil, ErrDraftReference
+		return nil, opaqueError("load Draft Track identity", err)
 	}
 	state, err := identity.QueryDraft().Only(ctx)
 	if err != nil {
@@ -723,7 +800,7 @@ func (transaction *CommandTx) updateSessionDraft(
 ) ([]DraftChangeResult, error) {
 	identity, err := transaction.transaction.Session.Query().Where(session.IDEQ(input.ID), session.EventIDEQ(params.EventID)).Only(ctx)
 	if err != nil {
-		return nil, ErrDraftReference
+		return nil, opaqueError("load Draft Session identity", err)
 	}
 	state, err := identity.QueryDraft().Only(ctx)
 	if err != nil {
@@ -807,7 +884,7 @@ func (transaction *CommandTx) updateSessionDraft(
 				update.SetEntryDefaultDisposition(sessiondraft.EntryDefaultDisposition(input.EntryDefaultDisposition))
 			}
 		default:
-			return nil, ErrDraftReference
+			return nil, errors.New("unsupported Session Draft update field")
 		}
 		if reflect.DeepEqual(before, after) {
 			continue
@@ -867,13 +944,9 @@ func (transaction *CommandTx) updateSessionMemberships(
 		{"remove_tracks", "tracks", input.RemoveTracks, currentTrackIDs, creations.trackIDs, creations.trackChanges, false},
 	}
 	results := make([]DraftChangeResult, 0)
-	laneCount := len(currentLaneIDs)
 	for _, operation := range operations {
 		if !containsString(input.UpdateFields, operation.field) {
 			continue
-		}
-		if len(operation.targets) == 0 {
-			return nil, ErrDraftReference
 		}
 		for _, target := range operation.targets {
 			id, dependencyID, err := resolveDraftTarget(target, operation.localIDs, operation.localChanges)
@@ -888,10 +961,8 @@ func (transaction *CommandTx) updateSessionMemberships(
 			case "lanes":
 				if operation.adding {
 					update.AddLaneIDs(id)
-					laneCount++
 				} else {
 					update.RemoveLaneIDs(id)
-					laneCount--
 				}
 			case "locations":
 				if operation.adding {
@@ -920,9 +991,6 @@ func (transaction *CommandTx) updateSessionMemberships(
 			}
 			results = append(results, draftChangeResult(change))
 		}
-	}
-	if err := requireSessionDraftLane(laneCount); err != nil {
-		return nil, err
 	}
 	return results, nil
 }
@@ -1130,7 +1198,7 @@ func resolveDraftTarget(target DraftTarget, localIDs, localChanges map[string]in
 	}
 	id := localIDs[target.Ref]
 	if id == 0 {
-		return 0, 0, ErrDraftReference
+		return 0, 0, errors.New("unresolved batch-local Draft target")
 	}
 	return id, localChanges[target.Ref], nil
 }
