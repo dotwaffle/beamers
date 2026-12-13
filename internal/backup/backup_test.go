@@ -429,11 +429,11 @@ func testBackupRetainsSecureCreateAccountReceipt(t *testing.T, mode Mode) {
 	if err != nil {
 		t.Fatalf("create authentication service: %v", err)
 	}
-	bootstrap, err := authentication.IssueBootstrap(ctx)
+	bootstrap, err := authentication.Accounts().IssueBootstrap(ctx)
 	if err != nil {
 		t.Fatalf("issue bootstrap: %v", err)
 	}
-	session, err := authentication.BootstrapAdministrator(
+	session, err := authentication.Accounts().BootstrapAdministrator(
 		ctx,
 		bootstrap,
 		"Ada Admin",
@@ -442,7 +442,7 @@ func testBackupRetainsSecureCreateAccountReceipt(t *testing.T, mode Mode) {
 	if err != nil {
 		t.Fatalf("bootstrap Administrator: %v", err)
 	}
-	created, err := authentication.CreateAccount(
+	created, err := authentication.Accounts().CreateAccount(
 		ctx,
 		session.Account,
 		"Pat Producer",
@@ -548,7 +548,7 @@ func testBackupRetainsSecureCreateAccountReceipt(t *testing.T, mode Mode) {
 	if err != nil {
 		t.Fatalf("create restored authentication service: %v", err)
 	}
-	retried, err := restoredAuth.CreateAccount(
+	retried, err := restoredAuth.Accounts().CreateAccount(
 		ctx,
 		session.Account,
 		"Pat Producer",
@@ -558,14 +558,14 @@ func testBackupRetainsSecureCreateAccountReceipt(t *testing.T, mode Mode) {
 	if err != nil || !reflect.DeepEqual(retried, created) {
 		t.Fatalf("retry restored Account = %+v, %v; want %+v", retried, err, created)
 	}
-	audits, err := restoredAuth.ListAuditEntries(ctx, session.Account)
+	audits, err := restoredAuth.Accounts().ListAuditEntries(ctx, session.Account)
 	if err != nil {
 		t.Fatalf("list restored Audit Entries: %v", err)
 	}
 	if len(audits) != 1 {
 		t.Fatalf("restored Audit Entry count = %d, want 1", len(audits))
 	}
-	if _, err = restoredAuth.CreateAccount(
+	if _, err = restoredAuth.Accounts().CreateAccount(
 		ctx,
 		session.Account,
 		"Different Account",
@@ -574,7 +574,7 @@ func testBackupRetainsSecureCreateAccountReceipt(t *testing.T, mode Mode) {
 	); !errors.Is(err, auth.ErrCommandConflict) {
 		t.Fatalf("reused consumed Command ID error = %v", err)
 	}
-	accounts, err := restoredAuth.ListAccounts(ctx, session.Account)
+	accounts, err := restoredAuth.Accounts().ListAccounts(ctx, session.Account)
 	if err != nil {
 		t.Fatalf("list restored Accounts: %v", err)
 	}

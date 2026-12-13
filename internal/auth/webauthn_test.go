@@ -18,7 +18,7 @@ func TestWebAuthnCeremoniesHaveABoundedMemory(t *testing.T) {
 	}
 
 	for range maxWebAuthnCeremonies + 1 {
-		if _, err := service.BeginWebAuthnRegistration(t.Context(), account, rp); err != nil {
+		if _, err := service.Credentials().BeginWebAuthnRegistration(t.Context(), account, rp); err != nil {
 			t.Fatalf("fill WebAuthn ceremony limit: %v", err)
 		}
 	}
@@ -33,7 +33,7 @@ func TestWebAuthnCeremoniesHaveABoundedMemory(t *testing.T) {
 
 func TestWebAuthnRejectsIPAddressRelyingParty(t *testing.T) {
 	service, account := openAccountTestService(t)
-	_, err := service.BeginWebAuthnRegistration(
+	_, err := service.Credentials().BeginWebAuthnRegistration(
 		t.Context(),
 		account,
 		WebAuthnRelyingParty{
@@ -53,11 +53,11 @@ func TestWebAuthnRejectsIPAddressRelyingParty(t *testing.T) {
 func TestRevokeUnknownWebAuthnCredentialAgreesFreshAndReplayed(t *testing.T) {
 	service, account := openAccountTestService(t)
 
-	err := service.RevokeWebAuthnCredential(t.Context(), account, 4321, "revoke-unknown-webauthn")
+	err := service.Credentials().RevokeWebAuthnCredential(t.Context(), account, 4321, "revoke-unknown-webauthn")
 	if !errors.Is(err, ErrInvalidSession) {
 		t.Fatalf("fresh revoke unknown WebAuthn Credential error = %v, want %v", err, ErrInvalidSession)
 	}
-	replayErr := service.RevokeWebAuthnCredential(
+	replayErr := service.Credentials().RevokeWebAuthnCredential(
 		t.Context(), account, 4321, "revoke-unknown-webauthn",
 	)
 	if !errors.Is(replayErr, ErrInvalidSession) {
@@ -74,7 +74,7 @@ func TestWebAuthnCredentialLifecycleSurvivesRestart(t *testing.T) {
 	authenticator := virtualwebauthn.NewAuthenticator()
 	credential := virtualwebauthn.NewCredential(virtualwebauthn.KeyTypeEC2)
 
-	registration, err := service.BeginWebAuthnRegistration(t.Context(), account, rp)
+	registration, err := service.Credentials().BeginWebAuthnRegistration(t.Context(), account, rp)
 	if err != nil {
 		t.Fatalf("begin WebAuthn registration: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestWebAuthnCredentialLifecycleSurvivesRestart(t *testing.T) {
 		credential,
 		*options,
 	)
-	registered, err := service.FinishWebAuthnRegistration(
+	registered, err := service.Credentials().FinishWebAuthnRegistration(
 		t.Context(),
 		account,
 		rp,
@@ -112,7 +112,7 @@ func TestWebAuthnCredentialLifecycleSurvivesRestart(t *testing.T) {
 	if err = json.Indent(&formatted, []byte(response), "", "  "); err != nil {
 		t.Fatalf("reformat WebAuthn registration response: %v", err)
 	}
-	replayed, err := service.FinishWebAuthnRegistration(
+	replayed, err := service.Credentials().FinishWebAuthnRegistration(
 		t.Context(),
 		account,
 		rp,
@@ -125,13 +125,13 @@ func TestWebAuthnCredentialLifecycleSurvivesRestart(t *testing.T) {
 	}
 	authenticator.AddCredential(credential)
 
-	if err = service.RemovePassword(t.Context(), account, "remove-password"); err != nil {
+	if err = service.Credentials().RemovePassword(t.Context(), account, "remove-password"); err != nil {
 		t.Fatalf("remove password after WebAuthn registration: %v", err)
 	}
-	if err = service.RemovePassword(t.Context(), account, "remove-password"); err != nil {
+	if err = service.Credentials().RemovePassword(t.Context(), account, "remove-password"); err != nil {
 		t.Fatalf("retry password removal: %v", err)
 	}
-	if _, signInErr := service.SignIn(
+	if _, signInErr := service.Sessions().SignIn(
 		t.Context(),
 		account.Handle,
 		"administrator password", CrewSession); !errors.Is(signInErr, ErrAuthenticationFailed) {
@@ -148,7 +148,7 @@ func TestWebAuthnCredentialLifecycleSurvivesRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restart authentication service: %v", err)
 	}
-	signIn, err := restarted.BeginWebAuthnSignIn(t.Context(), account.Handle, rp)
+	signIn, err := restarted.Credentials().BeginWebAuthnSignIn(t.Context(), account.Handle, rp)
 	if err != nil {
 		t.Fatalf("begin WebAuthn sign-in after restart: %v", err)
 	}
@@ -168,7 +168,7 @@ func TestWebAuthnCredentialLifecycleSurvivesRestart(t *testing.T) {
 		credential,
 		*assertion,
 	)
-	session, err := restarted.FinishWebAuthnSignIn(
+	session, err := restarted.Credentials().FinishWebAuthnSignIn(
 		t.Context(),
 		rp,
 		signIn.CeremonyID,
@@ -177,20 +177,20 @@ func TestWebAuthnCredentialLifecycleSurvivesRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("finish WebAuthn sign-in after restart: %v", err)
 	}
-	if _, crewErr := restarted.Authenticate(RequireCrewSession(t.Context()), session.Token); !errors.Is(crewErr, ErrInvalidSession) {
+	if _, crewErr := restarted.Sessions().Authenticate(RequireCrewSession(t.Context()), session.Token); !errors.Is(crewErr, ErrInvalidSession) {
 		t.Fatalf("public session on a Crew route error = %v, want %v", crewErr, ErrInvalidSession)
 	}
 	if session.Account.ID != account.ID || session.Token == "" {
 		t.Fatalf("WebAuthn Account session = %+v", session)
 	}
-	if authenticated, authErr := restarted.Authenticate(
+	if authenticated, authErr := restarted.Sessions().Authenticate(
 		t.Context(),
 		session.Token,
 	); authErr != nil || authenticated.ID != account.ID {
 		t.Fatalf("authenticate WebAuthn session = %+v, %v", authenticated, authErr)
 	}
 
-	if err = restarted.RevokeWebAuthnCredential(
+	if err = restarted.Credentials().RevokeWebAuthnCredential(
 		t.Context(),
 		account,
 		registered.ID,
@@ -198,7 +198,7 @@ func TestWebAuthnCredentialLifecycleSurvivesRestart(t *testing.T) {
 	); !errors.Is(err, ErrFinalCredential) {
 		t.Fatalf("revoke final WebAuthn Credential error = %v, want %v", err, ErrFinalCredential)
 	}
-	audits, err := restarted.ListAuditEntries(t.Context(), account)
+	audits, err := restarted.Accounts().ListAuditEntries(t.Context(), account)
 	if err != nil {
 		t.Fatalf("list WebAuthn Audit Entries: %v", err)
 	}
@@ -264,7 +264,7 @@ func TestWebAuthnRegistrationFailsClosedForInvalidCeremonies(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			registration, err := service.BeginWebAuthnRegistration(t.Context(), account, rp)
+			registration, err := service.Credentials().BeginWebAuthnRegistration(t.Context(), account, rp)
 			if err != nil {
 				t.Fatalf("begin WebAuthn registration: %v", err)
 			}
@@ -276,7 +276,7 @@ func TestWebAuthnRegistrationFailsClosedForInvalidCeremonies(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse WebAuthn registration options: %v", err)
 			}
-			_, err = service.FinishWebAuthnRegistration(
+			_, err = service.Credentials().FinishWebAuthnRegistration(
 				t.Context(),
 				account,
 				rp,

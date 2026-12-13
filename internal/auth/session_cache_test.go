@@ -17,26 +17,26 @@ func degradeAfterWarmUp(service *Service) {
 // degraded.
 func TestDisabledAccountLeavesTheSessionCache(t *testing.T) {
 	service, administrator := openHostTestService(t)
-	member, err := service.CreateAccount(
+	member, err := service.Accounts().CreateAccount(
 		t.Context(), administrator, "Mel Member", "member correct horse battery", "create-member",
 	)
 	if err != nil {
 		t.Fatalf("create Account: %v", err)
 	}
-	session, err := service.SignIn(t.Context(), member.Handle, "member correct horse battery", CrewSession)
+	session, err := service.Sessions().SignIn(t.Context(), member.Handle, "member correct horse battery", CrewSession)
 	if err != nil {
 		t.Fatalf("sign in: %v", err)
 	}
-	if _, err = service.AuthenticatePreviouslyValidated(t.Context(), session.Token); err != nil {
+	if _, err = service.Sessions().AuthenticatePreviouslyValidated(t.Context(), session.Token); err != nil {
 		t.Fatalf("validate session: %v", err)
 	}
-	if err = service.DisableAccount(
+	if err = service.Accounts().DisableAccount(
 		t.Context(), administrator, member.ID, "disable-member", "access_revoked",
 	); err != nil {
 		t.Fatalf("disable Account: %v", err)
 	}
 	degradeAfterWarmUp(service)
-	if _, err = service.AuthenticatePreviouslyValidated(t.Context(), session.Token); err == nil {
+	if _, err = service.Sessions().AuthenticatePreviouslyValidated(t.Context(), session.Token); err == nil {
 		t.Fatal("the session of a disabled Account authenticated from the cache")
 	}
 }
@@ -45,7 +45,7 @@ func TestDisabledAccountLeavesTheSessionCache(t *testing.T) {
 // older than a revocation cannot put the session back into the cache.
 func TestStaleLookupDoesNotCacheARevokedSession(t *testing.T) {
 	service, administrator := openHostTestService(t)
-	session, err := service.SignIn(t.Context(), administrator.Handle, "administrator password", CrewSession)
+	session, err := service.Sessions().SignIn(t.Context(), administrator.Handle, "administrator password", CrewSession)
 	if err != nil {
 		t.Fatalf("sign in: %v", err)
 	}
@@ -81,19 +81,19 @@ func TestStaleLookupDoesNotCacheARevokedSession(t *testing.T) {
 		}
 	}
 	count := service.sessionRevocationCount()
-	if _, err = service.Authenticate(t.Context(), newTestToken(t, service)); !errors.Is(err, ErrInvalidSession) {
+	if _, err = service.Sessions().Authenticate(t.Context(), newTestToken(t, service)); !errors.Is(err, ErrInvalidSession) {
 		t.Fatalf("unknown token error = %v, want %v", err, ErrInvalidSession)
 	}
 	if service.sessionRevocationCount() != count {
 		t.Error("a lookup of an unknown token counted as a revocation")
 	}
-	if err = service.SignOut(t.Context(), newTestToken(t, service)); err != nil {
+	if err = service.Sessions().SignOut(t.Context(), newTestToken(t, service)); err != nil {
 		t.Fatalf("sign out an unknown token: %v", err)
 	}
 	if service.sessionRevocationCount() != count {
 		t.Error("a sign-out of an unknown token counted as a revocation")
 	}
-	if err = service.SignOut(t.Context(), session.Token); err != nil {
+	if err = service.Sessions().SignOut(t.Context(), session.Token); err != nil {
 		t.Fatalf("sign out: %v", err)
 	}
 	if service.sessionRevocationCount() == count {

@@ -131,7 +131,7 @@ func (handlers *federationHandlers) begin(
 			http.Error(response, "authentication required", http.StatusUnauthorized)
 			return
 		}
-		actor, err := handlers.authentication.Authenticate(request.Context(), cookie.Value)
+		actor, err := handlers.authentication.Sessions().Authenticate(request.Context(), cookie.Value)
 		if errors.Is(err, auth.ErrInvalidSession) {
 			http.Error(response, "authentication required", http.StatusUnauthorized)
 			return
@@ -227,7 +227,7 @@ func (handlers *federationHandlers) callback(
 		handlers.finishLink(response, request, flow, identity)
 		return
 	}
-	session, _, err := handlers.authentication.FederatedSignIn(
+	session, _, err := handlers.authentication.Federation().FederatedSignIn(
 		request.Context(),
 		"sceneid",
 		identity.Subject,
@@ -259,7 +259,7 @@ func (handlers *federationHandlers) finishLink(
 		http.Error(response, "authentication required", http.StatusUnauthorized)
 		return
 	}
-	actor, err := handlers.authentication.Authenticate(request.Context(), cookie.Value)
+	actor, err := handlers.authentication.Sessions().Authenticate(request.Context(), cookie.Value)
 	if errors.Is(err, auth.ErrInvalidSession) || err == nil && actor.ID != flow.accountID {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
 		return
@@ -268,7 +268,7 @@ func (handlers *federationHandlers) finishLink(
 		handlers.failure(response, request, "authenticate SceneID link callback", err)
 		return
 	}
-	_, err = handlers.authentication.LinkFederatedIdentity(
+	_, err = handlers.authentication.Federation().LinkFederatedIdentity(
 		request.Context(),
 		actor,
 		"sceneid",
@@ -324,7 +324,7 @@ func (handlers *federationHandlers) finishProof(
 		return
 	}
 	sessionHash := sha256.Sum256([]byte(cookie.Value))
-	actor, err := handlers.authentication.Authenticate(request.Context(), cookie.Value)
+	actor, err := handlers.authentication.Sessions().Authenticate(request.Context(), cookie.Value)
 	if errors.Is(err, auth.ErrInvalidSession) || err == nil && (actor.ID != flow.accountID ||
 		subtle.ConstantTimeCompare(sessionHash[:], flow.proof.sessionHash[:]) != 1) {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
@@ -334,7 +334,7 @@ func (handlers *federationHandlers) finishProof(
 		handlers.failure(response, request, "authenticate SceneID proof callback", err)
 		return
 	}
-	err = handlers.authentication.ProveWithFederatedIdentity(
+	err = handlers.authentication.Proofs().ProveWithFederatedIdentity(
 		request.Context(), actor, cookie.Value, flow.proof.change, flow.proof.accountID,
 		"sceneid", identity.Subject,
 	)

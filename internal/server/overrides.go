@@ -781,12 +781,12 @@ func (handlers overrideHandlers) commandContext(
 	}
 	var actor auth.Account
 	if allowDegraded {
-		actor, err = handlers.authentication.AuthenticatePreviouslyValidated(
+		actor, err = handlers.authentication.Sessions().AuthenticatePreviouslyValidated(
 			request.Context(),
 			cookie.Value,
 		)
 	} else {
-		actor, err = handlers.authentication.Authenticate(request.Context(), cookie.Value)
+		actor, err = handlers.authentication.Sessions().Authenticate(request.Context(), cookie.Value)
 	}
 	if allowDegraded && handlers.service.DegradedCause() != nil {
 		handlers.logDegradedEmergency(

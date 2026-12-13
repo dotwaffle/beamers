@@ -33,7 +33,7 @@ func TestAccountTextCountsCharacters(t *testing.T) {
 	}
 	for _, refusal := range registrationRefusals {
 		t.Run("refuse registration "+refusal.name, func(t *testing.T) {
-			if _, registerErr := service.Register(
+			if _, registerErr := service.Accounts().Register(
 				t.Context(), refusal.handle, refusal.displayName, password,
 			); !errors.Is(registerErr, ErrInvalidAccountDetails) {
 				t.Fatalf("registration with a %s of 201 characters: error = %v, want %v",
@@ -41,7 +41,7 @@ func TestAccountTextCountsCharacters(t *testing.T) {
 			}
 		})
 	}
-	registered, err := service.Register(t.Context(), fourByteText(200), fourByteText(200), password)
+	registered, err := service.Accounts().Register(t.Context(), fourByteText(200), fourByteText(200), password)
 	if err != nil {
 		t.Fatalf("register an Account at every character limit: %v", err)
 	}
@@ -50,27 +50,27 @@ func TestAccountTextCountsCharacters(t *testing.T) {
 			utf8.RuneCountInString(registered.Handle), utf8.RuneCountInString(registered.Name))
 	}
 
-	session, err := service.SignIn(t.Context(), fourByteText(200), password, CrewSession)
+	session, err := service.Sessions().SignIn(t.Context(), fourByteText(200), password, CrewSession)
 	if err != nil {
 		t.Fatalf("sign in the registered Account: %v", err)
 	}
-	authenticated, err := service.Authenticate(t.Context(), session.Token)
+	authenticated, err := service.Sessions().Authenticate(t.Context(), session.Token)
 	if err != nil {
 		t.Fatalf("authenticate the registered Account: %v", err)
 	}
-	if err = service.UpdateProfile(
+	if err = service.Profiles().UpdateProfile(
 		t.Context(), authenticated, fourByteText(201), true, nil, "refuse-long-profile-name",
 	); !errors.Is(err, ErrInvalidAccountDetails) {
 		t.Fatalf("Public Profile display name of 201 characters: error = %v, want %v", err, ErrInvalidAccountDetails)
 	}
-	if err = service.UpdateProfile(
+	if err = service.Profiles().UpdateProfile(
 		t.Context(), authenticated, fourByteText(200), true, nil, "publish-profile-at-character-limit",
 	); err != nil {
 		t.Fatalf("publish a Public Profile at the character limit: %v", err)
 	}
 
 	rp := WebAuthnRelyingParty{ID: "beamers.test", Origin: "https://beamers.test", DisplayName: "Beamers"}
-	registration, err := service.BeginWebAuthnRegistration(t.Context(), administrator, rp)
+	registration, err := service.Credentials().BeginWebAuthnRegistration(t.Context(), administrator, rp)
 	if err != nil {
 		t.Fatalf("begin WebAuthn registration: %v", err)
 	}
@@ -88,12 +88,12 @@ func TestAccountTextCountsCharacters(t *testing.T) {
 		virtualwebauthn.NewCredential(virtualwebauthn.KeyTypeEC2),
 		*options,
 	)
-	if _, err = service.FinishWebAuthnRegistration(
+	if _, err = service.Credentials().FinishWebAuthnRegistration(
 		t.Context(), administrator, rp, registration.CeremonyID, fourByteText(201), []byte(response),
 	); !errors.Is(err, ErrInvalidAccountDetails) {
 		t.Fatalf("WebAuthn Credential name of 201 characters: error = %v, want %v", err, ErrInvalidAccountDetails)
 	}
-	credential, err := service.FinishWebAuthnRegistration(
+	credential, err := service.Credentials().FinishWebAuthnRegistration(
 		t.Context(), administrator, rp, registration.CeremonyID, fourByteText(200), []byte(response),
 	)
 	if err != nil {
@@ -111,18 +111,18 @@ func TestAccountTextCountsCharacters(t *testing.T) {
 // an internal error.
 func TestRecoveryReasonCountsCharacters(t *testing.T) {
 	service, administrator := openAccountTestService(t)
-	participant, err := service.Register(
+	participant, err := service.Accounts().Register(
 		t.Context(), "recovery-participant", "Recovery Participant", "recovery correct horse battery staple",
 	)
 	if err != nil {
 		t.Fatalf("register the recovery participant: %v", err)
 	}
-	if _, err = service.IssueRecoveryToken(
+	if _, err = service.Recovery().IssueRecoveryToken(
 		t.Context(), administrator, participant.ID, fourByteText(1001), "refuse-long-recovery-reason",
 	); !errors.Is(err, ErrRecoveryReasonRequired) {
 		t.Fatalf("recovery reason of 1001 characters: error = %v, want %v", err, ErrRecoveryReasonRequired)
 	}
-	token, err := service.IssueRecoveryToken(
+	token, err := service.Recovery().IssueRecoveryToken(
 		t.Context(), administrator, participant.ID, fourByteText(1000), "issue-recovery-at-reason-limit",
 	)
 	if err != nil {

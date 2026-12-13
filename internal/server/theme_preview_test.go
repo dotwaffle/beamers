@@ -24,7 +24,7 @@ type themePreviewTest struct {
 func newThemePreviewTest(t *testing.T) themePreviewTest {
 	t.Helper()
 	app, sessionToken, installation, _ := newDiagnosticsTestApplication(t, loopbackListener())
-	actor, err := installation.Authentication().Authenticate(t.Context(), sessionToken)
+	actor, err := installation.Authentication().Sessions().Authenticate(t.Context(), sessionToken)
 	if err != nil {
 		t.Fatalf("authenticate Administrator: %v", err)
 	}

@@ -102,11 +102,11 @@ func TestSceneIDBrowserFlowNeverMergesMutableProfiles(t *testing.T) {
 			t.Errorf("close installation: %v", closeErr)
 		}
 	})
-	bootstrap, err := installation.Authentication().IssueBootstrap(t.Context())
+	bootstrap, err := installation.Authentication().Accounts().IssueBootstrap(t.Context())
 	if err != nil {
 		t.Fatalf("issue bootstrap: %v", err)
 	}
-	administrator, err := installation.Authentication().BootstrapAdministrator(
+	administrator, err := installation.Authentication().Accounts().BootstrapAdministrator(
 		t.Context(),
 		bootstrap,
 		"Ada Admin",
@@ -270,11 +270,11 @@ func TestSceneIDBrowserFlowNeverMergesMutableProfiles(t *testing.T) {
 			t.Fatal("the SceneID proof callback set a session")
 		}
 	}
-	if !authentication.HasFreshProof(administrator.Token, auth.AuthorityGrant, target) ||
-		authentication.HasFreshProof(administrator.Token, auth.AuthorityRevoke, target) {
+	if !authentication.Proofs().HasFreshProof(administrator.Token, auth.AuthorityGrant, target) ||
+		authentication.Proofs().HasFreshProof(administrator.Token, auth.AuthorityRevoke, target) {
 		t.Fatal("the SceneID proof flow did not record exactly the proof that it was started for")
 	}
-	if err = authentication.GrantAdministrator(
+	if err = authentication.Administrators().GrantAdministrator(
 		t.Context(), administrator.Account, administrator.Token, target, "grant-with-sceneid-proof",
 	); err != nil {
 		t.Fatalf("grant with a SceneID proof: %v", err)
@@ -287,7 +287,7 @@ func TestSceneIDBrowserFlowNeverMergesMutableProfiles(t *testing.T) {
 	stranger := finishSceneID(t, linkClient, beamers.URL, beginProof("revoke"))
 	_ = stranger.Body.Close()
 	if stranger.StatusCode != http.StatusUnauthorized ||
-		authentication.HasFreshProof(administrator.Token, auth.AuthorityRevoke, target) {
+		authentication.Proofs().HasFreshProof(administrator.Token, auth.AuthorityRevoke, target) {
 		t.Fatalf("SceneID proof with the identity of another Account = %d", stranger.StatusCode)
 	}
 
@@ -295,7 +295,7 @@ func TestSceneIDBrowserFlowNeverMergesMutableProfiles(t *testing.T) {
 	providerState.Lock()
 	providerState.subject = "linked-administrator"
 	providerState.Unlock()
-	otherSession, err := authentication.SignIn(t.Context(), "Ada Admin", "administrator password", auth.CrewSession)
+	otherSession, err := authentication.Sessions().SignIn(t.Context(), "Ada Admin", "administrator password", auth.CrewSession)
 	if err != nil {
 		t.Fatalf("second Administrator session: %v", err)
 	}
@@ -306,8 +306,8 @@ func TestSceneIDBrowserFlowNeverMergesMutableProfiles(t *testing.T) {
 	swapped := finishSceneID(t, linkClient, beamers.URL, state)
 	_ = swapped.Body.Close()
 	if swapped.StatusCode != http.StatusUnauthorized ||
-		authentication.HasFreshProof(administrator.Token, auth.AuthorityRevoke, target) ||
-		authentication.HasFreshProof(otherSession.Token, auth.AuthorityRevoke, target) {
+		authentication.Proofs().HasFreshProof(administrator.Token, auth.AuthorityRevoke, target) ||
+		authentication.Proofs().HasFreshProof(otherSession.Token, auth.AuthorityRevoke, target) {
 		t.Fatalf("SceneID proof callback from another session = %d", swapped.StatusCode)
 	}
 }
@@ -421,7 +421,7 @@ func authenticatedFederationAccount(
 	found, _ := url.Parse(baseURL)
 	for _, cookie := range client.Jar.Cookies(found) {
 		if cookie.Name == sessionCookieName {
-			account, err := installation.Authentication().Authenticate(t.Context(), cookie.Value)
+			account, err := installation.Authentication().Sessions().Authenticate(t.Context(), cookie.Value)
 			if err != nil {
 				t.Fatalf("authenticate federation session: %v", err)
 			}

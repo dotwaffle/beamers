@@ -159,11 +159,11 @@ func seedDemoInstallation(
 	}
 
 	authentication := installation.Authentication()
-	bootstrapToken, err := authentication.IssueBootstrap(ctx)
+	bootstrapToken, err := authentication.Accounts().IssueBootstrap(ctx)
 	if err != nil {
 		return err
 	}
-	administratorSession, err := authentication.BootstrapFirstAccount(
+	administratorSession, err := authentication.Accounts().BootstrapFirstAccount(
 		ctx,
 		bootstrapToken,
 		"administrator",
@@ -185,7 +185,7 @@ func seedDemoInstallation(
 		{"operator", "Demo Operator"},
 		{"observer", "Demo Observer"},
 	} {
-		created, createErr := authentication.CreateAccountWithDisplayName(
+		created, createErr := authentication.Accounts().CreateAccountWithDisplayName(
 			ctx,
 			administrator,
 			seed.handle,

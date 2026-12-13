@@ -47,11 +47,11 @@ func newRestoreRefusalFixture(t *testing.T, configure ...func(*applicationConfig
 	if err != nil {
 		t.Fatalf("open installation: %v", err)
 	}
-	bootstrapToken, err := installation.Authentication().IssueBootstrap(ctx)
+	bootstrapToken, err := installation.Authentication().Accounts().IssueBootstrap(ctx)
 	if err != nil {
 		t.Fatalf("issue bootstrap: %v", err)
 	}
-	session, err := installation.Authentication().BootstrapAdministrator(
+	session, err := installation.Authentication().Accounts().BootstrapAdministrator(
 		ctx, bootstrapToken, "Administrator", "correct horse battery staple", auth.CrewSession,
 	)
 	if err != nil {

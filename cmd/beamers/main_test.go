@@ -180,11 +180,11 @@ func TestBackupCommandCreatesAndVerifiesSanitizedArchive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open installation: %v", err)
 	}
-	bootstrapToken, err := installation.Authentication().IssueBootstrap(t.Context())
+	bootstrapToken, err := installation.Authentication().Accounts().IssueBootstrap(t.Context())
 	if err != nil {
 		t.Fatalf("issue Administrator bootstrap: %v", err)
 	}
-	if _, err = installation.Authentication().BootstrapAdministrator(
+	if _, err = installation.Authentication().Accounts().BootstrapAdministrator(
 		t.Context(),
 		bootstrapToken,
 		"Administrator",
@@ -324,17 +324,17 @@ func TestBackupCommandCreatesAndVerifiesSanitizedArchive(t *testing.T) {
 	if err = restored.Ready(t.Context()); err != nil {
 		t.Fatalf("restored installation readiness: %v", err)
 	}
-	if _, err = restored.Authentication().SignIn(
+	if _, err = restored.Authentication().Sessions().SignIn(
 		t.Context(),
 		"Administrator",
 		"correct horse battery staple", auth.CrewSession); !errors.Is(err, auth.ErrAuthenticationFailed) {
 		t.Fatalf("restored old credential error = %v", err)
 	}
-	restoredBootstrap, err := restored.Authentication().IssueBootstrap(t.Context())
+	restoredBootstrap, err := restored.Authentication().Accounts().IssueBootstrap(t.Context())
 	if err != nil {
 		t.Fatalf("issue restored bootstrap: %v", err)
 	}
-	if _, err = restored.Authentication().BootstrapAdministrator(
+	if _, err = restored.Authentication().Accounts().BootstrapAdministrator(
 		t.Context(),
 		restoredBootstrap,
 		"Administrator",

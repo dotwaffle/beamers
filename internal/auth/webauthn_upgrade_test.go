@@ -41,7 +41,7 @@ func TestWebAuthnSignsInWithVersion017Credential(t *testing.T) {
 	rp := WebAuthnRelyingParty{
 		ID: "beamers.test", Origin: "https://beamers.test", DisplayName: "Beamers",
 	}
-	signIn, err := service.BeginWebAuthnSignIn(t.Context(), account.Handle, rp)
+	signIn, err := service.Credentials().BeginWebAuthnSignIn(t.Context(), account.Handle, rp)
 	if err != nil {
 		t.Fatalf("begin sign-in with old credential: %v", err)
 	}
@@ -59,7 +59,7 @@ func TestWebAuthnSignsInWithVersion017Credential(t *testing.T) {
 		virtualwebauthn.RelyingParty{ID: rp.ID, Origin: rp.Origin, Name: rp.DisplayName},
 		authenticator, fixture.Signing, *options,
 	)
-	session, err := service.FinishWebAuthnSignIn(t.Context(), rp, signIn.CeremonyID, []byte(response), CrewSession)
+	session, err := service.Credentials().FinishWebAuthnSignIn(t.Context(), rp, signIn.CeremonyID, []byte(response), CrewSession)
 	if err != nil {
 		t.Fatalf("finish sign-in with old credential: %v", err)
 	}

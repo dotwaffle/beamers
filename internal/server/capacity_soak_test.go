@@ -1210,12 +1210,12 @@ func prepareCapacityFixture(tb testing.TB, envelope capacityEnvelope) capacityFi
 	if err != nil {
 		t.Fatalf("open capacity installation: %v", err)
 	}
-	bootstrap, err := installation.Authentication().IssueBootstrap(t.Context())
+	bootstrap, err := installation.Authentication().Accounts().IssueBootstrap(t.Context())
 	if err != nil {
 		t.Fatalf("issue capacity bootstrap: %v", err)
 	}
 	const password = "correct horse battery staple"
-	session, err := installation.Authentication().BootstrapAdministrator(
+	session, err := installation.Authentication().Accounts().BootstrapAdministrator(
 		t.Context(),
 		bootstrap,
 		"Capacity Administrator",
@@ -1245,7 +1245,7 @@ func prepareCapacityFixture(tb testing.TB, envelope capacityEnvelope) capacityFi
 	); err != nil {
 		t.Fatalf("grant capacity Producer: %v", err)
 	}
-	actor, err := installation.Authentication().Authenticate(
+	actor, err := installation.Authentication().Sessions().Authenticate(
 		t.Context(),
 		session.Token,
 	)
@@ -1367,7 +1367,7 @@ func prepareCapacityFixture(tb testing.TB, envelope capacityEnvelope) capacityFi
 	if err != nil {
 		t.Fatalf("reopen capacity installation: %v", err)
 	}
-	actor, err = installation.Authentication().Authenticate(
+	actor, err = installation.Authentication().Sessions().Authenticate(
 		t.Context(),
 		session.Token,
 	)

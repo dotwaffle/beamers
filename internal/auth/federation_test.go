@@ -8,7 +8,7 @@ import (
 func TestFederatedIdentityLinksAndCreatesOnlyDistinctAccounts(t *testing.T) {
 	service, administrator := openAccountTestService(t)
 
-	if _, err := service.LinkFederatedIdentity(
+	if _, err := service.Federation().LinkFederatedIdentity(
 		t.Context(),
 		Account{},
 		"sceneid",
@@ -17,7 +17,7 @@ func TestFederatedIdentityLinksAndCreatesOnlyDistinctAccounts(t *testing.T) {
 	); !errors.Is(err, ErrInvalidSession) {
 		t.Fatalf("unauthenticated link error = %v, want %v", err, ErrInvalidSession)
 	}
-	linked, err := service.LinkFederatedIdentity(
+	linked, err := service.Federation().LinkFederatedIdentity(
 		t.Context(),
 		administrator,
 		"sceneid",
@@ -31,7 +31,7 @@ func TestFederatedIdentityLinksAndCreatesOnlyDistinctAccounts(t *testing.T) {
 		t.Fatalf("linked Federated Identity = %+v", linked)
 	}
 
-	session, created, err := service.FederatedSignIn(
+	session, created, err := service.Federation().FederatedSignIn(
 		t.Context(),
 		"sceneid",
 		"42",
@@ -43,7 +43,7 @@ func TestFederatedIdentityLinksAndCreatesOnlyDistinctAccounts(t *testing.T) {
 		t.Fatalf("linked federated sign-in = %+v, created %t, %v", session, created, err)
 	}
 
-	first, created, err := service.FederatedSignIn(
+	first, created, err := service.Federation().FederatedSignIn(
 		t.Context(),
 		"conference",
 		"subject-one",
@@ -53,10 +53,10 @@ func TestFederatedIdentityLinksAndCreatesOnlyDistinctAccounts(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("first federated registration = %+v, created %t, %v", first, created, err)
 	}
-	if _, crewErr := service.Authenticate(RequireCrewSession(t.Context()), first.Token); !errors.Is(crewErr, ErrInvalidSession) {
+	if _, crewErr := service.Sessions().Authenticate(RequireCrewSession(t.Context()), first.Token); !errors.Is(crewErr, ErrInvalidSession) {
 		t.Fatalf("public session on a Crew route error = %v, want %v", crewErr, ErrInvalidSession)
 	}
-	second, created, err := service.FederatedSignIn(
+	second, created, err := service.Federation().FederatedSignIn(
 		t.Context(),
 		"conference",
 		"subject-two",
@@ -71,7 +71,7 @@ func TestFederatedIdentityLinksAndCreatesOnlyDistinctAccounts(t *testing.T) {
 		t.Fatalf("distinct subjects merged Accounts: %+v and %+v", first.Account, second.Account)
 	}
 
-	if _, _, err = service.FederatedSignIn(
+	if _, _, err = service.Federation().FederatedSignIn(
 		t.Context(),
 		"conference",
 		"creation-disabled",
@@ -79,10 +79,10 @@ func TestFederatedIdentityLinksAndCreatesOnlyDistinctAccounts(t *testing.T) {
 		false, CrewSession); !errors.Is(err, ErrRegistrationClosed) {
 		t.Fatalf("provider-disabled creation error = %v, want %v", err, ErrRegistrationClosed)
 	}
-	if err = service.SetRegistrationOpen(t.Context(), administrator, false); err != nil {
+	if err = service.Accounts().SetRegistrationOpen(t.Context(), administrator, false); err != nil {
 		t.Fatalf("close Registration Policy: %v", err)
 	}
-	if _, created, err = service.FederatedSignIn(
+	if _, created, err = service.Federation().FederatedSignIn(
 		t.Context(),
 		"conference",
 		"subject-one",
@@ -90,7 +90,7 @@ func TestFederatedIdentityLinksAndCreatesOnlyDistinctAccounts(t *testing.T) {
 		false, CrewSession); err != nil || created {
 		t.Fatalf("existing identity while closed = created %t, %v", created, err)
 	}
-	if _, _, err = service.FederatedSignIn(
+	if _, _, err = service.Federation().FederatedSignIn(
 		t.Context(),
 		"conference",
 		"registration-closed",
@@ -98,7 +98,7 @@ func TestFederatedIdentityLinksAndCreatesOnlyDistinctAccounts(t *testing.T) {
 		true, CrewSession); !errors.Is(err, ErrRegistrationClosed) {
 		t.Fatalf("closed registration error = %v, want %v", err, ErrRegistrationClosed)
 	}
-	if err = service.DisableAccount(
+	if err = service.Accounts().DisableAccount(
 		t.Context(),
 		administrator,
 		first.Account.ID,
@@ -107,7 +107,7 @@ func TestFederatedIdentityLinksAndCreatesOnlyDistinctAccounts(t *testing.T) {
 	); err != nil {
 		t.Fatalf("disable federated Account: %v", err)
 	}
-	if _, _, err = service.FederatedSignIn(
+	if _, _, err = service.Federation().FederatedSignIn(
 		t.Context(),
 		"conference",
 		"subject-one",
@@ -119,7 +119,7 @@ func TestFederatedIdentityLinksAndCreatesOnlyDistinctAccounts(t *testing.T) {
 
 func TestFederatedIdentityCanReplacePassword(t *testing.T) {
 	service, administrator := openAccountTestService(t)
-	linked, err := service.LinkFederatedIdentity(
+	linked, err := service.Federation().LinkFederatedIdentity(
 		t.Context(),
 		administrator,
 		"sceneid",
@@ -133,14 +133,14 @@ func TestFederatedIdentityCanReplacePassword(t *testing.T) {
 	if err != nil || len(identities) != 1 || identities[0] != linked {
 		t.Fatalf("Federated Identities = %+v, %v", identities, err)
 	}
-	if err = service.RemovePassword(
+	if err = service.Credentials().RemovePassword(
 		t.Context(),
 		administrator,
 		"remove-password-after-sceneid",
 	); err != nil {
 		t.Fatalf("remove password after SceneID link: %v", err)
 	}
-	session, created, err := service.FederatedSignIn(
+	session, created, err := service.Federation().FederatedSignIn(
 		t.Context(),
 		"sceneid",
 		"84",

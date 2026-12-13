@@ -106,7 +106,7 @@ func registerFrontendRoutes(
 }
 
 func (handlers frontendHandlers) register(response http.ResponseWriter, request *http.Request) {
-	setupRequired, err := handlers.authentication.SetupRequired(request.Context())
+	setupRequired, err := handlers.authentication.Accounts().SetupRequired(request.Context())
 	if err != nil {
 		handlers.frontendError(response, request, "read setup state", err)
 		return
@@ -115,7 +115,7 @@ func (handlers frontendHandlers) register(response http.ResponseWriter, request 
 		http.Redirect(response, request, "/setup", http.StatusSeeOther)
 		return
 	}
-	open, err := handlers.authentication.RegistrationOpen(request.Context())
+	open, err := handlers.authentication.Accounts().RegistrationOpen(request.Context())
 	if err != nil {
 		handlers.frontendError(response, request, "read Registration Policy", err)
 		return
@@ -157,7 +157,7 @@ func (handlers frontendHandlers) register(response http.ResponseWriter, request 
 		writeAuthRateLimit(response, retryAfter)
 		return
 	}
-	_, err = handlers.authentication.Register(
+	_, err = handlers.authentication.Accounts().Register(
 		request.Context(),
 		handle,
 		displayName,
@@ -234,7 +234,7 @@ func (handlers frontendHandlers) profile(response http.ResponseWriter, request *
 		}
 		switch action {
 		case "replace-recovery-codes":
-			codes, replaceErr := handlers.authentication.ReplaceRecoveryCodes(
+			codes, replaceErr := handlers.authentication.Recovery().ReplaceRecoveryCodes(
 				request.Context(),
 				actor,
 				request.Form.Get("command_id"),
@@ -269,7 +269,7 @@ func (handlers frontendHandlers) profile(response http.ResponseWriter, request *
 			)
 			return
 		case "remove-password":
-			err = handlers.authentication.RemovePassword(
+			err = handlers.authentication.Credentials().RemovePassword(
 				request.Context(),
 				actor,
 				request.Form.Get("command_id"),
@@ -305,7 +305,7 @@ func (handlers frontendHandlers) profile(response http.ResponseWriter, request *
 				)
 				return
 			}
-			err = handlers.authentication.RevokeWebAuthnCredential(
+			err = handlers.authentication.Credentials().RevokeWebAuthnCredential(
 				request.Context(),
 				actor,
 				credentialID,
@@ -357,7 +357,7 @@ func (handlers frontendHandlers) profile(response http.ResponseWriter, request *
 			)
 			return
 		}
-		err = handlers.authentication.UpdateProfile(
+		err = handlers.authentication.Profiles().UpdateProfile(
 			request.Context(),
 			actor,
 			request.Form.Get("display_name"),
@@ -447,7 +447,7 @@ func (handlers frontendHandlers) renderProfile(
 	submitted bool,
 	formErrors frontend.FormErrors,
 ) {
-	found, err := handlers.authentication.Profile(request.Context(), actor)
+	found, err := handlers.authentication.Profiles().Profile(request.Context(), actor)
 	if err != nil {
 		handlers.frontendError(response, request, "read Profile", err)
 		return
@@ -479,12 +479,12 @@ func (handlers frontendHandlers) renderProfile(
 		handlers.frontendError(response, request, "create Profile command identity", err)
 		return
 	}
-	passwordActive, err := handlers.authentication.PasswordActive(request.Context(), actor)
+	passwordActive, err := handlers.authentication.Credentials().PasswordActive(request.Context(), actor)
 	if err != nil {
 		handlers.frontendError(response, request, "read password Credential", err)
 		return
 	}
-	credentials, err := handlers.authentication.WebAuthnCredentials(request.Context(), actor)
+	credentials, err := handlers.authentication.Credentials().WebAuthnCredentials(request.Context(), actor)
 	if err != nil {
 		handlers.frontendError(response, request, "read WebAuthn Credentials", err)
 		return
@@ -558,7 +558,7 @@ func (handlers frontendHandlers) recover(response http.ResponseWriter, request *
 		writeAuthRateLimit(response, retryAfter)
 		return
 	}
-	session, err := handlers.authentication.Recover(
+	session, err := handlers.authentication.Recovery().Recover(
 		request.Context(),
 		handle,
 		request.Form.Get("credential"),
@@ -663,7 +663,7 @@ func (handlers frontendHandlers) hostSetup(response http.ResponseWriter, request
 		writeAuthRateLimit(response, retryAfter)
 		return
 	}
-	session, err := handlers.authentication.RedeemHostSetupToken(
+	session, err := handlers.authentication.Recovery().RedeemHostSetupToken(
 		request.Context(),
 		request.Form.Get("token"),
 		request.Form.Get("password"),
@@ -767,7 +767,7 @@ func (handlers frontendHandlers) publicProfile(
 	if !frontendReadAllowed(response, request) {
 		return
 	}
-	found, ok, err := handlers.authentication.PublicProfile(
+	found, ok, err := handlers.authentication.Profiles().PublicProfile(
 		request.Context(),
 		request.PathValue("handle"),
 	)
@@ -815,7 +815,7 @@ func (handlers frontendHandlers) registrationPolicy(
 		if !handlers.validForm(response, request) {
 			return
 		}
-		err = handlers.authentication.SetRegistrationOpen(
+		err = handlers.authentication.Accounts().SetRegistrationOpen(
 			request.Context(),
 			actor,
 			request.Form.Get("registration_open") == "true",
@@ -830,7 +830,7 @@ func (handlers frontendHandlers) registrationPolicy(
 		frontendMethodNotAllowed(response, http.MethodGet+", "+http.MethodHead+", "+http.MethodPost)
 		return
 	}
-	open, err := handlers.authentication.RegistrationOpen(request.Context())
+	open, err := handlers.authentication.Accounts().RegistrationOpen(request.Context())
 	if err != nil {
 		handlers.frontendError(response, request, "read Registration Policy", err)
 		return
@@ -1184,7 +1184,7 @@ func (handlers frontendHandlers) browserAccount(
 		http.Redirect(response, request, "/sign-in", http.StatusSeeOther)
 		return auth.Account{}, false
 	}
-	found, err := handlers.authentication.Authenticate(request.Context(), cookie.Value)
+	found, err := handlers.authentication.Sessions().Authenticate(request.Context(), cookie.Value)
 	if errors.Is(err, auth.ErrInvalidSession) {
 		clearSessionCookie(response, request)
 		http.Redirect(response, request, "/sign-in", http.StatusSeeOther)
@@ -1224,13 +1224,13 @@ func (handlers frontendHandlers) shell(
 	if err != nil {
 		return shell, true
 	}
-	account, err := handlers.authentication.Authenticate(request.Context(), cookie.Value)
+	account, err := handlers.authentication.Sessions().Authenticate(request.Context(), cookie.Value)
 	switch {
 	case err == nil:
 		shell.accountName = account.Name
 		shell.backstage = backstageAccessible(request) &&
 			backstageAvailable(backstageNavigation(account, ""))
-		shell.reducedEffects, err = handlers.authentication.ReducedEffects(
+		shell.reducedEffects, err = handlers.authentication.Profiles().ReducedEffects(
 			request.Context(),
 			cookie.Value,
 		)
@@ -1256,7 +1256,7 @@ func (handlers frontendHandlers) root(response http.ResponseWriter, request *htt
 	if !frontendReadAllowed(response, request) {
 		return
 	}
-	setupRequired, err := handlers.authentication.SetupRequired(request.Context())
+	setupRequired, err := handlers.authentication.Accounts().SetupRequired(request.Context())
 	if err != nil {
 		handlers.frontendError(response, request, "read setup state", err)
 		return
@@ -1345,7 +1345,7 @@ func (handlers frontendHandlers) publicEvent(
 }
 
 func (handlers frontendHandlers) setup(response http.ResponseWriter, request *http.Request) {
-	setupRequired, err := handlers.authentication.SetupRequired(request.Context())
+	setupRequired, err := handlers.authentication.Accounts().SetupRequired(request.Context())
 	if err != nil {
 		handlers.frontendError(response, request, "read setup state", err)
 		return
@@ -1381,7 +1381,7 @@ func (handlers frontendHandlers) setup(response http.ResponseWriter, request *ht
 		writeAuthRateLimit(response, retryAfter)
 		return
 	}
-	session, err := handlers.authentication.BootstrapFirstAccount(
+	session, err := handlers.authentication.Accounts().BootstrapFirstAccount(
 		request.Context(),
 		request.Form.Get("bootstrap_token"),
 		request.Form.Get("handle"),
@@ -1440,7 +1440,7 @@ func (handlers frontendHandlers) setup(response http.ResponseWriter, request *ht
 }
 
 func (handlers frontendHandlers) signIn(response http.ResponseWriter, request *http.Request) {
-	setupRequired, err := handlers.authentication.SetupRequired(request.Context())
+	setupRequired, err := handlers.authentication.Accounts().SetupRequired(request.Context())
 	if err != nil {
 		handlers.frontendError(response, request, "read setup state", err)
 		return
@@ -1451,7 +1451,7 @@ func (handlers frontendHandlers) signIn(response http.ResponseWriter, request *h
 	}
 	if request.Method == http.MethodGet || request.Method == http.MethodHead {
 		if cookie, cookieErr := sessionCookie(request); cookieErr == nil {
-			_, authenticateErr := handlers.authentication.Authenticate(
+			_, authenticateErr := handlers.authentication.Sessions().Authenticate(
 				request.Context(),
 				cookie.Value,
 			)
@@ -1508,7 +1508,7 @@ func (handlers frontendHandlers) signIn(response http.ResponseWriter, request *h
 		writeAuthRateLimit(response, retryAfter)
 		return
 	}
-	session, err := handlers.authentication.SignIn(
+	session, err := handlers.authentication.Sessions().SignIn(
 		request.Context(),
 		handle,
 		request.Form.Get("password"),
@@ -1643,7 +1643,7 @@ func (handlers frontendHandlers) effects(response http.ResponseWriter, request *
 	}
 	enabled := request.Form.Get("reduce_effects") == "true"
 	if cookie, err := sessionCookie(request); err == nil {
-		if err = handlers.authentication.SetReducedEffects(
+		if err = handlers.authentication.Profiles().SetReducedEffects(
 			request.Context(),
 			cookie.Value,
 			enabled,
@@ -1673,7 +1673,7 @@ func (handlers frontendHandlers) signOut(response http.ResponseWriter, request *
 	}
 	// A sign-out ends the Crew session and the public session of the browser.
 	for _, token := range sessionTokens(request) {
-		if err := handlers.authentication.SignOut(request.Context(), token); err != nil {
+		if err := handlers.authentication.Sessions().SignOut(request.Context(), token); err != nil {
 			handlers.frontendError(response, request, "sign out Account", err)
 			return
 		}

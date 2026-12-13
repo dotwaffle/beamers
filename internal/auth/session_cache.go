@@ -11,17 +11,17 @@ import (
 )
 
 // SessionCounts returns token-free active durable and in-memory session counts.
-func (service *Service) SessionCounts(ctx context.Context) (SessionCounts, error) {
+func (view SessionsService) SessionCounts(ctx context.Context) (SessionCounts, error) {
 	ctx = systemactor.NewContext(ctx, systemactor.HostMaintenance)
-	now := service.now().UTC()
-	durable, err := service.storage.CountAccountSessions(ctx, now)
+	now := view.s.now().UTC()
+	durable, err := view.s.storage.CountAccountSessions(ctx, now)
 	if err != nil {
 		return SessionCounts{}, err
 	}
-	service.pruneSessionCache(now)
-	service.sessionMu.RLock()
-	cached := len(service.sessions)
-	service.sessionMu.RUnlock()
+	view.s.pruneSessionCache(now)
+	view.s.sessionMu.RLock()
+	cached := len(view.s.sessions)
+	view.s.sessionMu.RUnlock()
 	return SessionCounts{
 		Active:          durable.Active,
 		Cached:          cached,
@@ -31,14 +31,14 @@ func (service *Service) SessionCounts(ctx context.Context) (SessionCounts, error
 }
 
 // Authenticate returns the Account for an active durable session.
-func (service *Service) Authenticate(ctx context.Context, token string) (Account, error) {
-	return service.authenticate(ctx, token)
+func (view SessionsService) Authenticate(ctx context.Context, token string) (Account, error) {
+	return view.s.authenticate(ctx, token)
 }
 
 // AuthenticatePreviouslyValidated authenticates normally while storage is
 // available. During degraded storage, it returns an unexpired Account snapshot
 // that this method previously validated. Use it only for Emergency Alerts.
-func (service *Service) AuthenticatePreviouslyValidated(
+func (view SessionsService) AuthenticatePreviouslyValidated(
 	ctx context.Context,
 	token string,
 ) (Account, error) {
@@ -46,15 +46,15 @@ func (service *Service) AuthenticatePreviouslyValidated(
 		return Account{}, ErrInvalidSession
 	}
 	ctx = systemactor.NewContext(ctx, systemactor.PublicVisitor)
-	now := service.now().UTC()
+	now := view.s.now().UTC()
 	tokenHash := tokenDigest(token)
-	cached, previouslyValidated := service.validatedSession(tokenHash, now)
+	cached, previouslyValidated := view.s.validatedSession(tokenHash, now)
 	if previouslyValidated && crewSessionRequired(ctx) &&
-		service.cachedPurpose(tokenHash) != CrewSession {
+		view.s.cachedPurpose(tokenHash) != CrewSession {
 		// A public session is no session on a Crew route, also from the cache.
 		previouslyValidated = false
 	}
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		if previouslyValidated {
 			return cached, nil
 		}
@@ -62,17 +62,17 @@ func (service *Service) AuthenticatePreviouslyValidated(
 	}
 	// Read the revocation count before storage. A revocation that completes
 	// after this point must win over the result of this lookup.
-	revocations := service.sessionRevocationCount()
-	found, err := service.storage.FindAccountSession(ctx, tokenHash, now)
+	revocations := view.s.sessionRevocationCount()
+	found, err := view.s.storage.FindAccountSession(ctx, tokenHash, now)
 	if errors.Is(err, store.ErrInvalidSession) {
-		service.dropSession(tokenHash)
+		view.s.dropSession(tokenHash)
 		return Account{}, ErrInvalidSession
 	}
 	if err != nil {
 		if previouslyValidated {
-			if service.storageState != nil {
-				_ = service.storageState.PrepareEmergencyStorage(ctx)
-				if !service.storageDegraded() {
+			if view.s.storageState != nil {
+				_ = view.s.storageState.PrepareEmergencyStorage(ctx)
+				if !view.s.storageDegraded() {
 					return Account{}, err
 				}
 			}
@@ -85,9 +85,9 @@ func (service *Service) AuthenticatePreviouslyValidated(
 		return Account{}, ErrInvalidSession
 	}
 	authenticated := sessionAccount(found, purpose)
-	if service.storageState != nil {
-		probeErr := service.storageState.PrepareEmergencyStorage(ctx)
-		if probeErr != nil || service.storageDegraded() {
+	if view.s.storageState != nil {
+		probeErr := view.s.storageState.PrepareEmergencyStorage(ctx)
+		if probeErr != nil || view.s.storageDegraded() {
 			if errors.Is(probeErr, context.Canceled) ||
 				errors.Is(probeErr, context.DeadlineExceeded) {
 				return Account{}, probeErr
@@ -98,7 +98,7 @@ func (service *Service) AuthenticatePreviouslyValidated(
 			return Account{}, ErrStorageDegraded
 		}
 	}
-	service.rememberValidatedSession(
+	view.s.rememberValidatedSession(
 		tokenHash,
 		authenticated,
 		found.SessionExpiresAt,
@@ -145,26 +145,26 @@ func (service *Service) authenticate(ctx context.Context, token string) (Account
 }
 
 // SignOut durably revokes a session. Invalid tokens have the same successful result.
-func (service *Service) SignOut(ctx context.Context, token string) error {
+func (view SessionsService) SignOut(ctx context.Context, token string) error {
 	ctx = systemactor.NewContext(ctx, systemactor.PublicVisitor)
 	if !validToken(token) {
 		return nil
 	}
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		return ErrStorageDegraded
 	}
 	tokenHash := tokenDigest(token)
-	revoked, err := service.storage.RevokeAccountSession(ctx, tokenHash, service.now().UTC())
+	revoked, err := view.s.storage.RevokeAccountSession(ctx, tokenHash, view.s.now().UTC())
 	if err != nil {
 		return err
 	}
 	if !revoked {
 		// An unknown token revokes nothing, so it must not stop other
 		// requests from caching.
-		service.dropSession(tokenHash)
+		view.s.dropSession(tokenHash)
 		return nil
 	}
-	service.forgetSession(tokenHash)
+	view.s.forgetSession(tokenHash)
 	return nil
 }
 

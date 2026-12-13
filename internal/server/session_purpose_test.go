@@ -47,18 +47,18 @@ func purposeTestRoutes(t *testing.T, policy interfacePolicy) http.Handler {
 	if err != nil {
 		t.Fatalf("create authentication service: %v", err)
 	}
-	bootstrap, err := service.IssueBootstrap(t.Context())
+	bootstrap, err := service.Accounts().IssueBootstrap(t.Context())
 	if err != nil {
 		t.Fatalf("issue bootstrap: %v", err)
 	}
-	if _, err = service.BootstrapAdministrator(
+	if _, err = service.Accounts().BootstrapAdministrator(
 		t.Context(), bootstrap, "Ada Admin", purposeTestPassword, auth.CrewSession,
 	); err != nil {
 		t.Fatalf("bootstrap Administrator: %v", err)
 	}
 
 	signIn := func(response http.ResponseWriter, request *http.Request) {
-		session, signInErr := service.SignIn(
+		session, signInErr := service.Sessions().SignIn(
 			request.Context(), "Ada Admin", purposeTestPassword, requestSessionPurpose(request),
 		)
 		if signInErr != nil {
@@ -73,7 +73,7 @@ func purposeTestRoutes(t *testing.T, policy interfacePolicy) http.Handler {
 			http.Error(response, "no session cookie", http.StatusUnauthorized)
 			return
 		}
-		account, authErr := service.Authenticate(request.Context(), cookie.Value)
+		account, authErr := service.Sessions().Authenticate(request.Context(), cookie.Value)
 		if authErr != nil {
 			http.Error(response, "no session", http.StatusUnauthorized)
 			return

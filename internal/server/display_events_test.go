@@ -29,7 +29,7 @@ func TestDisplayInvalidationReauthenticatesEachStream(t *testing.T) {
 		t,
 		&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
 	)
-	actor, err := installation.Authentication().Authenticate(t.Context(), sessionToken)
+	actor, err := installation.Authentication().Sessions().Authenticate(t.Context(), sessionToken)
 	if err != nil {
 		t.Fatalf("authenticate Administrator: %v", err)
 	}
@@ -226,7 +226,7 @@ func TestCapacityDisplayAcknowledgesItsFrame(t *testing.T) {
 		t,
 		&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
 	)
-	actor, err := installation.Authentication().Authenticate(t.Context(), sessionToken)
+	actor, err := installation.Authentication().Sessions().Authenticate(t.Context(), sessionToken)
 	if err != nil {
 		t.Fatalf("authenticate Administrator: %v", err)
 	}

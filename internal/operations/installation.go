@@ -545,7 +545,7 @@ func IssueAdministratorBootstrap(
 	if err != nil {
 		return "", err
 	}
-	return authentication.IssueBootstrap(ctx)
+	return authentication.Accounts().IssueBootstrap(ctx)
 }
 
 // SchemaVersion is the schema version of the open installation.

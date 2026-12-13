@@ -18,7 +18,7 @@ import (
 func TestRecoveryTokenFormFitsReasonLimit(t *testing.T) {
 	t.Parallel()
 	fixture := openBackstageFormFixture(t)
-	participant, err := fixture.installation.Authentication().Register(
+	participant, err := fixture.installation.Authentication().Accounts().Register(
 		t.Context(), "recovery-form-participant", "Recovery Form Participant",
 		"recovery form correct horse battery staple",
 	)

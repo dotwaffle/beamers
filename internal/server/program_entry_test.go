@@ -95,7 +95,7 @@ func TestProgramPageLogsMissingChannelsBelowError(t *testing.T) {
 	_, token, installation, _ := newDiagnosticsTestApplication(
 		t, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
 	)
-	administrator, err := installation.Authentication().Authenticate(t.Context(), token)
+	administrator, err := installation.Authentication().Sessions().Authenticate(t.Context(), token)
 	if err != nil {
 		t.Fatalf("authenticate Administrator: %v", err)
 	}

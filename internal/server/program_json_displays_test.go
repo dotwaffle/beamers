@@ -19,7 +19,7 @@ func TestProgramJSONChannelWithoutActiveEventCrew(t *testing.T) {
 	_, token, installation, displayStream := newDiagnosticsTestApplication(
 		t, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
 	)
-	administrator, err := installation.Authentication().Authenticate(t.Context(), token)
+	administrator, err := installation.Authentication().Sessions().Authenticate(t.Context(), token)
 	if err != nil {
 		t.Fatalf("authenticate Administrator: %v", err)
 	}
@@ -37,7 +37,7 @@ func TestProgramJSONChannelWithoutActiveEventCrew(t *testing.T) {
 	); err != nil {
 		t.Fatalf("grant Producer: %v", err)
 	}
-	producer, err := installation.Authentication().Authenticate(t.Context(), token)
+	producer, err := installation.Authentication().Sessions().Authenticate(t.Context(), token)
 	if err != nil {
 		t.Fatalf("refresh authorization: %v", err)
 	}

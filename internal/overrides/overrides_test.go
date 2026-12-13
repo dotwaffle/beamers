@@ -367,11 +367,11 @@ func TestRecoverPersistsDegradedEmergencyEvidenceExactlyOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create authentication service: %v", err)
 	}
-	bootstrap, err := authentication.IssueBootstrap(t.Context())
+	bootstrap, err := authentication.Accounts().IssueBootstrap(t.Context())
 	if err != nil {
 		t.Fatalf("issue bootstrap: %v", err)
 	}
-	session, err := authentication.BootstrapAdministrator(
+	session, err := authentication.Accounts().BootstrapAdministrator(
 		t.Context(),
 		bootstrap,
 		"Ada Admin",
@@ -380,7 +380,7 @@ func TestRecoverPersistsDegradedEmergencyEvidenceExactlyOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bootstrap Administrator: %v", err)
 	}
-	secondActor, err := authentication.CreateAccount(
+	secondActor, err := authentication.Accounts().CreateAccount(
 		t.Context(),
 		session.Account,
 		"Recovery Operator",
@@ -660,7 +660,7 @@ func TestRecoverPersistsDegradedEmergencyEvidenceExactlyOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create recovered authentication service: %v", err)
 	}
-	audit, err := recoveredAuthentication.ListAuditEntries(t.Context(), actor)
+	audit, err := recoveredAuthentication.Accounts().ListAuditEntries(t.Context(), actor)
 	if err != nil {
 		t.Fatalf("list recovered Audit Entries: %v", err)
 	}

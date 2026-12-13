@@ -562,14 +562,14 @@ func TestJSONRouteRefusesAPublicSession(t *testing.T) {
 	app, crewToken, installation, _ := newDiagnosticsTestApplication(
 		t, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
 	)
-	public, err := installation.Authentication().SignIn(
+	public, err := installation.Authentication().Sessions().SignIn(
 		t.Context(), "Administrator", "correct horse battery staple", auth.PublicSession,
 	)
 	if err != nil {
 		t.Fatalf("sign in with a public session: %v", err)
 	}
 	registerAccountJSON(app.handler, jsonDependencies{
-		authentication: installation.Authentication(), buildVersion: testJSONBuild,
+		authentication: installation.Authentication().Sessions(), buildVersion: testJSONBuild,
 	}, accountJSONRoute[int, struct{}]{
 		pattern: "/test/{id}/read", method: http.MethodGet,
 		decode: func(request *http.Request, eventID *int) *jsonFailure {

@@ -15,7 +15,7 @@ import (
 )
 
 // ReplaceRecoveryCodes invalidates prior codes and returns one write-only replacement set.
-func (service *Service) ReplaceRecoveryCodes(
+func (view RecoveryService) ReplaceRecoveryCodes(
 	ctx context.Context,
 	actor Account,
 	commandID string,
@@ -23,7 +23,7 @@ func (service *Service) ReplaceRecoveryCodes(
 	if actor.CrewAuthorityWithheld {
 		return nil, ErrCrewSessionRequired
 	}
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		return nil, ErrStorageDegraded
 	}
 	if actor.ID <= 0 {
@@ -35,17 +35,17 @@ func (service *Service) ReplaceRecoveryCodes(
 	codes := make([]string, recoveryCodeCount)
 	hashes := make([]string, recoveryCodeCount)
 	for index := range codes {
-		code, err := service.newToken()
+		code, err := view.s.newToken()
 		if err != nil {
 			return nil, err
 		}
 		codes[index] = code
 		hashes[index] = tokenDigest(code)
 	}
-	now := service.now().UTC()
+	now := view.s.now().UTC()
 	ctx = actor.Context(ctx)
 	result, err := command.Execute(ctx, command.Plan[[]string]{
-		Storage:       service.storage,
+		Storage:       view.s.storage,
 		Authorization: command.Authorization{Facts: authz.Installation(), Refusals: accountRejections},
 		Identity: store.CommandIdentity{
 			ActorAccountID: actor.ID,
@@ -96,7 +96,7 @@ func (service *Service) ReplaceRecoveryCodes(
 
 // Recover consumes one Account or Administrator recovery credential and
 // replaces the Account password and sessions atomically.
-func (service *Service) Recover(
+func (view RecoveryService) Recover(
 	ctx context.Context,
 	handle string,
 	secret string,
@@ -104,7 +104,7 @@ func (service *Service) Recover(
 	commandID string,
 	purpose SessionPurpose,
 ) (Session, error) {
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		return Session{}, ErrStorageDegraded
 	}
 	normalizedName, _, nameErr := normalizeAccountName(handle)
@@ -114,24 +114,24 @@ func (service *Service) Recover(
 	if err := command.ValidateID(commandID); err != nil {
 		return Session{}, ErrInvalidAccountDetails
 	}
-	if !service.validPassword(password) {
+	if !view.s.validPassword(password) {
 		return Session{}, ErrInvalidAccountDetails
 	}
-	passwordHash, err := service.hashPassword(password)
+	passwordHash, err := view.s.hashPassword(password)
 	if err != nil {
 		return Session{}, err
 	}
-	sessionToken, err := service.newToken()
+	sessionToken, err := view.s.newToken()
 	if err != nil {
 		return Session{}, err
 	}
-	now := service.now().UTC()
+	now := view.s.now().UTC()
 	// Read the revocation count before storage. See cacheIssuedSession.
-	revocations := service.sessionRevocationCount()
-	expiresAt := now.Add(service.sessionTTL)
+	revocations := view.s.sessionRevocationCount()
+	expiresAt := now.Add(view.s.sessionTTL)
 	secretHash := tokenDigest(secret)
 	ctx = systemactor.NewContext(ctx, systemactor.PublicVisitor)
-	recoverable, err := service.storage.FindRecoveryTarget(ctx, normalizedName)
+	recoverable, err := view.s.storage.FindRecoveryTarget(ctx, normalizedName)
 	if errors.Is(err, store.ErrInvalidRecovery) {
 		return Session{}, ErrAuthenticationFailed
 	}
@@ -145,7 +145,7 @@ func (service *Service) Recover(
 	recovered, err := command.Execute(
 		account(recoverable).Context(ctx),
 		command.Plan[recoveryCommandResult]{
-			Storage:       service.storage,
+			Storage:       view.s.storage,
 			Authorization: command.Authorization{Facts: authz.Installation(), Refusals: accountRejections},
 			Identity: store.CommandIdentity{
 				ActorAccountID: recoverable.ID,
@@ -205,33 +205,33 @@ func (service *Service) Recover(
 		return Session{}, ErrRecoveryAlreadyCompleted
 	}
 	session := newSession(sessionToken, expiresAt, recovered.account, purpose)
-	service.cacheIssuedSession(issuedSession{
+	view.s.cacheIssuedSession(issuedSession{
 		session: session, now: now, replacesAccount: true, revocations: revocations,
 	})
 	return session, nil
 }
 
 // IssueRecoveryToken creates one audited Administrator-assisted recovery grant.
-func (service *Service) IssueRecoveryToken(
+func (view RecoveryService) IssueRecoveryToken(
 	ctx context.Context,
 	actor Account,
 	accountID int,
 	reason string,
 	commandID string,
 ) (RecoveryToken, error) {
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		return RecoveryToken{}, ErrStorageDegraded
 	}
 	if err := command.ValidateID(commandID); err != nil {
 		return RecoveryToken{}, ErrInvalidAccountDetails
 	}
 	reason = strings.TrimSpace(reason)
-	token, err := service.newToken()
+	token, err := view.s.newToken()
 	if err != nil {
 		return RecoveryToken{}, err
 	}
-	now := service.now().UTC()
-	expiresAt := now.Add(service.recoveryTokenTTL)
+	now := view.s.now().UTC()
+	expiresAt := now.Add(view.s.recoveryTokenTTL)
 	identity := store.CommandIdentity{
 		ActorAccountID: actor.ID,
 		CommandID:      commandID,
@@ -243,7 +243,7 @@ func (service *Service) IssueRecoveryToken(
 	}
 	ctx = actor.Context(ctx)
 	result, err := command.Execute(ctx, command.Plan[RecoveryToken]{
-		Storage:       service.storage,
+		Storage:       view.s.storage,
 		Authorization: command.Authorization{Facts: authz.Installation(), Refusals: accountRejections},
 		Identity:      identity,
 		Replay: func(outcome string) (RecoveryToken, error) {
@@ -301,6 +301,6 @@ func (service *Service) IssueRecoveryToken(
 	if result.Token == "" {
 		return RecoveryToken{}, ErrRecoveryTokenAlreadyIssued
 	}
-	service.forgetAccountSessions(accountID)
+	view.s.forgetAccountSessions(accountID)
 	return result, nil
 }

@@ -76,11 +76,11 @@ func newBoundaryFixture(t *testing.T, viewKey string) *boundaryFixture {
 	if err != nil {
 		t.Fatalf("create Display stream: %v", err)
 	}
-	bootstrap, err := installation.Authentication().IssueBootstrap(t.Context())
+	bootstrap, err := installation.Authentication().Accounts().IssueBootstrap(t.Context())
 	if err != nil {
 		t.Fatalf("issue bootstrap: %v", err)
 	}
-	session, err := installation.Authentication().BootstrapAdministrator(
+	session, err := installation.Authentication().Accounts().BootstrapAdministrator(
 		t.Context(), bootstrap, "Administrator", "correct horse battery staple", auth.CrewSession,
 	)
 	if err != nil {
@@ -100,7 +100,7 @@ func newBoundaryFixture(t *testing.T, viewKey string) *boundaryFixture {
 	); err != nil {
 		t.Fatalf("grant Producer: %v", err)
 	}
-	actor, err := installation.Authentication().Authenticate(t.Context(), session.Token)
+	actor, err := installation.Authentication().Sessions().Authenticate(t.Context(), session.Token)
 	if err != nil {
 		t.Fatalf("refresh authorization: %v", err)
 	}

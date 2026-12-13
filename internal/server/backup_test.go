@@ -35,11 +35,11 @@ func TestAdministratorDownloadsFullFidelityBackupAfterReauthentication(t *testin
 			t.Errorf("close installation: %v", closeErr)
 		}
 	})
-	bootstrapToken, err := installation.Authentication().IssueBootstrap(t.Context())
+	bootstrapToken, err := installation.Authentication().Accounts().IssueBootstrap(t.Context())
 	if err != nil {
 		t.Fatalf("issue bootstrap: %v", err)
 	}
-	session, err := installation.Authentication().BootstrapAdministrator(
+	session, err := installation.Authentication().Accounts().BootstrapAdministrator(
 		t.Context(),
 		bootstrapToken,
 		"Administrator",
@@ -136,7 +136,7 @@ func TestAdministratorDownloadsFullFidelityBackupAfterReauthentication(t *testin
 	if err != nil {
 		t.Fatalf("open Full-Fidelity Restore: %v", err)
 	}
-	if _, err = restored.Authentication().SignIn(
+	if _, err = restored.Authentication().Sessions().SignIn(
 		t.Context(),
 		"Administrator",
 		"correct horse battery staple", auth.CrewSession); err != nil {

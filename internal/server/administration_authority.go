@@ -89,7 +89,7 @@ func (handlers administrationHandlers) authorityRequest(
 	if !known || accountID < 1 {
 		return authorityRequest{}, false, nil
 	}
-	accounts, err := handlers.browser.authentication.ListAccounts(request.Context(), actor)
+	accounts, err := handlers.browser.authentication.Accounts().ListAccounts(request.Context(), actor)
 	if err != nil {
 		return authorityRequest{}, false, err
 	}
@@ -121,9 +121,9 @@ func (handlers administrationHandlers) submitAuthority(
 	}
 	commandID := request.Form.Get("command_id")
 	if target.change == auth.AuthorityGrant {
-		err = authentication.GrantAdministrator(request.Context(), actor, cookie.Value, target.account.ID, commandID)
+		err = authentication.Administrators().GrantAdministrator(request.Context(), actor, cookie.Value, target.account.ID, commandID)
 	} else {
-		err = authentication.RevokeAdministrator(request.Context(), actor, cookie.Value, target.account.ID, commandID)
+		err = authentication.Administrators().RevokeAdministrator(request.Context(), actor, cookie.Value, target.account.ID, commandID)
 	}
 	if err == nil {
 		http.Redirect(response, request, "/backstage/administration", http.StatusSeeOther)
@@ -157,7 +157,7 @@ func (handlers administrationHandlers) proveWithPassword(
 		writeAuthRateLimit(response, retryAfter)
 		return false
 	}
-	err := handlers.browser.authentication.ProveWithPassword(
+	err := handlers.browser.authentication.Proofs().ProveWithPassword(
 		request.Context(), actor, sessionToken, target.change, target.account.ID, password,
 	)
 	switch {
@@ -222,12 +222,12 @@ func (handlers administrationHandlers) renderAuthority(
 		return
 	}
 	authentication := handlers.browser.authentication
-	passwordActive, err := authentication.PasswordActive(request.Context(), actor)
+	passwordActive, err := authentication.Credentials().PasswordActive(request.Context(), actor)
 	if err != nil {
 		handlers.browser.frontendError(response, request, "read the password state", err)
 		return
 	}
-	credentials, err := authentication.WebAuthnCredentials(request.Context(), actor)
+	credentials, err := authentication.Credentials().WebAuthnCredentials(request.Context(), actor)
 	if err != nil {
 		handlers.browser.frontendError(response, request, "list WebAuthn Credentials", err)
 		return
@@ -245,7 +245,7 @@ func (handlers administrationHandlers) renderAuthority(
 	})
 	proven := false
 	if cookie, cookieErr := sessionCookie(request); cookieErr == nil {
-		proven = authentication.HasFreshProof(cookie.Value, target.change, target.account.ID)
+		proven = authentication.Proofs().HasFreshProof(cookie.Value, target.change, target.account.ID)
 	}
 	handlers.browser.render(
 		response,

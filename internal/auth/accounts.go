@@ -18,21 +18,21 @@ import (
 )
 
 // IssueBootstrap creates a host-authorized short-lived first-Administrator credential.
-func (service *Service) IssueBootstrap(ctx context.Context) (string, error) {
+func (view AccountsService) IssueBootstrap(ctx context.Context) (string, error) {
 	ctx = systemactor.NewContext(ctx, systemactor.HostMaintenance)
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		return "", ErrStorageDegraded
 	}
-	token, err := service.newToken()
+	token, err := view.s.newToken()
 	if err != nil {
 		return "", err
 	}
-	now := service.now().UTC()
-	if err := service.storage.IssueBootstrap(
+	now := view.s.now().UTC()
+	if err := view.s.storage.IssueBootstrap(
 		ctx,
 		tokenDigest(token),
 		now,
-		now.Add(service.bootstrapTTL),
+		now.Add(view.s.bootstrapTTL),
 	); err != nil {
 		return "", err
 	}
@@ -40,29 +40,29 @@ func (service *Service) IssueBootstrap(ctx context.Context) (string, error) {
 }
 
 // SetupRequired reports whether browser setup still needs a first Account.
-func (service *Service) SetupRequired(ctx context.Context) (bool, error) {
+func (view AccountsService) SetupRequired(ctx context.Context) (bool, error) {
 	ctx = systemactor.NewContext(ctx, systemactor.PublicVisitor)
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		return false, ErrStorageDegraded
 	}
-	return service.storage.SetupRequired(ctx)
+	return view.s.storage.SetupRequired(ctx)
 }
 
 // BootstrapAdministrator consumes a bootstrap credential and creates the first
 // Administrator together with an authenticated session.
-func (service *Service) BootstrapAdministrator(
+func (view AccountsService) BootstrapAdministrator(
 	ctx context.Context,
 	bootstrapToken string,
 	name string,
 	password string,
 	purpose SessionPurpose,
 ) (Session, error) {
-	return service.BootstrapFirstAccount(ctx, bootstrapToken, name, name, password, purpose)
+	return view.BootstrapFirstAccount(ctx, bootstrapToken, name, name, password, purpose)
 }
 
 // BootstrapFirstAccount consumes a bootstrap credential and creates the first
 // Administrator Account with separate sign-in and display names.
-func (service *Service) BootstrapFirstAccount(
+func (view AccountsService) BootstrapFirstAccount(
 	ctx context.Context,
 	bootstrapToken string,
 	handle string,
@@ -70,32 +70,32 @@ func (service *Service) BootstrapFirstAccount(
 	password string,
 	purpose SessionPurpose,
 ) (Session, error) {
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		return Session{}, ErrStorageDegraded
 	}
 	normalizedName, _, handleErr := normalizeAccountName(handle)
 	displayName, displayErr := normalizeDisplayName(displayName)
 	if handleErr != nil || displayErr != nil ||
-		!service.validPassword(password) || !validToken(bootstrapToken) {
+		!view.s.validPassword(password) || !validToken(bootstrapToken) {
 		return Session{}, ErrInvalidAccountDetails
 	}
-	passwordHash, err := service.hashPassword(password)
+	passwordHash, err := view.s.hashPassword(password)
 	if err != nil {
 		return Session{}, err
 	}
-	sessionToken, err := service.newToken()
+	sessionToken, err := view.s.newToken()
 	if err != nil {
 		return Session{}, err
 	}
-	userHandle, err := service.newWebAuthnUserHandle()
+	userHandle, err := view.s.newWebAuthnUserHandle()
 	if err != nil {
 		return Session{}, err
 	}
-	now := service.now().UTC()
-	expiresAt := now.Add(service.sessionTTL)
+	now := view.s.now().UTC()
+	expiresAt := now.Add(view.s.sessionTTL)
 	// Read the revocation count before storage. See cacheIssuedSession.
-	revocations := service.sessionRevocationCount()
-	created, err := service.storage.BootstrapAdministrator(
+	revocations := view.s.sessionRevocationCount()
+	created, err := view.s.storage.BootstrapAdministrator(
 		systemactor.NewContext(ctx, systemactor.HostMaintenance),
 		store.BootstrapAdministratorParams{
 			BootstrapHash:      tokenDigest(bootstrapToken),
@@ -116,65 +116,65 @@ func (service *Service) BootstrapFirstAccount(
 		return Session{}, err
 	}
 	session := newSession(sessionToken, expiresAt, created, purpose)
-	service.cacheIssuedSession(issuedSession{session: session, now: now, revocations: revocations})
+	view.s.cacheIssuedSession(issuedSession{session: session, now: now, revocations: revocations})
 	return session, nil
 }
 
 // RegistrationOpen reports whether visitors may create Accounts.
-func (service *Service) RegistrationOpen(ctx context.Context) (bool, error) {
+func (view AccountsService) RegistrationOpen(ctx context.Context) (bool, error) {
 	ctx = systemactor.NewContext(ctx, systemactor.PublicVisitor)
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		return false, ErrStorageDegraded
 	}
-	return service.storage.RegistrationOpen(ctx)
+	return view.s.storage.RegistrationOpen(ctx)
 }
 
 // SetRegistrationOpen updates the installation Registration Policy.
-func (service *Service) SetRegistrationOpen(
+func (view AccountsService) SetRegistrationOpen(
 	ctx context.Context,
 	actor Account,
 	open bool,
 ) error {
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		return ErrStorageDegraded
 	}
 	if !actor.Administrator {
 		return ErrAdministratorRequired
 	}
-	return service.storage.SetRegistrationOpen(actor.Context(ctx), open)
+	return view.s.storage.SetRegistrationOpen(actor.Context(ctx), open)
 }
 
 // Register creates one visitor Account without requiring email.
-func (service *Service) Register(
+func (view AccountsService) Register(
 	ctx context.Context,
 	handle string,
 	displayName string,
 	password string,
 ) (Account, error) {
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		return Account{}, ErrStorageDegraded
 	}
 	normalizedHandle, _, handleErr := normalizeAccountName(handle)
 	displayName, displayErr := normalizeDisplayName(displayName)
-	if handleErr != nil || displayErr != nil || !service.validPassword(password) {
+	if handleErr != nil || displayErr != nil || !view.s.validPassword(password) {
 		return Account{}, ErrInvalidAccountDetails
 	}
-	passwordHash, err := service.hashPassword(password)
+	passwordHash, err := view.s.hashPassword(password)
 	if err != nil {
 		return Account{}, err
 	}
-	userHandle, err := service.newWebAuthnUserHandle()
+	userHandle, err := view.s.newWebAuthnUserHandle()
 	if err != nil {
 		return Account{}, err
 	}
-	created, err := service.storage.RegisterAccount(
+	created, err := view.s.storage.RegisterAccount(
 		systemactor.NewContext(ctx, systemactor.PublicVisitor),
 		store.CreateAccountParams{
 			Name:               displayName,
 			NormalizedName:     normalizedHandle,
 			WebAuthnUserHandle: userHandle,
 			PasswordHash:       passwordHash,
-			Now:                service.now().UTC(),
+			Now:                view.s.now().UTC(),
 		})
 	if err != nil {
 		return Account{}, err
@@ -183,8 +183,8 @@ func (service *Service) Register(
 }
 
 // Profile returns the authenticated Account's private Profile settings.
-func (service *Service) Profile(ctx context.Context, actor Account) (Profile, error) {
-	found, exists, err := service.storage.AccountProfile(actor.Context(ctx), actor.ID)
+func (view ProfilesService) Profile(ctx context.Context, actor Account) (Profile, error) {
+	found, exists, err := view.s.storage.AccountProfile(actor.Context(ctx), actor.ID)
 	if err != nil {
 		return Profile{}, err
 	}
@@ -192,7 +192,7 @@ func (service *Service) Profile(ctx context.Context, actor Account) (Profile, er
 	if exists {
 		result = profile(found)
 	}
-	available, err := service.storage.ReleasedProfileEntries(actor.Context(ctx))
+	available, err := view.s.storage.ReleasedProfileEntries(actor.Context(ctx))
 	if err != nil {
 		return Profile{}, err
 	}
@@ -212,7 +212,7 @@ func (service *Service) Profile(ctx context.Context, actor Account) (Profile, er
 }
 
 // PublicProfile returns the published Profile matching a Handle.
-func (service *Service) PublicProfile(
+func (view ProfilesService) PublicProfile(
 	ctx context.Context,
 	handle string,
 ) (Profile, bool, error) {
@@ -221,7 +221,7 @@ func (service *Service) PublicProfile(
 		return Profile{}, false, nil
 	}
 	ctx = systemactor.NewContext(ctx, systemactor.PublicVisitor)
-	found, ok, err := service.storage.PublicProfile(ctx, normalizedHandle)
+	found, ok, err := view.s.storage.PublicProfile(ctx, normalizedHandle)
 	if err != nil || !ok {
 		return Profile{}, ok, err
 	}
@@ -234,7 +234,7 @@ func publicProfileHandle(handle string) (string, bool) {
 }
 
 // UpdateProfile changes one Account's Display Name and public selection.
-func (service *Service) UpdateProfile(
+func (view ProfilesService) UpdateProfile(
 	ctx context.Context,
 	actor Account,
 	displayName string,
@@ -242,7 +242,7 @@ func (service *Service) UpdateProfile(
 	entryIDs []int,
 	commandID string,
 ) error {
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		return ErrStorageDegraded
 	}
 	displayName, err := normalizeDisplayName(displayName)
@@ -273,11 +273,11 @@ func (service *Service) UpdateProfile(
 	identity := store.CommandIdentity{
 		ActorAccountID: actor.ID, CommandID: commandID,
 		PayloadHash: command.PayloadHash(string(payload)), Action: "UpdateAccountProfile",
-		TargetType: "Account", TargetID: strconv.Itoa(actor.ID), Now: service.now().UTC(),
+		TargetType: "Account", TargetID: strconv.Itoa(actor.ID), Now: view.s.now().UTC(),
 	}
 	ctx = actor.Context(ctx)
 	_, err = command.Execute(ctx, command.Plan[struct{}]{
-		Storage: service.storage, Identity: identity,
+		Storage: view.s.storage, Identity: identity,
 		Authorization: command.Authorization{Facts: authz.Installation(), Refusals: accountRejections},
 		Replay: func(outcome string) (struct{}, error) {
 			var original store.AccountProfile
@@ -309,14 +309,14 @@ func (service *Service) UpdateProfile(
 		// value) guards against a replayed older command clobbering the
 		// cache with its own stale, historical Display Name.
 		Applied: func() {
-			service.sessionMu.Lock()
-			for token, session := range service.sessions {
+			view.s.sessionMu.Lock()
+			for token, session := range view.s.sessions {
 				if session.account.ID == actor.ID {
 					session.account.Name = displayName
-					service.sessions[token] = session
+					view.s.sessions[token] = session
 				}
 			}
-			service.sessionMu.Unlock()
+			view.s.sessionMu.Unlock()
 		},
 	})
 	if err != nil {
@@ -337,18 +337,18 @@ func profile(found store.AccountProfile) Profile {
 }
 
 // CreateAccount creates an individual non-Administrator Account.
-func (service *Service) CreateAccount(
+func (view AccountsService) CreateAccount(
 	ctx context.Context,
 	actor Account,
 	name string,
 	password string,
 	commandID string,
 ) (Account, error) {
-	return service.createAccount(ctx, actor, name, "", false, password, commandID)
+	return view.s.createAccount(ctx, actor, name, "", false, password, commandID)
 }
 
 // CreateAccountWithDisplayName creates an Account with a distinct Handle and Display Name.
-func (service *Service) CreateAccountWithDisplayName(
+func (view AccountsService) CreateAccountWithDisplayName(
 	ctx context.Context,
 	actor Account,
 	handle string,
@@ -356,7 +356,7 @@ func (service *Service) CreateAccountWithDisplayName(
 	password string,
 	commandID string,
 ) (Account, error) {
-	return service.createAccount(ctx, actor, handle, displayName, true, password, commandID)
+	return view.s.createAccount(ctx, actor, handle, displayName, true, password, commandID)
 }
 
 func (service *Service) createAccount(
@@ -459,14 +459,14 @@ func (service *Service) createAccount(
 }
 
 // DisableAccount retires one enabled Account while preserving a final Administrator.
-func (service *Service) DisableAccount(
+func (view AccountsService) DisableAccount(
 	ctx context.Context,
 	actor Account,
 	accountID int,
 	commandID string,
 	reason string,
 ) error {
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		return ErrStorageDegraded
 	}
 	if err := command.ValidateID(commandID); err != nil {
@@ -483,11 +483,11 @@ func (service *Service) DisableAccount(
 	identity := store.CommandIdentity{
 		ActorAccountID: actor.ID, CommandID: commandID,
 		PayloadHash: command.PayloadHash(string(payload)), Action: "DisableAccount",
-		TargetType: "Account", TargetID: strconv.Itoa(accountID), Now: service.now().UTC(),
+		TargetType: "Account", TargetID: strconv.Itoa(accountID), Now: view.s.now().UTC(),
 	}
 	ctx = actor.Context(ctx)
 	_, err = command.Execute(ctx, command.Plan[struct{}]{
-		Storage: service.storage, Identity: identity,
+		Storage: view.s.storage, Identity: identity,
 		Authorization: command.Authorization{Facts: authz.Installation(), Refusals: accountRejections},
 		Replay: func(outcome string) (struct{}, error) {
 			var original store.DisabledAccount
@@ -528,7 +528,7 @@ func (service *Service) DisableAccount(
 	}
 	// The cache answers for storage while storage is degraded, so a disabled
 	// Account must leave it now.
-	service.forgetAccountSessions(accountID)
+	view.s.forgetAccountSessions(accountID)
 	return nil
 }
 
@@ -584,14 +584,14 @@ func validDisableReason(value string) bool {
 }
 
 // ListAccounts returns selectable enabled Accounts for an Administrator.
-func (service *Service) ListAccounts(
+func (view AccountsService) ListAccounts(
 	ctx context.Context,
 	actor Account,
 ) ([]Account, error) {
 	if !actor.Administrator {
 		return nil, ErrAdministratorRequired
 	}
-	found, err := service.storage.ListAccounts(actor.Context(ctx))
+	found, err := view.s.storage.ListAccounts(actor.Context(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -603,14 +603,14 @@ func (service *Service) ListAccounts(
 }
 
 // ListAuditEntries returns installation history to an Administrator.
-func (service *Service) ListAuditEntries(
+func (view AccountsService) ListAuditEntries(
 	ctx context.Context,
 	actor Account,
 ) ([]AuditEntry, error) {
 	if !actor.Administrator {
 		return nil, ErrAdministratorRequired
 	}
-	found, err := service.storage.ListAuditEntries(actor.Context(ctx))
+	found, err := view.s.storage.ListAuditEntries(actor.Context(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -632,30 +632,30 @@ func (service *Service) ListAuditEntries(
 }
 
 // SetReducedEffects persists the preference for the authenticated Account.
-func (service *Service) SetReducedEffects(
+func (view ProfilesService) SetReducedEffects(
 	ctx context.Context,
 	token string,
 	enabled bool,
 ) error {
-	authenticated, err := service.authenticate(ctx, token)
+	authenticated, err := view.s.authenticate(ctx, token)
 	if err != nil {
 		return err
 	}
-	return service.storage.SetAccountReducedEffects(
+	return view.s.storage.SetAccountReducedEffects(
 		authenticated.Context(ctx), authenticated.ID, enabled,
 	)
 }
 
 // ReducedEffects returns the preference for the authenticated Account.
-func (service *Service) ReducedEffects(
+func (view ProfilesService) ReducedEffects(
 	ctx context.Context,
 	token string,
 ) (bool, error) {
-	authenticated, err := service.authenticate(ctx, token)
+	authenticated, err := view.s.authenticate(ctx, token)
 	if err != nil {
 		return false, err
 	}
-	return service.storage.AccountReducedEffects(authenticated.Context(ctx), authenticated.ID)
+	return view.s.storage.AccountReducedEffects(authenticated.Context(ctx), authenticated.ID)
 }
 
 func (service *Service) newWebAuthnUserHandle() ([]byte, error) {

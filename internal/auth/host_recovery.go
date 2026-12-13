@@ -79,13 +79,13 @@ func hostSuccess[T any](value T, outcome hostOutcome, details store.AuditDetails
 // GrantAdministratorAsHost gives Administrator authority to the enabled
 // Account with this handle, for the holder of host authority. It revokes the
 // sessions of that Account.
-func (service *Service) GrantAdministratorAsHost(
+func (view AdministratorsService) GrantAdministratorAsHost(
 	ctx context.Context,
 	host HostActor,
 	handle string,
 	commandID string,
 ) (Account, error) {
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		return Account{}, ErrStorageDegraded
 	}
 	normalizedName, _, err := normalizeAccountName(handle)
@@ -105,11 +105,11 @@ func (service *Service) GrantAdministratorAsHost(
 		Action:      "HostGrantAdministrator",
 		TargetType:  "Account",
 		TargetID:    "0",
-		Now:         service.now().UTC(),
+		Now:         view.s.now().UTC(),
 	}
 	details := store.AuditDetails{Note: host.note(normalizedName)}
 	granted, err := command.Execute(ctx, command.Plan[Account]{
-		Storage:       service.storage,
+		Storage:       view.s.storage,
 		Identity:      identity,
 		Authorization: command.Authorization{Facts: authz.Installation(), Refusals: accountRejections},
 		Replay: func(outcome string) (Account, error) {
@@ -137,21 +137,21 @@ func (service *Service) GrantAdministratorAsHost(
 	if err != nil {
 		return Account{}, err
 	}
-	service.forgetAccountSessions(granted.ID)
+	view.s.forgetAccountSessions(granted.ID)
 	return granted, nil
 }
 
 // RecoverAsHost issues a Host Setup Token for the enabled Account with this
 // handle, for the holder of host authority. With create, it first creates an
 // Administrator Account with this handle. It never sets a password.
-func (service *Service) RecoverAsHost(
+func (view RecoveryService) RecoverAsHost(
 	ctx context.Context,
 	host HostActor,
 	handle string,
 	create bool,
 	commandID string,
 ) (HostSetupToken, error) {
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		return HostSetupToken{}, ErrStorageDegraded
 	}
 	normalizedName, displayName, err := normalizeAccountName(handle)
@@ -161,11 +161,11 @@ func (service *Service) RecoverAsHost(
 	if err = command.ValidateID(commandID); err != nil {
 		return HostSetupToken{}, ErrInvalidAccountDetails
 	}
-	token, err := service.newToken()
+	token, err := view.s.newToken()
 	if err != nil {
 		return HostSetupToken{}, err
 	}
-	userHandle, err := service.newWebAuthnUserHandle()
+	userHandle, err := view.s.newWebAuthnUserHandle()
 	if err != nil {
 		return HostSetupToken{}, err
 	}
@@ -180,12 +180,12 @@ func (service *Service) RecoverAsHost(
 		Action:      "HostRecoverAccount",
 		TargetType:  "Account",
 		TargetID:    "0",
-		Now:         service.now().UTC(),
+		Now:         view.s.now().UTC(),
 	}
 	expiresAt := identity.Now.Add(hostSetupTokenTTL)
 	details := store.AuditDetails{Note: host.note(normalizedName)}
 	issued, err := command.Execute(ctx, command.Plan[HostSetupToken]{
-		Storage:       service.storage,
+		Storage:       view.s.storage,
 		Identity:      identity,
 		Authorization: command.Authorization{Facts: authz.Installation(), Refusals: accountRejections},
 		Replay: func(outcome string) (HostSetupToken, error) {
@@ -247,14 +247,14 @@ func hostRecoveryTarget(
 // RedeemHostSetupToken consumes a Host Setup Token, replaces the credentials
 // of its Account with this password, revokes the sessions of the Account, and
 // returns a new session.
-func (service *Service) RedeemHostSetupToken(
+func (view RecoveryService) RedeemHostSetupToken(
 	ctx context.Context,
 	token string,
 	password string,
 	commandID string,
 	purpose SessionPurpose,
 ) (Session, error) {
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		return Session{}, ErrStorageDegraded
 	}
 	if !validToken(token) {
@@ -263,33 +263,33 @@ func (service *Service) RedeemHostSetupToken(
 	if err := command.ValidateID(commandID); err != nil {
 		return Session{}, ErrInvalidAccountDetails
 	}
-	if !service.validPassword(password) {
+	if !view.s.validPassword(password) {
 		return Session{}, ErrInvalidAccountDetails
 	}
-	passwordHash, err := service.hashPassword(password)
+	passwordHash, err := view.s.hashPassword(password)
 	if err != nil {
 		return Session{}, err
 	}
-	sessionToken, err := service.newToken()
+	sessionToken, err := view.s.newToken()
 	if err != nil {
 		return Session{}, err
 	}
-	now := service.now().UTC()
+	now := view.s.now().UTC()
 	// Read the revocation count before storage. See cacheIssuedSession.
-	revocations := service.sessionRevocationCount()
+	revocations := view.s.sessionRevocationCount()
 	// The session expiry is set when the token is consumed.
 	var expiresAt time.Time
 	tokenHash := tokenDigest(token)
 	ctx = systemactor.NewContext(ctx, systemactor.PublicVisitor)
 	// A known token names its Account even when it is used or expired, so the
 	// command can record the refusal. An unknown token names no Account.
-	target, err := service.storage.FindHostSetupTarget(ctx, tokenHash)
+	target, err := view.s.storage.FindHostSetupTarget(ctx, tokenHash)
 	if err != nil {
 		return Session{}, err
 	}
 	ctx = account(target).Context(ctx)
 	redeemed, err := command.Execute(ctx, command.Plan[store.AccountCredential]{
-		Storage:       service.storage,
+		Storage:       view.s.storage,
 		Authorization: command.Authorization{Facts: authz.Installation(), Refusals: accountRejections},
 		Identity: store.CommandIdentity{
 			ActorAccountID: target.ID,
@@ -306,8 +306,8 @@ func (service *Service) RedeemHostSetupToken(
 		Apply: func(transaction *store.CommandTx) (command.Execution[store.AccountCredential], error) {
 			// The command can wait for the writer, so read the clock again:
 			// the token must be unexpired when it is consumed.
-			consumedAt := service.now().UTC()
-			expiresAt = consumedAt.Add(service.sessionTTL)
+			consumedAt := view.s.now().UTC()
+			expiresAt = consumedAt.Add(view.s.sessionTTL)
 			updated, redeemErr := transaction.Access().RedeemHostSetupToken(ctx, store.RedeemHostSetupParams{
 				AccountID: target.ID, TokenHash: tokenHash, PasswordHash: passwordHash,
 				SessionHash: tokenDigest(sessionToken), SessionCrew: purpose == CrewSession,
@@ -327,7 +327,7 @@ func (service *Service) RedeemHostSetupToken(
 		return Session{}, err
 	}
 	session := newSession(sessionToken, expiresAt, redeemed, purpose)
-	service.cacheIssuedSession(issuedSession{
+	view.s.cacheIssuedSession(issuedSession{
 		session: session, now: now, replacesAccount: true, revocations: revocations,
 	})
 	return session, nil
@@ -336,7 +336,7 @@ func (service *Service) RedeemHostSetupToken(
 // GrantAdministrator gives Administrator authority to an enabled Account, for
 // an Administrator who holds a fresh proof for this action, this Account and
 // this session. It revokes the sessions of that Account.
-func (service *Service) GrantAdministrator(
+func (view AdministratorsService) GrantAdministrator(
 	ctx context.Context,
 	actor Account,
 	sessionToken string,
@@ -344,21 +344,21 @@ func (service *Service) GrantAdministrator(
 	commandID string,
 ) error {
 	proof := newProofKey(sessionToken, AuthorityGrant, accountID)
-	return service.setAdministrator(ctx, actor, proof, store.CommandIdentity{
+	return view.s.setAdministrator(ctx, actor, proof, store.CommandIdentity{
 		ActorAccountID: actor.ID,
 		CommandID:      commandID,
 		PayloadHash:    command.PayloadHash(strconv.Itoa(accountID)),
 		Action:         "GrantAdministrator",
 		TargetType:     "Account",
 		TargetID:       strconv.Itoa(accountID),
-		Now:            service.now().UTC(),
+		Now:            view.s.now().UTC(),
 	})
 }
 
 // RevokeAdministrator removes Administrator authority from an enabled Account,
 // for an Administrator. It refuses to revoke the last usable Administrator,
 // and it revokes the sessions of that Account.
-func (service *Service) RevokeAdministrator(
+func (view AdministratorsService) RevokeAdministrator(
 	ctx context.Context,
 	actor Account,
 	sessionToken string,
@@ -366,14 +366,14 @@ func (service *Service) RevokeAdministrator(
 	commandID string,
 ) error {
 	proof := newProofKey(sessionToken, AuthorityRevoke, accountID)
-	return service.setAdministrator(ctx, actor, proof, store.CommandIdentity{
+	return view.s.setAdministrator(ctx, actor, proof, store.CommandIdentity{
 		ActorAccountID: actor.ID,
 		CommandID:      commandID,
 		PayloadHash:    command.PayloadHash(strconv.Itoa(accountID)),
 		Action:         "RevokeAdministrator",
 		TargetType:     "Account",
 		TargetID:       strconv.Itoa(accountID),
-		Now:            service.now().UTC(),
+		Now:            view.s.now().UTC(),
 	})
 }
 

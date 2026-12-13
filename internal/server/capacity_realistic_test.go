@@ -153,11 +153,11 @@ func prepareRealisticCapacityFixture(tb testing.TB) capacityFixture {
 	if err != nil {
 		t.Fatalf("open realistic installation: %v", err)
 	}
-	bootstrap, err := installation.Authentication().IssueBootstrap(t.Context())
+	bootstrap, err := installation.Authentication().Accounts().IssueBootstrap(t.Context())
 	if err != nil {
 		t.Fatalf("issue realistic bootstrap: %v", err)
 	}
-	session, err := installation.Authentication().BootstrapAdministrator(
+	session, err := installation.Authentication().Accounts().BootstrapAdministrator(
 		t.Context(),
 		bootstrap,
 		"Realistic Administrator",
@@ -187,7 +187,7 @@ func prepareRealisticCapacityFixture(tb testing.TB) capacityFixture {
 	); err != nil {
 		t.Fatalf("grant realistic Producer: %v", err)
 	}
-	actor, err := installation.Authentication().Authenticate(t.Context(), session.Token)
+	actor, err := installation.Authentication().Sessions().Authenticate(t.Context(), session.Token)
 	if err != nil {
 		t.Fatalf("refresh realistic authorization: %v", err)
 	}
@@ -292,7 +292,7 @@ func prepareRealisticCapacityFixture(tb testing.TB) capacityFixture {
 	if err != nil {
 		t.Fatalf("reopen realistic installation: %v", err)
 	}
-	actor, err = installation.Authentication().Authenticate(t.Context(), session.Token)
+	actor, err = installation.Authentication().Sessions().Authenticate(t.Context(), session.Token)
 	if err != nil {
 		t.Fatalf("authenticate realistic session: %v", err)
 	}
