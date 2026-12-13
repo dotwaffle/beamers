@@ -23,6 +23,11 @@ const (
 	uploadRequestTimeout  = 5 * time.Minute
 	defaultRequestBytes   = 1 << 20
 	maxUploadRequestBytes = (64 << 20) + (1 << 20)
+	// maxEncodedCharacterBytes is the most bytes that a client sends for
+	// one character of a text field. A four-byte UTF-8 character becomes
+	// "%XX%XX%XX%XX" in a URL-encoded form, and a JSON client that escapes
+	// it sends the surrogate pair "\uXXXX\uXXXX". Both are 12 bytes.
+	maxEncodedCharacterBytes = 12
 )
 
 type interfaceKind uint8
