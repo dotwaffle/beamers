@@ -302,9 +302,12 @@ type RunHistory struct {
 	ID          int
 	ActualStart time.Time
 	ActualEnd   *time.Time
-	Snapshot    RunSnapshot
-	Outcome     string
-	Amendments  []Amendment
+	// TargetAdjustedAt is the time of the latest Target adjustment. It is
+	// zero when no adjustment is recorded.
+	TargetAdjustedAt time.Time
+	Snapshot         RunSnapshot
+	Outcome          string
+	Amendments       []Amendment
 }
 
 // CancellationHistory exposes immutable cancellation evidence to crew.
@@ -861,7 +864,7 @@ func (service *Service) History(
 	for _, run := range stored.Runs {
 		found := RunHistory{
 			ID: run.ID, ActualStart: run.ActualStart, ActualEnd: run.ActualEnd,
-			Outcome: run.Outcome,
+			TargetAdjustedAt: run.TargetAdjustedAt, Outcome: run.Outcome,
 			Snapshot: RunSnapshot{
 				PublishedRevision: run.Snapshot.PublishedRevision,
 				Title:             run.Snapshot.Title, Speaker: run.Snapshot.Speaker, Type: run.Snapshot.Type,

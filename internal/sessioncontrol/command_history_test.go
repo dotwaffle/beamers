@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dotwaffle/beamers/internal/competition"
+	"github.com/dotwaffle/beamers/internal/results"
 	"github.com/dotwaffle/beamers/internal/rundown"
 	"github.com/dotwaffle/beamers/internal/sessioncontrol"
 	"github.com/dotwaffle/beamers/internal/store"
@@ -162,6 +163,9 @@ func TestSessionCommandsReplayExactRetriesAndKeepRunHistory(t *testing.T) {
 	if run.ID != started.SessionRunID || run.Outcome != "Canceled" || run.ActualEnd == nil {
 		t.Errorf("Run = ID %d outcome %q end %v, want Run %d Canceled with an Actual End",
 			run.ID, run.Outcome, run.ActualEnd, started.SessionRunID)
+	}
+	if !run.TargetAdjustedAt.Equal(adjusted.AdjustedAt) {
+		t.Errorf("Run Target adjusted at %s, want %s", run.TargetAdjustedAt, adjusted.AdjustedAt)
 	}
 	if cancellation.SessionRunID == nil || *cancellation.SessionRunID != run.ID ||
 		cancellation.PublicCancellationMessage != "Power failure." {
@@ -359,5 +363,57 @@ func TestStartRefusesAnUnreadyCompetition(t *testing.T) {
 	history, err := service.History(t.Context(), producer, eventID, competitionID)
 	if err != nil || len(history.Runs) != 0 {
 		t.Errorf("Competition history after the refused Start = %+v, %v, want no Run", history, err)
+	}
+}
+
+// TestRunHistoryKeepsSubSecondTiming pins that the Run history gives the
+// stored Actual Start and Target adjustment time with their sub-second
+// part, which the capacity soak reads from the Run history panel.
+func TestRunHistoryKeepsSubSecondTiming(t *testing.T) {
+	storage, producer, eventID := openSessionControlTest(t)
+	sessions := publishSessionControlRundown(t, storage, producer, eventID)
+	activateSessionControlEvent(t, storage, producer, eventID)
+	primary := sessions["primary"]
+	now := time.Date(2026, 8, 20, 12, 0, 0, 123456789, time.UTC)
+	publications, err := results.New(storage, func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("create Results service: %v", err)
+	}
+	service, err := sessioncontrol.New(storage, publications, func() time.Time { return now }, nil, nil)
+	if err != nil {
+		t.Fatalf("create Session Control service: %v", err)
+	}
+	started, err := service.Start(t.Context(), producer, sessioncontrol.StartInput{
+		EventID: eventID, SessionID: primary, CommandID: "start-sub-second",
+	})
+	if err != nil {
+		t.Fatalf("start the primary Session: %v", err)
+	}
+	now = now.Add(1500 * time.Millisecond)
+	adjustment := sessioncontrol.TargetAdjustment{Duration: time.Minute}
+	preview, err := service.PreviewAdjustTarget(t.Context(), producer, sessioncontrol.PreviewAdjustTargetInput{
+		EventID: eventID, SessionID: primary, Adjustment: adjustment,
+	})
+	if err != nil {
+		t.Fatalf("preview Adjust Target: %v", err)
+	}
+	if _, err = service.AdjustTarget(t.Context(), producer, sessioncontrol.AdjustTargetInput{
+		EventID: eventID, SessionID: primary, CommandID: "adjust-sub-second",
+		ExpectedLiveStateRevision: started.LiveStateRevision, Adjustment: adjustment,
+		PreviewFingerprint: preview.Fingerprint, Confirmed: true,
+		HardBoundaryConfirmed: preview.RequiresHardBoundaryConfirmation,
+	}); err != nil {
+		t.Fatalf("Adjust Target: %v", err)
+	}
+	history, err := service.History(t.Context(), producer, eventID, primary)
+	if err != nil || len(history.Runs) != 1 {
+		t.Fatalf("Session history = %+v, %v", history, err)
+	}
+	run := history.Runs[0]
+	if want := time.Date(2026, 8, 20, 12, 0, 0, 123456789, time.UTC); !run.ActualStart.Equal(want) {
+		t.Errorf("Run Actual Start = %s, want %s", run.ActualStart, want)
+	}
+	if !run.TargetAdjustedAt.Equal(now) {
+		t.Errorf("Run Target adjusted at = %s, want %s", run.TargetAdjustedAt, now)
 	}
 }
