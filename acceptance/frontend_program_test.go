@@ -483,20 +483,35 @@ func (fixture programResultFixture) act(commandID, action string) {
 	fixture.program.mustApply("result-action", body)
 }
 
+// sequentialPodiumReveal is the server time of the Reveal of the fixture
+// Result. The acceptance harness cannot set the server clock, so a test
+// accepts the end of a Reveal only after this time has passed.
+const sequentialPodiumReveal = 3 * time.Second
+
 // TestCrewActsOnResultsThroughJSON drives the Result actions of a Live
 // Ceremony through the JSON routes.
 func TestCrewActsOnResultsThroughJSON(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
 	fixture := newProgramResultFixture(t, administrator, server)
+	sent := time.Now()
 	fixture.act("result-json-reveal", "Reveal")
-	if status := fixture.read().ProgramOutput.Result.Status; status != "Revealing" {
-		t.Fatalf("Result after Reveal = %s", status)
-	}
-	fixture.act("result-json-skip-to-final", "SkipToFinal")
-	if status := fixture.read().ProgramOutput.Result.Status; status != "Revealed" {
-		t.Fatalf("Result after Skip to final = %s", status)
+	// A slow test process can read after the Reveal ended.
+	if status := fixture.read().ProgramOutput.Result.Status; status != "Revealing" &&
+		(status != "Revealed" || time.Since(sent) < sequentialPodiumReveal) {
+		t.Fatalf("Result after Reveal = %s after %v", status, time.Since(sent))
 	}
 	revealed := fixture.read()
+	for revealed.ProgramOutput.Result.Status == "Revealing" {
+		if time.Since(sent) > sequentialPodiumReveal+10*time.Second {
+			t.Fatalf("Result is still Revealing after %v", time.Since(sent))
+		}
+		time.Sleep(100 * time.Millisecond)
+		revealed = fixture.read()
+	}
+	if status := revealed.ProgramOutput.Result.Status; status != "Revealed" ||
+		time.Since(sent) < sequentialPodiumReveal {
+		t.Fatalf("Result after the Reveal = %s after %v", status, time.Since(sent))
+	}
 	fixture.act("result-json-replay", "ReplayReveal")
 	// Replay reveal starts a new presentation only.
 	replayed := fixture.read()
@@ -521,6 +536,21 @@ func TestCrewActsOnResultsThroughJSON(t *testing.T) {
 			other.program.command("result-action", body), http.StatusForbidden, "permission_denied",
 			attempt == 1, false,
 		)
+	}
+	server.stop(t)
+}
+
+// TestCrewSkipsToFinalThroughJSON skips the Reveal of a Taken Result. It
+// starts no timed Reveal, so it does not depend on the latency of the test.
+func TestCrewSkipsToFinalThroughJSON(t *testing.T) {
+	administrator, server := startAuthenticatedAdministrator(t)
+	fixture := newProgramResultFixture(t, administrator, server)
+	if status := fixture.read().ProgramOutput.Result.Status; status != "Taken" {
+		t.Fatalf("Result before Skip to final = %s", status)
+	}
+	fixture.act("result-json-skip-to-final", "SkipToFinal")
+	if status := fixture.read().ProgramOutput.Result.Status; status != "Revealed" {
+		t.Fatalf("Result after Skip to final = %s", status)
 	}
 	server.stop(t)
 }
@@ -585,14 +615,18 @@ func TestOnlyTheChannelReadPublishesAnElapsedReveal(t *testing.T) {
 		t.Helper()
 		return getFrontendPage(t, authenticatedClient(t), server.publicAddress, publication)
 	}
+	// The test reads the channel before the Reveal only: a read after it
+	// publishes the Result when a slow test process reaches it after the
+	// Reveal ended. The Items and the control generation do not change with
+	// the Reveal.
+	taken := fixture.read()
+	if taken.ProgramOutput.Result.Status != "Taken" || len(taken.Items) == 0 {
+		t.Fatalf("channel before Reveal = %+v", taken)
+	}
 	fixture.act("elapsed-reveal", "Reveal")
 	revealedAt := time.Now()
-	revealing := fixture.read()
-	if revealing.ProgramOutput.Result.Status != "Revealing" || len(revealing.Items) == 0 {
-		t.Fatalf("channel after Reveal = %+v", revealing)
-	}
-	// The Sequential Podium Reveal takes 3 s of server time.
-	time.Sleep(time.Until(revealedAt.Add(4 * time.Second)))
+	// The Reveal ends by server time; the wait only grows with a pause.
+	time.Sleep(time.Until(revealedAt.Add(sequentialPodiumReveal + time.Second)))
 
 	page := getFrontendPage(
 		t, administrator, server.address, fmt.Sprintf("/crew/program/%d?event_id=1", fixture.ceremonyID),
@@ -605,9 +639,9 @@ func TestOnlyTheChannelReadPublishesAnElapsedReveal(t *testing.T) {
 	// before it.
 	stream := openProgramStream(t, administrator, server.address, fixture.ceremonyID)
 	opened := stream.next()
-	selectPreview := fixture.common("elapsed-select-preview", revealing)
+	selectPreview := fixture.common("elapsed-select-preview", taken)
 	selectPreview["expected_control_state_revision"] = opened.ControlRevision
-	selectPreview["item"] = revealing.Items[0].Ref
+	selectPreview["item"] = taken.Items[0].Ref
 	fixture.program.mustApply("select-preview", selectPreview)
 	stream.nextAbove(opened.ControlRevision)
 	stream.close()
