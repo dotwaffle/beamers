@@ -263,6 +263,54 @@ func TestHostConflictIsNotARecordedCrewRefusal(t *testing.T) {
 	requireHostPublished(t, fixture)
 }
 
+// lateContext reports a deadline, but its Done channel does not close at
+// that deadline. It stands for a request whose timer has not fired yet.
+type lateContext struct {
+	context.Context //nolint:containedctx // The type is a context that wraps another.
+	deadline        time.Time
+}
+
+func (ctx lateContext) Deadline() (time.Time, bool) { return ctx.deadline, true }
+
+// TestRequestDeadlineDuringAPassIsNotASettlementError holds the host pass
+// until the deadline of the Result action. The action returns the deadline
+// error, so the route answers deadline_exceeded and not 503. This is also
+// true when the pass ends on its own timer before the request reports its
+// end.
+func TestRequestDeadlineDuringAPassIsNotASettlementError(t *testing.T) {
+	requests := map[string]func(t *testing.T) (context.Context, context.CancelFunc){
+		"request ends": func(t *testing.T) (context.Context, context.CancelFunc) {
+			t.Helper()
+			return context.WithTimeout(t.Context(), 100*time.Millisecond)
+		},
+		"pass ends first": func(t *testing.T) (context.Context, context.CancelFunc) {
+			t.Helper()
+			return lateContext{Context: t.Context(), deadline: time.Now().Add(100 * time.Millisecond)}, func() {}
+		},
+	}
+	for name, request := range requests {
+		t.Run(name, func(t *testing.T) {
+			fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
+			fixture.TakeAndReveal(t, 0)
+			fixture.Clock.Add(revealDuration)
+			results.SetPassSeams(t, nil, nil, func(
+				ctx context.Context,
+				_ command.Plan[results.Publication],
+			) (results.Publication, error) {
+				<-ctx.Done()
+				return results.Publication{}, context.Cause(ctx)
+			}, nil)
+			ctx, cancel := request(t)
+			defer cancel()
+			replay := fixture.ResultAction(t, 0, programcontrol.ResultReplayReveal)
+			_, err := fixture.Program.ActOnResult(ctx, fixture.Actor, replay)
+			if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, programcontrol.ErrTimedRevealSettlement) {
+				t.Fatalf("Result action = %v, want only the deadline error", err)
+			}
+		})
+	}
+}
+
 // TestRevealStartIsNotEarlierThanArrival starts a Reveal at 100 while the
 // writer is held, and steps the clock back to 90 before the writer is
 // released.

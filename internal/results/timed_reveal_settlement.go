@@ -194,13 +194,28 @@ func SettleDue[T any](
 		}
 	}
 	service.timedReveals.settlement(ctx, request.Caller, outcome)
+	// A caller whose request ended gets its own cause, so a deadline maps
+	// to deadline_exceeded and not to the settlement error.
+	if err := requestEnded(ctx); err != nil {
+		return zero, err
+	}
 	if !request.Final {
 		return zero, ErrTimedRevealSettlement
 	}
-	if cause := context.Cause(ctx); cause != nil {
-		return zero, cause
-	}
 	return attempt(true)
+}
+
+// requestEnded returns the cause of an ended request. A pass that shares
+// the deadline of the request can end on its own timer before ctx reports
+// the end, so a deadline that has passed counts as ended.
+func requestEnded(ctx context.Context) error {
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 // passDeadline returns the deadline of the next host pass. It reports false
