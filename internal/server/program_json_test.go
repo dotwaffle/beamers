@@ -73,7 +73,7 @@ func encodeTestProgramChannel(t *testing.T) []byte {
 		{ID: 3, Name: "Stage left", ViewKey: displayviews.CompetitionOutput, ProgramChannelID: 5, DeliveryState: displays.DeliveryUnstable},
 		{ID: 4, Name: "Other channel", ViewKey: displayviews.CompetitionOutput, ProgramChannelID: 6},
 	}
-	encoded, err := json.Marshal(programJSONChannelFrom(testProgramJSONView(), 1, statuses))
+	encoded, err := json.Marshal(testProgramJSONChannel(t, testProgramJSONView(), statuses))
 	if err != nil {
 		t.Fatalf("encode channel: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestProgramJSONChannelHasTheDocumentedShape(t *testing.T) {
 
 	unavailable := testProgramJSONView()
 	unavailable.Preview, unavailable.PreviewUnavailable = programcontrol.Item{}, true
-	encoded, err := json.Marshal(programJSONChannelFrom(unavailable, 1, nil))
+	encoded, err := json.Marshal(testProgramJSONChannel(t, unavailable, nil))
 	if err != nil {
 		t.Fatalf("encode channel: %v", err)
 	}
@@ -217,6 +217,21 @@ func TestProgramJSONItemRefsRoundTrip(t *testing.T) {
 			t.Fatalf("ref %s names %+v, want %+v", item.Ref, decoded, want)
 		}
 	}
+}
+
+// testProgramJSONChannel projects a View that the test knows to be valid,
+// for the viewer Account 1.
+func testProgramJSONChannel(
+	t *testing.T,
+	view programcontrol.View,
+	statuses []displays.Status,
+) programJSONChannel {
+	t.Helper()
+	channel, err := programJSONChannelFrom(view, 1, statuses)
+	if err != nil {
+		t.Fatalf("project the Program Channel: %v", err)
+	}
+	return channel
 }
 
 func decodeTestProgramTake(t *testing.T, body string) *jsonFailure {
@@ -420,7 +435,7 @@ func TestProgramJSONCommandsCheckTheAccountFirst(t *testing.T) {
 func TestProgramJSONChannelAnswerIsWrapped(t *testing.T) {
 	t.Parallel()
 	encoded, err := json.Marshal(programJSONChannelAnswer{
-		Channel: programJSONChannelFrom(testProgramJSONView(), 1, nil),
+		Channel: testProgramJSONChannel(t, testProgramJSONView(), nil),
 	})
 	if err != nil {
 		t.Fatalf("encode answer: %v", err)
@@ -565,7 +580,7 @@ func TestProgramJSONMatchesTheConsoleFixtures(t *testing.T) {
 		consoleResultChannelFixture: consoleResultFixtureView(),
 	} {
 		encoded, err := json.Marshal(programJSONChannelAnswer{
-			Channel: programJSONChannelFrom(view, 1, nil),
+			Channel: testProgramJSONChannel(t, view, nil),
 		})
 		if err != nil {
 			t.Fatalf("encode console channel: %v", err)
@@ -642,7 +657,7 @@ func TestProgramJSONChannelSendsEntryOrderRevisionZero(t *testing.T) {
 	t.Parallel()
 	view := testProgramJSONView()
 	view.EntryOrder = &programcontrol.EntryOrder{Revision: 0, Fingerprint: "abc"}
-	encoded, err := json.Marshal(programJSONChannelFrom(view, 1, nil))
+	encoded, err := json.Marshal(testProgramJSONChannel(t, view, nil))
 	if err != nil {
 		t.Fatalf("encode channel: %v", err)
 	}
@@ -728,5 +743,53 @@ func TestProgramJSONAnswersRecordedRefusals(t *testing.T) {
 			t.Errorf("recorded %v = %d %+v, want %d %s recorded",
 				testCase.err, failure.status, failure.body, testCase.status, testCase.code)
 		}
+	}
+}
+
+// TestProgramJSONChannelRefusesAnUnknownResultState pins that the channel
+// projection fails when a Result Item has a Status or a Release that the
+// documented shape does not name. It checks each place that holds an Item.
+func TestProgramJSONChannelRefusesAnUnknownResultState(t *testing.T) {
+	t.Parallel()
+	unknown := func(status prizegivingvalue.StageStatus, release prizegivingvalue.ReleaseState) programcontrol.Item {
+		item := testProgramJSONView().Channel.Output
+		detail := *item.Result
+		detail.Status, detail.Release = status, release
+		item.Result = &detail
+		return item
+	}
+	for name, change := range map[string]func(*programcontrol.View){
+		"Status of Current": func(view *programcontrol.View) {
+			view.Channel.Current = unknown("mystery", prizegivingvalue.ReleaseHeld)
+		},
+		"Release of Current": func(view *programcontrol.View) {
+			view.Channel.Current = unknown(prizegivingvalue.StageRevealing, "mystery")
+		},
+		"empty Release of Previous": func(view *programcontrol.View) {
+			view.Channel.Previous = unknown(prizegivingvalue.StageRevealed, "")
+		},
+		"Status of Next": func(view *programcontrol.View) {
+			view.Channel.Next = unknown("", prizegivingvalue.ReleaseReady)
+		},
+		"Status of Preview": func(view *programcontrol.View) {
+			view.Preview = unknown("mystery", prizegivingvalue.ReleaseHeld)
+		},
+		"Status of Program Output": func(view *programcontrol.View) {
+			view.Channel.Output = unknown("mystery", prizegivingvalue.ReleaseHeld)
+		},
+		"Release of a listed Item": func(view *programcontrol.View) {
+			view.Channel.Items = append(view.Channel.Items, unknown(prizegivingvalue.StagePending, "mystery"))
+		},
+	} {
+		view := testProgramJSONView()
+		change(&view)
+		if _, err := programJSONChannelFrom(view, 1, nil); !errors.Is(err, errProgramJSONResultState) {
+			t.Errorf("%s: projection error = %v, want errProgramJSONResultState", name, err)
+		}
+	}
+	route := accountJSONRoute[struct{}, struct{}]{errors: programJSONReadErrors}
+	if failure := route.failure(errProgramJSONResultState); failure.status != http.StatusInternalServerError ||
+		failure.body.Code != jsonCodeInternal {
+		t.Errorf("channel read with an unknown Result state = %d %+v, want 500 internal", failure.status, failure.body)
 	}
 }

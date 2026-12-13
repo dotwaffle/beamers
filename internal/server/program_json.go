@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/dotwaffle/beamers/internal/auth"
@@ -560,7 +561,11 @@ func (handlers programJSONHandlers) channel(
 	} else if err != nil {
 		return programJSONChannelAnswer{}, err
 	}
-	return programJSONChannelAnswer{Channel: programJSONChannelFrom(view, actor.ID, statuses)}, nil
+	channel, err := programJSONChannelFrom(view, actor.ID, statuses)
+	if err != nil {
+		return programJSONChannelAnswer{}, err
+	}
+	return programJSONChannelAnswer{Channel: channel}, nil
 }
 
 // recordedDetail adds replayed and generation_changed to a recorded answer
@@ -577,32 +582,64 @@ func (handlers programJSONHandlers) recordedDetail(input any, err error, body *j
 	body.GenerationChanged = &changed
 }
 
+// errProgramJSONResultState means that a Result Item has a Status or a
+// Release that the documented shape does not name. The channel read then
+// fails, so a client never receives a state that it cannot show.
+var errProgramJSONResultState = errors.New("unknown Program Result state")
+
+// programJSONResultStatuses and programJSONResultReleases are the Result
+// states that the documented shape names.
+var (
+	programJSONResultStatuses = map[prizegivingvalue.StageStatus]bool{
+		prizegivingvalue.StagePending: true, prizegivingvalue.StageTaken: true,
+		prizegivingvalue.StageRevealing: true, prizegivingvalue.StageRevealed: true,
+		prizegivingvalue.StageSkipped: true,
+	}
+	programJSONResultReleases = map[prizegivingvalue.ReleaseState]bool{
+		prizegivingvalue.ReleaseHeld: true, prizegivingvalue.ReleaseReady: true,
+		prizegivingvalue.ReleaseCeremonyEnd: true,
+	}
+)
+
 // programJSONChannelFrom projects one control View. It copies only the
 // members of the documented shape.
 func programJSONChannelFrom(
 	view programcontrol.View,
 	viewerAccountID int,
 	statuses []displays.Status,
-) programJSONChannel {
+) (programJSONChannel, error) {
 	channel := view.Channel
 	result := programJSONChannel{
 		EventID: channel.EventID, SessionID: channel.SessionID, Name: channel.Name,
 		ViewerAccountID: viewerAccountID, ControlGeneration: view.Generation,
 		LiveStateRevision: channel.Revision, ControlStateRevision: view.ControlRevision,
-		Previous:           programJSONOptionalItem(channel.Previous, view.EntryRevisions),
-		Current:            programJSONOptionalItem(channel.Current, view.EntryRevisions),
-		Next:               programJSONOptionalItem(channel.Next, view.EntryRevisions),
-		Preview:            programJSONOptionalItem(view.Preview, view.EntryRevisions),
-		ProgramOutput:      programJSONOptionalItem(channel.Output, view.EntryRevisions),
 		PreviewUnavailable: view.PreviewUnavailable,
 		Items:              make([]programJSONItem, 0, len(channel.Items)),
 		ConsumingDisplays:  []programJSONDisplay{},
+	}
+	for _, slot := range []struct {
+		target **programJSONItem
+		item   programcontrol.Item
+	}{
+		{&result.Previous, channel.Previous}, {&result.Current, channel.Current},
+		{&result.Next, channel.Next}, {&result.Preview, view.Preview},
+		{&result.ProgramOutput, channel.Output},
+	} {
+		projected, err := programJSONOptionalItem(slot.item, view.EntryRevisions)
+		if err != nil {
+			return programJSONChannel{}, err
+		}
+		*slot.target = projected
 	}
 	if !channel.TakenAt.IsZero() {
 		result.TakenAt = channel.TakenAt.UTC().Format(programJSONTimeLayout)
 	}
 	for _, item := range channel.Items {
-		result.Items = append(result.Items, programJSONItemFrom(item, view.EntryRevisions))
+		projected, err := programJSONItemFrom(item, view.EntryRevisions)
+		if err != nil {
+			return programJSONChannel{}, err
+		}
+		result.Items = append(result.Items, projected)
 	}
 	if view.Owner != nil {
 		result.ControlOwner = programJSONOwnerFrom(*view.Owner)
@@ -625,7 +662,7 @@ func programJSONChannelFrom(
 			DeliveryState: consumingDeliveryState(status.DeliveryState),
 		})
 	}
-	return result
+	return result, nil
 }
 
 // consumingDeliveryState narrows a Display's delivery state to the three
@@ -639,15 +676,18 @@ func consumingDeliveryState(state string) string {
 	}
 }
 
-func programJSONOptionalItem(item programcontrol.Item, revisions map[int]int) *programJSONItem {
+func programJSONOptionalItem(item programcontrol.Item, revisions map[int]int) (*programJSONItem, error) {
 	if item.Kind == "" {
-		return nil
+		return nil, nil
 	}
-	projected := programJSONItemFrom(item, revisions)
-	return &projected
+	projected, err := programJSONItemFrom(item, revisions)
+	if err != nil {
+		return nil, err
+	}
+	return &projected, nil
 }
 
-func programJSONItemFrom(item programcontrol.Item, revisions map[int]int) programJSONItem {
+func programJSONItemFrom(item programcontrol.Item, revisions map[int]int) (programJSONItem, error) {
 	kind := string(item.Kind)
 	projected := programJSONItem{
 		Ref:   programJSONItemRef{Kind: &kind, EntryID: item.EntryID, Retry: item.Retry},
@@ -657,7 +697,11 @@ func programJSONItemFrom(item programcontrol.Item, revisions map[int]int) progra
 		projected.EntryRevision = &revision
 	}
 	if item.Result == nil {
-		return projected
+		return projected, nil
+	}
+	if !programJSONResultStatuses[item.Result.Status] || !programJSONResultReleases[item.Result.Release] {
+		return programJSONItem{}, fmt.Errorf("%w: Status %q, Release %q",
+			errProgramJSONResultState, item.Result.Status, item.Result.Release)
 	}
 	resultKind := string(item.Result.Ref.Kind)
 	displayOrder := item.Result.Ref.DisplayOrder
@@ -669,7 +713,7 @@ func programJSONItemFrom(item programcontrol.Item, revisions map[int]int) progra
 		Status: string(item.Result.Status), Release: string(item.Result.Release),
 		Replay: item.Result.Replay,
 	}
-	return projected
+	return projected, nil
 }
 
 func programJSONOwnerFrom(owner programcontrol.Owner) *programJSONOwner {
