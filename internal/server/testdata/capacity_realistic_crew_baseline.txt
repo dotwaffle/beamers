@@ -22,7 +22,7 @@ on the same machine only.
 goos: linux
 goarch: amd64
 pkg: github.com/dotwaffle/beamers/internal/server
-cpu: AMD Ryzen 5 3600 6-Core Processor              
+cpu: AMD Ryzen 5 3600 6-Core Processor
 BenchmarkCapacityRealisticSessionsPageLoad-12                     	       1	   7101511 ns/op	 2316888 B/op	   33900 allocs/op
 BenchmarkCapacityRealisticSessionsPageLoad-12                     	       1	   9352984 ns/op	 2318144 B/op	   33898 allocs/op
 BenchmarkCapacityRealisticSessionsPageLoad-12                     	       1	   6225782 ns/op	 2312256 B/op	   33885 allocs/op

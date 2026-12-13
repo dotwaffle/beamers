@@ -2410,11 +2410,14 @@ func observeCapacityFreshness(
 ) {
 	deadline := committed.Add(publicFreshnessBound + time.Second)
 	for time.Now().Before(deadline) {
-		if etag := cache.etag(); etag != "" && etag != previousETag {
+		// The latency ends when the cache took the new ETag, not when this
+		// poll saw it: the poll starts only after the Display fanout and the
+		// timing reads of the command.
+		if etag, changedAt := cache.etagChange(); etag != "" && etag != previousETag {
 			sendCapacityFreshnessResult(
 				ctx,
 				target,
-				capacityFreshnessResult{latency: time.Since(committed)},
+				capacityFreshnessResult{latency: max(changedAt.Sub(committed), 0)},
 			)
 			return
 		}
@@ -2441,11 +2444,13 @@ func sendCapacityFreshnessResult(
 }
 
 type capacityScheduleCache struct {
-	mu          sync.RWMutex
-	origin      string
-	client      *http.Client
-	body        []byte
-	etagValue   string
+	mu        sync.RWMutex
+	origin    string
+	client    *http.Client
+	body      []byte
+	etagValue string
+	// etagChanged is the time at which refresh took the current ETag.
+	etagChanged time.Time
 	expires     time.Time
 	revalidated string
 }
@@ -2542,10 +2547,13 @@ func (cache *capacityScheduleCache) refresh(ctx context.Context) error {
 	if joinedErr := errors.Join(err, closeErr); joinedErr != nil {
 		return joinedErr
 	}
-	cache.body = body
-	cache.etagValue = response.Header.Get("ETag")
-	if cache.etagValue == "" {
+	etag := response.Header.Get("ETag")
+	if etag == "" {
 		return errors.New("origin Schedule has no ETag")
+	}
+	cache.body = body
+	if etag != cache.etagValue {
+		cache.etagValue, cache.etagChanged = etag, time.Now()
 	}
 	cache.expires = time.Now().Add(publicPollingInterval)
 	return nil
@@ -2555,6 +2563,14 @@ func (cache *capacityScheduleCache) etag() string {
 	cache.mu.RLock()
 	defer cache.mu.RUnlock()
 	return cache.etagValue
+}
+
+// etagChange returns the current ETag and the time at which the cache took
+// it.
+func (cache *capacityScheduleCache) etagChange() (string, time.Time) {
+	cache.mu.RLock()
+	defer cache.mu.RUnlock()
+	return cache.etagValue, cache.etagChanged
 }
 
 func primeCapacitySchedule(t *testing.T, client *http.Client, baseURL string) {

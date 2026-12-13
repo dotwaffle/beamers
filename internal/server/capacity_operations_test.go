@@ -7,6 +7,7 @@ import (
 	"html"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -283,5 +284,44 @@ func TestCapacityOperationsReadsPageTiming(t *testing.T) {
 	}
 	if _, adjusted, err = capacityRunTiming(history(time.Time{})); err != nil || !adjusted.IsZero() {
 		t.Errorf("Run timing before an adjustment = %s, %v; want zero", adjusted, err)
+	}
+}
+
+// TestCapacityFreshnessEndsWhenTheCacheTakesTheETag pins the public
+// freshness measurement of the soak. The cache can refresh while the
+// command loop still waits for the Display fanout and reads the timing
+// pages; the latency must end at that refresh, not when the observer
+// starts.
+func TestCapacityFreshnessEndsWhenTheCacheTakesTheETag(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		response.Header().Set("ETag", `"after"`)
+		_, _ = response.Write([]byte("schedule"))
+	}))
+	t.Cleanup(origin.Close)
+	cache := newCapacityScheduleCache(origin.URL, origin.Client())
+	cache.etagValue = `"before"`
+
+	committed := time.Now()
+	cache.mu.Lock()
+	err := cache.refresh(t.Context())
+	cache.mu.Unlock()
+	if err != nil {
+		t.Fatalf("refresh the capacity Schedule cache: %v", err)
+	}
+	etag, changedAt := cache.etagChange()
+	if etag != `"after"` || changedAt.Before(committed) {
+		t.Fatalf("cache ETag = %s taken at %s, want the new ETag after %s", etag, changedAt, committed)
+	}
+	const readDelay = 300 * time.Millisecond
+	time.Sleep(readDelay)
+
+	results := make(chan capacityFreshnessResult, 1)
+	observeCapacityFreshness(t.Context(), cache, `"before"`, committed, results)
+	result := <-results
+	if result.err != nil {
+		t.Fatalf("observe freshness: %v", result.err)
+	}
+	if want := changedAt.Sub(committed); result.latency != want || result.latency >= readDelay {
+		t.Errorf("freshness latency = %s, want %s from the ETag change", result.latency, want)
 	}
 }
