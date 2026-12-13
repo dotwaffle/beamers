@@ -816,17 +816,17 @@ var operationFormErrorRules = []formErrorRule{
 	rule(matchAll(matchErr(sessioncontrol.ErrLiveDetailConfirmation), matchAction("correct-live-details")),
 		"confirmed", "Correction confirmation", "Confirm the correction."),
 	ruleValidation(func(refused *sessioncontrol.LiveDetailRuleError) (string, string, string) {
-		fact := refused.Rule
-		if len(refused.Facts) > 0 {
-			fact = refused.Facts[0]
+		if refused.Corrected {
+			return "update_fields", "Fields to correct",
+				"The corrected " + strings.ReplaceAll(refused.Fact(), "_", " ") + " " + refused.Message + "."
 		}
 		return "update_fields", "Fields to correct",
-			"The Session Draft breaks a Session rule: " + fact + " " + refused.Message +
+			"The Session Draft breaks a Session rule: " + refused.Fact() + " " + refused.Message +
 				". Fix the Session on the Planning page first."
 	}),
 	rule(matchAll(matchErr(sessioncontrol.ErrLiveDetailFields), matchAction("correct-live-details")),
 		"update_fields", "Fields to correct",
-		"Choose at least one field; a title needs 1 to 200 characters, a speaker at most 200, public details at most 10,000."),
+		"Choose at least one field; a title needs 1 to 200 characters without control characters, a speaker at most 200, public details at most 10,000."),
 	rule(matchAll(matchErr(schedulebaseline.ErrStalePreview), matchAction("capture-schedule-baseline")),
 		"confirmed", "Capture confirmation",
 		"The Public Schedule changed; review the preview and capture again."),

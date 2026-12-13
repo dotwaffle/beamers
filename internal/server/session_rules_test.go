@@ -69,4 +69,14 @@ func TestOperationsShowALiveCorrectionRuleRefusal(t *testing.T) {
 		!strings.Contains(formErrors[0].Message, "Planning page") {
 		t.Fatalf("errors = %#v, want the rule and the Planning advice", formErrors)
 	}
+	// A corrected value that breaks a rule names the rule, without
+	// Planning advice.
+	formErrors = operationFormErrors(&sessioncontrol.LiveDetailRuleError{
+		SessionID: 7, Rule: "title", Facts: []string{"title"}, Corrected: true,
+		Message: "must be 1 to 200 characters without control characters",
+	}, "correct-live-details", 7, url.Values{}, "Check the Session operation details and try again.")
+	if len(formErrors) != 1 ||
+		formErrors[0].Message != "The corrected title must be 1 to 200 characters without control characters." {
+		t.Fatalf("errors = %#v, want the title rule of the corrected value", formErrors)
+	}
 }

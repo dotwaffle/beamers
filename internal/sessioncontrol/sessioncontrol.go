@@ -904,14 +904,17 @@ func validateLiveDetailFields(input CorrectLiveDetailsInput) error {
 		}
 		seen[field] = struct{}{}
 	}
-	if slices.Contains(input.UpdateFields, "title") && !sessionrules.ValidTitle(input.Title) {
-		return ErrLiveDetailFields
-	}
-	if slices.Contains(input.UpdateFields, "speaker") && !sessionrules.ValidSpeaker(input.Speaker) {
-		return ErrLiveDetailFields
-	}
-	if slices.Contains(input.UpdateFields, "public_details") && !sessionrules.ValidPublicDetails(input.PublicDetails) {
-		return ErrLiveDetailFields
+	// The corrected values are the only facts that these rules read.
+	corrected := sessionrules.ValidateScalars(sessionrules.Session{
+		Title: input.Title, Speaker: input.Speaker, PublicDetails: input.PublicDetails,
+	})
+	for _, violation := range corrected {
+		if len(violation.Facts) == 1 && slices.Contains(input.UpdateFields, violation.Facts[0]) {
+			return &LiveDetailRuleError{
+				SessionID: input.SessionID, Rule: violation.Rule, Facts: violation.Facts,
+				Message: violation.Message, Corrected: true,
+			}
+		}
 	}
 	return nil
 }
@@ -1124,24 +1127,34 @@ func restoreCorrectionRejection(err error) error {
 	return restored
 }
 
-// LiveDetailRuleError refuses a Live Detail Correction that would leave
-// the Session Draft in breach of a Session rule. It names the Session,
-// the first rule that the Draft breaks and the facts that the rule reads.
-// errors.Is matches ErrLiveDetailFields.
+// LiveDetailRuleError refuses a Live Detail Correction that breaks a
+// Session rule. It names the Session, the first rule that it breaks and
+// the facts that the rule reads. Corrected reports that a corrected value
+// breaks the rule. Otherwise the Session Draft with the correction breaks
+// it, and the Draft must be fixed first. errors.Is matches
+// ErrLiveDetailFields.
 type LiveDetailRuleError struct {
 	SessionID int      `json:"session_id"`
 	Rule      string   `json:"rule"`
 	Facts     []string `json:"facts"`
 	Message   string   `json:"message"`
+	Corrected bool     `json:"corrected,omitempty"`
+}
+
+// Fact returns the fact that the refusal names first.
+func (err *LiveDetailRuleError) Fact() string {
+	if len(err.Facts) > 0 {
+		return err.Facts[0]
+	}
+	return err.Rule
 }
 
 // Error implements error.
 func (err *LiveDetailRuleError) Error() string {
-	fact := err.Rule
-	if len(err.Facts) > 0 {
-		fact = err.Facts[0]
+	if err.Corrected {
+		return ErrLiveDetailFields.Error() + ": " + err.Fact() + " " + err.Message
 	}
-	return ErrLiveDetailFields.Error() + ": Session Draft " + fact + " " + err.Message
+	return ErrLiveDetailFields.Error() + ": Session Draft " + err.Fact() + " " + err.Message
 }
 
 // Unwrap returns ErrLiveDetailFields.

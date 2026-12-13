@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dotwaffle/beamers/internal/command"
 	"github.com/dotwaffle/beamers/internal/rundown"
 	"github.com/dotwaffle/beamers/internal/sessioncontrol"
 	"github.com/dotwaffle/beamers/internal/store/storetest"
@@ -48,7 +49,7 @@ func TestLiveDetailCorrectionChecksTheSessionDraftBeforeItWrites(t *testing.T) {
 		t.Helper()
 		var refused *sessioncontrol.LiveDetailRuleError
 		if !errors.Is(err, sessioncontrol.ErrLiveDetailFields) || !errors.As(err, &refused) ||
-			refused.SessionID != primary || refused.Rule != "minimum_duration" ||
+			refused.SessionID != primary || refused.Rule != "minimum_duration" || refused.Corrected ||
 			len(refused.Facts) == 0 || refused.Facts[0] != "minimum_duration" || refused.Message != "must fit within Planned Time" {
 			t.Fatalf("%s correction = %v, want the minimum duration refusal of Session %d", step, err, primary)
 		}
@@ -173,6 +174,40 @@ func TestPublishChecksTheCorrectedDetails(t *testing.T) {
 	for _, session := range crew.Sessions {
 		if session.ID == primary && session.Title != "Corrected Title" {
 			t.Errorf("Published title = %q, want the kept correction", session.Title)
+		}
+	}
+}
+
+// TestLiveDetailCorrectionNamesTheRuleOfACorrectedValue pins that a
+// corrected value that breaks a Session rule refuses with the rule and
+// the fact, marked as a corrected value, keeps the sentinel, and replays
+// with the same details. Only a broken Session Draft gets Planning advice.
+func TestLiveDetailCorrectionNamesTheRuleOfACorrectedValue(t *testing.T) {
+	storage, producer, eventID, _ := openSessionControlTestIn(t)
+	primary := publishSessionControlRundown(t, storage, producer, eventID)["primary"]
+	activateSessionControlEvent(t, storage, producer, eventID)
+	service := newSessionControlService(t, storage)
+	started, err := service.Start(t.Context(), producer, sessioncontrol.StartInput{
+		EventID: eventID, SessionID: primary, CommandID: "start-primary",
+	})
+	if err != nil {
+		t.Fatalf("start the primary Session: %v", err)
+	}
+	input := sessioncontrol.CorrectLiveDetailsInput{
+		EventID: eventID, SessionID: primary, CommandID: "correct-primary-newline",
+		ExpectedLiveStateRevision: started.LiveStateRevision, Confirmed: true,
+		Title: "Opening\nTalk", UpdateFields: []string{"title"},
+	}
+	for _, step := range []string{"first", "replayed"} {
+		_, err = service.CorrectLiveDetails(t.Context(), producer, input)
+		var refused *sessioncontrol.LiveDetailRuleError
+		if !errors.Is(err, sessioncontrol.ErrLiveDetailFields) || !errors.As(err, &refused) ||
+			refused.SessionID != primary || refused.Rule != "title" || refused.Fact() != "title" || !refused.Corrected ||
+			refused.Message != "must be 1 to 200 characters without control characters" {
+			t.Fatalf("%s correction = %#v (%v), want the title refusal of the corrected value", step, refused, err)
+		}
+		if command.Replayed(err) != (step == "replayed") {
+			t.Errorf("%s correction Replayed = %t", step, command.Replayed(err))
 		}
 	}
 }
