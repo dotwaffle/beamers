@@ -141,7 +141,8 @@ func (fixture backstageFormFixture) postBackstageForm(
 
 // TestResultsDraftFormFitsCharacterLimits proves that the Backstage Results
 // Draft form accepts every text field at its character limit in four-byte
-// letters. URL encoding makes that body larger than the Results RPC limit.
+// letters. URL encoding makes that body larger than the earlier Results
+// request limit of 128 KiB.
 func TestResultsDraftFormFitsCharacterLimits(t *testing.T) {
 	fixture := openBackstageFormFixture(t)
 	status, bodyBytes := fixture.postBackstageForm(

@@ -1017,19 +1017,13 @@ func (application *application) buildHandler(
 	); err != nil {
 		return nil, err
 	}
-	if err := registerResultsRoutes(
+	registerResultsRoutes(
 		mux,
 		installation.Authentication(),
 		installation.Events(),
 		installation.Results(),
-		application.config.ListenerAddress,
-		application.config.TracerProvider,
-		application.config.MeterProvider,
-		application.config.Propagator,
 		application.config.Logger,
-	); err != nil {
-		return nil, err
-	}
+	)
 	if err := registerProgramControlRoutes(
 		mux,
 		installation.Authentication(),
