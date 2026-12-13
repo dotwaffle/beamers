@@ -358,6 +358,78 @@ func TestPartialResultsCorrectionPreservesLockedUnreleasedItems(t *testing.T) {
 	}
 }
 
+func TestProgressiveResultsAppendMatchesRetainedItemsByIdentity(t *testing.T) {
+	client := openEntTestClient(t)
+	installation := &SQLite{client: client}
+	event := createSchemaTestEvent(t, client)
+	ceremony := createPublishedResultsSession(
+		t,
+		client,
+		event.ID,
+		"Ceremony",
+		"Prizegiving",
+	)
+	ctx := hostMaintenanceContext(t.Context())
+	now := time.Date(2026, 8, 21, 14, 0, 0, 0, time.UTC)
+	first := PrizegivingResultItemRef{
+		Kind: "EventAward", AwardKey: "community", DisplayOrder: 1,
+	}
+	second := PrizegivingResultItemRef{
+		Kind: "CompetitionResults", CompetitionSessionID: 17, DisplayOrder: 2,
+	}
+	renumbered := second
+	renumbered.DisplayOrder = 1
+	lock := PrizegivingPreflightLock{
+		PlanRevision:     3,
+		PublicationOrder: []PrizegivingResultItemRef{first, second},
+		RenderSource:     []byte(`{"event_name":"frozen"}`),
+	}
+	base := AppendResultsPublicationParams{
+		EventID: event.ID, Scope: ResultsPublicationPrizegiving,
+		ScopeSessionID: ceremony.ID, ExpectedRevision: 0,
+		Policy: ResultsPublicationProgressive,
+		Status: ResultsPublicationPartial,
+		Items:  []PrizegivingResultItemRef{renumbered},
+		Lock:   lock, CreatedByAccountID: 7, Now: now,
+	}
+	transaction := beginCommand(t, installation, ctx)
+	if _, err := transaction.AppendResultsPublication(ctx, base); err != nil {
+		t.Fatalf("append Partial Results Publication: %v", err)
+	}
+	if err := transaction.Commit(); err != nil {
+		t.Fatalf("commit Partial Results Publication: %v", err)
+	}
+	next := base
+	next.ExpectedRevision = 1
+	next.Now = now.Add(time.Second)
+
+	retraction := next
+	retraction.Items = []PrizegivingResultItemRef{first}
+	rejected := beginCommand(t, installation, ctx)
+	if _, err := rejected.AppendResultsPublication(
+		ctx,
+		retraction,
+	); !errors.Is(err, ErrResultsPublicationTransition) {
+		t.Fatalf("retracting Results append error = %v", err)
+	}
+	if err := rejected.Rollback(); err != nil {
+		t.Fatalf("roll back retracting Results append: %v", err)
+	}
+
+	next.Items = []PrizegivingResultItemRef{first, second}
+	continuation := beginCommand(t, installation, ctx)
+	continued, err := continuation.AppendResultsPublication(ctx, next)
+	if err != nil {
+		t.Fatalf("continue Results Publication at locked positions: %v", err)
+	}
+	if err = continuation.Commit(); err != nil {
+		t.Fatalf("commit continued Results Publication: %v", err)
+	}
+	if continued.Revision != 2 || len(continued.Items) != 2 {
+		t.Fatalf("continued Results Publication = %+v", continued)
+	}
+}
+
 func TestStandaloneResultsReleaseStateIncludesRequiredEntryResolution(t *testing.T) {
 	client := openEntTestClient(t)
 	installation := &SQLite{client: client}

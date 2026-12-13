@@ -663,11 +663,15 @@ func validResultsPublicationAppend(
 		!sameResultsPublicationLock(current.Lock, params.Lock) {
 		return false
 	}
+	// Compare the retained items by identity and ignore their positions.
+	// The position of a released item is not part of its identity.
 	nextItems := make(map[PrizegivingResultItemRef]struct{}, len(params.Items))
 	for _, ref := range params.Items {
+		ref.DisplayOrder = 0
 		nextItems[ref] = struct{}{}
 	}
 	for _, ref := range current.Items {
+		ref.DisplayOrder = 0
 		if _, ok := nextItems[ref]; !ok {
 			return false
 		}
