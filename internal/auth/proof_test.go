@@ -141,7 +141,7 @@ func TestWebAuthnProofIsItsOwnCeremony(t *testing.T) {
 	); !errors.Is(err, ErrAuthenticationFailed) {
 		t.Fatalf("proof with a key that is not registered: %v", err)
 	}
-	if service.HasFreshProof(proofTestSession, AuthorityGrant, member.ID) {
+	if service.Proofs().HasFreshProof(proofTestSession, AuthorityGrant, member.ID) {
 		t.Fatal("a failed ceremony recorded a proof")
 	}
 
@@ -152,8 +152,8 @@ func TestWebAuthnProofIsItsOwnCeremony(t *testing.T) {
 	); err != nil {
 		t.Fatalf("finish WebAuthn proof: %v", err)
 	}
-	if !service.HasFreshProof(proofTestSession, AuthorityGrant, member.ID) ||
-		service.HasFreshProof(proofTestSession, AuthorityRevoke, member.ID) {
+	if !service.Proofs().HasFreshProof(proofTestSession, AuthorityGrant, member.ID) ||
+		service.Proofs().HasFreshProof(proofTestSession, AuthorityRevoke, member.ID) {
 		t.Fatal("the ceremony did not record exactly the proof that it was started for")
 	}
 	if err = service.Administrators().GrantAdministrator(
@@ -186,8 +186,8 @@ func TestFreshProofsHaveABoundedMemory(t *testing.T) {
 	if held != maxProofs {
 		t.Fatalf("proofs held = %d, want %d", held, maxProofs)
 	}
-	if service.HasFreshProof(proofTestSession, AuthorityGrant, 1) ||
-		!service.HasFreshProof(proofTestSession, AuthorityGrant, maxProofs+1) {
+	if service.Proofs().HasFreshProof(proofTestSession, AuthorityGrant, 1) ||
+		!service.Proofs().HasFreshProof(proofTestSession, AuthorityGrant, maxProofs+1) {
 		t.Fatal("the proof that expires first was not the one replaced")
 	}
 }

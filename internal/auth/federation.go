@@ -24,7 +24,7 @@ type FederatedIdentity struct {
 }
 
 // LinkFederatedIdentity attaches a verified provider subject to an authenticated Account.
-func (service *Service) LinkFederatedIdentity(
+func (view FederationService) LinkFederatedIdentity(
 	ctx context.Context,
 	actor Account,
 	provider string,
@@ -34,7 +34,7 @@ func (service *Service) LinkFederatedIdentity(
 	if actor.CrewAuthorityWithheld {
 		return FederatedIdentity{}, ErrCrewSessionRequired
 	}
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		return FederatedIdentity{}, ErrStorageDegraded
 	}
 	if actor.ID <= 0 {
@@ -44,7 +44,7 @@ func (service *Service) LinkFederatedIdentity(
 	if err != nil || command.ValidateID(commandID) != nil {
 		return FederatedIdentity{}, ErrInvalidAccountDetails
 	}
-	now := service.now().UTC()
+	now := view.s.now().UTC()
 	type linkOutcome struct {
 		ID        int    `json:"id"`
 		AccountID int    `json:"account_id"`
@@ -52,7 +52,7 @@ func (service *Service) LinkFederatedIdentity(
 	}
 	ctx = actor.Context(ctx)
 	result, err := command.Execute(ctx, command.Plan[FederatedIdentity]{
-		Storage:       service.storage,
+		Storage:       view.s.storage,
 		Authorization: command.Authorization{Facts: authz.Installation(), Refusals: accountRejections},
 		Identity: store.CommandIdentity{
 			ActorAccountID: actor.ID,
@@ -126,7 +126,7 @@ func (service *Service) ListFederatedIdentities(
 }
 
 // FederatedSignIn signs in a provider subject or creates its distinct Account.
-func (service *Service) FederatedSignIn(
+func (view FederationService) FederatedSignIn(
 	ctx context.Context,
 	provider string,
 	subject string,
@@ -134,7 +134,7 @@ func (service *Service) FederatedSignIn(
 	allowAccountCreation bool,
 	purpose SessionPurpose,
 ) (Session, bool, error) {
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		return Session{}, false, ErrStorageDegraded
 	}
 	provider, subject, err := validateFederatedIdentity(provider, subject)
@@ -146,19 +146,19 @@ func (service *Service) FederatedSignIn(
 		displayName = "Federated Account"
 	}
 	handle := federatedHandle(provider, subject)
-	userHandle, err := service.newWebAuthnUserHandle()
+	userHandle, err := view.s.newWebAuthnUserHandle()
 	if err != nil {
 		return Session{}, false, err
 	}
-	token, err := service.newToken()
+	token, err := view.s.newToken()
 	if err != nil {
 		return Session{}, false, err
 	}
-	now := service.now().UTC()
-	expiresAt := now.Add(service.sessionTTL)
+	now := view.s.now().UTC()
+	expiresAt := now.Add(view.s.sessionTTL)
 	// Read the revocation count before storage. See cacheIssuedSession.
-	revocations := service.sessionRevocationCount()
-	found, revoked, created, err := service.storage.CreateFederatedSession(
+	revocations := view.s.sessionRevocationCount()
+	found, revoked, created, err := view.s.storage.CreateFederatedSession(
 		systemactor.NewContext(ctx, systemactor.PublicVisitor),
 		store.FederatedSessionParams{
 			Provider: provider, Subject: subject,
@@ -175,7 +175,7 @@ func (service *Service) FederatedSignIn(
 		return Session{}, false, err
 	}
 	session := newSession(token, expiresAt, found, purpose)
-	service.cacheIssuedSession(issuedSession{
+	view.s.cacheIssuedSession(issuedSession{
 		session: session, now: now, evicted: revoked, revocations: revocations,
 	})
 	return session, created, nil

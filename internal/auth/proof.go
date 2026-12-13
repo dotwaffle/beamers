@@ -78,17 +78,17 @@ func (service *Service) takeProof(key proofKey) bool {
 
 // HasFreshProof reports whether an unexpired proof waits for this action. It
 // does not consume the proof.
-func (service *Service) HasFreshProof(sessionToken string, change AuthorityChange, accountID int) bool {
-	service.proofMu.Lock()
-	defer service.proofMu.Unlock()
-	now := service.now().UTC()
-	expiresAt, found := service.proofs[newProofKey(sessionToken, change, accountID)]
+func (view ProofsService) HasFreshProof(sessionToken string, change AuthorityChange, accountID int) bool {
+	view.s.proofMu.Lock()
+	defer view.s.proofMu.Unlock()
+	now := view.s.now().UTC()
+	expiresAt, found := view.s.proofs[newProofKey(sessionToken, change, accountID)]
 	return found && expiresAt.After(now)
 }
 
 // ProveWithPassword records a fresh proof for one change of Administrator
 // authority after it verifies the password of the Administrator.
-func (service *Service) ProveWithPassword(
+func (view ProofsService) ProveWithPassword(
 	ctx context.Context,
 	actor Account,
 	sessionToken string,
@@ -96,10 +96,10 @@ func (service *Service) ProveWithPassword(
 	accountID int,
 	password string,
 ) error {
-	if err := service.Reauthenticate(ctx, actor, password); err != nil {
+	if err := view.s.Reauthenticate(ctx, actor, password); err != nil {
 		return err
 	}
-	service.recordProof(newProofKey(sessionToken, change, accountID))
+	view.s.recordProof(newProofKey(sessionToken, change, accountID))
 	return nil
 }
 
@@ -111,7 +111,7 @@ func (service *Service) ProveWithPassword(
 // The provider gives no time of authentication, so this proves that the
 // browser has a live session at the provider, and not that the person entered
 // a credential again. ADR 0066 states this limit.
-func (service *Service) ProveWithFederatedIdentity(
+func (view ProofsService) ProveWithFederatedIdentity(
 	ctx context.Context,
 	actor Account,
 	sessionToken string,
@@ -127,13 +127,13 @@ func (service *Service) ProveWithFederatedIdentity(
 	if err != nil {
 		return ErrAuthenticationFailed
 	}
-	identities, err := service.ListFederatedIdentities(ctx, actor)
+	identities, err := view.s.ListFederatedIdentities(ctx, actor)
 	if err != nil {
 		return err
 	}
 	for _, identity := range identities {
 		if !identity.Revoked && identity.Provider == provider && identity.Subject == subject {
-			service.recordProof(newProofKey(sessionToken, change, accountID))
+			view.s.recordProof(newProofKey(sessionToken, change, accountID))
 			return nil
 		}
 	}

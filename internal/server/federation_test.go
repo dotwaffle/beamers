@@ -270,8 +270,8 @@ func TestSceneIDBrowserFlowNeverMergesMutableProfiles(t *testing.T) {
 			t.Fatal("the SceneID proof callback set a session")
 		}
 	}
-	if !authentication.HasFreshProof(administrator.Token, auth.AuthorityGrant, target) ||
-		authentication.HasFreshProof(administrator.Token, auth.AuthorityRevoke, target) {
+	if !authentication.Proofs().HasFreshProof(administrator.Token, auth.AuthorityGrant, target) ||
+		authentication.Proofs().HasFreshProof(administrator.Token, auth.AuthorityRevoke, target) {
 		t.Fatal("the SceneID proof flow did not record exactly the proof that it was started for")
 	}
 	if err = authentication.Administrators().GrantAdministrator(
@@ -287,7 +287,7 @@ func TestSceneIDBrowserFlowNeverMergesMutableProfiles(t *testing.T) {
 	stranger := finishSceneID(t, linkClient, beamers.URL, beginProof("revoke"))
 	_ = stranger.Body.Close()
 	if stranger.StatusCode != http.StatusUnauthorized ||
-		authentication.HasFreshProof(administrator.Token, auth.AuthorityRevoke, target) {
+		authentication.Proofs().HasFreshProof(administrator.Token, auth.AuthorityRevoke, target) {
 		t.Fatalf("SceneID proof with the identity of another Account = %d", stranger.StatusCode)
 	}
 
@@ -306,8 +306,8 @@ func TestSceneIDBrowserFlowNeverMergesMutableProfiles(t *testing.T) {
 	swapped := finishSceneID(t, linkClient, beamers.URL, state)
 	_ = swapped.Body.Close()
 	if swapped.StatusCode != http.StatusUnauthorized ||
-		authentication.HasFreshProof(administrator.Token, auth.AuthorityRevoke, target) ||
-		authentication.HasFreshProof(otherSession.Token, auth.AuthorityRevoke, target) {
+		authentication.Proofs().HasFreshProof(administrator.Token, auth.AuthorityRevoke, target) ||
+		authentication.Proofs().HasFreshProof(otherSession.Token, auth.AuthorityRevoke, target) {
 		t.Fatalf("SceneID proof callback from another session = %d", swapped.StatusCode)
 	}
 }

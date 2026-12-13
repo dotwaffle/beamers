@@ -107,7 +107,7 @@ func TestPublicSessionCannotChangeCredentialsOfACrewAccount(t *testing.T) {
 			return changeErr
 		},
 		"link SceneID": func() error {
-			_, changeErr := service.LinkFederatedIdentity(t.Context(), withheld, "sceneid", "42", "link-sceneid")
+			_, changeErr := service.Federation().LinkFederatedIdentity(t.Context(), withheld, "sceneid", "42", "link-sceneid")
 			return changeErr
 		},
 	} {

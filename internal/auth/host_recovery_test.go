@@ -494,18 +494,18 @@ func TestAuthorityChangeNeedsAFreshProof(t *testing.T) {
 	}
 
 	// A wrong password records no proof.
-	if err = service.ProveWithPassword(
+	if err = service.Proofs().ProveWithPassword(
 		t.Context(), administrator, proofTestSession, AuthorityGrant, member.ID, "wrong password here",
 	); !errors.Is(err, ErrAuthenticationFailed) {
 		t.Fatalf("proof with a wrong password error = %v, want %v", err, ErrAuthenticationFailed)
 	}
-	if service.HasFreshProof(proofTestSession, AuthorityGrant, member.ID) {
+	if service.Proofs().HasFreshProof(proofTestSession, AuthorityGrant, member.ID) {
 		t.Fatal("a wrong password recorded a proof")
 	}
 
 	prove := func() {
 		t.Helper()
-		if proveErr := service.ProveWithPassword(
+		if proveErr := service.Proofs().ProveWithPassword(
 			t.Context(), administrator, proofTestSession, AuthorityGrant, member.ID, "administrator password",
 		); proveErr != nil {
 			t.Fatalf("prove: %v", proveErr)
@@ -541,7 +541,7 @@ func TestAuthorityChangeNeedsAFreshProof(t *testing.T) {
 	if err = grant(proofTestSession, member.ID, "grant-member"); err != nil {
 		t.Fatalf("retry of the applied grant: %v", err)
 	}
-	if service.HasFreshProof(proofTestSession, AuthorityGrant, member.ID) {
+	if service.Proofs().HasFreshProof(proofTestSession, AuthorityGrant, member.ID) {
 		t.Fatal("the grant left its proof")
 	}
 }

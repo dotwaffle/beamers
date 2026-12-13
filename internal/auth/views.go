@@ -37,3 +37,15 @@ type AdministratorsService struct{ s *Service }
 func (service *Service) Administrators() AdministratorsService {
 	return AdministratorsService{s: service}
 }
+
+// FederationService groups the federated identity link and sign-in operations.
+type FederationService struct{ s *Service }
+
+// Federation returns the Federation view of the authentication Service.
+func (service *Service) Federation() FederationService { return FederationService{s: service} }
+
+// ProofsService groups the operations that create and check fresh proofs.
+type ProofsService struct{ s *Service }
+
+// Proofs returns the Proofs view of the authentication Service.
+func (service *Service) Proofs() ProofsService { return ProofsService{s: service} }

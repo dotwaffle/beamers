@@ -227,7 +227,7 @@ func (handlers *federationHandlers) callback(
 		handlers.finishLink(response, request, flow, identity)
 		return
 	}
-	session, _, err := handlers.authentication.FederatedSignIn(
+	session, _, err := handlers.authentication.Federation().FederatedSignIn(
 		request.Context(),
 		"sceneid",
 		identity.Subject,
@@ -268,7 +268,7 @@ func (handlers *federationHandlers) finishLink(
 		handlers.failure(response, request, "authenticate SceneID link callback", err)
 		return
 	}
-	_, err = handlers.authentication.LinkFederatedIdentity(
+	_, err = handlers.authentication.Federation().LinkFederatedIdentity(
 		request.Context(),
 		actor,
 		"sceneid",
@@ -334,7 +334,7 @@ func (handlers *federationHandlers) finishProof(
 		handlers.failure(response, request, "authenticate SceneID proof callback", err)
 		return
 	}
-	err = handlers.authentication.ProveWithFederatedIdentity(
+	err = handlers.authentication.Proofs().ProveWithFederatedIdentity(
 		request.Context(), actor, cookie.Value, flow.proof.change, flow.proof.accountID,
 		"sceneid", identity.Subject,
 	)

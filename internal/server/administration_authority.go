@@ -157,7 +157,7 @@ func (handlers administrationHandlers) proveWithPassword(
 		writeAuthRateLimit(response, retryAfter)
 		return false
 	}
-	err := handlers.browser.authentication.ProveWithPassword(
+	err := handlers.browser.authentication.Proofs().ProveWithPassword(
 		request.Context(), actor, sessionToken, target.change, target.account.ID, password,
 	)
 	switch {
@@ -245,7 +245,7 @@ func (handlers administrationHandlers) renderAuthority(
 	})
 	proven := false
 	if cookie, cookieErr := sessionCookie(request); cookieErr == nil {
-		proven = authentication.HasFreshProof(cookie.Value, target.change, target.account.ID)
+		proven = authentication.Proofs().HasFreshProof(cookie.Value, target.change, target.account.ID)
 	}
 	handlers.browser.render(
 		response,
