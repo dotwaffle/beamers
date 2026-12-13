@@ -555,6 +555,27 @@ func TestCrewSkipsToFinalThroughJSON(t *testing.T) {
 	server.stop(t)
 }
 
+// TestAResultCommandPublishesBeforeAnyRead pins that the Result command
+// itself publishes a revealed Result. The test fetches the public revision
+// after Skip to final and before it reads the channel again.
+func TestAResultCommandPublishesBeforeAnyRead(t *testing.T) {
+	administrator, server := startAuthenticatedAdministratorWithPublicListener(t)
+	fixture := newProgramResultFixture(t, administrator, server)
+	publication := fmt.Sprintf("/results/events/1/prizegiving/%d/revisions/1/results.json", fixture.ceremonyID)
+	if before := getFrontendPage(t, authenticatedClient(t), server.publicAddress, publication); before.status != http.StatusNotFound {
+		t.Fatalf("publication before Skip to final = %d %q", before.status, before.body)
+	}
+	fixture.act("publish-skip-to-final", "SkipToFinal")
+	if published := getFrontendPage(t, authenticatedClient(t), server.publicAddress, publication); published.status != http.StatusOK ||
+		!strings.Contains(published.body, `"status": "Partial"`) {
+		t.Fatalf("publication after Skip to final = %d %q", published.status, published.body)
+	}
+	if status := fixture.read().ProgramOutput.Result.Status; status != "Revealed" {
+		t.Fatalf("Result after Skip to final = %s", status)
+	}
+	server.stop(t)
+}
+
 // TestCrewSkipsAResultFromStageThroughJSON skips the Pending Result that is
 // both Preview and Next, so it never reaches Program Output.
 func TestCrewSkipsAResultFromStageThroughJSON(t *testing.T) {
