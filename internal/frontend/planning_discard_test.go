@@ -76,3 +76,27 @@ func TestDiscardListsEveryEffectiveChange(t *testing.T) {
 		})
 	}
 }
+
+// TestPlanningControlsPostToThePlanningPath pins that the Delete, Discard
+// and Revert forms name the canonical Planning path as their action, so a
+// page opened with a query string does not post that query.
+func TestPlanningControlsPostToThePlanningPath(t *testing.T) {
+	t.Parallel()
+
+	change := rundown.DraftChange{
+		ID: 10, Kind: "UpdateSession", TargetType: "Session", TargetID: 2, FactKey: "title", Status: "Effective",
+		PreviousValueJSON: `"Workshop"`, CurrentValueJSON: `"Draft Workshop"`,
+	}
+	page := PlanningPage{
+		Event:        events.Event{ID: 3, EventLocale: "en"},
+		Draft:        rundown.DraftRundown{Sessions: []rundown.CrewSession{{ID: 2, Title: "Draft Workshop"}}},
+		DraftHistory: rundown.DraftHistory{Changes: []rundown.DraftHistoryEntry{{Change: change, Reversible: true, Revertible: true}}},
+	}
+	for _, action := range []string{"delete-draft-session", "discard-draft-changes", "revert-draft-change"} {
+		form := renderedForm(t, page, action)
+		opening, _, _ := strings.Cut(form, ">")
+		if !strings.Contains(opening, `action="/backstage/events/3/planning"`) {
+			t.Errorf("%s form opens with %q, want the Planning path as its action", action, opening)
+		}
+	}
+}

@@ -499,3 +499,62 @@ func TestPlanningRevertsDraftChangesFromTheirHistory(t *testing.T) {
 	}
 	server.stop(t)
 }
+
+// planningFormAction returns the action of the first form of the page that
+// posts the Planning action.
+func planningFormAction(t *testing.T, body, action string) string {
+	t.Helper()
+	marker := `name="action" value="` + action + `"`
+	for _, form := range regexp.MustCompile(`(?s)<form\b.*?</form>`).FindAllString(body, -1) {
+		if !strings.Contains(form, marker) {
+			continue
+		}
+		opening, _, _ := strings.Cut(form, ">")
+		if match := regexp.MustCompile(`\baction="([^"]*)"`).FindStringSubmatch(opening); match != nil {
+			return html.UnescapeString(match[1])
+		}
+		return ""
+	}
+	t.Fatalf("Planning page has no %s form", action)
+	return ""
+}
+
+// TestPlanningControlsPostToTheirOwnPath pins that the Delete, Discard and
+// Revert forms post to the canonical Planning path, also on a page opened
+// with a query string and on the answer to a refused submission, so the
+// browser never posts a query that the handler refuses.
+func TestPlanningControlsPostToTheirOwnPath(t *testing.T) {
+	administrator, server := startAuthenticatedAdministrator(t)
+	keynoteID := prepareActiveSchedule(t, administrator, server)
+	addDraftSession(t, administrator, server, "Draft-only Workshop")
+	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, administrator, server.address)
+	editDraftSession(t, rundownClient, "rename-keynote-for-action", &rundownv1.SessionDraft{
+		Id: keynoteID, Title: "Draft Keynote Title", UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"title"}},
+	})
+	administrator.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	actions := []string{"delete-draft-session", "discard-draft-changes", "revert-draft-change"}
+	page := getFrontendPage(t, administrator, server.address, planningPath+"?x=1")
+	for _, action := range actions {
+		if got := planningFormAction(t, page.body, action); got != planningPath {
+			t.Errorf("%s form on a page with a query string posts to %q, want %q", action, got, planningPath)
+		}
+	}
+	form := controlFormValues(t, page.body, "discard-draft-changes")
+	form.Set("change_id", discardChoice(t, discardForm(t, page.body), "Draft Keynote Title"))
+	form.Set("confirmed", "true")
+	refused := postFrontendForm(t, administrator, server.address, planningPath+"?x=1", form)
+	if refused.status != http.StatusBadRequest {
+		t.Fatalf("Draft discard with a query string = %d", refused.status)
+	}
+	for _, action := range actions {
+		if got := planningFormAction(t, refused.body, action); got != planningPath {
+			t.Errorf("%s form on the refusal posts to %q, want %q", action, got, planningPath)
+		}
+	}
+	if answer := postFrontendForm(t, administrator, server.address, planningFormAction(t, page.body, "discard-draft-changes"), form); answer.status != http.StatusSeeOther {
+		t.Fatalf("Draft discard to the form action = %d %q", answer.status, frontendAlerts(answer.body))
+	}
+	server.stop(t)
+}

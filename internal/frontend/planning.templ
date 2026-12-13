@@ -1394,10 +1394,17 @@ templ NewEvent(page NewEventPage) {
 	</html>
 }
 
+// planningPath is the canonical Planning path. A form that posts a new
+// control names it as its action, so a page opened with a query string
+// does not post that query, which the control handlers refuse.
+func planningPath(eventID int) templ.SafeURL {
+	return templ.SafeURL("/backstage/events/" + strconv.Itoa(eventID) + "/planning")
+}
+
 // deleteDraftSessionForm deletes a never-Published Draft Session. The store
 // refuses a Session with Published, Run, or dependent history.
 templ deleteDraftSessionForm(page PlanningPage, sessionID int) {
-	<form class="stack" method="post">
+	<form class="stack" method="post" action={ planningPath(page.Event.ID) }>
 		<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
 		<input type="hidden" name="action" value="delete-draft-session"/>
 		<input type="hidden" name="command_id" value={ page.CommandID }/>
@@ -1441,7 +1448,7 @@ func (page PlanningPage) effectiveChanges() []rundown.DraftChange {
 // discardDraftChangesForm restores the prior value of selected Effective
 // changes. No change is selected by default.
 templ discardDraftChangesForm(page PlanningPage) {
-	<form class="stack" method="post">
+	<form class="stack" method="post" action={ planningPath(page.Event.ID) }>
 		<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
 		<input type="hidden" name="action" value="discard-draft-changes"/>
 		<input type="hidden" name="command_id" value={ page.CommandID }/>
@@ -1497,7 +1504,7 @@ templ draftHistorySection(page PlanningPage) {
 							<p>The Draft matches the Published Rundown for this fact.</p>
 						}
 						if entry.Revertible {
-							<form method="post">
+							<form method="post" action={ planningPath(page.Event.ID) }>
 								<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
 								<input type="hidden" name="action" value="revert-draft-change"/>
 								<input type="hidden" name="command_id" value={ page.CommandID }/>
