@@ -65,7 +65,7 @@ func TestCapturePublicScheduleBaselineCommitsAllPublicSessions(t *testing.T) {
 		t.Fatalf("establish stale Display read snapshot: %v", err)
 	}
 
-	state, err := installationStore.LoadPublicScheduleBaselineState(ctx, event.ID)
+	state, err := installationStore.Rundown().LoadPublicScheduleBaselineState(ctx, event.ID)
 	if err != nil {
 		t.Fatalf("load baseline state: %v", err)
 	}

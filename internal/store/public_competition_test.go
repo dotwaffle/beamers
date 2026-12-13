@@ -48,7 +48,7 @@ func TestPublicCompetitionEntriesFollowCanonicalOrder(t *testing.T) {
 		SaveX(ctx)
 	competition.Update().SetEntryOrderManualIds([]int{second.ID, first.ID}).SaveX(ctx)
 
-	public, err := installation.LoadPublicSchedule(hostMaintenanceContext(t.Context()))
+	public, err := installation.Rundown().LoadPublicSchedule(hostMaintenanceContext(t.Context()))
 	if err != nil {
 		t.Fatalf("load public Competition: %v", err)
 	}

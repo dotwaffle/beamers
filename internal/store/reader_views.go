@@ -39,3 +39,23 @@ type VotingReader struct{ s *SQLite }
 
 // Voting returns the Voting view of the installation.
 func (installationStore *SQLite) Voting() VotingReader { return VotingReader{s: installationStore} }
+
+// RundownReader groups the reads for the Rundown, its Drafts, imports, and the public schedule.
+type RundownReader struct{ s *SQLite }
+
+// Rundown returns the Rundown view of the installation.
+func (installationStore *SQLite) Rundown() RundownReader { return RundownReader{s: installationStore} }
+
+// SessionsReader groups the reads that preview and review a Session live lifecycle.
+type SessionsReader struct{ s *SQLite }
+
+// Sessions returns the Sessions view of the installation.
+func (installationStore *SQLite) Sessions() SessionsReader {
+	return SessionsReader{s: installationStore}
+}
+
+// ProgramReader groups the reads for the Program channel and timed Reveals.
+type ProgramReader struct{ s *SQLite }
+
+// Program returns the Program view of the installation.
+func (installationStore *SQLite) Program() ProgramReader { return ProgramReader{s: installationStore} }

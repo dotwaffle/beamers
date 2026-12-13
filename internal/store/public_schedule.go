@@ -77,12 +77,12 @@ type PublicCompetitionEntry struct {
 }
 
 // LoadPublicSchedule returns the Active Event's current public projection.
-func (installationStore *SQLite) LoadPublicSchedule(ctx context.Context) (PublicScheduleState, error) {
+func (view RundownReader) LoadPublicSchedule(ctx context.Context) (PublicScheduleState, error) {
 	if err := requireActor(ctx, "SQLite.LoadPublicSchedule"); err != nil {
 		return PublicScheduleState{}, err
 	}
 
-	active, err := installationStore.readClient().Installation.Query().
+	active, err := view.s.readClient().Installation.Query().
 		Where(installation.ActiveEventIDNotNil()).
 		Only(ctx)
 	if ent.IsNotFound(err) {
@@ -91,7 +91,7 @@ func (installationStore *SQLite) LoadPublicSchedule(ctx context.Context) (Public
 	if err != nil {
 		return PublicScheduleState{}, opaqueError("load public Schedule routing", err)
 	}
-	activeEvent, err := installationStore.readClient().Event.Get(ctx, *active.ActiveEventID)
+	activeEvent, err := view.s.readClient().Event.Get(ctx, *active.ActiveEventID)
 	if err != nil {
 		return PublicScheduleState{}, opaqueError("load public Schedule Event", err)
 	}
@@ -100,10 +100,10 @@ func (installationStore *SQLite) LoadPublicSchedule(ctx context.Context) (Public
 		Timezone: activeEvent.Timezone, EventLocale: activeEvent.EventLocale,
 		ContentLanguage: activeEvent.ContentLanguage, EventDayBoundary: activeEvent.EventDayBoundary,
 	}
-	if err := installationStore.loadPublicScheduleNames(ctx, &result); err != nil {
+	if err := view.s.loadPublicScheduleNames(ctx, &result); err != nil {
 		return PublicScheduleState{}, err
 	}
-	if err := installationStore.loadPublicScheduleSessions(ctx, &result); err != nil {
+	if err := view.s.loadPublicScheduleSessions(ctx, &result); err != nil {
 		return PublicScheduleState{}, err
 	}
 	return result, nil

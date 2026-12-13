@@ -599,7 +599,7 @@ func (service *Service) PreviewAdjustTarget(
 	if !authz.Holds(actor.Identity(), input.EventID, authz.OperateSession) {
 		return TargetPreview{}, ErrOperatorRequired
 	}
-	found, err := service.storage.PreviewSessionTarget(
+	found, err := service.storage.Sessions().PreviewSessionTarget(
 		actor.Context(ctx), input.EventID, input.SessionID,
 		sessiontarget.Adjustment{
 			Duration: input.Adjustment.Duration,
@@ -700,7 +700,7 @@ func (service *Service) PreviewPullForward(
 	if !authz.Holds(actor.Identity(), input.EventID, authz.OperateSession) {
 		return PullForwardPreview{}, ErrOperatorRequired
 	}
-	found, err := service.storage.PreviewPullForward(
+	found, err := service.storage.Sessions().PreviewPullForward(
 		actor.Context(ctx), input.EventID, input.SessionID,
 	)
 	if err != nil {
@@ -782,7 +782,7 @@ func (service *Service) PreviewReinstate(
 	if !authz.Holds(actor.Identity(), input.EventID, authz.OperateSession) {
 		return ReinstatePreview{}, ErrOperatorRequired
 	}
-	found, err := service.storage.PreviewReinstateSession(
+	found, err := service.storage.Sessions().PreviewReinstateSession(
 		actor.Context(ctx), input.EventID, input.SessionID,
 		input.ForecastStart, input.LaneIDs, input.LocationIDs,
 	)
@@ -954,7 +954,7 @@ func (service *Service) History(
 	if _, allowed := actor.EventRoles[eventID]; !allowed {
 		return HistoryResult{}, ErrSessionNotFound
 	}
-	stored, err := service.storage.LoadSessionHistory(actor.Context(ctx), eventID, sessionID)
+	stored, err := service.storage.Sessions().LoadSessionHistory(actor.Context(ctx), eventID, sessionID)
 	if err != nil {
 		return HistoryResult{}, err
 	}

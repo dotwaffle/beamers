@@ -66,7 +66,7 @@ func TestProgramControlSnapshotGivesTheGuardsThatATakeAccepts(t *testing.T) {
 		})
 	}
 
-	snapshot, err := installation.LoadProgramControlSnapshot(ctx, event.ID, competition.ID, now)
+	snapshot, err := installation.Program().LoadProgramControlSnapshot(ctx, event.ID, competition.ID, now)
 	if err != nil {
 		t.Fatalf("load Program control snapshot: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestProgramControlSnapshotGivesTheGuardsThatATakeAccepts(t *testing.T) {
 		t.Fatalf("Defer with the Entry revision of an older snapshot = %v, want %v", err, ErrCompetitionEntryRevision)
 	}
 
-	current, err := installation.LoadProgramControlSnapshot(ctx, event.ID, competition.ID, now)
+	current, err := installation.Program().LoadProgramControlSnapshot(ctx, event.ID, competition.ID, now)
 	if err != nil {
 		t.Fatalf("reload Program control snapshot: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestProgramControlSnapshotRefusesAnUndeclaredActor(t *testing.T) {
 	t.Parallel()
 	installation := &SQLite{client: openEntTestClient(t)}
 	ctx := systemactor.NewContext(t.Context(), systemactor.Display)
-	if _, err := installation.LoadProgramControlSnapshot(ctx, 1, 1, time.Time{}); !errors.Is(
+	if _, err := installation.Program().LoadProgramControlSnapshot(ctx, 1, 1, time.Time{}); !errors.Is(
 		err, ErrActorNotPermitted,
 	) {
 		t.Fatalf("snapshot by a Display = %v, want %v", err, ErrActorNotPermitted)

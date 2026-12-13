@@ -100,7 +100,7 @@ func (queries *Queries) Preview(
 	if !authz.Holds(actor.Identity(), eventID, authz.CaptureScheduleBaseline) {
 		return Preview{}, ErrProducerRequired
 	}
-	state, err := queries.storage.LoadPublicScheduleBaselineState(actor.Context(ctx), eventID)
+	state, err := queries.storage.Rundown().LoadPublicScheduleBaselineState(actor.Context(ctx), eventID)
 	if err != nil {
 		return Preview{}, err
 	}

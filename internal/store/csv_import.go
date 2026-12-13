@@ -36,7 +36,7 @@ type CSVImportSession struct {
 }
 
 // LoadCSVImportState returns current state for a side-effect-free preview.
-func (installation *SQLite) LoadCSVImportState(ctx context.Context, eventID int) (CSVImportState, error) {
+func (view RundownReader) LoadCSVImportState(ctx context.Context, eventID int) (CSVImportState, error) {
 	if err := requireActor(ctx, "SQLite.LoadCSVImportState"); err != nil {
 		return CSVImportState{}, err
 	}
@@ -44,10 +44,10 @@ func (installation *SQLite) LoadCSVImportState(ctx context.Context, eventID int)
 	return loadCSVImportState(
 		ctx, eventID,
 		importreference.SourceFormatCSV,
-		installation.client.Event, installation.client.Rundown,
-		installation.client.ImportReference, installation.client.Lane,
-		installation.client.Location, installation.client.Track,
-		installation.client.Session, installation.client.SessionRun,
+		view.s.client.Event, view.s.client.Rundown,
+		view.s.client.ImportReference, view.s.client.Lane,
+		view.s.client.Location, view.s.client.Track,
+		view.s.client.Session, view.s.client.SessionRun,
 	)
 }
 
@@ -186,17 +186,17 @@ func loadCSVImportState(
 }
 
 // LoadICalendarImportState returns current state for an iCalendar preview.
-func (installation *SQLite) LoadICalendarImportState(ctx context.Context, eventID int) (CSVImportState, error) {
+func (view RundownReader) LoadICalendarImportState(ctx context.Context, eventID int) (CSVImportState, error) {
 	if err := requireActor(ctx, "SQLite.LoadICalendarImportState"); err != nil {
 		return CSVImportState{}, err
 	}
 
 	return loadCSVImportState(
 		ctx, eventID, importreference.SourceFormatICalendar,
-		installation.client.Event, installation.client.Rundown,
-		installation.client.ImportReference, installation.client.Lane,
-		installation.client.Location, installation.client.Track,
-		installation.client.Session, installation.client.SessionRun,
+		view.s.client.Event, view.s.client.Rundown,
+		view.s.client.ImportReference, view.s.client.Lane,
+		view.s.client.Location, view.s.client.Track,
+		view.s.client.Session, view.s.client.SessionRun,
 	)
 }
 

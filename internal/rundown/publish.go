@@ -139,7 +139,7 @@ func (queries *Queries) PublishPreview(
 	if !canReadEvent(actor, input.EventID) {
 		return PublishPreview{}, ErrEventAccessDenied
 	}
-	state, err := queries.storage.LoadPublishState(actor.Context(ctx), input.EventID)
+	state, err := queries.storage.Rundown().LoadPublishState(actor.Context(ctx), input.EventID)
 	if err != nil {
 		return PublishPreview{}, err
 	}
@@ -150,7 +150,7 @@ func (queries *Queries) PublishPreview(
 	if len(preview.ChangeIDs) == 0 {
 		return preview, nil
 	}
-	draft, err := queries.storage.LoadDraftRundown(actor.Context(ctx), input.EventID)
+	draft, err := queries.storage.Rundown().LoadDraftRundown(actor.Context(ctx), input.EventID)
 	if err != nil {
 		return PublishPreview{}, err
 	}
@@ -158,7 +158,7 @@ func (queries *Queries) PublishPreview(
 	if err != nil {
 		return PublishPreview{}, err
 	}
-	displays, err := queries.storage.LoadPublishImpactDisplays(actor.Context(ctx), input.EventID)
+	displays, err := queries.storage.Rundown().LoadPublishImpactDisplays(actor.Context(ctx), input.EventID)
 	if err != nil {
 		return PublishPreview{}, err
 	}
@@ -717,7 +717,7 @@ func (queries *Queries) CrewRundown(
 	if queries.streamPosition == nil {
 		return queries.buildCrewRundown(scoped, eventID)
 	}
-	revisions, err := queries.storage.LoadRundownRevisions(scoped, eventID)
+	revisions, err := queries.storage.Rundown().LoadRundownRevisions(scoped, eventID)
 	if err != nil {
 		return CrewRundown{}, err
 	}
@@ -757,7 +757,7 @@ func (queries *Queries) DisplayLocations(
 	if !authz.Holds(actor.Identity(), 0, authz.AdministerDisplays) {
 		return nil, ErrEventAccessDenied
 	}
-	stored, err := queries.storage.LoadDisplayLocations(actor.Context(ctx), eventID)
+	stored, err := queries.storage.Rundown().LoadDisplayLocations(actor.Context(ctx), eventID)
 	if err != nil {
 		return nil, err
 	}
@@ -780,7 +780,7 @@ func (queries *Queries) AdministrationLanes(
 	if !authz.Holds(actor.Identity(), 0, authz.AdministerEvents) {
 		return nil, ErrEventAccessDenied
 	}
-	stored, err := queries.storage.LoadAdministrationLanes(actor.Context(ctx), eventID)
+	stored, err := queries.storage.Rundown().LoadAdministrationLanes(actor.Context(ctx), eventID)
 	if err != nil {
 		return nil, err
 	}
@@ -800,7 +800,7 @@ func (queries *Queries) DraftRundown(
 	if !authz.Holds(actor.Identity(), eventID, authz.ConfigureRundown) {
 		return DraftRundown{}, ErrEventAccessDenied
 	}
-	stored, err := queries.storage.LoadDraftRundown(actor.Context(ctx), eventID)
+	stored, err := queries.storage.Rundown().LoadDraftRundown(actor.Context(ctx), eventID)
 	if err != nil {
 		return DraftRundown{}, err
 	}

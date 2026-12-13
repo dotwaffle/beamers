@@ -84,7 +84,7 @@ func TestTakeProgramItemCommitsOutputAndEntryLockTogether(t *testing.T) {
 	producerContext := viewer.NewContext(hostMaintenanceContext(t.Context()), viewer.Identity{
 		AccountID: 1, EventRoles: map[int]viewer.Role{event.ID: viewer.Producer},
 	})
-	channel, err := installation.LoadProgramChannel(producerContext, event.ID, competition.ID)
+	channel, err := installation.Program().LoadProgramChannel(producerContext, event.ID, competition.ID)
 	if err != nil {
 		t.Fatalf("load Program Channel: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestTakePrizegivingResultCommitsUnrevealedProgramOutput(t *testing.T) {
 		SetCreatedByAccountID(1).
 		SaveX(fixtureContext)
 
-	channel, err := installation.LoadProgramChannel(
+	channel, err := installation.Program().LoadProgramChannel(
 		producerContext,
 		event.ID,
 		ceremony.ID,

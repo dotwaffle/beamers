@@ -8,7 +8,7 @@ import (
 )
 
 // FavoriteSessionIDs returns one Account's private Session bookmarks.
-func (installation *SQLite) FavoriteSessionIDs(
+func (view RundownReader) FavoriteSessionIDs(
 	ctx context.Context,
 	accountID int,
 ) ([]int, error) {
@@ -16,7 +16,7 @@ func (installation *SQLite) FavoriteSessionIDs(
 		return []int(nil), err
 	}
 
-	found, err := installation.client.FavoriteSession.Query().
+	found, err := view.s.client.FavoriteSession.Query().
 		Where(favoritesession.AccountIDEQ(accountID)).
 		Select(favoritesession.FieldSessionID).
 		Ints(ctx)
@@ -27,7 +27,7 @@ func (installation *SQLite) FavoriteSessionIDs(
 }
 
 // SetFavoriteSession adds or removes one Account's Session bookmark.
-func (installation *SQLite) SetFavoriteSession(
+func (view RundownReader) SetFavoriteSession(
 	ctx context.Context,
 	accountID int,
 	sessionID int,
@@ -38,7 +38,7 @@ func (installation *SQLite) SetFavoriteSession(
 	}
 
 	if !favorite {
-		_, err := installation.client.FavoriteSession.Delete().
+		_, err := view.s.client.FavoriteSession.Delete().
 			Where(
 				favoritesession.AccountIDEQ(accountID),
 				favoritesession.SessionIDEQ(sessionID),
@@ -49,12 +49,12 @@ func (installation *SQLite) SetFavoriteSession(
 		}
 		return nil
 	}
-	_, err := installation.client.FavoriteSession.Create().
+	_, err := view.s.client.FavoriteSession.Create().
 		SetAccountID(accountID).
 		SetSessionID(sessionID).
 		Save(ctx)
 	if ent.IsConstraintError(err) {
-		exists, existsErr := installation.client.FavoriteSession.Query().
+		exists, existsErr := view.s.client.FavoriteSession.Query().
 			Where(
 				favoritesession.AccountIDEQ(accountID),
 				favoritesession.SessionIDEQ(sessionID),

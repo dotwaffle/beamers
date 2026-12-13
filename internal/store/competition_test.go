@@ -392,7 +392,7 @@ func TestTakeCompetitionEntrySlideLocksRunOrderAndPresentation(t *testing.T) {
 	if err = disposition.Rollback(); err != nil {
 		t.Fatalf("roll back presented Entry disposition: %v", err)
 	}
-	history, err := installation.LoadSessionHistory(producerContext, event.ID, competition.ID)
+	history, err := installation.Sessions().LoadSessionHistory(producerContext, event.ID, competition.ID)
 	if err != nil || len(history.Runs) != 1 ||
 		!slices.Equal(history.Runs[0].Snapshot.LockedEntryOrderIDs, manualOrder) {
 		t.Fatalf("Run Snapshot locked Entry order = %+v, %v", history, err)

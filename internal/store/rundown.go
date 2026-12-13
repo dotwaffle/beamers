@@ -59,22 +59,22 @@ type PublishState struct {
 }
 
 // LoadPublishState returns all Draft Change evidence needed for dependency closure.
-func (installation *SQLite) LoadPublishState(ctx context.Context, eventID int) (PublishState, error) {
+func (view RundownReader) LoadPublishState(ctx context.Context, eventID int) (PublishState, error) {
 	if err := requireActor(ctx, "SQLite.LoadPublishState"); err != nil {
 		return PublishState{}, err
 	}
 
-	return loadPublishState(ctx, installation.client, eventID, true)
+	return loadPublishState(ctx, view.s.client, eventID, true)
 }
 
 // LoadDraftHistoryState returns the Draft Changes and revisions of the
 // Event, without the Session and entity facts that a Publish check reads.
-func (installation *SQLite) LoadDraftHistoryState(ctx context.Context, eventID int) (PublishState, error) {
+func (view RundownReader) LoadDraftHistoryState(ctx context.Context, eventID int) (PublishState, error) {
 	if err := requireActor(ctx, "SQLite.LoadDraftHistoryState"); err != nil {
 		return PublishState{}, err
 	}
 
-	return loadPublishState(ctx, installation.client, eventID, false)
+	return loadPublishState(ctx, view.s.client, eventID, false)
 }
 
 // LoadPublishState returns transaction-consistent Preview inputs.
@@ -775,7 +775,7 @@ type PublishImpactDisplay struct {
 }
 
 // LoadPublishImpactDisplays returns Event Display routes used by Publish Preview.
-func (installation *SQLite) LoadPublishImpactDisplays(
+func (view RundownReader) LoadPublishImpactDisplays(
 	ctx context.Context,
 	eventID int,
 ) ([]PublishImpactDisplay, error) {
@@ -783,7 +783,7 @@ func (installation *SQLite) LoadPublishImpactDisplays(
 		return []PublishImpactDisplay(nil), err
 	}
 
-	assignments, err := installation.client.DisplayAssignment.Query().
+	assignments, err := view.s.client.DisplayAssignment.Query().
 		Where(displayassignment.EventIDEQ(eventID)).
 		WithDisplay().
 		Order(ent.Asc(displayassignment.FieldDisplayID)).
@@ -805,7 +805,7 @@ func (installation *SQLite) LoadPublishImpactDisplays(
 }
 
 // LoadDraftRundown returns current materialized Draft state without exposing Ent entities.
-func (installation *SQLite) LoadDraftRundown(
+func (view RundownReader) LoadDraftRundown(
 	ctx context.Context,
 	eventID int,
 ) (DraftRundownState, error) {
@@ -813,7 +813,7 @@ func (installation *SQLite) LoadDraftRundown(
 		return DraftRundownState{}, err
 	}
 
-	revisions, err := installation.client.Rundown.Query().
+	revisions, err := view.s.client.Rundown.Query().
 		Where(rundown.EventIDEQ(eventID)).
 		Only(ctx)
 	if ent.IsNotFound(err) {
@@ -825,7 +825,7 @@ func (installation *SQLite) LoadDraftRundown(
 	result := DraftRundownState{
 		DraftRevision: revisions.DraftRevision, PublishedRevision: revisions.PublishedRevision,
 	}
-	locations, err := installation.client.LocationDraft.Query().
+	locations, err := view.s.client.LocationDraft.Query().
 		Where(
 			locationdraft.RetiredEQ(false),
 			locationdraft.HasLocationWith(location.EventIDEQ(eventID)),
@@ -840,7 +840,7 @@ func (installation *SQLite) LoadDraftRundown(
 			ID: item.LocationID, Name: item.Name,
 		})
 	}
-	lanes, err := installation.client.LaneDraft.Query().
+	lanes, err := view.s.client.LaneDraft.Query().
 		Where(
 			lanedraft.RetiredEQ(false),
 			lanedraft.HasLaneWith(lane.EventIDEQ(eventID)),
@@ -855,7 +855,7 @@ func (installation *SQLite) LoadDraftRundown(
 			ID: item.LaneID, Name: item.Name, LocationID: item.LocationID,
 		})
 	}
-	tracks, err := installation.client.TrackDraft.Query().
+	tracks, err := view.s.client.TrackDraft.Query().
 		Where(
 			trackdraft.RetiredEQ(false),
 			trackdraft.HasTrackWith(track.EventIDEQ(eventID)),
@@ -870,7 +870,7 @@ func (installation *SQLite) LoadDraftRundown(
 			ID: item.TrackID, Name: item.Name,
 		})
 	}
-	sessions, err := installation.client.SessionDraft.Query().
+	sessions, err := view.s.client.SessionDraft.Query().
 		Where(sessiondraft.HasSessionWith(session.EventIDEQ(eventID))).
 		Order(ent.Asc(sessiondraft.FieldSessionID)).
 		WithLanes().
@@ -930,7 +930,7 @@ type RundownRevisions struct {
 // LoadRundownRevisions returns only the revision pair, so a caller holding a
 // built Rundown projection can decide whether it is still current without
 // paying for the projection again.
-func (installation *SQLite) LoadRundownRevisions(
+func (view RundownReader) LoadRundownRevisions(
 	ctx context.Context,
 	eventID int,
 ) (RundownRevisions, error) {
@@ -938,7 +938,7 @@ func (installation *SQLite) LoadRundownRevisions(
 		return RundownRevisions{}, err
 	}
 
-	revisions, err := installation.readClient().Rundown.Query().
+	revisions, err := view.s.readClient().Rundown.Query().
 		Where(rundown.EventIDEQ(eventID)).
 		Only(ctx)
 	if ent.IsNotFound(err) {
@@ -954,7 +954,7 @@ func (installation *SQLite) LoadRundownRevisions(
 }
 
 // LoadDisplayLocations returns only current Published Locations for Administrator Display routing.
-func (installation *SQLite) LoadDisplayLocations(
+func (view RundownReader) LoadDisplayLocations(
 	ctx context.Context,
 	eventID int,
 ) ([]PublishedLocation, error) {
@@ -962,13 +962,13 @@ func (installation *SQLite) LoadDisplayLocations(
 		return []PublishedLocation(nil), err
 	}
 
-	return loadPublishedLocations(ctx, installation.readClient(), eventID)
+	return loadPublishedLocations(ctx, view.s.readClient(), eventID)
 }
 
 // LoadAdministrationLanes returns only current Published Lanes for the
 // Administrator Event Grant Lane picker, independent of whether the
 // Administrator also holds an Event Grant on eventID.
-func (installation *SQLite) LoadAdministrationLanes(
+func (view RundownReader) LoadAdministrationLanes(
 	ctx context.Context,
 	eventID int,
 ) ([]PublishedLane, error) {
@@ -976,7 +976,7 @@ func (installation *SQLite) LoadAdministrationLanes(
 		return []PublishedLane(nil), err
 	}
 
-	return loadPublishedLanes(ctx, installation.client, eventID)
+	return loadPublishedLanes(ctx, view.s.client, eventID)
 }
 
 func loadPublishedLanes(

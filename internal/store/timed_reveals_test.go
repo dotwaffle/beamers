@@ -175,7 +175,7 @@ func (fixture *timedRevealFixture) revealing(ref prizegivingvalue.ItemRef, d tim
 
 func (fixture *timedRevealFixture) scan(t *testing.T, at time.Time, deferred map[int]bool) TimedRevealScan {
 	t.Helper()
-	scan, err := fixture.installation.LoadTimedRevealCandidates(fixture.host(t), TimedRevealScanParams{
+	scan, err := fixture.installation.Program().LoadTimedRevealCandidates(fixture.host(t), TimedRevealScanParams{
 		At: at, Deferred: deferred,
 	})
 	if err != nil {
@@ -521,7 +521,7 @@ func TestTimedRevealEntrypointsAdmitOnlyHostMaintenance(t *testing.T) {
 	}
 	for name, ctx := range contexts {
 		t.Run(name, func(t *testing.T) {
-			if _, err := fixture.installation.LoadTimedRevealCandidates(ctx, TimedRevealScanParams{At: fixture.started}); !errors.Is(err, ErrActorNotPermitted) {
+			if _, err := fixture.installation.Program().LoadTimedRevealCandidates(ctx, TimedRevealScanParams{At: fixture.started}); !errors.Is(err, ErrActorNotPermitted) {
 				t.Fatalf("LoadTimedRevealCandidates error = %v, want %v", err, ErrActorNotPermitted)
 			}
 			// The transaction begins as the host. Only the settlement runs as

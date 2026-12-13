@@ -315,7 +315,7 @@ func lockTestPrizegiving(
 		}).
 		SetCreatedByAccountID(1).
 		SaveX(hostMaintenanceContext(t.Context()))
-	channel, err := installation.LoadProgramChannel(ctx, eventID, ceremonyID)
+	channel, err := installation.Program().LoadProgramChannel(ctx, eventID, ceremonyID)
 	if err != nil || channel.Next.Result == nil {
 		t.Fatalf("load Prizegiving Program Channel = %+v, %v", channel, err)
 	}

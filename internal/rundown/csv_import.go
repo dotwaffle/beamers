@@ -107,7 +107,7 @@ func (queries *Queries) PreviewCSVImport(
 	if !canReadEvent(actor, input.EventID) {
 		return CSVImportPreview{}, ErrEventAccessDenied
 	}
-	state, err := queries.storage.LoadCSVImportState(actor.Context(ctx), input.EventID)
+	state, err := queries.storage.Rundown().LoadCSVImportState(actor.Context(ctx), input.EventID)
 	if err != nil {
 		return CSVImportPreview{}, err
 	}
