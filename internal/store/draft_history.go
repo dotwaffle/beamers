@@ -14,6 +14,7 @@ import (
 	"github.com/dotwaffle/beamers/ent/draftchange"
 	"github.com/dotwaffle/beamers/ent/lane"
 	"github.com/dotwaffle/beamers/ent/location"
+	"github.com/dotwaffle/beamers/ent/predicate"
 	"github.com/dotwaffle/beamers/ent/rundown"
 	"github.com/dotwaffle/beamers/ent/session"
 	"github.com/dotwaffle/beamers/ent/sessiondraft"
@@ -182,10 +183,11 @@ func (transaction *CommandTx) restoreMembershipDependency(ctx context.Context, i
 // Effective again, so the Effective change of the fact describes the
 // restored Draft value. A Discard restores the before value of the
 // discarded change. When that value is the Published value, no change is
-// reactivated. Otherwise the newest change that the discarded change
-// superseded is reactivated, but only when its after value is the restored
-// value: a superseded change from before a Publish, a Revert, or a Live
-// Detail Correction describes an older Draft value.
+// reactivated. Otherwise the newest superseded change recorded before the
+// discarded change, in (revision, ID) order, is reactivated, but only when
+// its after value is the restored value: a superseded change from before a
+// Publish, a Revert, or a Live Detail Correction describes an older Draft
+// value.
 func (transaction *CommandTx) reactivateSupersededDraftFact(ctx context.Context, discarded *ent.DraftChange) error {
 	var restored struct {
 		Before json.RawMessage `json:"before"`
@@ -203,7 +205,7 @@ func (transaction *CommandTx) reactivateSupersededDraftFact(ctx context.Context,
 	prior, err := transaction.transaction.DraftChange.Query().Where(
 		draftchange.EventIDEQ(discarded.EventID), draftchange.TargetTypeEQ(discarded.TargetType),
 		draftchange.TargetIDEQ(discarded.TargetID), draftchange.FactKeyEQ(discarded.FactKey),
-		draftchange.StatusEQ(draftchange.StatusSuperseded), draftchange.RevisionLT(discarded.Revision),
+		draftchange.StatusEQ(draftchange.StatusSuperseded), recordedBefore(discarded),
 	).Order(ent.Desc(draftchange.FieldRevision), ent.Desc(draftchange.FieldID)).First(ctx)
 	if ent.IsNotFound(err) {
 		return nil
@@ -224,6 +226,16 @@ func (transaction *CommandTx) reactivateSupersededDraftFact(ctx context.Context,
 		return opaqueError("reactivate superseded Draft fact", err)
 	}
 	return nil
+}
+
+// recordedBefore selects the Draft changes recorded before the change, in
+// (revision, ID) order. One Draft edit can record several changes of one
+// fact, and they share its revision.
+func recordedBefore(change *ent.DraftChange) predicate.DraftChange {
+	return draftchange.Or(
+		draftchange.RevisionLT(change.Revision),
+		draftchange.And(draftchange.RevisionEQ(change.Revision), draftchange.IDLT(change.ID)),
+	)
 }
 
 func (transaction *CommandTx) publishedDraftFact(ctx context.Context, selected *ent.DraftChange) (json.RawMessage, error) {

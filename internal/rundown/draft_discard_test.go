@@ -64,6 +64,30 @@ func (harness *discardHarness) set(value string) int {
 	return edited.Changes[0].ID
 }
 
+// setInOneEdit sets the fact to each value in turn within one Draft edit,
+// so every change shares one revision, and returns the change IDs in order.
+func (harness *discardHarness) setInOneEdit(values ...string) []int {
+	harness.t.Helper()
+	input := rundown.EditDraftInput{
+		EventID: harness.eventID, CommandID: harness.commandID("set-many"),
+		ExpectedDraftRevision: harness.revision(),
+	}
+	for _, value := range values {
+		update := harness.update(value)
+		input.Locations = append(input.Locations, update.Locations...)
+		input.Sessions = append(input.Sessions, update.Sessions...)
+	}
+	edited, err := harness.commands.EditDraft(harness.t.Context(), harness.actor, input)
+	if err != nil || len(edited.Changes) != len(values) {
+		harness.t.Fatalf("set the fact to %v in one edit = %+v, %v", values, edited, err)
+	}
+	ids := make([]int, 0, len(values))
+	for _, change := range edited.Changes {
+		ids = append(ids, change.ID)
+	}
+	return ids
+}
+
 // publish publishes every Effective change, if there is one.
 func (harness *discardHarness) publish() {
 	harness.t.Helper()
@@ -378,4 +402,33 @@ func TestRevertRequiresCurrentEvidence(t *testing.T) {
 		t.Fatal("Revert of a change without current evidence succeeded")
 	}
 	harness.check("refused Revert", "A", "A")
+}
+
+// TestDiscardRestoresAChangeOfTheSameEdit pins that a Discard restores the
+// change that the discarded change superseded within the same Draft edit,
+// where both share one revision, and that a Publish then publishes the
+// Draft value.
+func TestDiscardRestoresAChangeOfTheSameEdit(t *testing.T) {
+	for _, values := range [][]string{{"B", "C"}, {"B", "C", "D"}} {
+		for discards := 1; discards <= len(values); discards++ {
+			t.Run(strconv.Itoa(len(values))+" updates, "+strconv.Itoa(discards)+" discards", func(t *testing.T) {
+				harness := newLocationNameHarness(t)
+				changes := harness.setInOneEdit(values...)
+				for step := 1; step <= discards; step++ {
+					harness.discard(changes[len(changes)-step])
+					want := "A"
+					if remaining := len(values) - step; remaining > 0 {
+						want = values[remaining-1]
+					}
+					harness.check("Discard "+values[len(values)-step], want, "A")
+				}
+				want := "A"
+				if remaining := len(values) - discards; remaining > 0 {
+					want = values[remaining-1]
+				}
+				harness.publish()
+				harness.check("Publish after the Discards", want, want)
+			})
+		}
+	}
 }
