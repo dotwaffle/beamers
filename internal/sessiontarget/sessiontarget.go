@@ -22,6 +22,9 @@ var (
 	ErrTargetBeforeNow = errors.New("target is before current server time; use End Now")
 	// ErrNoCountdownTarget means the Session's Timing Policy has no target to adjust.
 	ErrNoCountdownTarget = errors.New("manual end Session has no countdown target")
+	// ErrAdjustmentDuration means the adjustment is zero, has a fraction of
+	// a second, or is more than 24 hours in either direction.
+	ErrAdjustmentDuration = errors.New("target adjustment must use whole seconds and be non-zero and no more than 24 hours")
 )
 
 // State is the current input to one preview decision.
@@ -66,7 +69,7 @@ func Preview(state State, adjustment Adjustment, now time.Time) (Result, error) 
 	if adjustment.Duration == 0 || adjustment.Duration%time.Second != 0 ||
 		adjustment.Duration < -maxAdjustment ||
 		adjustment.Duration > maxAdjustment {
-		return Result{}, errors.New("target adjustment must use whole seconds and be non-zero and no more than 24 hours")
+		return Result{}, ErrAdjustmentDuration
 	}
 	if adjustment.Preset && !configuredPreset(state.Presets, adjustment.Duration) {
 		return Result{}, ErrPresetNotConfigured

@@ -133,6 +133,24 @@ func TestBrowserPreviewsAdjustsCancelsAndReinstatesSession(t *testing.T) {
 	assertAccessibleFormErrors(t, invalidAdjustment, map[string]string{
 		"preview-adjust-target-" + strconv.FormatInt(sessionID, 10) + "-adjustment": "Enter a duration",
 	})
+	// The service refuses a duration that parses but is out of range. The
+	// page shows the refusal on the field, not as a server failure.
+	for _, refused := range []string{"0s", "1500ms", "25h", "-25h"} {
+		outOfRange := postFrontendForm(t, producer, server.address, path, url.Values{
+			"csrf_token":                   {requireFrontendCSRF(t, page)},
+			"action":                       {"preview-adjust-target"},
+			"session_id":                   {strconv.FormatInt(sessionID, 10)},
+			"expected_live_state_revision": {"1"},
+			"adjustment":                   {refused},
+		})
+		if outOfRange.status != http.StatusUnprocessableEntity ||
+			!strings.Contains(outOfRange.body, `value="`+refused+`"`) {
+			t.Fatalf("target adjustment %s = %d %q", refused, outOfRange.status, outOfRange.body)
+		}
+		assertAccessibleFormErrors(t, outOfRange, map[string]string{
+			"preview-adjust-target-" + strconv.FormatInt(sessionID, 10) + "-adjustment": "whole seconds",
+		})
+	}
 
 	preview := postFrontendForm(t, producer, server.address, path, url.Values{
 		"csrf_token":                   {requireFrontendCSRF(t, page)},

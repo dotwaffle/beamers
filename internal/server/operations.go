@@ -838,6 +838,9 @@ var operationFormErrorRules = []formErrorRule{
 		"confirmed_deferred_entries", "Deferred Entries confirmation", "Confirm deferred Entries."),
 	rule(matchAll(matchErr(errInvalidOperationInput), matchAction("preview-adjust-target")),
 		"adjustment", "Target adjustment", "Enter a duration such as 5m."),
+	rule(matchAll(matchErr(sessioncontrol.ErrAdjustmentDuration), matchAction("preview-adjust-target")),
+		"adjustment", "Target adjustment",
+		"Enter whole seconds, not zero, and no more than 24 hours earlier or later."),
 	rule(matchAll(matchErr(errInvalidOperationInput), matchAction("preview-reinstate")),
 		"forecast_start", "New Forecast Start", "Enter a valid Forecast Start."),
 	rule(matchErr(sessioncontrol.ErrCancelConfirmation),
@@ -1005,6 +1008,7 @@ func operationError(err error) (int, string, bool) {
 		return http.StatusConflict, "Confirm the timing preview and Hard Boundary warning.", true
 	case errors.Is(err, sessioncontrol.ErrReinstatePlacement),
 		errors.Is(err, sessioncontrol.ErrPresetNotConfigured),
+		errors.Is(err, sessioncontrol.ErrAdjustmentDuration),
 		errors.Is(err, sessioncontrol.ErrTargetBeforeNow),
 		errors.Is(err, sessioncontrol.ErrNoCountdownTarget),
 		errors.Is(err, sessioncontrol.ErrCancelConfirmation),
