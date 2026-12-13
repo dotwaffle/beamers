@@ -12,7 +12,9 @@ Each row names exactly one disposition:
 
 Counts: 51 `html`, 10 `control`, 9 `json`, 0 dropped; total 70.
 No action is dropped.
-The test `internal/server/rpc_disposition_test.go` fails when a Connect procedure has no row, or when a row names no procedure.
+Until issue #261, the test `internal/server/rpc_disposition_test.go` failed when a Connect procedure had no row, or when a row named no procedure.
+Issue #261 removed the RPCs, the generated code, and that test.
+This record stays as history.
 
 The Owner column names the issue that builds the interface: #260 is this work, #259 is the Display work of ADR 0064, and "-" means that nothing is built.
 File and line references are to commit f10b763.

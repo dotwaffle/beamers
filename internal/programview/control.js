@@ -6,8 +6,9 @@
 // its outcome, so the operator can repeat it safely. A reload forgets
 // every pending command.
 
-// The DOM keeps the Protocol Buffer names that the browser certification
-// compares with Display evidence. The JSON routes use the domain names.
+// The DOM keeps the item kind names of the removed Protocol Buffer
+// contract as fixed strings. The browser certification compares them with
+// Display evidence. The JSON routes use the domain names.
 const DOM_ITEM_KINDS = {
   Standby: "PROGRAM_ITEM_KIND_STANDBY",
   Upcoming: "PROGRAM_ITEM_KIND_UPCOMING",

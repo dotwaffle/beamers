@@ -1,7 +1,7 @@
 Baseline for the Crew Rundown benchmarks of the realistic capacity
 fixture (issue #261). These benchmarks replace
 BenchmarkCapacityRealisticCrewRundownLoad, which called the Crew Rundown
-RPC that issue #261 removes. benchstat pairs results by benchmark name,
+RPC that issue #261 removed. benchstat pairs results by benchmark name,
 so the CrewRundownLoad rows in capacity_realistic_baseline.txt and
 capacity_realistic_196.txt have no successor in this file.
 

@@ -21,12 +21,12 @@ import (
 
 func TestUpgradeMaintenanceRejectsUnregisteredRoutes(t *testing.T) {
 	application := newTestUpgradeApplication(t, applicationConfig{})
-	for _, path := range []string{
+	paths := append([]string{
 		"/admin/events?event=1",
-		"/beamers.display.v1.DisplayService/GetSnapshot",
 		"/display/client.js",
 		"/unknown",
-	} {
+	}, removedProcedurePaths...)
+	for _, path := range paths {
 		response := httptest.NewRecorder()
 		application.ServeHTTP(
 			response,

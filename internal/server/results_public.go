@@ -6,22 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
 
-	"connectrpc.com/connect"
-	"go.opentelemetry.io/otel/metric"
-	"go.opentelemetry.io/otel/propagation"
-	"go.opentelemetry.io/otel/trace"
-
-	"github.com/dotwaffle/beamers/gen/beamers/results/v1/resultsv1connect"
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/events"
 	"github.com/dotwaffle/beamers/internal/frontend"
 	"github.com/dotwaffle/beamers/internal/results"
-	"github.com/dotwaffle/beamers/internal/resultsconnect"
 )
 
 func registerResultsRoutes(
@@ -29,32 +21,10 @@ func registerResultsRoutes(
 	authentication *auth.Service,
 	eventService *events.Service,
 	service *results.Service,
-	listenerAddress net.Addr,
-	tracerProvider trace.TracerProvider,
-	meterProvider metric.MeterProvider,
-	propagator propagation.TextMapPropagator,
 	logger *slog.Logger,
-) error {
-	adapter, err := resultsconnect.NewHandler(service)
-	if err != nil {
-		return err
-	}
-	if err := registerConnectRoute(mux, connectRouteConfig{
-		name: "results", authentication: authentication, listenerAddress: listenerAddress,
-		tracerProvider: tracerProvider, meterProvider: meterProvider, propagator: propagator,
-		errorInterceptor:      resultsconnect.ErrorInterceptor(),
-		validationInterceptor: resultsconnect.ValidationInterceptor(),
-		maxBodyBytes:          maxResultsBodyBytes,
-		contract:              crewRoute(),
-		build: func(options ...connect.HandlerOption) (string, http.Handler) {
-			return resultsv1connect.NewResultsServiceHandler(adapter, options...)
-		},
-	}); err != nil {
-		return err
-	}
+) {
 	registerPublicResultsRoutes(mux, service, logger)
 	registerCanonicalEventResultsRoute(mux, authentication, eventService, service, logger)
-	return nil
 }
 
 type publicResultsHandlers struct {

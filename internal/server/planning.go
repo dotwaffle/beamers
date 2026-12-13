@@ -25,6 +25,10 @@ import (
 	"github.com/dotwaffle/beamers/internal/store"
 )
 
+// maxPlanningFormBodyBytes bounds one Planning form. The largest form is a
+// CSV or iCalendar import, which sends the URL-encoded import text.
+const maxPlanningFormBodyBytes = 1 << 20
+
 type planningHandlers struct {
 	browser        frontendHandlers
 	events         *events.Service
@@ -57,7 +61,7 @@ func registerPlanningRoutes(
 		sessionControl: sessionControl,
 	}
 	route := backstagePageRoute()
-	route.maxBodyBytes = maxRundownRPCBodyBytes
+	route.maxBodyBytes = maxPlanningFormBodyBytes
 	mux.HandleFunc("/backstage/events/{eventID}", route, handlers.overview)
 	mux.HandleFunc(
 		"/backstage/events/{eventID}/sessions",

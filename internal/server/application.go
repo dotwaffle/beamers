@@ -1017,42 +1017,13 @@ func (application *application) buildHandler(
 	); err != nil {
 		return nil, err
 	}
-	if err := registerRundownRoutes(
-		mux,
-		installation.Authentication(),
-		installation.RundownCommands(),
-		installation.RundownQueries(),
-		application.config.ListenerAddress,
-		application.config.TracerProvider,
-		application.config.MeterProvider,
-		application.config.Propagator,
-	); err != nil {
-		return nil, err
-	}
-	if err := registerCompetitionRoutes(
-		mux,
-		installation.Authentication(),
-		installation.Competition(),
-		application.config.ListenerAddress,
-		application.config.TracerProvider,
-		application.config.MeterProvider,
-		application.config.Propagator,
-	); err != nil {
-		return nil, err
-	}
-	if err := registerResultsRoutes(
+	registerResultsRoutes(
 		mux,
 		installation.Authentication(),
 		installation.Events(),
 		installation.Results(),
-		application.config.ListenerAddress,
-		application.config.TracerProvider,
-		application.config.MeterProvider,
-		application.config.Propagator,
 		application.config.Logger,
-	); err != nil {
-		return nil, err
-	}
+	)
 	if err := registerProgramControlRoutes(
 		mux,
 		installation.Authentication(),
@@ -1061,45 +1032,9 @@ func (application *application) buildHandler(
 		application.config.DisplayStream,
 		application.config.ProgramStream,
 		application.config.ListenerAddress,
-		application.config.TracerProvider,
 		application.config.MeterProvider,
-		application.config.Propagator,
 		application.config.BuildVersion,
 		application.config.Logger,
-	); err != nil {
-		return nil, err
-	}
-	if err := registerActivationRoutes(
-		mux,
-		installation.Authentication(),
-		installation.Activation(),
-		application.config.ListenerAddress,
-		application.config.TracerProvider,
-		application.config.MeterProvider,
-		application.config.Propagator,
-	); err != nil {
-		return nil, err
-	}
-	if err := registerScheduleBaselineRoutes(
-		mux,
-		installation.Authentication(),
-		installation.ScheduleBaselineCommands(),
-		installation.ScheduleBaselineQueries(),
-		application.config.ListenerAddress,
-		application.config.TracerProvider,
-		application.config.MeterProvider,
-		application.config.Propagator,
-	); err != nil {
-		return nil, err
-	}
-	if err := registerSessionControlRoutes(
-		mux,
-		installation.Authentication(),
-		installation.SessionControl(),
-		application.config.ListenerAddress,
-		application.config.TracerProvider,
-		application.config.MeterProvider,
-		application.config.Propagator,
 	); err != nil {
 		return nil, err
 	}

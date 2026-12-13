@@ -504,8 +504,8 @@ func TestProgramItemIdentitySeparatesCommandPayloads(t *testing.T) {
 }
 
 // TestEmptyGenerationKeepsTheEarlierPayloadHash pins that a command without
-// a control generation, as a Connect RPC sends it, keeps the payload hash of
-// its receipts from before generations existed.
+// a control generation keeps the payload hash of its receipts from before
+// generations existed.
 func TestEmptyGenerationKeepsTheEarlierPayloadHash(t *testing.T) {
 	t.Parallel()
 	service := &Service{now: testTime, generation: "current"}

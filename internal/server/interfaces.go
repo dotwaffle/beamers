@@ -399,7 +399,6 @@ func unmatchedBrowserRequest(request *http.Request) bool {
 		"/api/",
 		"/assets/",
 		"/auth/",
-		"/beamers.",
 		"/crew/",
 		"/diagnostics",
 		"/display",

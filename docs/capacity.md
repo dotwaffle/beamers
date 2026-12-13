@@ -111,4 +111,4 @@ These benchmarks exercise this fixture:
 
 `internal/server/testdata/capacity_realistic_baseline.txt` records a `benchstat`-comparable baseline from before any of these paths were optimized; a later optimization ticket re-runs the same command and compares with `benchstat` rather than reasoning about the change from memory.
 `internal/server/testdata/capacity_realistic_crew_baseline.txt` is the baseline of the two Crew Rundown benchmarks.
-They replace `BenchmarkCapacityRealisticCrewRundownLoad`, which called the Crew Rundown RPC that issue #261 removes, so its rows in the earlier files have no successor.
+They replace `BenchmarkCapacityRealisticCrewRundownLoad`, which called the Crew Rundown RPC that issue #261 removed, so its rows in the earlier files have no successor.

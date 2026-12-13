@@ -45,7 +45,6 @@ linters:
     - mirror
     - musttag
     - nosprintfhostport
-    - protogetter
     - reassign
     - recvcheck
     - sloglint
