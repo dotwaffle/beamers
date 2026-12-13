@@ -1984,18 +1984,17 @@ func icalendarImportFormInput(
 
 func csvFormMappings(value string) ([]rundown.CSVFieldMapping, error) {
 	var mappings []rundown.CSVFieldMapping
-	for line := range strings.SplitSeq(strings.TrimSpace(value), "\n") {
-		// A target field name has no "=", but a CSV column name can.
-		line = strings.TrimSpace(line)
-		split := strings.LastIndex(line, "=")
-		source, target := line[:max(split, 0)], line[split+1:]
-		if split < 0 || strings.TrimSpace(source) == "" || strings.TrimSpace(target) == "" {
+	rest := strings.TrimSpace(strings.ReplaceAll(value, "\r\n", "\n"))
+	for rest != "" {
+		source, target, remaining, found := nextCSVFormMapping(rest)
+		if !found || strings.TrimSpace(source) == "" || strings.TrimSpace(target) == "" {
 			return nil, formValidationError("csv_mappings", "must use one source=target mapping per line")
 		}
 		mappings = append(mappings, rundown.CSVFieldMapping{
 			SourceColumn: strings.TrimSpace(source),
 			TargetField:  strings.TrimSpace(target),
 		})
+		rest = strings.TrimSpace(remaining)
 	}
 	if len(mappings) == 0 {
 		return nil, formValidationError("csv_mappings", "must include at least one mapping")
@@ -2003,15 +2002,49 @@ func csvFormMappings(value string) ([]rundown.CSVFieldMapping, error) {
 	return mappings, nil
 }
 
-func icalendarFormChoices(value string) ([]rundown.ICalendarOccurrenceChoice, error) {
-	if strings.TrimSpace(value) == "" {
-		return nil, nil
+// nextCSVFormMapping reads the first source=target mapping in rest and
+// returns the text after it. A target field name has no "=", but a CSV
+// column name can, so an unquoted line splits at its last "=". A source
+// that starts with a double quote uses CSV quoting: it can hold "=" and
+// line breaks, and "" in it stands for one double quote.
+func nextCSVFormMapping(rest string) (source, target, remaining string, found bool) {
+	if quoted, ok := strings.CutPrefix(rest, `"`); ok {
+		var name strings.Builder
+		for {
+			end := strings.IndexByte(quoted, '"')
+			if end < 0 {
+				return "", "", "", false
+			}
+			name.WriteString(quoted[:end])
+			quoted = quoted[end+1:]
+			if after, escaped := strings.CutPrefix(quoted, `"`); escaped {
+				name.WriteByte('"')
+				quoted = after
+				continue
+			}
+			break
+		}
+		var line string
+		line, remaining, _ = strings.Cut(quoted, "\n")
+		target, found = strings.CutPrefix(strings.TrimSpace(line), "=")
+		return name.String(), target, remaining, found
 	}
+	line, remaining, _ := strings.Cut(rest, "\n")
+	source, target, found = strings.CutLast(line, "=")
+	return source, target, remaining, found
+}
+
+func icalendarFormChoices(value string) ([]rundown.ICalendarOccurrenceChoice, error) {
 	var choices []rundown.ICalendarOccurrenceChoice
-	for line := range strings.SplitSeq(strings.TrimSpace(value), "\n") {
+	for line := range strings.SplitSeq(value, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
 		// A UID can hold commas, but a property name and an occurrence
-		// cannot, so the line splits at its last two commas.
-		parts := icalendarChoiceParts(strings.TrimSpace(line))
+		// cannot, so the line splits at its last two commas. The UID keeps
+		// its spaces because the import matches it exactly. The trim of the
+		// occurrence removes the CR of a CRLF line break.
+		parts := icalendarChoiceParts(line)
 		if len(parts) != 3 {
 			return nil, formValidationError(
 				"icalendar_choices",
@@ -2019,7 +2052,7 @@ func icalendarFormChoices(value string) ([]rundown.ICalendarOccurrenceChoice, er
 			)
 		}
 		choices = append(choices, rundown.ICalendarOccurrenceChoice{
-			UID: strings.TrimSpace(parts[0]), Property: strings.TrimSpace(parts[1]),
+			UID: parts[0], Property: strings.TrimSpace(parts[1]),
 			Occurrence: strings.TrimSpace(parts[2]),
 		})
 	}

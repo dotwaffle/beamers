@@ -1716,9 +1716,11 @@ func TestBrowserPlansAndPublishesEvent(t *testing.T) {
 		}
 	}
 
-	// The key column name holds "=", so a mapping line splits at its last "=".
-	const csvMappings = "kind=record_type\nid=vendor=external_key\ntitle=title\nstart=planned_start\nend=planned_end\nlane=lane\nlocation=location"
-	const csvData = "kind,id=vendor,title,start,end,lane,location\nSession,browser-session,Imported Session,2026-08-21T11:00:00+02:00,2026-08-21T11:30:00+02:00,Main Stage,Hall Alpha\n"
+	// The key column name holds "=", so a mapping line splits at its last
+	// "=". The title column name holds a line break, so its mapping quotes
+	// it as CSV does. A browser sends CRLF line breaks.
+	const csvMappings = "kind=record_type\r\nid=vendor=external_key\r\n\"session\r\ntitle\"=title\r\nstart=planned_start\r\nend=planned_end\r\nlane=lane\r\nlocation=location"
+	const csvData = "kind,id=vendor,\"session\r\ntitle\",start,end,lane,location\r\nSession,browser-session,Imported Session,2026-08-21T11:00:00+02:00,2026-08-21T11:30:00+02:00,Main Stage,Hall Alpha\r\n"
 	invalidCSV := postFrontendForm(t, administrator, server.address, path, url.Values{
 		"csrf_token":   {requireFrontendCSRF(t, page)},
 		"action":       {"csv-preview"},
@@ -1726,7 +1728,7 @@ func TestBrowserPlansAndPublishesEvent(t *testing.T) {
 		"csv_data":     {csvData},
 	})
 	if invalidCSV.status != http.StatusUnprocessableEntity ||
-		!strings.Contains(invalidCSV.body, csvData) {
+		!strings.Contains(invalidCSV.body, html.EscapeString(csvData)) {
 		t.Fatalf("invalid CSV preview = %d %q", invalidCSV.status, invalidCSV.body)
 	}
 	assertAccessibleFormErrors(t, invalidCSV, map[string]string{
@@ -1753,7 +1755,7 @@ func TestBrowserPlansAndPublishesEvent(t *testing.T) {
 	csvConfirmation.Set("csrf_token", requireFrontendCSRF(t, csvPreview))
 	csvConfirmation.Set("action", "csv-import")
 	csvConfirmation.Set("command_id", "browser-import-csv")
-	csvConfirmation.Set("csv_mappings", csvMappings)
+	csvConfirmation.Set("csv_mappings", hiddenTextarea(t, csvPreview.body, "csv_mappings"))
 	csvConfirmation.Set("csv_data", csvData)
 	invalidCSVConfirmation := csvConfirmation
 	invalidCSVConfirmation.Del("proposal_id")
@@ -1762,7 +1764,7 @@ func TestBrowserPlansAndPublishesEvent(t *testing.T) {
 		t, administrator, server.address, path, invalidCSVConfirmation,
 	)
 	if emptyCSV.status != http.StatusUnprocessableEntity ||
-		!strings.Contains(emptyCSV.body, csvData) {
+		!strings.Contains(emptyCSV.body, html.EscapeString(csvData)) {
 		t.Fatalf("empty CSV selection = %d %q", emptyCSV.status, emptyCSV.body)
 	}
 	assertAccessibleFormErrors(t, emptyCSV, map[string]string{
@@ -1777,7 +1779,7 @@ func TestBrowserPlansAndPublishesEvent(t *testing.T) {
 	csvConfirmation.Set("csrf_token", requireFrontendCSRF(t, emptyCSV))
 	csvConfirmation.Set("action", "csv-import")
 	csvConfirmation.Set("command_id", "browser-import-csv")
-	csvConfirmation.Set("csv_mappings", csvMappings)
+	csvConfirmation.Set("csv_mappings", hiddenTextarea(t, emptyCSV.body, "csv_mappings"))
 	csvConfirmation.Set("csv_data", csvData)
 	if imported := postFrontendForm(
 		t, administrator, server.address, path, csvConfirmation,
@@ -1790,10 +1792,11 @@ func TestBrowserPlansAndPublishesEvent(t *testing.T) {
 		t.Fatalf("CSV Draft = %d %q", page.status, page.body)
 	}
 
-	// The UID holds a comma and the start is a repeated local time, so the
-	// import needs an occurrence choice that splits at its last two commas.
-	const icalendarData = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:browser,ical\r\nDTSTART;TZID=Europe/Berlin:20261025T023000\r\nDTEND;TZID=Europe/Berlin:20261025T035000\r\nSUMMARY:iCalendar Session\r\nLOCATION:Main Stage\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-	const icalendarChoices = "browser,ical,DTSTART,Earlier"
+	// The UID holds a comma and spaces at both ends, and the start is a
+	// repeated local time. The import needs an occurrence choice that splits
+	// at its last two commas and keeps the UID exactly.
+	const icalendarData = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID: browser,ical \r\nDTSTART;TZID=Europe/Berlin:20261025T023000\r\nDTEND;TZID=Europe/Berlin:20261025T035000\r\nSUMMARY:iCalendar Session\r\nLOCATION:Main Stage\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	const icalendarChoices = " browser,ical ,DTSTART,Earlier\r\n"
 	unchosen := postFrontendForm(t, administrator, server.address, path, url.Values{
 		"csrf_token":     {requireFrontendCSRF(t, page)},
 		"action":         {"icalendar-preview"},
@@ -1828,7 +1831,7 @@ func TestBrowserPlansAndPublishesEvent(t *testing.T) {
 	icalendarConfirmation.Set("action", "icalendar-import")
 	icalendarConfirmation.Set("command_id", "browser-import-icalendar")
 	icalendarConfirmation.Set("icalendar_data", icalendarData)
-	icalendarConfirmation.Set("icalendar_choices", icalendarChoices)
+	icalendarConfirmation.Set("icalendar_choices", hiddenTextarea(t, icalendarPreview.body, "icalendar_choices"))
 	invalidICalendarConfirmation := icalendarConfirmation
 	invalidICalendarConfirmation.Del("proposal_id")
 	invalidICalendarConfirmation.Set("command_id", "browser-empty-import-icalendar")
@@ -1855,7 +1858,7 @@ func TestBrowserPlansAndPublishesEvent(t *testing.T) {
 	icalendarConfirmation.Set("action", "icalendar-import")
 	icalendarConfirmation.Set("command_id", "browser-import-icalendar")
 	icalendarConfirmation.Set("icalendar_data", icalendarData)
-	icalendarConfirmation.Set("icalendar_choices", icalendarChoices)
+	icalendarConfirmation.Set("icalendar_choices", hiddenTextarea(t, emptyICalendar.body, "icalendar_choices"))
 	if imported := postFrontendForm(
 		t, administrator, server.address, path, icalendarConfirmation,
 	); imported.status != http.StatusSeeOther {
@@ -1867,4 +1870,15 @@ func TestBrowserPlansAndPublishesEvent(t *testing.T) {
 		t.Fatalf("iCalendar Draft = %d %q", page.status, page.body)
 	}
 	server.stop(t)
+}
+
+// hiddenTextarea returns the value of the hidden textarea name on the page,
+// which a confirmation form sends as the browser shows it.
+func hiddenTextarea(t *testing.T, body, name string) string {
+	t.Helper()
+	match := regexp.MustCompile(`(?s)<textarea hidden name="` + name + `">([^<]*)</textarea>`).FindStringSubmatch(body)
+	if match == nil {
+		t.Fatalf("page has no hidden %s textarea: %q", name, body)
+	}
+	return html.UnescapeString(match[1])
 }
