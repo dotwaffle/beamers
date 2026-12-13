@@ -93,12 +93,12 @@ type DisplayOverrideTarget struct {
 
 // DegradedEmergencyIDFloor returns a process-local ID starting point above all
 // durable Display Overrides from earlier incidents.
-func (installationStore *SQLite) DegradedEmergencyIDFloor(ctx context.Context) (int, error) {
+func (view DisplaysReader) DegradedEmergencyIDFloor(ctx context.Context) (int, error) {
 	if err := requireActor(ctx, "SQLite.DegradedEmergencyIDFloor"); err != nil {
 		return 0, err
 	}
 
-	found, err := installationStore.client.DisplayOverride.Query().
+	found, err := view.s.client.DisplayOverride.Query().
 		Order(ent.Desc(displayoverride.FieldID)).
 		First(ctx)
 	if ent.IsNotFound(err) {
@@ -238,7 +238,7 @@ type ActivatePriorityOverrideParams struct {
 }
 
 // PreviewStageMessage resolves current Stage Message content and targets.
-func (installationStore *SQLite) PreviewStageMessage(
+func (view DisplaysReader) PreviewStageMessage(
 	ctx context.Context,
 	params ActivateStageMessageParams,
 ) (DisplayOverridePreview, error) {
@@ -246,7 +246,7 @@ func (installationStore *SQLite) PreviewStageMessage(
 		return DisplayOverridePreview{}, err
 	}
 
-	found, err := installationStore.activeOverrideEvent(ctx, params.EventID)
+	found, err := view.s.activeOverrideEvent(ctx, params.EventID)
 	if err != nil {
 		return DisplayOverridePreview{}, err
 	}
@@ -257,7 +257,7 @@ func (installationStore *SQLite) PreviewStageMessage(
 	if !canOperateDisplayGroup(ctx, params.EventID, resolved.TargetGroupKey) {
 		return DisplayOverridePreview{}, ErrDisplayOverrideScope
 	}
-	return installationStore.previewDisplayOverride(
+	return view.s.previewDisplayOverride(
 		ctx, resolved.EventID, resolved.TargetGroupKey, DisplayOverrideStageMessage,
 		resolved.Text, resolved.Emphasis, resolved.UntilCleared,
 		time.Duration(resolved.DurationSeconds)*time.Second, resolved.Now, true,
@@ -265,7 +265,7 @@ func (installationStore *SQLite) PreviewStageMessage(
 }
 
 // ListActiveDisplayOverrides returns active Overrides and live target membership.
-func (installationStore *SQLite) ListActiveDisplayOverrides(
+func (view DisplaysReader) ListActiveDisplayOverrides(
 	ctx context.Context,
 	eventID int,
 	now time.Time,
@@ -274,10 +274,10 @@ func (installationStore *SQLite) ListActiveDisplayOverrides(
 		return []ActiveDisplayOverride(nil), err
 	}
 
-	if _, err := installationStore.activeOverrideEvent(ctx, eventID); err != nil {
+	if _, err := view.s.activeOverrideEvent(ctx, eventID); err != nil {
 		return nil, err
 	}
-	found, err := installationStore.client.DisplayOverride.Query().
+	found, err := view.s.client.DisplayOverride.Query().
 		Where(
 			displayoverride.EventIDEQ(eventID),
 			displayoverride.ClearedAtIsNil(),
@@ -299,7 +299,7 @@ func (installationStore *SQLite) ListActiveDisplayOverrides(
 			continue
 		}
 		scope, scopeErr := DisplayOverrideTargetScope(
-			ctx, installationStore.client, eventID, projected.Target,
+			ctx, view.s.client, eventID, projected.Target,
 		)
 		if scopeErr != nil {
 			return nil, scopeErr
@@ -310,7 +310,7 @@ func (installationStore *SQLite) ListActiveDisplayOverrides(
 		kind := DisplayOverrideKind(item.Kind.String())
 		if kind == DisplayOverrideUrgentNotice || kind == DisplayOverrideEmergencyAlert {
 			targets, targetErr := resolveOverrideTargets(
-				ctx, installationStore.client, eventID, projected.Target,
+				ctx, view.s.client, eventID, projected.Target,
 			)
 			if targetErr != nil {
 				return nil, targetErr
@@ -321,7 +321,7 @@ func (installationStore *SQLite) ListActiveDisplayOverrides(
 			})
 			continue
 		}
-		preview, previewErr := installationStore.previewDisplayOverride(
+		preview, previewErr := view.s.previewDisplayOverride(
 			ctx, eventID, item.TargetGroupKey, kind, item.Text,
 			StageMessageEmphasis(item.Emphasis.String()), item.UntilCleared,
 			0, now, kind == DisplayOverrideStageMessage,
@@ -338,7 +338,7 @@ func (installationStore *SQLite) ListActiveDisplayOverrides(
 }
 
 // PreviewTechnicalDifficulties resolves current Replace Override targets.
-func (installationStore *SQLite) PreviewTechnicalDifficulties(
+func (view DisplaysReader) PreviewTechnicalDifficulties(
 	ctx context.Context,
 	params ActivateTechnicalDifficultiesParams,
 ) (DisplayOverridePreview, error) {
@@ -346,7 +346,7 @@ func (installationStore *SQLite) PreviewTechnicalDifficulties(
 		return DisplayOverridePreview{}, err
 	}
 
-	if _, err := installationStore.activeOverrideEvent(ctx, params.EventID); err != nil {
+	if _, err := view.s.activeOverrideEvent(ctx, params.EventID); err != nil {
 		return DisplayOverridePreview{}, err
 	}
 	params, err := normalizeTechnicalDifficulties(params)
@@ -356,14 +356,14 @@ func (installationStore *SQLite) PreviewTechnicalDifficulties(
 	if !canOperateDisplayGroup(ctx, params.EventID, params.TargetGroupKey) {
 		return DisplayOverridePreview{}, ErrDisplayOverrideScope
 	}
-	return installationStore.previewDisplayOverride(
+	return view.s.previewDisplayOverride(
 		ctx, params.EventID, params.TargetGroupKey, DisplayOverrideTechnicalDifficulties,
 		params.Text, StageMessageNormal, params.UntilCleared, params.Duration, params.Now, false,
 	)
 }
 
 // PreviewPriorityOverride resolves an Urgent Notice or Emergency Alert.
-func (installationStore *SQLite) PreviewPriorityOverride(
+func (view DisplaysReader) PreviewPriorityOverride(
 	ctx context.Context,
 	params ActivatePriorityOverrideParams,
 ) (DisplayOverridePreview, error) {
@@ -371,7 +371,7 @@ func (installationStore *SQLite) PreviewPriorityOverride(
 		return DisplayOverridePreview{}, err
 	}
 
-	if _, err := installationStore.activeOverrideEvent(ctx, params.EventID); err != nil {
+	if _, err := view.s.activeOverrideEvent(ctx, params.EventID); err != nil {
 		return DisplayOverridePreview{}, err
 	}
 	params, err := normalizePriorityOverride(params)
@@ -383,7 +383,7 @@ func (installationStore *SQLite) PreviewPriorityOverride(
 		return DisplayOverridePreview{}, ErrDisplayOverrideScope
 	}
 	scope, err := DisplayOverrideTargetScope(
-		ctx, installationStore.client, params.EventID, params.Target,
+		ctx, view.s.client, params.EventID, params.Target,
 	)
 	if err != nil {
 		return DisplayOverridePreview{}, err
@@ -394,7 +394,7 @@ func (installationStore *SQLite) PreviewPriorityOverride(
 		return DisplayOverridePreview{}, ErrDisplayOverrideScope
 	}
 	targets, err := resolveOverrideTargets(
-		ctx, installationStore.client, params.EventID, params.Target,
+		ctx, view.s.client, params.EventID, params.Target,
 	)
 	if err != nil {
 		return DisplayOverridePreview{}, err

@@ -271,7 +271,7 @@ func (service *Service) List(
 	if !authz.Holds(actor.Identity(), 0, authz.AdministerEvents) {
 		return nil, ErrAdministratorRequired
 	}
-	found, err := service.storage.ListEvents(actor.Context(ctx))
+	found, err := service.storage.Events().ListEvents(actor.Context(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -289,7 +289,7 @@ func (service *Service) List(
 // PublicListing returns only Events a Producer has placed in the Public Event Listing.
 func (service *Service) PublicListing(ctx context.Context) ([]PublicEvent, error) {
 	ctx = systemactor.NewContext(ctx, systemactor.PublicVisitor)
-	found, activeEventID, err := service.storage.ListPublicEvents(ctx)
+	found, activeEventID, err := service.storage.Events().ListPublicEvents(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +306,7 @@ func (service *Service) PublicEvent(
 	slug string,
 ) (PublicEvent, bool, error) {
 	ctx = systemactor.NewContext(ctx, systemactor.PublicVisitor)
-	found, alias, err := service.storage.FindPublicEvent(ctx, slug)
+	found, alias, err := service.storage.Events().FindPublicEvent(ctx, slug)
 	if err != nil {
 		return PublicEvent{}, false, err
 	}
@@ -321,7 +321,7 @@ func (service *Service) ListEventSlugAliases(
 	if !authz.Holds(actor.Identity(), 0, authz.AdministerEvents) {
 		return nil, ErrAdministratorRequired
 	}
-	found, err := service.storage.ListEventSlugAliases(actor.Context(ctx))
+	found, err := service.storage.Events().ListEventSlugAliases(actor.Context(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -387,7 +387,7 @@ func (service *Service) ListGrants(
 	if !authz.Holds(actor.Identity(), 0, authz.AdministerEvents) {
 		return nil, ErrAdministratorRequired
 	}
-	found, err := service.storage.ListEventGrants(actor.Context(ctx))
+	found, err := service.storage.Events().ListEventGrants(actor.Context(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -485,7 +485,7 @@ func (service *Service) CrewEventOverview(
 	actor auth.Account,
 	eventID int,
 ) (CrewEventOverview, error) {
-	found, err := service.storage.FindCrewEventOverview(
+	found, err := service.storage.Events().FindCrewEventOverview(
 		actor.Context(ctx),
 		actor.ID,
 		eventID,
@@ -577,7 +577,7 @@ func (service *Service) DisplayConfiguration(
 	actor auth.Account,
 	eventID int,
 ) (DisplayConfiguration, error) {
-	found, err := service.storage.FindDisplayConfiguration(actor.Context(ctx), actor.ID, eventID)
+	found, err := service.storage.Events().FindDisplayConfiguration(actor.Context(ctx), actor.ID, eventID)
 	if err != nil {
 		return DisplayConfiguration{}, err
 	}

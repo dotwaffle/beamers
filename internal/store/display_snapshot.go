@@ -86,7 +86,7 @@ type displayRundownState struct {
 }
 
 // LoadDisplaySnapshot authenticates a credential hash and captures one Active Event snapshot.
-func (installationStore *SQLite) LoadDisplaySnapshot(
+func (view DisplaysReader) LoadDisplaySnapshot(
 	ctx context.Context,
 	credentialHash string,
 	now time.Time,
@@ -95,7 +95,7 @@ func (installationStore *SQLite) LoadDisplaySnapshot(
 		return DisplaySnapshotState{}, err
 	}
 
-	transaction, err := installationStore.reader.Tx(ctx)
+	transaction, err := view.s.reader.Tx(ctx)
 	if err != nil {
 		return DisplaySnapshotState{}, opaqueError("begin Display Snapshot", err)
 	}
@@ -140,7 +140,7 @@ func (installationStore *SQLite) LoadDisplaySnapshot(
 	result.EventTimezone = activeEvent.Timezone
 	result.EventDayBoundary = activeEvent.EventDayBoundary
 	result.DisplayConfiguration = activeEvent.DisplayConfiguration
-	published, err := installationStore.loadDisplayRundown(
+	published, err := view.s.loadDisplayRundown(
 		ctx,
 		client,
 		result.ActiveEventID,

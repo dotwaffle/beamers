@@ -78,7 +78,7 @@ func (service *Service) AcknowledgeFrame(
 	}
 	ctx = systemactor.NewContext(ctx, systemactor.Display)
 	credentialHash := digest(credential)
-	found, err := service.storage.FindDisplayByCredential(ctx, credentialHash)
+	found, err := service.storage.Displays().FindDisplayByCredential(ctx, credentialHash)
 	if errors.Is(err, store.ErrDisplayCredential) {
 		return "", ErrDisplayAuthentication
 	}
@@ -125,7 +125,7 @@ func (service *Service) recordFrameAcknowledgment(
 	applied store.DisplayAcknowledgment,
 	fresh bool,
 ) error {
-	err := service.storage.RecordDisplayFrameAcknowledgment(ctx, credentialHash, applied, fresh)
+	err := service.storage.Displays().RecordDisplayFrameAcknowledgment(ctx, credentialHash, applied, fresh)
 	switch {
 	case errors.Is(err, store.ErrDisplayCredential):
 		return ErrDisplayAuthentication

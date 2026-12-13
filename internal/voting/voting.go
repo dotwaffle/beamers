@@ -223,7 +223,7 @@ func (service *Service) Keys(
 	if !authz.Holds(actor.Identity(), eventID, authz.ManageVoting) {
 		return nil, ErrProducerRequired
 	}
-	found, err := service.storage.ListVotingKeys(actor.Context(ctx), eventID)
+	found, err := service.storage.Voting().ListVotingKeys(actor.Context(ctx), eventID)
 	if err != nil {
 		return nil, err
 	}

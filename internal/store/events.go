@@ -218,12 +218,12 @@ func (view EventsTx) CreateEvent(ctx context.Context, params CreateEventParams) 
 }
 
 // ListEvents returns installation Events in stable creation order.
-func (installation *SQLite) ListEvents(ctx context.Context) ([]Event, error) {
+func (view EventsReader) ListEvents(ctx context.Context) ([]Event, error) {
 	if err := requireActor(ctx, "SQLite.ListEvents"); err != nil {
 		return []Event(nil), err
 	}
 
-	found, err := installation.client.Event.Query().
+	found, err := view.s.client.Event.Query().
 		Order(ent.Asc(event.FieldID)).
 		All(ctx)
 	if err != nil {
@@ -237,19 +237,19 @@ func (installation *SQLite) ListEvents(ctx context.Context) ([]Event, error) {
 }
 
 // ListPublicEvents returns the attendee-visible Event collection and Active Event marker.
-func (installation *SQLite) ListPublicEvents(ctx context.Context) ([]PublicEvent, int, error) {
+func (view EventsReader) ListPublicEvents(ctx context.Context) ([]PublicEvent, int, error) {
 	if err := requireActor(ctx, "SQLite.ListPublicEvents"); err != nil {
 		return []PublicEvent(nil), 0, err
 	}
 
-	found, err := installation.client.Event.Query().
+	found, err := view.s.client.Event.Query().
 		Where(event.PublicEQ(true)).
 		Order(ent.Asc(event.FieldID)).
 		All(ctx)
 	if err != nil {
 		return nil, 0, opaqueError("list public Events", err)
 	}
-	active, err := installation.LoadActiveEvent(ctx)
+	active, err := view.LoadActiveEvent(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -261,7 +261,7 @@ func (installation *SQLite) ListPublicEvents(ctx context.Context) ([]PublicEvent
 }
 
 // FindPublicEvent resolves one attendee-visible current Event Slug or retained alias.
-func (installation *SQLite) FindPublicEvent(
+func (view EventsReader) FindPublicEvent(
 	ctx context.Context,
 	slug string,
 ) (PublicEvent, bool, error) {
@@ -269,7 +269,7 @@ func (installation *SQLite) FindPublicEvent(
 		return PublicEvent{}, false, err
 	}
 
-	reserved, err := installation.client.EventSlug.Query().
+	reserved, err := view.s.client.EventSlug.Query().
 		Where(eventslug.SlugEQ(slug)).
 		Only(ctx)
 	if ent.IsNotFound(err) {
@@ -291,14 +291,14 @@ func (installation *SQLite) FindPublicEvent(
 }
 
 // ListEventSlugAliases returns retained aliases in stable creation order.
-func (installation *SQLite) ListEventSlugAliases(
+func (view EventsReader) ListEventSlugAliases(
 	ctx context.Context,
 ) ([]EventSlugAlias, error) {
 	if err := requireActor(ctx, "SQLite.ListEventSlugAliases"); err != nil {
 		return []EventSlugAlias(nil), err
 	}
 
-	found, err := installation.client.EventSlug.Query().
+	found, err := view.s.client.EventSlug.Query().
 		WithEvent().
 		Order(ent.Asc(eventslug.FieldID)).
 		All(ctx)
@@ -358,12 +358,12 @@ func (view EventsTx) PruneEventSlugAlias(
 }
 
 // ListEventGrants returns installation Event Grants in stable creation order.
-func (installation *SQLite) ListEventGrants(ctx context.Context) ([]EventGrant, error) {
+func (view EventsReader) ListEventGrants(ctx context.Context) ([]EventGrant, error) {
 	if err := requireActor(ctx, "SQLite.ListEventGrants"); err != nil {
 		return []EventGrant(nil), err
 	}
 
-	found, err := installation.client.EventGrant.Query().
+	found, err := view.s.client.EventGrant.Query().
 		Order(ent.Asc(eventgrant.FieldID)).
 		All(ctx)
 	if err != nil {
@@ -722,7 +722,7 @@ func (installation *SQLite) FindCrewEvent(
 }
 
 // FindCrewEventOverview returns status only when the Account has an Event Grant.
-func (installation *SQLite) FindCrewEventOverview(
+func (view EventsReader) FindCrewEventOverview(
 	ctx context.Context,
 	accountID int,
 	eventID int,
@@ -731,11 +731,11 @@ func (installation *SQLite) FindCrewEventOverview(
 		return CrewEventOverview{}, err
 	}
 
-	found, err := installation.findCrewEvent(ctx, accountID, eventID)
+	found, err := view.s.findCrewEvent(ctx, accountID, eventID)
 	if err != nil {
 		return CrewEventOverview{}, err
 	}
-	active, err := installation.LoadActiveEvent(ctx)
+	active, err := view.LoadActiveEvent(ctx)
 	if err != nil {
 		return CrewEventOverview{}, err
 	}

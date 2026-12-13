@@ -64,7 +64,7 @@ func (service *Service) PreviewStageMessage(
 	if input.EventID <= 0 || input.DurationSeconds < 0 {
 		return Preview{}, ErrInvalidInput
 	}
-	return service.storage.PreviewStageMessage(actor.Context(ctx), store.ActivateStageMessageParams{
+	return service.storage.Displays().PreviewStageMessage(actor.Context(ctx), store.ActivateStageMessageParams{
 		EventID: input.EventID, PresetKey: input.PresetKey, Text: input.Text,
 		TargetGroupKey: input.TargetGroupKey, DurationSeconds: input.DurationSeconds,
 		Emphasis: input.Emphasis, UntilCleared: input.UntilCleared, Now: service.now().UTC(),
@@ -80,7 +80,7 @@ func (service *Service) PreviewTechnicalDifficulties(
 	if !validTechnicalDifficultiesInput(input) {
 		return Preview{}, ErrInvalidInput
 	}
-	return service.storage.PreviewTechnicalDifficulties(
+	return service.storage.Displays().PreviewTechnicalDifficulties(
 		actor.Context(ctx),
 		store.ActivateTechnicalDifficultiesParams{
 			EventID: input.EventID, TargetGroupKey: input.TargetGroupKey, Text: input.Text,
@@ -134,7 +134,7 @@ func (service *Service) previewPriority(
 		input.DurationSeconds > 24*60*60 {
 		return PriorityPreview{}, ErrInvalidInput
 	}
-	preview, err := service.storage.PreviewPriorityOverride(
+	preview, err := service.storage.Displays().PreviewPriorityOverride(
 		actor.Context(ctx),
 		priorityParams(input, kind, service.now().UTC()),
 	)
@@ -165,7 +165,7 @@ func New(
 	if now == nil {
 		return nil, errors.New("override clock is required")
 	}
-	nextDegradedID, err := storage.DegradedEmergencyIDFloor(
+	nextDegradedID, err := storage.Displays().DegradedEmergencyIDFloor(
 		systemactor.NewContext(ctx, systemactor.HostMaintenance),
 	)
 	if err != nil {
@@ -197,7 +197,7 @@ func (service *Service) ListActive(
 	if service.isDegraded() {
 		return service.listDegradedEmergency(actor, eventID, nil)
 	}
-	active, err := service.storage.ListActiveDisplayOverrides(
+	active, err := service.storage.Displays().ListActiveDisplayOverrides(
 		actor.Context(ctx), eventID, service.now().UTC(),
 	)
 	if err == nil || knownOverrideError(err) {

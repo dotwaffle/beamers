@@ -47,7 +47,7 @@ type DisplayAcknowledgment struct {
 // Any other acknowledgment records only the clock health and the renderer
 // flag, and keeps the applied state and AppliedAt. The authenticated Display
 // must be applied.DisplayID.
-func (installationStore *SQLite) RecordDisplayFrameAcknowledgment(
+func (view DisplaysReader) RecordDisplayFrameAcknowledgment(
 	ctx context.Context,
 	credentialHash string,
 	applied DisplayAcknowledgment,
@@ -56,7 +56,7 @@ func (installationStore *SQLite) RecordDisplayFrameAcknowledgment(
 	if err := requireActor(ctx, "SQLite.RecordDisplayFrameAcknowledgment"); err != nil {
 		return err
 	}
-	_, err := withTx(ctx, installationStore.client, "Display frame acknowledgment", func(transaction *ent.Tx) (struct{}, error) {
+	_, err := withTx(ctx, view.s.client, "Display frame acknowledgment", func(transaction *ent.Tx) (struct{}, error) {
 		return struct{}{}, recordDisplayFrameAcknowledgment(ctx, transaction, credentialHash, applied, fresh)
 	})
 	return err

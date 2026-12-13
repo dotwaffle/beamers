@@ -224,7 +224,7 @@ func (service *Service) Ballot(
 	if actor.ID <= 0 || eventID <= 0 || sessionID <= 0 {
 		return Ballot{}, ErrInvalidInput
 	}
-	found, err := service.storage.LoadBallot(
+	found, err := service.storage.Voting().LoadBallot(
 		actor.Context(ctx), eventID, sessionID, actor.ID,
 	)
 	return found, ballotError(err)
@@ -238,7 +238,7 @@ func (service *Service) OpenBallots(
 	if actor.ID <= 0 {
 		return nil, ErrInvalidInput
 	}
-	return service.storage.ListOpenBallots(actor.Context(ctx), actor.ID)
+	return service.storage.Voting().ListOpenBallots(actor.Context(ctx), actor.ID)
 }
 
 // Window returns value-free configuration to Event Crew.
@@ -250,7 +250,7 @@ func (service *Service) Window(
 	if _, ok := actor.EventRoles[eventID]; !ok {
 		return Window{}, ErrProducerRequired
 	}
-	return service.storage.LoadVotingWindow(actor.Context(ctx), eventID, sessionID)
+	return service.storage.Voting().LoadVotingWindow(actor.Context(ctx), eventID, sessionID)
 }
 
 // Participation returns aggregate Crew counts without individual scores.
@@ -262,7 +262,7 @@ func (service *Service) Participation(
 	if _, ok := actor.EventRoles[eventID]; !ok {
 		return Participation{}, ErrProducerRequired
 	}
-	return service.storage.LoadVotingParticipation(actor.Context(ctx), eventID, sessionID)
+	return service.storage.Voting().LoadVotingParticipation(actor.Context(ctx), eventID, sessionID)
 }
 
 func (service *Service) ballotIdentity(
