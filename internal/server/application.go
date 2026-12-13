@@ -89,9 +89,14 @@ type application struct {
 func newUpgradeApplication(
 	config applicationConfig,
 	upgrade *operations.Upgrade,
-) *application {
+) (*application, error) {
+	jsonResponses, err := newJSONResponseCounter(config.MeterProvider)
+	if err != nil {
+		return nil, err
+	}
 	app := &application{
 		config:          config,
+		jsonResponses:   jsonResponses,
 		maintenance:     true,
 		maintenanceKind: "upgrade",
 		upgrade:         upgrade,
@@ -122,7 +127,7 @@ func newUpgradeApplication(
 		"/display/events":         displayEventsRoute(),
 	} {
 		app.handler.HandleFunc(path, contract, func(response http.ResponseWriter, request *http.Request) {
-			serveMaintenanceFor(response, request, contract, "upgrade")
+			app.serveMaintenanceFor(response, request, contract, "upgrade")
 		})
 	}
 	// The Program control page keeps its last state and retries its
@@ -130,10 +135,10 @@ func newUpgradeApplication(
 	// maintenance in the JSON form, not 404 (ADR 0062).
 	for path, contract := range programJSONRouteContracts() {
 		app.handler.HandleFunc(path, contract, func(response http.ResponseWriter, request *http.Request) {
-			serveMaintenanceFor(response, request, contract, "upgrade")
+			app.serveMaintenanceFor(response, request, contract, "upgrade")
 		})
 	}
-	return app
+	return app, nil
 }
 
 type applicationRequestContextKey struct{}

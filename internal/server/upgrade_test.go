@@ -10,11 +10,14 @@ import (
 	"strings"
 	"testing"
 
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+
 	"github.com/dotwaffle/beamers/internal/operations"
 )
 
 func TestUpgradeMaintenanceRejectsUnregisteredRoutes(t *testing.T) {
-	application := newUpgradeApplication(applicationConfig{}, nil)
+	application := newTestUpgradeApplication(t, applicationConfig{})
 	for _, path := range []string{
 		"/admin/events?event=1",
 		"/beamers.display.v1.DisplayService/GetSnapshot",
@@ -100,7 +103,7 @@ func wantHTMLMaintenance(kind string) maintenanceAnswer {
 // maintenance, so the client keeps its frame and shows Stale. The JSON
 // routes answer in the JSON form.
 func TestUpgradeShellAnswersDisplayRoutesWithMaintenance(t *testing.T) {
-	application := newUpgradeApplication(applicationConfig{}, nil)
+	application := newTestUpgradeApplication(t, applicationConfig{})
 	for _, probe := range []struct {
 		method, path string
 		want         maintenanceAnswer
@@ -122,7 +125,7 @@ func TestUpgradeShellAnswersDisplayRoutesWithMaintenance(t *testing.T) {
 func TestUpgradeShellAnswersProgramJSONRoutesWithMaintenance(t *testing.T) {
 	served := newRouteMux()
 	registerProgramJSONRoutes(served, jsonDependencies{}, programJSONHandlers{})
-	application := newUpgradeApplication(applicationConfig{}, nil)
+	application := newTestUpgradeApplication(t, applicationConfig{})
 	for _, probe := range []struct{ method, path string }{
 		{http.MethodGet, "/crew/program/7/channel?event_id=1"},
 		{http.MethodPost, "/crew/program/7/control"},
@@ -203,5 +206,64 @@ func TestShutdownDrainRefusesFrameRequests(t *testing.T) {
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/display/frame", http.NoBody)
 	if requestMutates(request, displayFrameRoute()) {
 		t.Error("a frame request is classified as a mutation")
+	}
+}
+
+// newTestUpgradeApplication starts the upgrade shell for a test.
+func newTestUpgradeApplication(t *testing.T, config applicationConfig) *application {
+	t.Helper()
+	application, err := newUpgradeApplication(config, nil)
+	if err != nil {
+		t.Fatalf("start the upgrade shell: %v", err)
+	}
+	return application
+}
+
+// TestUpgradeShellCountsJSONMaintenance guards that each JSON maintenance
+// answer of the upgrade shell is counted under its route.
+func TestUpgradeShellCountsJSONMaintenance(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	application := newTestUpgradeApplication(t, applicationConfig{Config: Config{
+		MeterProvider: sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)),
+	}})
+	for _, probe := range []struct{ method, path string }{
+		{http.MethodGet, "/crew/program/7/channel?event_id=1"},
+		{http.MethodPost, "/crew/program/7/take"},
+		{http.MethodGet, "/display/frame"},
+		{http.MethodGet, "/display"},
+	} {
+		serveMaintenanceProbe(t, application, probe.method, probe.path)
+	}
+	var collected metricdata.ResourceMetrics
+	if err := reader.Collect(t.Context(), &collected); err != nil {
+		t.Fatalf("collect metrics: %v", err)
+	}
+	seen := map[string]int64{}
+	for _, scope := range collected.ScopeMetrics {
+		for _, found := range scope.Metrics {
+			sum, ok := found.Data.(metricdata.Sum[int64])
+			if found.Name != jsonResponsesMetric || !ok {
+				continue
+			}
+			for _, point := range sum.DataPoints {
+				code, _ := point.Attributes.Value("beamers.code")
+				route, _ := point.Attributes.Value("http.route")
+				method, _ := point.Attributes.Value("http.request.method")
+				seen[method.AsString()+" "+route.AsString()+" "+code.AsString()] += point.Value
+			}
+		}
+	}
+	want := map[string]int64{
+		"GET /crew/program/{sessionID}/channel maintenance": 1,
+		"POST /crew/program/{sessionID}/take maintenance":   1,
+		"GET /display/frame maintenance":                    1,
+	}
+	if len(seen) != len(want) {
+		t.Fatalf("JSON maintenance answers counted = %v, want %v", seen, want)
+	}
+	for key, count := range want {
+		if seen[key] != count {
+			t.Fatalf("JSON maintenance answers counted = %v, want %v", seen, want)
+		}
 	}
 }

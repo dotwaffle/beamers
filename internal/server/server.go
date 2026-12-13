@@ -210,12 +210,14 @@ func Run(ctx context.Context, config Config) error {
 	}
 	var application *application
 	if upgrade != nil {
-		application = newUpgradeApplication(appConfig, upgrade)
+		application, err = newUpgradeApplication(appConfig, upgrade)
 	} else {
 		application, err = newApplication(ctx, appConfig)
-		if err != nil {
-			return errors.Join(err, listener.Close(), closeListener(publicListener), installation.Close())
-		}
+	}
+	if err != nil {
+		return errors.Join(
+			err, listener.Close(), closeListener(publicListener), installation.Close(), upgrade.Close(),
+		)
 	}
 	if startupErr == nil {
 		recordedConfig := config
