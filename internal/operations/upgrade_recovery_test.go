@@ -1,0 +1,236 @@
+package operations
+
+import (
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The cutover of an upgrade moves the original database to a quarantine,
+// installs the staged database, and validates it. A crash or a failure
+// after the Backup leaves the upgrade journal next to the data directory.
+// The next open rolls the cutover back, or completes the cleanup of a
+// committed upgrade, before it serves (ADR 0051).
+
+// interruptedUpgrade is the state of one cutover that stopped in a phase.
+type interruptedUpgrade struct {
+	dataDir string
+	journal upgradeJournal
+}
+
+// stopUpgradeCutover makes the files of a cutover that stopped after
+// phase was recorded. The staged database is a copy of the original with
+// one more Event, so a count of Events tells the two generations apart.
+func stopUpgradeCutover(t *testing.T, phase upgradePhase) interruptedUpgrade {
+	t.Helper()
+	dataDir := initializeUpgradeInstallation(t)
+	parent := filepath.Dir(dataDir)
+	databasePath := filepath.Join(dataDir, "beamers.db")
+	stagingRoot := filepath.Join(parent, ".installation.beamers-upgrade-staged")
+	quarantineRoot := filepath.Join(parent, ".installation.beamers-upgrade-quarantine-staged")
+	for _, root := range []string{stagingRoot, quarantineRoot} {
+		if err := os.Mkdir(root, 0o700); err != nil {
+			t.Fatalf("create cutover directory: %v", err)
+		}
+	}
+	original, err := os.ReadFile(databasePath)
+	if err != nil {
+		t.Fatalf("read original database: %v", err)
+	}
+	journal := upgradeJournal{
+		Version:          upgradeJournalVersion,
+		Phase:            phase,
+		DataDir:          dataDir,
+		AttachmentsDir:   filepath.Join(dataDir, "attachments"),
+		BackupPath:       filepath.Join(parent, "rollback", "backup.zip"),
+		StagingRoot:      stagingRoot,
+		StagedDatabase:   filepath.Join(stagingRoot, "beamers.db"),
+		QuarantineRoot:   quarantineRoot,
+		OriginalDatabase: filepath.Join(quarantineRoot, "original.db"),
+		FailedDatabase:   filepath.Join(quarantineRoot, "failed.db"),
+	}
+	if err = os.WriteFile(journal.StagedDatabase, original, 0o600); err != nil {
+		t.Fatalf("stage database: %v", err)
+	}
+	addStagedEvent(t, journal.StagedDatabase)
+	if phase != upgradePrepared {
+		if err = os.Rename(databasePath, journal.OriginalDatabase); err != nil {
+			t.Fatalf("quarantine original database: %v", err)
+		}
+	}
+	if phase == upgradeInstalled || phase == upgradeCommitted {
+		if err = os.Rename(journal.StagedDatabase, databasePath); err != nil {
+			t.Fatalf("install staged database: %v", err)
+		}
+	}
+	if err = writeUpgradeJournal(upgradeJournalPath(dataDir), journal, true); err != nil {
+		t.Fatalf("write upgrade journal: %v", err)
+	}
+	return interruptedUpgrade{dataDir: dataDir, journal: journal}
+}
+
+func addStagedEvent(t *testing.T, path string) {
+	t.Helper()
+	database, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open staged database: %v", err)
+	}
+	if _, err = database.ExecContext(
+		t.Context(),
+		"INSERT INTO events (name, planned_start_date, planned_end_date, "+
+			"timezone, event_locale, event_day_boundary, created_at) "+
+			"VALUES ('Staged generation', '2026-08-21', '2026-08-23', "+
+			"'Europe/Berlin', 'de-DE', '06:00', CURRENT_TIMESTAMP)",
+	); err != nil {
+		_ = database.Close()
+		t.Fatalf("add staged Event: %v", err)
+	}
+	if err = database.Close(); err != nil {
+		t.Fatalf("close staged database: %v", err)
+	}
+}
+
+// countEvents returns the Events of the database at path. The original
+// generation has none, and the staged generation has one.
+func countEvents(t *testing.T, path string) int {
+	t.Helper()
+	database, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	var count int
+	err = database.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM events").Scan(&count)
+	if closeErr := database.Close(); closeErr != nil {
+		t.Fatalf("close database: %v", closeErr)
+	}
+	if err != nil {
+		t.Fatalf("count Events: %v", err)
+	}
+	return count
+}
+
+func requireAbsent(t *testing.T, path, description string) {
+	t.Helper()
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("%s remains at %s: %v", description, path, err)
+	}
+}
+
+// TestOpenInstallationRecoversAnInterruptedUpgrade guards that the open of
+// an installation rolls back a cutover that did not commit, keeps the
+// failed database for inspection, and finishes the cleanup of a committed
+// cutover.
+func TestOpenInstallationRecoversAnInterruptedUpgrade(t *testing.T) {
+	for _, test := range []struct {
+		phase      upgradePhase
+		wantEvents int
+	}{
+		{phase: upgradePrepared, wantEvents: 0},
+		{phase: upgradeOriginalQuarantined, wantEvents: 0},
+		{phase: upgradeInstalled, wantEvents: 0},
+		{phase: upgradeCommitted, wantEvents: 1},
+	} {
+		t.Run(string(test.phase), func(t *testing.T) {
+			stopped := stopUpgradeCutover(t, test.phase)
+			requireInstallationOpens(t, stopped.dataDir)
+			if got := countEvents(t, filepath.Join(stopped.dataDir, "beamers.db")); got != test.wantEvents {
+				t.Errorf("Events of the served database = %d, want %d", got, test.wantEvents)
+			}
+			requireAbsent(t, upgradeJournalPath(stopped.dataDir), "upgrade journal")
+			requireAbsent(t, stopped.journal.StagingRoot, "staging root")
+			requireAbsent(t, stopped.journal.OriginalDatabase, "quarantined original database")
+			switch test.phase {
+			case upgradePrepared, upgradeOriginalQuarantined:
+				// No database was installed, so no failed database is kept.
+			case upgradeInstalled:
+				if got := countEvents(t, stopped.journal.FailedDatabase); got != 1 {
+					t.Errorf("Events of the kept failed database = %d, want 1", got)
+				}
+			case upgradeCommitted:
+				requireAbsent(t, stopped.journal.QuarantineRoot, "quarantine root")
+			}
+		})
+	}
+}
+
+// TestPrepareUpgradeRecoversAnInterruptedUpgradeFirst guards that a new
+// upgrade rolls back an interrupted cutover before it plans, so that it
+// does not plan from the staged database.
+func TestPrepareUpgradeRecoversAnInterruptedUpgradeFirst(t *testing.T) {
+	stopped := stopUpgradeCutover(t, upgradeInstalled)
+	upgrade, err := PrepareUpgrade(t.Context(), OpenConfig{DataDir: stopped.dataDir})
+	if !errors.Is(err, ErrNoUpgrade) {
+		_ = upgrade.Close()
+		t.Fatalf("prepare upgrade after an interrupted cutover: error = %v, want %v", err, ErrNoUpgrade)
+	}
+	if got := countEvents(t, filepath.Join(stopped.dataDir, "beamers.db")); got != 0 {
+		t.Errorf("Events of the planned database = %d, want 0", got)
+	}
+	requireAbsent(t, upgradeJournalPath(stopped.dataDir), "upgrade journal")
+}
+
+// TestUpgradeRecoveryRefusesAnUnusableJournal guards that a journal that
+// cannot be decoded, or that names another installation, stops the normal
+// open and the upgrade, and that the journal stays for the operator.
+func TestUpgradeRecoveryRefusesAnUnusableJournal(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		write func(t *testing.T, stopped interruptedUpgrade)
+		want  string
+	}{
+		{
+			name: "undecodable journal",
+			write: func(t *testing.T, stopped interruptedUpgrade) {
+				t.Helper()
+				if err := os.WriteFile(upgradeJournalPath(stopped.dataDir), []byte("{"), 0o600); err != nil {
+					t.Fatalf("write undecodable journal: %v", err)
+				}
+			},
+			want: "decode upgrade journal",
+		},
+		{
+			name: "journal of another installation",
+			write: func(t *testing.T, stopped interruptedUpgrade) {
+				t.Helper()
+				journal := stopped.journal
+				journal.DataDir = filepath.Join(filepath.Dir(stopped.dataDir), "other")
+				if err := writeUpgradeJournal(upgradeJournalPath(stopped.dataDir), journal, false); err != nil {
+					t.Fatalf("write journal of another installation: %v", err)
+				}
+			},
+			want: "does not match its installation",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			stopped := stopUpgradeCutover(t, upgradeInstalled)
+			test.write(t, stopped)
+
+			upgrade, err := PrepareUpgrade(t.Context(), OpenConfig{DataDir: stopped.dataDir})
+			if err == nil || !strings.Contains(err.Error(), "recover interrupted upgrade") ||
+				!strings.Contains(err.Error(), test.want) {
+				_ = upgrade.Close()
+				t.Fatalf("prepare upgrade: error = %v, want %q", err, test.want)
+			}
+			installation, err := OpenInstallation(t.Context(), stopped.dataDir)
+			if err != nil {
+				t.Fatalf("open installation: %v", err)
+			}
+			startupErr := installation.StartupError()
+			if closeErr := installation.Close(); closeErr != nil {
+				t.Fatalf("close installation: %v", closeErr)
+			}
+			if startupErr == nil || !strings.Contains(startupErr.Error(), test.want) {
+				t.Fatalf("startup error = %v, want %q", startupErr, test.want)
+			}
+			if _, err = os.Stat(upgradeJournalPath(stopped.dataDir)); err != nil {
+				t.Fatalf("upgrade journal after the refusal: %v", err)
+			}
+			if _, err = os.Stat(stopped.journal.OriginalDatabase); err != nil {
+				t.Fatalf("quarantined original database after the refusal: %v", err)
+			}
+		})
+	}
+}
