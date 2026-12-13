@@ -40,8 +40,10 @@ func BuildCorrectedResultsPublication(
 	for index, ref := range currentOrder {
 		currentByIdentity[resultItemIdentityFromRef(ref)] = current.Items[index]
 	}
+	// A Correction keeps the published positions. It can move items between
+	// these positions, but it cannot renumber them.
 	for index, ref := range proposal.PublicationOrder {
-		if ref.DisplayOrder != index+1 ||
+		if ref.DisplayOrder != currentOrder[index].DisplayOrder ||
 			!publicItemMatchesRef(proposal.Items[index], ref) ||
 			!validCorrectedPublicItem(proposal.Items[index]) ||
 			retractsPublicCoverage(
