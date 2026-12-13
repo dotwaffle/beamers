@@ -674,6 +674,14 @@ func TestMemoizedCrewRundownFollowsPublishedRevisions(t *testing.T) {
 
 func openRundownTest(t *testing.T) (*store.SQLite, auth.Account, int) {
 	t.Helper()
+	storage, actor, eventID, _ := openRundownTestIn(t)
+	return storage, actor, eventID
+}
+
+// openRundownTestIn is openRundownTest that also returns the data
+// directory, for a test that installs a storage fixture.
+func openRundownTestIn(t *testing.T) (*store.SQLite, auth.Account, int, string) {
+	t.Helper()
 	dataDir := t.TempDir()
 	if err := store.Initialize(systemactor.NewContext(t.Context(), systemactor.HostMaintenance), dataDir); err != nil {
 		t.Fatalf("initialize storage: %v", err)
@@ -719,7 +727,7 @@ func openRundownTest(t *testing.T) (*store.SQLite, auth.Account, int) {
 		t.Fatalf("grant Producer: %v", err)
 	}
 	administrator.EventRoles = map[int]viewer.Role{event.ID: viewer.Producer}
-	return storage, administrator, event.ID
+	return storage, administrator, event.ID, dataDir
 }
 
 // TestDraftHistoryRefusesAChangeWithoutAPriorValue pins that Discard and

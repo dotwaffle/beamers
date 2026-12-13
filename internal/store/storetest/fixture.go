@@ -40,6 +40,29 @@ func SetDisplayOverrideExpiry(
 	})
 }
 
+// SetDraftChangeBefore replaces the recorded prior value of one Draft change,
+// so a test can give a Discard evidence that no edit records.
+func SetDraftChangeBefore(ctx context.Context, path string, changeID int, before string) error {
+	if changeID <= 0 {
+		return errors.New("draft change ID must be positive")
+	}
+	return mutateSchema(path, func(database *sql.DB) error {
+		const statement = "UPDATE draft_changes SET payload_json = json_set(payload_json, '$.before', json(?)) WHERE id = ?"
+		result, err := database.ExecContext(ctx, statement, before, changeID)
+		if err != nil {
+			return fmt.Errorf("set Draft change prior value: %w", err)
+		}
+		updated, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("read Draft change update count: %w", err)
+		}
+		if updated != 1 {
+			return fmt.Errorf("set Draft change prior value: updated %d rows", updated)
+		}
+		return nil
+	})
+}
+
 // MarkSchemaNewer makes an initialized fixture newer than the executable.
 func MarkSchemaNewer(ctx context.Context, path string) error {
 	return mutateSchema(path, func(database *sql.DB) error {

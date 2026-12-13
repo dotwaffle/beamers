@@ -173,7 +173,28 @@ func (transaction *CommandTx) restoreMembershipDependency(ctx context.Context, i
 	return transaction.createDraftDependency(ctx, inverse.ID, creation.ID)
 }
 
+// reactivateSupersededDraftFact makes the change that a Discard restores
+// Effective again, so the Effective change of the fact describes the
+// restored Draft value. A Discard restores the before value of the
+// discarded change. When that value is the Published value, no change is
+// reactivated. Otherwise the newest change that the discarded change
+// superseded is reactivated, but only when its after value is the restored
+// value: a superseded change from before a Publish, a Revert, or a Live
+// Detail Correction describes an older Draft value.
 func (transaction *CommandTx) reactivateSupersededDraftFact(ctx context.Context, discarded *ent.DraftChange) error {
+	var restored struct {
+		Before json.RawMessage `json:"before"`
+	}
+	if err := json.Unmarshal([]byte(discarded.PayloadJSON), &restored); err != nil {
+		return errors.New("decode discarded Draft fact evidence")
+	}
+	baseline, err := transaction.publishedDraftFact(ctx, discarded)
+	if err != nil {
+		return err
+	}
+	if len(baseline) > 0 && bytes.Equal(baseline, restored.Before) {
+		return nil
+	}
 	prior, err := transaction.transaction.DraftChange.Query().Where(
 		draftchange.EventIDEQ(discarded.EventID), draftchange.TargetTypeEQ(discarded.TargetType),
 		draftchange.TargetIDEQ(discarded.TargetID), draftchange.FactKeyEQ(discarded.FactKey),
@@ -191,11 +212,7 @@ func (transaction *CommandTx) reactivateSupersededDraftFact(ctx context.Context,
 	if err = json.Unmarshal([]byte(prior.PayloadJSON), &evidence); err != nil {
 		return errors.New("decode superseded Draft fact evidence")
 	}
-	baseline, err := transaction.publishedDraftFact(ctx, discarded)
-	if err != nil {
-		return err
-	}
-	if len(baseline) > 0 && bytes.Equal(baseline, evidence.After) {
+	if !bytes.Equal(evidence.After, restored.Before) {
 		return nil
 	}
 	if _, err = transaction.transaction.DraftChange.UpdateOne(prior).SetStatus(draftchange.StatusEffective).Save(ctx); err != nil {
@@ -339,6 +356,12 @@ func (facts rundownDraftFacts) creationValue(creation *ent.DraftChange, factKey 
 				value = input.StartBoundary
 			case "end_boundary":
 				value = input.EndBoundary
+			case "upload_deadline":
+				value = input.UploadDeadline
+			case "submission_deadline":
+				value = input.SubmissionDeadline
+			case "entry_default_disposition":
+				value = input.EntryDefaultDisposition
 			case "lanes":
 				value = targetIDs(input.Lanes)
 			case "locations":
