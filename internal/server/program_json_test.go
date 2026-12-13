@@ -634,3 +634,19 @@ func TestProgramJSONMatchesTheConsoleFixtures(t *testing.T) {
 		t.Fatalf("console fixture covers %v, want every route of the console", seen)
 	}
 }
+
+// TestProgramJSONChannelSendsEntryOrderRevisionZero pins that the channel
+// sends an Entry Order at revision 0. The console copies the revision into
+// an Entry Take, which needs it.
+func TestProgramJSONChannelSendsEntryOrderRevisionZero(t *testing.T) {
+	t.Parallel()
+	view := testProgramJSONView()
+	view.EntryOrder = &programcontrol.EntryOrder{Revision: 0, Fingerprint: "abc"}
+	encoded, err := json.Marshal(programJSONChannelFrom(view, 1, nil))
+	if err != nil {
+		t.Fatalf("encode channel: %v", err)
+	}
+	if !strings.Contains(string(encoded), `"entry_order":{"revision":0,"fingerprint":"abc"}`) {
+		t.Fatalf("channel at Entry Order revision 0 = %s", encoded)
+	}
+}
