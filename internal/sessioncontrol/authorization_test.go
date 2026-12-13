@@ -566,8 +566,8 @@ func openSessionControlTestIn(t *testing.T) (*store.SQLite, auth.Account, int, s
 	return storage, producer, event.ID, dataDir
 }
 
-// publishSessionControlRundown publishes two Lanes ("A", "B") sharing one
-// Location and six Sessions spaced far enough apart in Lane "A" that none of
+// publishSessionControlRundown publishes two Lanes ("A", "B"), each in a
+// Location of its own, and six Sessions spaced far enough apart in Lane "A" that none of
 // them collides, and returns each Session's ID keyed by its fixture name:
 //
 //   - "primary": Lane A alone, drives the six-command basic refusal story.

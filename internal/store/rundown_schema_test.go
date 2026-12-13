@@ -95,35 +95,23 @@ func TestLaneDraftAndPublishedStatesAreIndependent(t *testing.T) {
 	}
 }
 
-func TestRetiredDraftLaneReleasesItsLocation(t *testing.T) {
+// TestLocationHoldsSeveralActiveLanes pins that a Location can hold more
+// than one active Draft Lane.
+func TestLocationHoldsSeveralActiveLanes(t *testing.T) {
 	t.Parallel()
 	client := openEntTestClient(t)
 	ctx := hostMaintenanceContext(t.Context())
 	event := createSchemaTestEvent(t, client)
 	location := client.Location.Create().SetEventID(event.ID).SaveX(ctx)
-	first := client.Lane.Create().SetEventID(event.ID).SaveX(ctx)
-	second := client.Lane.Create().SetEventID(event.ID).SaveX(ctx)
-	firstDraft := client.LaneDraft.Create().
-		SetLaneID(first.ID).
-		SetLocationID(location.ID).
-		SetName("First Lane").
-		SaveX(ctx)
-
-	_, err := client.LaneDraft.Create().
-		SetLaneID(second.ID).
-		SetLocationID(location.ID).
-		SetName("Second Lane").
-		Save(ctx)
-	if !ent.IsConstraintError(err) {
-		t.Fatalf("second active Lane error = %v, want constraint error", err)
-	}
-	firstDraft.Update().SetRetired(true).SaveX(ctx)
-	if _, err := client.LaneDraft.Create().
-		SetLaneID(second.ID).
-		SetLocationID(location.ID).
-		SetName("Second Lane").
-		Save(ctx); err != nil {
-		t.Fatalf("reuse Location after Draft retirement: %v", err)
+	for _, name := range []string{"First Lane", "Second Lane"} {
+		identity := client.Lane.Create().SetEventID(event.ID).SaveX(ctx)
+		if _, err := client.LaneDraft.Create().
+			SetLaneID(identity.ID).
+			SetLocationID(location.ID).
+			SetName(name).
+			Save(ctx); err != nil {
+			t.Fatalf("create %s in a shared Location: %v", name, err)
+		}
 	}
 }
 

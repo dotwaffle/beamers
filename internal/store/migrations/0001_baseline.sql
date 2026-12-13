@@ -168,8 +168,6 @@ CREATE TABLE `lane_drafts` (
 );
 -- Create index "lane_drafts_lane_id_key" to table: "lane_drafts"
 CREATE UNIQUE INDEX `lane_drafts_lane_id_key` ON `lane_drafts` (`lane_id`);
--- Create index "lanedraft_location_id" to table: "lane_drafts"
-CREATE UNIQUE INDEX `lanedraft_location_id` ON `lane_drafts` (`location_id`) WHERE NOT retired;
 -- Create "lane_published_versions" table
 CREATE TABLE `lane_published_versions` (
   `id` integer NOT NULL PRIMARY KEY AUTOINCREMENT,

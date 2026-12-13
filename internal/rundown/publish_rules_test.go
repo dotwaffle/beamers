@@ -370,3 +370,93 @@ func TestPublishFixLeavesTheSessionWithoutAFailure(t *testing.T) {
 		harness.publishSelection(append(slices.Clone(additions), suggested(t, failures[0])...)...)
 	})
 }
+
+// TestPublishPreviewReportsALegacyLaneList pins that the Preview of a
+// legacy whole Lane list names the Lane that the list adds.
+func TestPublishPreviewReportsALegacyLaneList(t *testing.T) {
+	harness := newSessionTypeHarness(t)
+	created := harness.editDraft(laneWithLocation("b", "Lane B"))
+	_, laneB := changeOf(t, created, "Lane", "entity")
+	harness.publish()
+	changes := harness.editDraft(rundown.EditDraftInput{Sessions: []rundown.SessionDraftInput{{
+		ID: harness.targetID, Title: "Renamed", UpdateFields: []string{"title"},
+	}}})
+	if err := storetest.SetDraftChangeFact(t.Context(), harness.database(), changes[0].ID,
+		"lanes", "["+strconv.Itoa(laneB)+"]", harness.revision()); err != nil {
+		t.Fatalf("seed a legacy Lane list: %v", err)
+	}
+	preview := harness.preview(changes[0].ID)
+	if want := "Lane #" + strconv.Itoa(laneB); !slices.Contains(preview.AffectedLanes, want) {
+		t.Errorf("Publish Preview affected Lanes = %v, want %s", preview.AffectedLanes, want)
+	}
+}
+
+// TestPublishPreviewCountsMembershipsInEitherRevisionOrder pins that the
+// Preview names each Lane that the Publish writes, when a legacy whole
+// Lane list and a Lane membership change have Draft revisions in the
+// other order from their IDs. The Preview visits the changes in ID order,
+// and the writers apply them in Draft revision order.
+func TestPublishPreviewCountsMembershipsInEitherRevisionOrder(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		// lower and higher give the fact and value of the change with the
+		// lower ID and of the change with the higher ID, with the letters
+		// A, B and C for the IDs of the Lanes. The change with the lower
+		// ID has the later Draft revision.
+		lower, higher [2]string
+		want          string
+	}{
+		{
+			// Written: remove B, then the list [A,B]. B stays.
+			name:  "a whole list before a removal in ID order",
+			lower: [2]string{"lanes", "[A,B]"}, higher: [2]string{"lanes:B", "false"},
+			want: "B",
+		},
+		{
+			// Written: the list [A,B], then add C. C stays.
+			name:  "an addition before a whole list in ID order",
+			lower: [2]string{"lanes:C", "true"}, higher: [2]string{"lanes", "[A,B]"},
+			want: "C",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			harness := newSessionTypeHarness(t)
+			lanes := map[string]int{"A": harness.draftSession().LaneIDs[0]}
+			for _, ref := range []string{"B", "C"} {
+				_, lanes[ref] = changeOf(t, harness.editDraft(laneWithLocation(ref, "Lane "+ref)), "Lane", "entity")
+			}
+			harness.publish()
+			replace := strings.NewReplacer(
+				"A", strconv.Itoa(lanes["A"]), "B", strconv.Itoa(lanes["B"]), "C", strconv.Itoa(lanes["C"]),
+			)
+			changes := harness.editDraft(rundown.EditDraftInput{Sessions: []rundown.SessionDraftInput{{
+				ID: harness.targetID, Title: "Renamed", Speaker: "Speaker",
+				UpdateFields: []string{"title", "speaker"},
+			}}})
+			first, _ := changeOf(t, changes, "Session", "title")
+			second, _ := changeOf(t, changes, "Session", "speaker")
+			lower, higher := min(first, second), max(first, second)
+			revision := harness.revision()
+			for _, rewrite := range []struct {
+				id       int
+				fact     [2]string
+				revision int
+			}{{lower, test.lower, revision + 1}, {higher, test.higher, revision}} {
+				if err := storetest.SetDraftChangeFact(t.Context(), harness.database(), rewrite.id,
+					replace.Replace(rewrite.fact[0]), replace.Replace(rewrite.fact[1]), rewrite.revision); err != nil {
+					t.Fatalf("seed change %d: %v", rewrite.id, err)
+				}
+			}
+			preview := harness.preview(lower, higher)
+			if want := "Lane #" + strconv.Itoa(lanes[test.want]); !slices.Contains(preview.AffectedLanes, want) {
+				t.Errorf("Publish Preview affected Lanes = %v, want %s", preview.AffectedLanes, want)
+			}
+			if err := harness.confirm(preview); err != nil {
+				t.Fatalf("publish the changes: %v", err)
+			}
+			if published, _ := harness.publishedSession(harness.targetID); !slices.Contains(published.LaneIDs, lanes[test.want]) {
+				t.Errorf("Published Lanes = %v, want Lane %s that the Preview names", published.LaneIDs, test.want)
+			}
+		})
+	}
+}

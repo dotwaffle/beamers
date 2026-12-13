@@ -87,9 +87,8 @@ func newCapacityApplicationTB(
 // two Sessions), this fixture is Session-heavy: every unit here is a
 // distinct, individually publishable, individually progressed Session.
 const (
-	// A Draft Lane binds to exactly one Location (lane_drafts.location_id is
-	// unique), so a realistic Event with 20 concurrent Lanes needs 20
-	// Locations, one Lane apiece.
+	// Each of the 20 concurrent Lanes has a Location of its own, as most
+	// real Events do. A Location can also hold more than one Lane.
 	realisticSessionLocations = 20
 	realisticSessionLanes     = 20
 	realisticSessionsPerLane  = 10
