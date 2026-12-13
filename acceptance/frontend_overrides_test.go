@@ -8,11 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"connectrpc.com/connect"
-
-	programv1 "github.com/dotwaffle/beamers/gen/beamers/program/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/program/v1/programv1connect"
 )
 
 func TestBrowserControlsProgramOutputAndOverrides(t *testing.T) {
@@ -480,40 +475,11 @@ func TestBrowserControlsProgramOutputAndOverrides(t *testing.T) {
 		t.Fatalf("cleared Emergency Alert remained active: %q", page.body)
 	}
 	prizegivingID := prepareBrowserPrizegiving(t, administrator, server)
-	programClient := connectClient(programv1connect.NewProgramControlServiceClient, administrator, server.address)
-	current, err := programClient.GetProgramChannel(
-		t.Context(),
-		connect.NewRequest(&programv1.GetProgramChannelRequest{
-			EventId: 1, SessionId: prizegivingID,
-		}),
-	)
-	if err != nil {
-		t.Fatalf("load browser Prizegiving Program Channel: %v", err)
-	}
-	claimed, err := programClient.ChangeControl(
-		t.Context(),
-		connect.NewRequest(&programv1.ChangeControlRequest{
-			EventId: 1, SessionId: prizegivingID,
-			Action:                       programv1.ControlAction_CONTROL_ACTION_CLAIM,
-			CommandId:                    "claim-browser-prizegiving-check",
-			ExpectedControlStateRevision: current.Msg.GetChannel().GetControlStateRevision(),
-		}),
-	)
-	if err != nil {
-		t.Fatalf("claim browser Prizegiving Program Channel: %v", err)
-	}
-	taken, err := programClient.Take(
-		t.Context(),
-		connect.NewRequest(&programv1.TakeRequest{
-			EventId: 1, SessionId: prizegivingID,
-			CommandId:                    "take-browser-prizegiving-check",
-			ExpectedLiveStateRevision:    claimed.Msg.GetChannel().GetLiveStateRevision(),
-			ExpectedControlStateRevision: claimed.Msg.GetChannel().GetControlStateRevision(),
-			Preview:                      claimed.Msg.GetChannel().GetPreview(),
-		}),
-	)
-	if err != nil || taken.Msg.GetChannel().GetProgramOutput().GetResult() == nil {
-		t.Fatalf("take browser Prizegiving Result: %+v, %v", taken, err)
+	programClient := newProgramJSONClient(t, administrator, server.address, prizegivingID)
+	programClient.claim("claim-browser-prizegiving-check")
+	if taken := programClient.takePreview("take-browser-prizegiving-check"); taken.ProgramOutput == nil ||
+		taken.ProgramOutput.Result == nil {
+		t.Fatalf("take browser Prizegiving Result: %+v", taken.ProgramOutput)
 	}
 	beginBrowserReveal(t, administrator, server, prizegivingID)
 	page = getFrontendPage(t, administrator, server.address, path)

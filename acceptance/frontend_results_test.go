@@ -7,11 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"connectrpc.com/connect"
-
-	programv1 "github.com/dotwaffle/beamers/gen/beamers/program/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/program/v1/programv1connect"
 )
 
 func TestBrowserStagesAndReviewsCompetitionResults(t *testing.T) {
@@ -543,55 +538,13 @@ func TestBrowserStagesAndReviewsCompetitionResults(t *testing.T) {
 	if started.status != http.StatusSeeOther {
 		t.Fatalf("start browser Prizegiving = %d %q", started.status, started.body)
 	}
-	programClient := connectClient(programv1connect.NewProgramControlServiceClient, administrator, server.address)
-	channel, err := programClient.GetProgramChannel(
-		t.Context(),
-		connect.NewRequest(&programv1.GetProgramChannelRequest{
-			EventId: 1, SessionId: ceremonyIDValue,
-		}),
-	)
-	if err != nil {
-		t.Fatalf("load browser Prizegiving Program Channel: %v", err)
-	}
-	claimed, err := programClient.ChangeControl(
-		t.Context(),
-		connect.NewRequest(&programv1.ChangeControlRequest{
-			EventId: 1, SessionId: ceremonyIDValue,
-			Action:                       programv1.ControlAction_CONTROL_ACTION_CLAIM,
-			CommandId:                    "claim-results-browser-prizegiving",
-			ExpectedControlStateRevision: channel.Msg.GetChannel().GetControlStateRevision(),
-		}),
-	)
-	if err != nil {
-		t.Fatalf("claim browser Prizegiving control: %v", err)
-	}
-	taken, err := programClient.Take(
-		t.Context(),
-		connect.NewRequest(&programv1.TakeRequest{
-			EventId: 1, SessionId: ceremonyIDValue,
-			CommandId:                    "take-first-browser-result",
-			ExpectedLiveStateRevision:    claimed.Msg.GetChannel().GetLiveStateRevision(),
-			ExpectedControlStateRevision: claimed.Msg.GetChannel().GetControlStateRevision(),
-			Preview:                      claimed.Msg.GetChannel().GetPreview(),
-		}),
-	)
-	if err != nil {
-		t.Fatalf("take first browser Result from %+v: %v", claimed.Msg.GetChannel(), err)
-	}
-	firstRevealed, err := programClient.ActOnResult(
-		t.Context(),
-		connect.NewRequest(&programv1.ActOnResultRequest{
-			EventId: 1, SessionId: ceremonyIDValue,
-			CommandId:                    "reveal-first-browser-result",
-			Action:                       programv1.ResultAction_RESULT_ACTION_SKIP_TO_FINAL,
-			Item:                         taken.Msg.GetChannel().GetProgramOutput(),
-			ExpectedProgramRevision:      taken.Msg.GetChannel().GetLiveStateRevision(),
-			ExpectedControlStateRevision: taken.Msg.GetChannel().GetControlStateRevision(),
-		}),
-	)
-	if err != nil {
-		t.Fatalf("reveal first browser Result: %v", err)
-	}
+	// Each Result action reads the channel before it only, so the public
+	// revision that follows comes from the Result command itself.
+	program := newProgramJSONClient(t, administrator, server.address, ceremonyIDValue)
+	program.claim("claim-results-browser-prizegiving")
+	results := programResultFixture{t: t, program: program, ceremonyID: ceremonyIDValue}
+	program.mustApply("take", program.takeBody("take-first-browser-result", program.channel()))
+	results.act("reveal-first-browser-result", "SkipToFinal")
 	partial := getFrontendPage(
 		t,
 		authenticatedClient(t),
@@ -603,32 +556,8 @@ func TestBrowserStagesAndReviewsCompetitionResults(t *testing.T) {
 		!strings.Contains(partial.body, "Demo Competition") {
 		t.Fatalf("progressive partial browser Results = %d %q", partial.status, partial.body)
 	}
-	secondTaken, err := programClient.Take(
-		t.Context(),
-		connect.NewRequest(&programv1.TakeRequest{
-			EventId: 1, SessionId: ceremonyIDValue,
-			CommandId:                    "take-second-browser-result",
-			ExpectedLiveStateRevision:    firstRevealed.Msg.GetChannel().GetLiveStateRevision(),
-			ExpectedControlStateRevision: firstRevealed.Msg.GetChannel().GetControlStateRevision(),
-			Preview:                      firstRevealed.Msg.GetChannel().GetPreview(),
-		}),
-	)
-	if err != nil {
-		t.Fatalf("take second browser Result: %v", err)
-	}
-	if _, err = programClient.ActOnResult(
-		t.Context(),
-		connect.NewRequest(&programv1.ActOnResultRequest{
-			EventId: 1, SessionId: ceremonyIDValue,
-			CommandId:                    "reveal-second-browser-result",
-			Action:                       programv1.ResultAction_RESULT_ACTION_SKIP_TO_FINAL,
-			Item:                         secondTaken.Msg.GetChannel().GetProgramOutput(),
-			ExpectedProgramRevision:      secondTaken.Msg.GetChannel().GetLiveStateRevision(),
-			ExpectedControlStateRevision: secondTaken.Msg.GetChannel().GetControlStateRevision(),
-		}),
-	); err != nil {
-		t.Fatalf("reveal second browser Result: %v", err)
-	}
+	program.mustApply("take", program.takeBody("take-second-browser-result", program.channel()))
+	results.act("reveal-second-browser-result", "SkipToFinal")
 	completeReveal := getFrontendPage(
 		t,
 		authenticatedClient(t),

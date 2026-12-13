@@ -12,13 +12,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"connectrpc.com/connect"
-
-	competitionv1 "github.com/dotwaffle/beamers/gen/beamers/competition/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/competition/v1/competitionv1connect"
-	programv1 "github.com/dotwaffle/beamers/gen/beamers/program/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/program/v1/programv1connect"
 )
 
 var frontendSSEConnect = regexp.MustCompile(`hx-sse:connect="([^"]+)"`)
@@ -422,28 +415,9 @@ func TestLiveCompetitionBallotUpdatesAndSurvivesRestart(t *testing.T) {
 	if claimed.status != http.StatusSeeOther {
 		t.Fatalf("claim live Ballot Program control = %d %q", claimed.status, claimed.body)
 	}
-	programClient := connectClient(programv1connect.NewProgramControlServiceClient, administrator, server.address)
-	current, err := programClient.GetProgramChannel(t.Context(), connect.NewRequest(
-		&programv1.GetProgramChannelRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil {
-		t.Fatalf("read live Ballot Program Channel: %v", err)
-	}
-	channel := current.Msg.GetChannel()
-	for _, commandID := range []string{"take-live-ballot-upcoming", "take-live-ballot-starting"} {
-		taken, takeErr := programClient.Take(t.Context(), connect.NewRequest(
-			&programv1.TakeRequest{
-				EventId: 1, SessionId: competitionID, CommandId: commandID,
-				ExpectedLiveStateRevision:    channel.GetLiveStateRevision(),
-				ExpectedControlStateRevision: channel.GetControlStateRevision(),
-				Preview:                      channel.GetPreview(),
-			},
-		))
-		if takeErr != nil {
-			t.Fatalf("advance live Ballot Program: %v", takeErr)
-		}
-		channel = taken.Msg.GetChannel()
-	}
+	programClient := newProgramJSONClient(t, administrator, server.address, competitionID)
+	programClient.takePreview("take-live-ballot-upcoming")
+	programClient.takePreview("take-live-ballot-starting")
 	competitionPath := "/events/beamconf-2099/competitions/" +
 		strconv.FormatInt(competitionID, 10)
 	competitionPage := getFrontendPage(t, voter, server.address, competitionPath)
@@ -496,25 +470,7 @@ func TestLiveCompetitionBallotUpdatesAndSurvivesRestart(t *testing.T) {
 	go func() {
 		notifications <- readBallotInvalidation(bufio.NewReader(streamResponse.Body))
 	}()
-	order, err := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address).PreviewEntryOrder(t.Context(), connect.NewRequest(
-		&competitionv1.PreviewEntryOrderRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil {
-		t.Fatalf("preview live Ballot Entry Order: %v", err)
-	}
-	taken, err := programClient.Take(t.Context(), connect.NewRequest(
-		&programv1.TakeRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "take-live-ballot-entry",
-			ExpectedLiveStateRevision:    channel.GetLiveStateRevision(),
-			ExpectedControlStateRevision: channel.GetControlStateRevision(),
-			Preview:                      channel.GetPreview(),
-			ExpectedEntryOrderRevision:   order.Msg.GetEntryOrder().GetRevision(),
-			EntryOrderFingerprint:        order.Msg.GetFingerprint(),
-		},
-	))
-	if err != nil {
-		t.Fatalf("present live Ballot Entry: %v", err)
-	}
+	presentedEntryID := int64(programClient.takePreview("take-live-ballot-entry").ProgramOutput.Ref.EntryID)
 	select {
 	case notificationErr := <-notifications:
 		if notificationErr != nil {
@@ -533,7 +489,7 @@ func TestLiveCompetitionBallotUpdatesAndSurvivesRestart(t *testing.T) {
 		t.Fatalf("presented Entry Ballot = %d %q", ballot.status, ballot.body)
 	}
 	voteEntryID := strconv.FormatInt(
-		taken.Msg.GetChannel().GetProgramOutput().GetEntryId(),
+		presentedEntryID,
 		10,
 	)
 	invalidVote := postFrontendForm(t, voter, server.address, ballotPath, url.Values{
@@ -562,7 +518,7 @@ func TestLiveCompetitionBallotUpdatesAndSurvivesRestart(t *testing.T) {
 		"csrf_token":        {requireFrontendCSRF(t, ballot)},
 		"command_id":        {"cast-live-ballot-vote"},
 		"event_id":          {"1"},
-		"entry_id":          {strconv.FormatInt(taken.Msg.GetChannel().GetProgramOutput().GetEntryId(), 10)},
+		"entry_id":          {strconv.FormatInt(presentedEntryID, 10)},
 		"expected_revision": {values.Get("expected_revision")},
 		"value":             {"5"},
 	})
@@ -574,7 +530,7 @@ func TestLiveCompetitionBallotUpdatesAndSurvivesRestart(t *testing.T) {
 		"csrf_token":        {requireFrontendCSRF(t, ballot)},
 		"command_id":        {"edit-live-ballot-vote"},
 		"event_id":          {"1"},
-		"entry_id":          {strconv.FormatInt(taken.Msg.GetChannel().GetProgramOutput().GetEntryId(), 10)},
+		"entry_id":          {strconv.FormatInt(presentedEntryID, 10)},
 		"expected_revision": {frontendNamedValues(ballot.body, "expected_revision").Get("expected_revision")},
 		"value":             {"4"},
 	})
@@ -595,7 +551,7 @@ func TestLiveCompetitionBallotUpdatesAndSurvivesRestart(t *testing.T) {
 		t.Fatalf("Crew Voting projection leaked or missed participation: %q", controlPage.body)
 	}
 	entryID := strconv.FormatInt(
-		taken.Msg.GetChannel().GetProgramOutput().GetEntryId(),
+		presentedEntryID,
 		10,
 	)
 	resultsPath := "/backstage/events/1/results"

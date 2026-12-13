@@ -17,10 +17,6 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
 
-	competitionv1 "github.com/dotwaffle/beamers/gen/beamers/competition/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/competition/v1/competitionv1connect"
-	programv1 "github.com/dotwaffle/beamers/gen/beamers/program/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/program/v1/programv1connect"
 	resultsv1 "github.com/dotwaffle/beamers/gen/beamers/results/v1"
 	"github.com/dotwaffle/beamers/gen/beamers/results/v1/resultsv1connect"
 )
@@ -521,32 +517,35 @@ func TestCompetitionEntryOrderPreviewIsDeterministicByDefault(t *testing.T) {
 			t, administrator, server.address, competitionID, fmt.Sprintf("create-ordered-entry-%d", index), name,
 		))
 	}
-	client := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
-	first, err := client.PreviewEntryOrder(t.Context(), connect.NewRequest(
-		&competitionv1.PreviewEntryOrderRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil {
-		t.Fatalf("preview default Entry Order: %v", err)
+	// The Entries page shows the policy, the seed, the revision and the
+	// canonical order; the Program channel shows the order that a Take
+	// accepts, with its revision and fingerprint. The service test
+	// TestCompetitionCarriesTheEventEntryDefaults holds that the default
+	// order is unlocked.
+	read := func() (string, int64, string, []int64) {
+		t.Helper()
+		page := competitionEntriesPage(t, administrator, server.address, competitionID)
+		stored := frontendFormFields(frontendForm(t, page.body, operationAction("configure-order")))
+		seed, err := strconv.ParseInt(stored.Get("order_seed"), 10, 64)
+		if err != nil {
+			t.Fatalf("parse default Entry Order seed %q: %v", stored.Get("order_seed"), err)
+		}
+		policy, ids := entriesOrder(t, page.body)
+		return policy, seed, stored.Get("expected_order_revision"), ids
 	}
-	second, err := client.PreviewEntryOrder(t.Context(), connect.NewRequest(
-		&competitionv1.PreviewEntryOrderRequest{EventId: 1, SessionId: competitionID},
-	))
-	order := first.Msg.GetEntryOrder()
-	if err != nil ||
-		order.GetPolicy() != competitionv1.EntryOrderPolicy_ENTRY_ORDER_POLICY_DETERMINISTIC_SHUFFLE ||
-		order.GetSeed() <= 0 || order.GetRevision() != 0 || order.GetLocked() ||
-		!sameInt64Set(order.GetEntryIds(), entryIDs) ||
-		!slices.Equal(order.GetEntryIds(), second.Msg.GetEntryOrder().GetEntryIds()) ||
-		first.Msg.GetFingerprint() == "" ||
-		first.Msg.GetFingerprint() != second.Msg.GetFingerprint() {
-		t.Fatalf("default deterministic Entry Order = %+v then %+v, %v", first, second, err)
+	policy, seed, revision, ids := read()
+	_, secondSeed, _, secondIDs := read()
+	if policy != "Deterministic Shuffle" || seed <= 0 || revision != "0" ||
+		!sameInt64Set(ids, entryIDs) || secondSeed != seed || !slices.Equal(ids, secondIDs) {
+		t.Fatalf("default deterministic Entry Order = %s seed %d revision %s %v, then seed %d %v",
+			policy, seed, revision, ids, secondSeed, secondIDs)
 	}
-	page := competitionEntriesPage(t, administrator, server.address, competitionID)
-	stored := frontendFormFields(frontendForm(t, page.body, operationAction("configure-order")))
-	if policy, ids := entriesOrder(t, page.body); policy != "Deterministic Shuffle" ||
-		stored.Get("order_seed") != strconv.FormatInt(order.GetSeed(), 10) ||
-		stored.Get("expected_order_revision") != "0" || !slices.Equal(ids, order.GetEntryIds()) {
-		t.Fatalf("stored default Entry Order = %s %v, form %v", policy, ids, stored)
+	program := newProgramJSONClient(t, administrator, server.address, competitionID)
+	first, second := program.channel(), program.channel()
+	if first.EntryOrder == nil || second.EntryOrder == nil || first.EntryOrder.Revision != 0 ||
+		first.EntryOrder.Fingerprint == "" || first.EntryOrder.Fingerprint != second.EntryOrder.Fingerprint ||
+		!slices.Equal(programEntryIDs(first), ids) || !slices.Equal(programEntryIDs(second), ids) {
+		t.Fatalf("default Entry Order in the Program channel = %+v then %+v, want %v", first, second, ids)
 	}
 	server.stop(t)
 }
@@ -609,12 +608,9 @@ func TestCrewConfiguresCompetitionEntryOrder(t *testing.T) {
 		t.Fatalf("configure Deterministic Shuffle = %s seed %d %v", policy, seed, ids)
 	}
 	configureOrder("restore-manual-order", "ManualOrder", 4242, manualIDs)
-	client := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
-	preview, err := client.PreviewEntryOrder(t.Context(), connect.NewRequest(
-		&competitionv1.PreviewEntryOrderRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil || !slices.Equal(preview.Msg.GetEntryOrder().GetEntryIds(), manualIDs) {
-		t.Fatalf("preview Manual Order = %+v, %v", preview, err)
+	if policy, _, ids := storedOrder("restore Manual Order", 4); policy != "Manual Order" ||
+		!slices.Equal(ids, manualIDs) {
+		t.Fatalf("restore Manual Order = %s %v", policy, ids)
 	}
 	configureReadinessThroughEntries(t, administrator, server.address, competitionID, "disable-order-test-delivery", false, false)
 	startSessionThroughOperations(t, administrator, server.address, competitionID, "start-ordered-competition")
@@ -630,13 +626,14 @@ func TestCrewConfiguresCompetitionEntryOrder(t *testing.T) {
 	dataDir, bin := server.dataDir, server.bin
 	server.stop(t)
 	restarted := startBeamers(t, bin, dataDir)
-	client = connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, restarted.address)
-	restored, err := client.PreviewEntryOrder(t.Context(), connect.NewRequest(
-		&competitionv1.PreviewEntryOrderRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil || restored.Msg.GetEntryOrder().GetLocked() ||
-		!slices.Equal(restored.Msg.GetEntryOrder().GetEntryIds(), manualIDs) {
-		t.Fatalf("restored Entry Order = %+v, %v", restored, err)
+	// The Program channel gives the order that a Take accepts. A Live
+	// Competition locks its order only at its first Entry Take, which
+	// TestStaleControlRevisionsAndTheEntryOrderLock holds across a new
+	// Program control service.
+	restored := newProgramJSONClient(t, administrator, restarted.address, competitionID).channel()
+	if restored.EntryOrder == nil || restored.EntryOrder.Revision != 4 ||
+		!slices.Equal(programEntryIDs(restored), manualIDs) {
+		t.Fatalf("restored Entry Order = %+v, want revision 4 %v", restored, manualIDs)
 	}
 	audit := get(t, administrator, restarted.address, "/admin/audit")
 	auditBody, readErr := io.ReadAll(audit.Body)
@@ -660,32 +657,19 @@ func TestControlOwnerTakesCompetitionEntryToDurableProgramOutput(t *testing.T) {
 	competitionID, _ := addCompetitionSession(t, administrator, server)
 	entryID := createEntryThroughEntries(t, administrator, server.address, competitionID, "create-program-entry", "Aurora")
 	configureReadinessThroughEntries(t, administrator, server.address, competitionID, "disable-program-file-delivery", false, false)
-	competitionClient := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
 	startSessionThroughOperations(t, administrator, server.address, competitionID, "start-program-competition")
-	order, err := competitionClient.PreviewEntryOrder(t.Context(), connect.NewRequest(
-		&competitionv1.PreviewEntryOrderRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil {
-		t.Fatalf("preview Program Entry Order: %v", err)
+	programClient := newProgramJSONClient(t, administrator, server.address, competitionID)
+	order := programClient.channel().EntryOrder
+	if order == nil {
+		t.Fatal("Program channel of the Live Competition has no Entry Order")
 	}
-	programClient := connectClient(programv1connect.NewProgramControlServiceClient, administrator, server.address)
-	claimed, err := programClient.ChangeControl(t.Context(), connect.NewRequest(
-		&programv1.ChangeControlRequest{
-			EventId: 1, SessionId: competitionID,
-			Action:    programv1.ControlAction_CONTROL_ACTION_CLAIM,
-			CommandId: "claim-program-control",
-		},
-	))
-	if err != nil || claimed.Msg.GetChannel().GetControlOwner().GetAccountId() != 1 ||
-		claimed.Msg.GetChannel().GetPrevious() != nil ||
-		claimed.Msg.GetChannel().GetCurrent() != nil ||
-		claimed.Msg.GetChannel().GetNext().GetKind() !=
-			programv1.ProgramItemKind_PROGRAM_ITEM_KIND_UPCOMING ||
-		claimed.Msg.GetChannel().GetPreview().GetKind() !=
-			programv1.ProgramItemKind_PROGRAM_ITEM_KIND_UPCOMING ||
-		claimed.Msg.GetChannel().GetProgramOutput().GetKind() !=
-			programv1.ProgramItemKind_PROGRAM_ITEM_KIND_STANDBY {
-		t.Fatalf("claim Program Channel = %+v, %v", claimed, err)
+	claimed := programClient.claim("claim-program-control")
+	if claimed.ControlOwner == nil || claimed.ControlOwner.AccountID != 1 ||
+		claimed.Previous != nil || claimed.Current != nil ||
+		claimed.Next == nil || claimed.Next.Ref.Kind != "Upcoming" ||
+		claimed.Preview == nil || claimed.Preview.Ref.Kind != "Upcoming" ||
+		claimed.ProgramOutput == nil || claimed.ProgramOutput.Ref.Kind != "Standby" {
+		t.Fatalf("claim Program Channel = %+v", claimed)
 	}
 	controlView := get(
 		t, administrator, server.address,
@@ -693,7 +677,7 @@ func TestControlOwnerTakesCompetitionEntryToDurableProgramOutput(t *testing.T) {
 	)
 	controlViewBody, readErr := io.ReadAll(controlView.Body)
 	closeErr := controlView.Body.Close()
-	if err = errors.Join(readErr, closeErr); err != nil {
+	if err := errors.Join(readErr, closeErr); err != nil {
 		t.Fatalf("read Program control View: %v", err)
 	}
 	for _, want := range []string{
@@ -706,314 +690,176 @@ func TestControlOwnerTakesCompetitionEntryToDurableProgramOutput(t *testing.T) {
 		}
 	}
 	openAndCloseProgramStream(t, administrator, server.address, competitionID)
-	var presence *programv1.ProgramChannel
+	var presence programJSONChannel
 	for range 50 {
-		current, currentErr := programClient.GetProgramChannel(t.Context(), connect.NewRequest(
-			&programv1.GetProgramChannelRequest{EventId: 1, SessionId: competitionID},
-		))
-		if currentErr != nil {
-			t.Fatalf("read disconnected Program owner: %v", currentErr)
-		}
-		presence = current.Msg.GetChannel()
-		if !presence.GetControlOwner().GetConnected() {
+		presence = programClient.channel()
+		if !presence.ControlOwner.Connected {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if presence.GetControlOwner().GetConnected() {
-		t.Fatalf("closed control stream retained connected owner: %+v", presence)
+	if presence.ControlOwner.Connected {
+		t.Fatalf("closed control stream retained connected owner: %+v", presence.ControlOwner)
 	}
-	entryItem := &programv1.ProgramItem{
-		Kind:    programv1.ProgramItemKind_PROGRAM_ITEM_KIND_ENTRY,
-		EntryId: entryID,
+	entryItem := programJSONRef{Kind: "Entry", EntryID: int(entryID)}
+	if len(claimed.Items) != 5 {
+		t.Fatalf("Competition Program Items = %+v", claimed.Items)
 	}
-	if len(claimed.Msg.GetChannel().GetItems()) != 5 {
-		t.Fatalf("Competition Program Items = %+v", claimed.Msg.GetChannel().GetItems())
-	}
-	controlRevision := presence.GetControlStateRevision()
-	for index, item := range claimed.Msg.GetChannel().GetItems() {
-		previewed, previewErr := programClient.SelectPreview(t.Context(), connect.NewRequest(
-			&programv1.SelectPreviewRequest{
-				EventId: 1, SessionId: competitionID, Item: item,
-				CommandId:                    fmt.Sprintf("preview-program-item-%d", index),
-				ExpectedControlStateRevision: controlRevision,
-			},
+	// Each selection names the control revision that the previous one
+	// left; a command answers no channel, so the test reads it.
+	previous := presence
+	for index, item := range claimed.Items {
+		programClient.mustApply("select-preview", programClient.body(
+			fmt.Sprintf("preview-program-item-%d", index), previous, map[string]any{"item": item.Ref},
 		))
-		if previewErr != nil ||
-			previewed.Msg.GetChannel().GetPreview().GetKind() != item.GetKind() ||
-			previewed.Msg.GetChannel().GetProgramOutput().GetKind() !=
-				programv1.ProgramItemKind_PROGRAM_ITEM_KIND_STANDBY {
-			t.Fatalf("select %s Preview = %+v, %v", item.GetKind(), previewed, previewErr)
+		previewed := programClient.channel()
+		if previewed.Preview == nil || previewed.Preview.Ref.Kind != item.Ref.Kind ||
+			previewed.ProgramOutput.Ref.Kind != "Standby" {
+			t.Fatalf("select %s Preview = %+v", item.Ref.Kind, previewed)
 		}
-		controlRevision = previewed.Msg.GetChannel().GetControlStateRevision()
+		previous = previewed
 	}
-	selected, err := programClient.SelectPreview(t.Context(), connect.NewRequest(
-		&programv1.SelectPreviewRequest{
-			EventId: 1, SessionId: competitionID, Item: entryItem,
-			CommandId:                    "select-entry-program-preview",
-			ExpectedControlStateRevision: controlRevision,
-		},
-	))
-	if err != nil ||
-		selected.Msg.GetChannel().GetPreview().GetEntryId() != entryItem.GetEntryId() ||
-		selected.Msg.GetChannel().GetProgramOutput().GetKind() !=
-			programv1.ProgramItemKind_PROGRAM_ITEM_KIND_STANDBY {
-		t.Fatalf("select Program Preview = %+v, %v", selected, err)
+	selectBody := programClient.body("select-entry-program-preview", previous, map[string]any{"item": entryItem})
+	programClient.mustApply("select-preview", selectBody)
+	selected := programClient.channel()
+	if selected.Preview == nil || selected.Preview.Ref.EntryID != entryItem.EntryID ||
+		selected.ProgramOutput.Ref.Kind != "Standby" {
+		t.Fatalf("select Program Preview = %+v", selected)
 	}
-	offline, err := programClient.GetProgramChannel(t.Context(), connect.NewRequest(
-		&programv1.GetProgramChannelRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil || len(offline.Msg.GetChannel().GetConsumingDisplays()) != 1 ||
-		offline.Msg.GetChannel().GetConsumingDisplays()[0].GetDeliveryState() != "offline" {
-		t.Fatalf("offline consuming Display = %+v, %v", offline, err)
+	if offline := programClient.channel(); len(offline.ConsumingDisplays) != 1 ||
+		offline.ConsumingDisplays[0].DeliveryState != "offline" {
+		t.Fatalf("offline consuming Display = %+v", offline.ConsumingDisplays)
 	}
 	acknowledgeDisplaySnapshot(
 		t, displayClient, server.address, readDisplaySnapshot(t, displayClient, server.address),
 	)
-	applied, err := programClient.GetProgramChannel(t.Context(), connect.NewRequest(
-		&programv1.GetProgramChannelRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil ||
-		applied.Msg.GetChannel().GetConsumingDisplays()[0].GetDeliveryState() != "applied" {
-		t.Fatalf("applied consuming Display = %+v, %v", applied, err)
+	if applied := programClient.channel(); applied.ConsumingDisplays[0].DeliveryState != "applied" {
+		t.Fatalf("applied consuming Display = %+v", applied.ConsumingDisplays)
 	}
 	operator := provisionOperatorWithScopes(t, administrator, server, []int{1}, []string{"program"})
 	observer := provisionObserver(t, administrator, server)
-	operatorProgram := connectClient(programv1connect.NewProgramControlServiceClient, operator, server.address)
-	observerProgram := connectClient(programv1connect.NewProgramControlServiceClient, observer, server.address)
-	unauthorizedCommands := []func() error{
-		func() error {
-			_, commandErr := observerProgram.ChangeControl(t.Context(), connect.NewRequest(
-				&programv1.ChangeControlRequest{
-					EventId: 1, SessionId: competitionID,
-					Action:                       programv1.ControlAction_CONTROL_ACTION_CLAIM,
-					CommandId:                    "reject-observer-program-control",
-					ExpectedControlStateRevision: selected.Msg.GetChannel().GetControlStateRevision(),
-				},
-			))
-			return commandErr
-		},
-		func() error {
-			_, commandErr := observerProgram.SelectPreview(t.Context(), connect.NewRequest(
-				&programv1.SelectPreviewRequest{
-					EventId: 1, SessionId: competitionID, Item: entryItem,
-					CommandId:                    "reject-observer-program-preview",
-					ExpectedControlStateRevision: selected.Msg.GetChannel().GetControlStateRevision(),
-				},
-			))
-			return commandErr
-		},
-		func() error {
-			_, commandErr := observerProgram.Take(t.Context(), connect.NewRequest(
-				&programv1.TakeRequest{
-					EventId: 1, SessionId: competitionID,
-					CommandId:                 "reject-observer-program-take",
-					ExpectedLiveStateRevision: 0, Preview: entryItem,
-					ExpectedControlStateRevision: selected.Msg.GetChannel().GetControlStateRevision(),
-				},
-			))
-			return commandErr
-		},
+	operatorProgram := newProgramJSONClient(t, operator, server.address, competitionID)
+	observerProgram := newProgramJSONClient(t, observer, server.address, competitionID)
+	// An Observer cannot read the channel, so its commands name the
+	// revisions that the owner read. The service refuses each one and
+	// records the refusal.
+	asObserver := selected
+	asObserver.ViewerAccountID = 3
+	for name, body := range map[string]map[string]any{
+		"control": programClient.body("reject-observer-program-control", asObserver, map[string]any{"action": "Claim"}),
+		"select-preview": programClient.body("reject-observer-program-preview", asObserver,
+			map[string]any{"item": entryItem}),
+		"take": programClient.body("reject-observer-program-take", asObserver, map[string]any{
+			"preview": entryItem, "expected_live_state_revision": 0,
+			"expected_entry_order_revision": order.Revision, "entry_order_fingerprint": order.Fingerprint,
+		}),
+	} {
+		observerProgram.recordedRefusal(observerProgram.command(name, body), http.StatusForbidden, "permission_denied", false, false)
 	}
-	for _, unauthorizedCommand := range unauthorizedCommands {
-		if commandErr := unauthorizedCommand(); connect.CodeOf(commandErr) != connect.CodePermissionDenied {
-			t.Fatalf("unauthorized Program command = %v, want PermissionDenied", commandErr)
-		}
-	}
-	_, ownedErr := operatorProgram.ChangeControl(t.Context(), connect.NewRequest(
-		&programv1.ChangeControlRequest{
-			EventId: 1, SessionId: competitionID,
-			Action:                       programv1.ControlAction_CONTROL_ACTION_CLAIM,
-			CommandId:                    "reject-second-program-owner",
-			ExpectedControlStateRevision: selected.Msg.GetChannel().GetControlStateRevision(),
-		},
+	operatorView := operatorProgram.channel()
+	operatorProgram.recordedRefusal(operatorProgram.command("control", operatorProgram.body(
+		"reject-second-program-owner", operatorView, map[string]any{"action": "Claim"},
+	)), http.StatusConflict, "failed_precondition", false, false)
+	operatorProgram.mustApply("control", operatorProgram.body(
+		"request-program-handover", operatorView, map[string]any{"action": "RequestHandover"},
 	))
-	if connect.CodeOf(ownedErr) != connect.CodeFailedPrecondition {
-		t.Fatalf("second Program owner claim = %v", ownedErr)
-	}
-	requested, err := operatorProgram.ChangeControl(t.Context(), connect.NewRequest(
-		&programv1.ChangeControlRequest{
-			EventId: 1, SessionId: competitionID,
-			Action:                       programv1.ControlAction_CONTROL_ACTION_REQUEST_HANDOVER,
-			CommandId:                    "request-program-handover",
-			ExpectedControlStateRevision: selected.Msg.GetChannel().GetControlStateRevision(),
-		},
-	))
-	if err != nil {
-		t.Fatalf("request Program handover: %v", err)
-	}
 	openAndCloseProgramStream(t, operator, server.address, competitionID)
-	requesterPresence := requested.Msg.GetChannel()
+	var requesterPresence programJSONChannel
 	for range 50 {
-		current, currentErr := programClient.GetProgramChannel(t.Context(), connect.NewRequest(
-			&programv1.GetProgramChannelRequest{EventId: 1, SessionId: competitionID},
-		))
-		if currentErr != nil {
-			t.Fatalf("read disconnected Program requester: %v", currentErr)
-		}
-		requesterPresence = current.Msg.GetChannel()
-		if !requesterPresence.GetHandoverRequester().GetConnected() {
+		requesterPresence = programClient.channel()
+		if requesterPresence.HandoverRequester == nil || !requesterPresence.HandoverRequester.Connected {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if requesterPresence.GetHandoverRequester().GetConnected() {
-		t.Fatalf("closed control stream retained connected requester: %+v", requesterPresence)
+	if requesterPresence.HandoverRequester == nil || requesterPresence.HandoverRequester.AccountID != 2 ||
+		requesterPresence.HandoverRequester.Connected {
+		t.Fatalf("closed control stream retained connected requester: %+v", requesterPresence.HandoverRequester)
 	}
-	_, staleHandoverErr := programClient.ChangeControl(t.Context(), connect.NewRequest(
-		&programv1.ChangeControlRequest{
-			EventId: 1, SessionId: competitionID,
-			Action:                       programv1.ControlAction_CONTROL_ACTION_HANDOVER,
-			CommandId:                    "reject-stale-program-handover",
-			ExpectedControlStateRevision: selected.Msg.GetChannel().GetControlStateRevision(),
+	programClient.recordedRefusal(programClient.command("control", programClient.body(
+		"reject-stale-program-handover", selected, map[string]any{"action": "Handover"},
+	)), http.StatusConflict, "aborted", false, false)
+	handoverBody := programClient.body("hand-over-program-control", requesterPresence, map[string]any{"action": "Handover"})
+	programClient.mustApply("control", handoverBody)
+	handed := programClient.channel()
+	if handed.ControlOwner == nil || handed.ControlOwner.AccountID != 2 || handed.ControlOwner.Connected {
+		t.Fatalf("hand over Program Channel = %+v", handed.ControlOwner)
+	}
+	operatorView = operatorProgram.channel()
+	takeBody := operatorProgram.body("take-aurora-program-slide", operatorView, map[string]any{
+		"preview": entryItem, "expected_live_state_revision": 0,
+		"expected_entry_order_revision": order.Revision, "entry_order_fingerprint": order.Fingerprint,
+	})
+	staleOrder := operatorProgram.body("reject-stale-entry-order-program-take", operatorView, map[string]any{
+		"preview": entryItem, "expected_live_state_revision": 0,
+		"expected_entry_order_revision": order.Revision + 1, "entry_order_fingerprint": order.Fingerprint,
+	})
+	operatorProgram.recordedRefusal(operatorProgram.command("take", staleOrder), http.StatusConflict, "aborted", false, false)
+	operatorProgram.mustApply("take", takeBody)
+	taken := operatorProgram.channel()
+	if taken.LiveStateRevision != 1 || taken.ProgramOutput.Ref.EntryID != entryItem.EntryID ||
+		taken.ConsumingDisplays[0].DeliveryState != "lagging" {
+		t.Fatalf("Take Program Output = %+v", taken)
+	}
+	// An exact retry replays the receipt and commits nothing new.
+	operatorProgram.mustApply("take", takeBody)
+	if retried := operatorProgram.channel(); retried.LiveStateRevision != 1 ||
+		retried.ControlStateRevision != taken.ControlStateRevision {
+		t.Fatalf("retry Take Program Output = %+v, want the state of the Take", retried)
+	}
+	// A retry of the Preview selection names a stale control revision, so
+	// only a replay of its receipt answers success, and it changes nothing.
+	programClient.mustApply("select-preview", selectBody)
+	if replayed := programClient.channel(); replayed.ControlStateRevision != taken.ControlStateRevision ||
+		replayed.LiveStateRevision != taken.LiveStateRevision ||
+		replayed.ProgramOutput.Ref.EntryID != entryItem.EntryID {
+		t.Fatalf("replayed Program Preview changed the channel: %+v", replayed)
+	}
+	operatorProgram.recordedRefusal(operatorProgram.command("take", operatorProgram.body(
+		"reject-stale-program-take", taken, map[string]any{
+			"preview": claimed.Next.Ref, "expected_live_state_revision": 0,
+			"expected_entry_order_revision": order.Revision,
 		},
-	))
-	if connect.CodeOf(staleHandoverErr) != connect.CodeAborted {
-		t.Fatalf("stale Program handover = %v, want Aborted", staleHandoverErr)
-	}
-	handed, err := programClient.ChangeControl(t.Context(), connect.NewRequest(
-		&programv1.ChangeControlRequest{
-			EventId: 1, SessionId: competitionID,
-			Action:                       programv1.ControlAction_CONTROL_ACTION_HANDOVER,
-			CommandId:                    "hand-over-program-control",
-			ExpectedControlStateRevision: requesterPresence.GetControlStateRevision(),
-		},
-	))
-	if err != nil || handed.Msg.GetChannel().GetControlOwner().GetAccountId() != 2 ||
-		handed.Msg.GetChannel().GetControlOwner().GetConnected() {
-		t.Fatalf("hand over Program Channel = %+v, %v", handed, err)
-	}
-	takeRequest := &programv1.TakeRequest{
-		EventId: 1, SessionId: competitionID, CommandId: "take-aurora-program-slide",
-		ExpectedLiveStateRevision: 0, Preview: entryItem,
-		ExpectedEntryOrderRevision:   order.Msg.GetEntryOrder().GetRevision(),
-		EntryOrderFingerprint:        order.Msg.GetFingerprint(),
-		ExpectedControlStateRevision: handed.Msg.GetChannel().GetControlStateRevision(),
-	}
-	staleOrderRequest := &programv1.TakeRequest{
-		EventId: 1, SessionId: competitionID,
-		CommandId:                    "reject-stale-entry-order-program-take",
-		ExpectedLiveStateRevision:    takeRequest.GetExpectedLiveStateRevision(),
-		Preview:                      entryItem,
-		ExpectedEntryOrderRevision:   takeRequest.GetExpectedEntryOrderRevision() + 1,
-		EntryOrderFingerprint:        takeRequest.GetEntryOrderFingerprint(),
-		ExpectedControlStateRevision: takeRequest.GetExpectedControlStateRevision(),
-	}
-	_, staleOrderErr := operatorProgram.Take(t.Context(), connect.NewRequest(staleOrderRequest))
-	if connect.CodeOf(staleOrderErr) != connect.CodeAborted {
-		t.Fatalf("stale Entry Order Program Take = %v, want Aborted", staleOrderErr)
-	}
-	taken, err := operatorProgram.Take(t.Context(), connect.NewRequest(takeRequest))
-	if err != nil || taken.Msg.GetChannel().GetLiveStateRevision() != 1 ||
-		taken.Msg.GetChannel().GetProgramOutput().GetEntryId() != entryItem.GetEntryId() ||
-		taken.Msg.GetChannel().GetConsumingDisplays()[0].GetDeliveryState() != "lagging" {
-		t.Fatalf("Take Program Output = %+v, %v", taken, err)
-	}
-	retried, err := operatorProgram.Take(t.Context(), connect.NewRequest(takeRequest))
-	if err != nil || retried.Msg.GetChannel().GetLiveStateRevision() != 1 {
-		t.Fatalf("retry Take Program Output = %+v, %v", retried, err)
-	}
-	replayedPreview, err := programClient.SelectPreview(t.Context(), connect.NewRequest(
-		&programv1.SelectPreviewRequest{
-			EventId: 1, SessionId: competitionID, Item: entryItem,
-			CommandId:                    "select-entry-program-preview",
-			ExpectedControlStateRevision: controlRevision,
-		},
-	))
-	if err != nil ||
-		replayedPreview.Msg.GetChannel().GetControlStateRevision() !=
-			selected.Msg.GetChannel().GetControlStateRevision() ||
-		replayedPreview.Msg.GetChannel().GetPreview().GetEntryId() != entryItem.GetEntryId() {
-		t.Fatalf("replay original Program Preview outcome = %+v, %v", replayedPreview, err)
-	}
-	_, staleTakeErr := operatorProgram.Take(t.Context(), connect.NewRequest(
-		&programv1.TakeRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "reject-stale-program-take",
-			ExpectedLiveStateRevision: 0, Preview: claimed.Msg.GetChannel().GetNext(),
-			ExpectedControlStateRevision: taken.Msg.GetChannel().GetControlStateRevision(),
-		},
-	))
-	if connect.CodeOf(staleTakeErr) != connect.CodeAborted {
-		t.Fatalf("stale Program Take = %v, want Aborted", staleTakeErr)
-	}
+	)), http.StatusConflict, "aborted", false, false)
 	displaySnapshot := readDisplaySnapshot(t, displayClient, server.address)
 	if displaySnapshot.ProgramOutput.Title != "Aurora" ||
 		displaySnapshot.ProgramOutputRevision != "1" {
 		t.Fatalf("Display Program Output = %+v", displaySnapshot)
 	}
 	acknowledgeDisplaySnapshot(t, displayClient, server.address, displaySnapshot)
-	appliedOutput, err := operatorProgram.GetProgramChannel(t.Context(), connect.NewRequest(
-		&programv1.GetProgramChannelRequest{EventId: 1, SessionId: competitionID},
+	if appliedOutput := operatorProgram.channel(); appliedOutput.ConsumingDisplays[0].DeliveryState != "applied" {
+		t.Fatalf("applied Program Output Display = %+v", appliedOutput.ConsumingDisplays)
+	}
+	operatorProgram.mustApply("control", operatorProgram.body(
+		"disconnect-program-owner", taken, map[string]any{"action": "Disconnect"},
 	))
-	if err != nil ||
-		appliedOutput.Msg.GetChannel().GetConsumingDisplays()[0].GetDeliveryState() != "applied" {
-		t.Fatalf("applied Program Output Display = %+v, %v", appliedOutput, err)
+	disconnected := programClient.channel()
+	if disconnected.ControlOwner == nil || disconnected.ControlOwner.AccountID != 2 ||
+		disconnected.ControlOwner.Connected {
+		t.Fatalf("disconnect Program owner = %+v", disconnected.ControlOwner)
 	}
-	disconnected, err := operatorProgram.ChangeControl(t.Context(), connect.NewRequest(
-		&programv1.ChangeControlRequest{
-			EventId: 1, SessionId: competitionID,
-			Action:                       programv1.ControlAction_CONTROL_ACTION_DISCONNECT,
-			CommandId:                    "disconnect-program-owner",
-			ExpectedControlStateRevision: taken.Msg.GetChannel().GetControlStateRevision(),
-		},
+	// Exact retries of the handover and the Take replay their receipts:
+	// they name stale control revisions and change nothing.
+	programClient.mustApply("control", handoverBody)
+	operatorProgram.mustApply("take", takeBody)
+	if replayed := programClient.channel(); replayed.ControlStateRevision != disconnected.ControlStateRevision ||
+		replayed.ControlOwner.AccountID != 2 || replayed.ProgramOutput.Ref.EntryID != entryItem.EntryID {
+		t.Fatalf("replayed handover and Take changed the channel: %+v", replayed)
+	}
+	programClient.recordedRefusal(programClient.command("control", programClient.body(
+		"reject-unconfirmed-program-takeover", disconnected, map[string]any{"action": "Takeover"},
+	)), http.StatusConflict, "failed_precondition", false, false)
+	programClient.mustApply("control", programClient.body(
+		"confirm-program-takeover", disconnected, map[string]any{"action": "Takeover", "confirmed": true},
 	))
-	if err != nil || disconnected.Msg.GetChannel().GetControlOwner().GetConnected() {
-		t.Fatalf("disconnect Program owner = %+v, %v", disconnected, err)
-	}
-	replayedHandover, err := programClient.ChangeControl(t.Context(), connect.NewRequest(
-		&programv1.ChangeControlRequest{
-			EventId: 1, SessionId: competitionID,
-			Action:                       programv1.ControlAction_CONTROL_ACTION_HANDOVER,
-			CommandId:                    "hand-over-program-control",
-			ExpectedControlStateRevision: requesterPresence.GetControlStateRevision(),
-		},
-	))
-	if err != nil ||
-		replayedHandover.Msg.GetChannel().GetControlStateRevision() !=
-			handed.Msg.GetChannel().GetControlStateRevision() ||
-		replayedHandover.Msg.GetChannel().GetControlOwner().GetAccountId() != 2 {
-		t.Fatalf("replay original Program handover outcome = %+v, %v", replayedHandover, err)
-	}
-	replayedTake, err := operatorProgram.Take(t.Context(), connect.NewRequest(takeRequest))
-	if err != nil ||
-		replayedTake.Msg.GetChannel().GetControlStateRevision() !=
-			taken.Msg.GetChannel().GetControlStateRevision() ||
-		replayedTake.Msg.GetChannel().GetProgramOutput().GetEntryId() != entryItem.GetEntryId() {
-		t.Fatalf("replay original Program Take outcome = %+v, %v", replayedTake, err)
-	}
-	_, unconfirmedErr := programClient.ChangeControl(t.Context(), connect.NewRequest(
-		&programv1.ChangeControlRequest{
-			EventId: 1, SessionId: competitionID,
-			Action:                       programv1.ControlAction_CONTROL_ACTION_TAKEOVER,
-			CommandId:                    "reject-unconfirmed-program-takeover",
-			ExpectedControlStateRevision: disconnected.Msg.GetChannel().GetControlStateRevision(),
-		},
-	))
-	if connect.CodeOf(unconfirmedErr) != connect.CodeFailedPrecondition {
-		t.Fatalf("unconfirmed Program takeover = %v", unconfirmedErr)
-	}
-	if _, err = programClient.ChangeControl(t.Context(), connect.NewRequest(
-		&programv1.ChangeControlRequest{
-			EventId: 1, SessionId: competitionID,
-			Action: programv1.ControlAction_CONTROL_ACTION_TAKEOVER, Confirmed: true,
-			CommandId:                    "confirm-program-takeover",
-			ExpectedControlStateRevision: disconnected.Msg.GetChannel().GetControlStateRevision(),
-		},
-	)); err != nil {
-		t.Fatalf("confirmed Program takeover: %v", err)
-	}
 	dataDir, bin := server.dataDir, server.bin
 	server.stop(t)
 	restarted := startBeamers(t, bin, dataDir)
-	programClient = connectClient(programv1connect.NewProgramControlServiceClient, administrator, restarted.address)
-	restored, err := programClient.GetProgramChannel(t.Context(), connect.NewRequest(
-		&programv1.GetProgramChannelRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil || restored.Msg.GetChannel().GetControlOwner() != nil ||
-		restored.Msg.GetChannel().GetProgramOutput().GetEntryId() != entryItem.GetEntryId() ||
-		restored.Msg.GetChannel().GetPreview().GetKind() !=
-			programv1.ProgramItemKind_PROGRAM_ITEM_KIND_UPCOMING {
-		t.Fatalf("restored Program Channel = %+v, %v", restored, err)
+	programClient.address = restarted.address
+	restored := programClient.channel()
+	if restored.ControlOwner != nil || restored.ProgramOutput.Ref.EntryID != entryItem.EntryID ||
+		restored.Preview == nil || restored.Preview.Ref.Kind != "Upcoming" {
+		t.Fatalf("restored Program Channel = %+v", restored)
 	}
 	restoredDisplay := readDisplaySnapshot(t, displayClient, restarted.address)
 	if restoredDisplay.ProgramOutput.Title != "Aurora" ||
@@ -1048,81 +894,60 @@ func TestControlOwnerDefersCompetitionEntry(t *testing.T) {
 		createEntryThroughEntries(t, administrator, server.address, competitionID, fmt.Sprintf("create-defer-entry-%d", index), name)
 	}
 	configureReadinessThroughEntries(t, administrator, server.address, competitionID, "disable-defer-file-delivery", false, false)
-	competitionClient := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
 	startSessionThroughOperations(t, administrator, server.address, competitionID, "start-defer-competition")
-	order, err := competitionClient.PreviewEntryOrder(t.Context(), connect.NewRequest(
-		&competitionv1.PreviewEntryOrderRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil {
-		t.Fatalf("preview defer Entry Order: %v", err)
-	}
-	orderedIDs := order.Msg.GetEntryOrder().GetEntryIds()
+	programClient := newProgramJSONClient(t, administrator, server.address, competitionID)
+	orderedIDs := programEntryIDs(programClient.channel())
 	deferredEntryID := orderedIDs[0]
 	deferredEntryRevision := entryRevision(t, administrator, server.address, competitionID, deferredEntryID)
-	programClient := connectClient(programv1connect.NewProgramControlServiceClient, administrator, server.address)
-	claimed, err := programClient.ChangeControl(t.Context(), connect.NewRequest(
-		&programv1.ChangeControlRequest{
-			EventId: 1, SessionId: competitionID,
-			Action:    programv1.ControlAction_CONTROL_ACTION_CLAIM,
-			CommandId: "claim-defer-control",
-		},
-	))
-	if err != nil {
-		t.Fatalf("claim defer control: %v", err)
-	}
-	channel := claimed.Msg.GetChannel()
-	for _, commandID := range []string{"take-defer-upcoming", "take-defer-starting"} {
-		taken, takeErr := programClient.Take(t.Context(), connect.NewRequest(
-			&programv1.TakeRequest{
-				EventId: 1, SessionId: competitionID, CommandId: commandID,
-				ExpectedLiveStateRevision:    channel.GetLiveStateRevision(),
-				ExpectedControlStateRevision: channel.GetControlStateRevision(),
-				Preview:                      channel.GetPreview(),
-			},
-		))
-		if takeErr != nil {
-			t.Fatalf("advance to first defer Entry: %v", takeErr)
-		}
-		channel = taken.Msg.GetChannel()
-	}
-	if channel.GetNext().GetEntryId() != orderedIDs[0] {
-		t.Fatalf("canonical defer Next = %+v", channel.GetNext())
+	programClient.claim("claim-defer-control")
+	programClient.takePreview("take-defer-upcoming")
+	channel := programClient.takePreview("take-defer-starting")
+	if channel.Next == nil || int64(channel.Next.Ref.EntryID) != orderedIDs[0] {
+		t.Fatalf("canonical defer Next = %+v", channel.Next)
 	}
 	operator := provisionOperator(t, administrator, server)
-	operatorProgram := connectClient(programv1connect.NewProgramControlServiceClient, operator, server.address)
-	deferRequest := &programv1.DeferEntryRequest{
-		EventId: 1, SessionId: competitionID, EntryId: deferredEntryID,
-		CommandId: "defer-first-entry", ExpectedEntryRevision: deferredEntryRevision,
-		ExpectedProgramRevision:      channel.GetLiveStateRevision(),
-		ExpectedControlStateRevision: channel.GetControlStateRevision(),
+	operatorProgram := newProgramJSONClient(t, operator, server.address, competitionID)
+	deferMembers := map[string]any{
+		"entry_id": deferredEntryID, "expected_entry_revision": deferredEntryRevision,
+		"expected_program_revision": channel.LiveStateRevision,
 	}
-	if _, err = operatorProgram.DeferEntry(
-		t.Context(), connect.NewRequest(deferRequest),
-	); connect.CodeOf(err) != connect.CodePermissionDenied {
-		t.Fatalf("non-owner Defer = %v, want PermissionDenied", err)
+	// The Operator is not the Control Owner. Its command names the state
+	// that the owner read.
+	asOperator := channel
+	asOperator.ViewerAccountID = 2
+	operatorProgram.recordedRefusal(operatorProgram.command("defer-entry", operatorProgram.body(
+		"defer-first-entry", asOperator, deferMembers,
+	)), http.StatusForbidden, "permission_denied", false, false)
+	programClient.mustApply("defer-entry", programClient.body("defer-first-entry-as-owner", channel, deferMembers))
+	deferred := programClient.channel()
+	if deferred.Current == nil || int64(deferred.Current.Ref.EntryID) != orderedIDs[0] ||
+		deferred.Next == nil || int64(deferred.Next.Ref.EntryID) != orderedIDs[1] ||
+		deferred.Preview == nil || int64(deferred.Preview.Ref.EntryID) != orderedIDs[1] ||
+		deferred.ControlStateRevision != channel.ControlStateRevision+1 {
+		t.Fatalf("deferred Program Channel = %+v", deferred)
 	}
-	deferRequest.CommandId = "defer-first-entry-as-owner"
-	deferred, err := programClient.DeferEntry(t.Context(), connect.NewRequest(deferRequest))
-	if err != nil {
-		t.Fatalf("owner Defer Entry: %v", err)
-	}
-	channel = deferred.Msg.GetChannel()
-	if channel.GetCurrent().GetEntryId() != orderedIDs[0] ||
-		channel.GetNext().GetEntryId() != orderedIDs[1] ||
-		channel.GetPreview().GetEntryId() != orderedIDs[1] ||
-		channel.GetControlStateRevision() != deferRequest.GetExpectedControlStateRevision()+1 {
-		t.Fatalf("deferred Program Channel = %+v", channel)
-	}
-	var retries []*programv1.ProgramItem
-	for _, item := range channel.GetItems() {
-		if item.GetRetry() {
-			retries = append(retries, item)
+	var retries []programJSONRef
+	for _, item := range deferred.Items {
+		if item.Ref.Retry {
+			retries = append(retries, item.Ref)
 		}
 	}
-	if len(retries) != 1 || retries[0].GetEntryId() != orderedIDs[0] {
+	if len(retries) != 1 || int64(retries[0].EntryID) != orderedIDs[0] {
 		t.Fatalf("defer retry queue = %+v", retries)
 	}
 	server.stop(t)
+}
+
+// programEntryIDs returns the Entry IDs of the first presentation of each
+// Entry item of the Program channel, in order.
+func programEntryIDs(channel programJSONChannel) []int64 {
+	var ids []int64
+	for _, item := range channel.Items {
+		if item.Ref.Kind == "Entry" && !item.Ref.Retry {
+			ids = append(ids, int64(item.Ref.EntryID))
+		}
+	}
+	return ids
 }
 
 func sameInt64Set(left, right []int64) bool {
