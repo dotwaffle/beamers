@@ -48,6 +48,7 @@ type operationPreview struct {
 	sessionID     int
 	revision      int
 	adjustment    time.Duration
+	preset        bool
 	target        *sessioncontrol.TargetPreview
 	end           *competition.EndPreflight
 	forecastStart time.Time
@@ -551,12 +552,15 @@ func (handlers operationHandlers) previewTarget(
 		request.Context(),
 		actor,
 		sessioncontrol.PreviewAdjustTargetInput{
-			EventID: eventID, SessionID: preview.sessionID,
-			Adjustment: sessioncontrol.TargetAdjustment{Duration: adjustment},
+			EventID: eventID, SessionID: preview.sessionID, Adjustment: adjustment,
 		},
 	)
-	preview.adjustment, preview.target = adjustment, &found
-	return err
+	if err != nil {
+		// A refused preview has no target to confirm.
+		return err
+	}
+	preview.adjustment, preview.preset, preview.target = adjustment.Duration, adjustment.Preset, &found
+	return nil
 }
 
 func (handlers operationHandlers) adjustTarget(
@@ -576,7 +580,7 @@ func (handlers operationHandlers) adjustTarget(
 			EventID: eventID, SessionID: preview.sessionID,
 			CommandID:                 request.Form.Get("command_id"),
 			ExpectedLiveStateRevision: preview.revision,
-			Adjustment:                sessioncontrol.TargetAdjustment{Duration: adjustment},
+			Adjustment:                adjustment,
 			PreviewFingerprint:        request.Form.Get("preview_fingerprint"),
 			Confirmed:                 request.Form.Get("confirmed") == "true",
 			HardBoundaryConfirmed:     request.Form.Get("hard_boundary_confirmed") == "true",
@@ -838,6 +842,9 @@ var operationFormErrorRules = []formErrorRule{
 		"confirmed_deferred_entries", "Deferred Entries confirmation", "Confirm deferred Entries."),
 	rule(matchAll(matchErr(errInvalidOperationInput), matchAction("preview-adjust-target")),
 		"adjustment", "Target adjustment", "Enter a duration such as 5m."),
+	rule(matchAll(matchErr(sessioncontrol.ErrAdjustmentDuration), matchAction("preview-adjust-target")),
+		"adjustment", "Target adjustment",
+		"Enter whole seconds, not zero, and no more than 24 hours earlier or later."),
 	rule(matchAll(matchErr(errInvalidOperationInput), matchAction("preview-reinstate")),
 		"forecast_start", "New Forecast Start", "Enter a valid Forecast Start."),
 	rule(matchErr(sessioncontrol.ErrCancelConfirmation),
@@ -914,12 +921,17 @@ func operationIDs(values []string, field, label string) ([]int, error) {
 	return ids, nil
 }
 
-func operationAdjustment(request *http.Request) (time.Duration, error) {
+// operationAdjustment reads a Target adjustment. A preset form sends
+// preset=true, so the service checks the duration against the presets
+// that the Event configures when it previews and when it adjusts.
+func operationAdjustment(request *http.Request) (sessioncontrol.TargetAdjustment, error) {
 	adjustment, err := time.ParseDuration(request.Form.Get("adjustment"))
 	if err != nil {
-		return 0, errInvalidOperationInput
+		return sessioncontrol.TargetAdjustment{}, errInvalidOperationInput
 	}
-	return adjustment, nil
+	return sessioncontrol.TargetAdjustment{
+		Duration: adjustment, Preset: request.Form.Get("preset") == "true",
+	}, nil
 }
 
 func operationPlacement(request *http.Request) ([]int, []int, error) {
@@ -1005,6 +1017,7 @@ func operationError(err error) (int, string, bool) {
 		return http.StatusConflict, "Confirm the timing preview and Hard Boundary warning.", true
 	case errors.Is(err, sessioncontrol.ErrReinstatePlacement),
 		errors.Is(err, sessioncontrol.ErrPresetNotConfigured),
+		errors.Is(err, sessioncontrol.ErrAdjustmentDuration),
 		errors.Is(err, sessioncontrol.ErrTargetBeforeNow),
 		errors.Is(err, sessioncontrol.ErrNoCountdownTarget),
 		errors.Is(err, sessioncontrol.ErrCancelConfirmation),
@@ -1126,6 +1139,7 @@ func (handlers operationHandlers) render(
 			PreviewSessionID:      preview.sessionID,
 			PreviewRevision:       preview.revision,
 			Adjustment:            preview.adjustment,
+			AdjustmentPreset:      preview.preset,
 			ReinstatePreview:      preview.reinstatement,
 			PullForwardPreview:    preview.pullForward,
 			BaselinePreview:       preview.baseline,

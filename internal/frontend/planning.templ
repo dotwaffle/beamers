@@ -1073,7 +1073,7 @@ templ Planning(page PlanningPage) {
 						<form class="stack" method="post">
 							<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
 							<input type="hidden" name="action" value="csv-preview"/>
-							<label for="csv-mappings">Field mappings, one <code>source=target</code> per line</label>
+							<label for="csv-mappings">Field mappings, one <code>source=target</code> per line. Put a source with a line break in double quotes, as in CSV.</label>
 							<textarea
 								id="csv-mappings"
 								name="csv_mappings"

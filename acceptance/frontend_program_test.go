@@ -4,12 +4,18 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -555,6 +561,68 @@ func TestCrewSkipsToFinalThroughJSON(t *testing.T) {
 	server.stop(t)
 }
 
+// TestAResultCommandPublishesBeforeAnyRead pins that the Result command
+// itself publishes a revealed Result. The test fetches the public revision
+// after Skip to final and before it reads the channel again.
+// TestProgramChannelRefusesAnUnknownStoredResultState proves that the
+// channel read answers 500 internal when the store holds a Result Release
+// that the documented shape does not name. The channel never sends a value
+// that a client cannot read.
+func TestProgramChannelRefusesAnUnknownStoredResultState(t *testing.T) {
+	administrator, server := startAuthenticatedAdministrator(t)
+	fixture := newProgramResultFixture(t, administrator, server)
+	database, err := sql.Open(
+		"sqlite", "file:"+filepath.Join(server.dataDir, "beamers.db")+"?mode=rw&_pragma=busy_timeout(5000)",
+	)
+	if err != nil {
+		t.Fatalf("open the Program database: %v", err)
+	}
+	changed, err := database.ExecContext(t.Context(),
+		`UPDATE prizegivings
+		SET item_states = CAST(replace(CAST(item_states AS TEXT), '"release":"', '"release":"Unknown') AS BLOB)
+		WHERE ceremony_session_id = ? AND CAST(item_states AS TEXT) LIKE '%"release":"%'`,
+		fixture.ceremonyID,
+	)
+	if err != nil {
+		t.Fatalf("store an unknown Result Release: %v", err)
+	}
+	if rows, rowsErr := changed.RowsAffected(); rowsErr != nil || rows != 1 {
+		t.Fatalf("store an unknown Result Release: %d rows, error %v", rows, rowsErr)
+	}
+	if err = database.Close(); err != nil {
+		t.Fatalf("close the Program database: %v", err)
+	}
+	answer := fixture.program.send(
+		http.MethodGet, fmt.Sprintf("/crew/program/%d/channel?event_id=1", fixture.ceremonyID),
+		fixture.program.build, "",
+	)
+	var failure struct {
+		Code string `json:"code"`
+	}
+	if answer.status != http.StatusInternalServerError ||
+		json.Unmarshal(answer.body, &failure) != nil || failure.Code != "internal" {
+		t.Fatalf("channel read with an unknown Result Release = %d %s, want 500 internal", answer.status, answer.body)
+	}
+}
+
+func TestAResultCommandPublishesBeforeAnyRead(t *testing.T) {
+	administrator, server := startAuthenticatedAdministratorWithPublicListener(t)
+	fixture := newProgramResultFixture(t, administrator, server)
+	publication := fmt.Sprintf("/results/events/1/prizegiving/%d/revisions/1/results.json", fixture.ceremonyID)
+	if before := getFrontendPage(t, authenticatedClient(t), server.publicAddress, publication); before.status != http.StatusNotFound {
+		t.Fatalf("publication before Skip to final = %d %q", before.status, before.body)
+	}
+	fixture.act("publish-skip-to-final", "SkipToFinal")
+	if published := getFrontendPage(t, authenticatedClient(t), server.publicAddress, publication); published.status != http.StatusOK ||
+		!strings.Contains(published.body, `"status": "Partial"`) {
+		t.Fatalf("publication after Skip to final = %d %q", published.status, published.body)
+	}
+	if status := fixture.read().ProgramOutput.Result.Status; status != "Revealed" {
+		t.Fatalf("Result after Skip to final = %s", status)
+	}
+	server.stop(t)
+}
+
 // TestCrewSkipsAResultFromStageThroughJSON skips the Pending Result that is
 // both Preview and Next, so it never reaches Program Output.
 func TestCrewSkipsAResultFromStageThroughJSON(t *testing.T) {
@@ -742,4 +810,55 @@ func (stream programStream) nextAbove(controlRevision int) programStreamEvent {
 func (stream programStream) close() {
 	_ = stream.body.Close()
 	stream.cancel()
+}
+
+// TestProducerCorrectsAPrizegivingPublication drives a Results Correction
+// of Prizegiving scope through the Results page: save, review and publish.
+// The corrected revision is then public.
+func TestProducerCorrectsAPrizegivingPublication(t *testing.T) {
+	administrator, server := startAuthenticatedAdministratorWithPublicListener(t)
+	fixture := newProgramResultFixture(t, administrator, server)
+	fixture.act("correction-skip-to-final", "SkipToFinal")
+	administrator.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	path := "/backstage/events/1/results"
+	ceremony := strconv.FormatInt(fixture.ceremonyID, 10)
+	targets := []string{"correction_scope", "correction_scope_session_id", "expected_correction_revision", "command_id"}
+	submit := func(action string, extra url.Values) url.Values {
+		t.Helper()
+		page := getFrontendPage(t, administrator, server.address, path)
+		values := frontendFormValues(t, page.body, `name="action" value="`+action+`"`, append(targets, "base_publication_revision")...)
+		if values.Get("correction_scope") != "Prizegiving" || values.Get("correction_scope_session_id") != ceremony {
+			t.Fatalf("%s form targets %v, want the Prizegiving of Ceremony %s", action, values, ceremony)
+		}
+		values.Set("csrf_token", requireFrontendCSRF(t, page))
+		values.Set("action", action)
+		maps.Copy(values, extra)
+		if answer := postFrontendForm(t, administrator, server.address, path, values); answer.status != http.StatusSeeOther {
+			t.Fatalf("%s = %d %q", action, answer.status, answer.body)
+		}
+		return values
+	}
+	page := getFrontendPage(t, administrator, server.address, path)
+	corrected := regexp.MustCompile(`(?s)name="corrected_results_json"[^>]*>([^<]*)</textarea>`).FindStringSubmatch(page.body)
+	if corrected == nil {
+		t.Fatalf("Results page has no corrected Results JSON: %q", page.body)
+	}
+	saved := submit("save-results-correction", url.Values{
+		"corrected_results_json": {html.UnescapeString(corrected[1])},
+		"crew_reason":            {"The recipient name was misspelled."},
+		"public_note":            {"Corrected after the Ceremony."},
+	})
+	if saved.Get("base_publication_revision") != "1" || saved.Get("expected_correction_revision") != "0" {
+		t.Fatalf("first correction form = %v", saved)
+	}
+	submit("review-results-correction", nil)
+	submit("publish-results-correction", nil)
+	publication := fmt.Sprintf("/results/events/1/prizegiving/%s/revisions/2/results.json", ceremony)
+	if published := getFrontendPage(t, authenticatedClient(t), server.publicAddress, publication); published.status != http.StatusOK ||
+		!strings.Contains(published.body, "Corrected after the Ceremony.") {
+		t.Fatalf("corrected Prizegiving publication = %d %q", published.status, published.body)
+	}
+	server.stop(t)
 }

@@ -3849,7 +3849,7 @@ func Planning(page PlanningPage) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 282, "\"> <input type=\"hidden\" name=\"action\" value=\"csv-preview\"> <label for=\"csv-mappings\">Field mappings, one <code>source=target</code> per line</label> ")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 282, "\"> <input type=\"hidden\" name=\"action\" value=\"csv-preview\"> <label for=\"csv-mappings\">Field mappings, one <code>source=target</code> per line. Put a source with a line break in double quotes, as in CSV.</label> ")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

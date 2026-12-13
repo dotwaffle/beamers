@@ -199,8 +199,8 @@ func (handlers entryHandlers) submitEntryConfiguration(
 			competition.CreateEntryInput{
 				EventID: eventID, SessionID: sessionID,
 				CommandID: request.Form.Get("command_id"),
-				Name:      request.Form.Get("entry_name"), PublicDetails: request.Form.Get("public_details"),
-				CrewNotes: request.Form.Get("crew_notes"),
+				Name:      request.Form.Get("entry_name"), PublicDetails: entryFormText(request, "public_details"),
+				CrewNotes: entryFormText(request, "crew_notes"),
 			},
 		)
 		return err
@@ -215,8 +215,8 @@ func (handlers entryHandlers) submitEntryConfiguration(
 			competition.UpdateEntryInput{
 				EventID: eventID, SessionID: sessionID, EntryID: entryID,
 				CommandID: request.Form.Get("command_id"), ExpectedRevision: revision,
-				Name: request.Form.Get("entry_name"), PublicDetails: request.Form.Get("public_details"),
-				CrewNotes: request.Form.Get("crew_notes"),
+				Name: request.Form.Get("entry_name"), PublicDetails: entryFormText(request, "public_details"),
+				CrewNotes: entryFormText(request, "crew_notes"),
 			},
 		)
 		return err
@@ -864,6 +864,13 @@ func competitionContainsVersion(
 		}
 	}
 	return false
+}
+
+// entryFormText reads a textarea of the Entry forms. A browser sends each
+// line break as CRLF, so the text is stored with LF, as the Operations
+// page stores its text.
+func entryFormText(request *http.Request, field string) string {
+	return strings.ReplaceAll(request.Form.Get(field), "\r\n", "\n")
 }
 
 func entryFormTarget(request *http.Request) (int, int, error) {

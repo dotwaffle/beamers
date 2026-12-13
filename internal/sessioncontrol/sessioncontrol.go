@@ -76,6 +76,8 @@ var (
 	ErrTargetBeforeNow = sessiontarget.ErrTargetBeforeNow
 	// ErrNoCountdownTarget means the Session uses Manual End.
 	ErrNoCountdownTarget = sessiontarget.ErrNoCountdownTarget
+	// ErrAdjustmentDuration means the Target adjustment is out of range.
+	ErrAdjustmentDuration = sessiontarget.ErrAdjustmentDuration
 )
 
 // StartInput is one exact Start Session command.

@@ -581,10 +581,9 @@ func correctionTarget(
 ) (results.PublicationScope, int, int, error) {
 	scope := results.PublicationScope(request.Form.Get("correction_scope"))
 	switch scope {
+	// The service corrects these two scopes only.
 	case results.PublicationScopePrizegiving,
-		results.PublicationScopeStandalone,
-		results.PublicationScopeEventAwards,
-		results.PublicationScopeEvent:
+		results.PublicationScopeStandalone:
 	default:
 		return "", 0, 0, results.ErrInvalidInput
 	}
@@ -1045,24 +1044,13 @@ func resultsWorkspacePage(
 				Standing: entry.Standing,
 			})
 		}
-		var correction *frontend.ResultsCorrectionPage
-		if found.Correction != nil {
-			correction = &frontend.ResultsCorrectionPage{
-				Scope:                   found.Correction.Scope,
-				ScopeSessionID:          found.Correction.ScopeSessionID,
-				Current:                 found.Correction.Current,
-				PublicationRevision:     found.Correction.PublicationRevision,
-				CorrectedResultsJSON:    found.Correction.CorrectedResultsJSON,
-				PublicationHistoryCount: found.Correction.PublicationHistoryCount,
-			}
-		}
 		competitions = append(competitions, frontend.ResultsCompetitionPage{
 			Session: rundown.CrewSession{
 				ID: found.Session.ID, Title: found.Session.Title,
 			},
 			Draft: found.Draft, Entries: entries,
 			AssignedPrizegivingID: found.AssignedPrizegivingID,
-			Correction:            correction,
+			Correction:            resultsCorrectionPage(found.Correction),
 		})
 	}
 	prizegivings := make(
@@ -1076,10 +1064,27 @@ func resultsWorkspacePage(
 				ID: found.Session.ID, Title: found.Session.Title,
 			},
 			Designated: found.Designated, Plan: found.Plan,
-			Preview: found.Preview,
+			Preview:    found.Preview,
+			Correction: resultsCorrectionPage(found.Correction),
 		})
 	}
 	return competitions, prizegivings
+}
+
+// resultsCorrectionPage projects the correction state of one published
+// scope, or returns nil when the scope has no publication.
+func resultsCorrectionPage(found *results.WorkspaceCorrection) *frontend.ResultsCorrectionPage {
+	if found == nil {
+		return nil
+	}
+	return &frontend.ResultsCorrectionPage{
+		Scope:                   found.Scope,
+		ScopeSessionID:          found.ScopeSessionID,
+		Current:                 found.Current,
+		PublicationRevision:     found.PublicationRevision,
+		CorrectedResultsJSON:    found.CorrectedResultsJSON,
+		PublicationHistoryCount: found.PublicationHistoryCount,
+	}
 }
 
 func backstageResultsError(err error) (int, string) {
@@ -1096,6 +1101,10 @@ func backstageResultsError(err error) (int, string) {
 		errors.Is(err, results.ErrScoreRequired),
 		errors.Is(err, results.ErrInvalidScore),
 		errors.Is(err, results.ErrInvalidAward),
+		errors.Is(err, results.ErrEntryOutsideCompetition),
+		errors.Is(err, results.ErrAwardEntryOutsideScope),
+		errors.Is(err, results.ErrEventAwardPath),
+		errors.Is(err, results.ErrPrizegivingSession),
 		errors.Is(err, command.ErrInvalidID):
 		return http.StatusUnprocessableEntity, "Check the Results details and try again."
 	case errors.Is(err, results.ErrRevisionConflict),

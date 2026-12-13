@@ -94,12 +94,15 @@ func validateRequest(message any) error {
 			connectapi.NonNegativeRevision("expected_path_revision", request.GetExpectedPathRevision()),
 		)
 	case *resultsv1.GetResultsCorrectionRequest:
-		return correctionScope(request.GetEventId(), request.GetScopeSessionId())
+		return correctionScope(request.GetEventId(), request.GetScope(), request.GetScopeSessionId())
 	case *resultsv1.SaveResultsCorrectionRequest:
 		return connectapi.FirstInvalid(
 			correctionCommand(correctionFields{
-				EventID: request.GetEventId(), ScopeSessionID: request.GetScopeSessionId(),
-				CommandID: request.GetCommandId(), ExpectedRevision: request.GetExpectedRevision(),
+				EventID:          request.GetEventId(),
+				Scope:            request.GetScope(),
+				ScopeSessionID:   request.GetScopeSessionId(),
+				CommandID:        request.GetCommandId(),
+				ExpectedRevision: request.GetExpectedRevision(),
 			}),
 			connectapi.NonNegativeRevision(
 				"base_publication_revision", request.GetBasePublicationRevision(),
@@ -107,16 +110,22 @@ func validateRequest(message any) error {
 		)
 	case *resultsv1.ReviewResultsCorrectionRequest:
 		return correctionCommand(correctionFields{
-			EventID: request.GetEventId(), ScopeSessionID: request.GetScopeSessionId(),
-			CommandID: request.GetCommandId(), ExpectedRevision: request.GetExpectedRevision(),
+			EventID:          request.GetEventId(),
+			Scope:            request.GetScope(),
+			ScopeSessionID:   request.GetScopeSessionId(),
+			CommandID:        request.GetCommandId(),
+			ExpectedRevision: request.GetExpectedRevision(),
 		})
 	case *resultsv1.PublishResultsCorrectionRequest:
 		return correctionCommand(correctionFields{
-			EventID: request.GetEventId(), ScopeSessionID: request.GetScopeSessionId(),
-			CommandID: request.GetCommandId(), ExpectedRevision: request.GetExpectedRevision(),
+			EventID:          request.GetEventId(),
+			Scope:            request.GetScope(),
+			ScopeSessionID:   request.GetScopeSessionId(),
+			CommandID:        request.GetCommandId(),
+			ExpectedRevision: request.GetExpectedRevision(),
 		})
 	case *resultsv1.GetResultsCorrectionHistoryRequest:
-		return correctionScope(request.GetEventId(), request.GetScopeSessionId())
+		return correctionScope(request.GetEventId(), request.GetScope(), request.GetScopeSessionId())
 	default:
 		return errors.New("unsupported Results request")
 	}
@@ -154,6 +163,7 @@ func prizegivingCommand(fields prizegivingFields) error {
 
 type correctionFields struct {
 	EventID          int64
+	Scope            resultsv1.ResultsPublicationScope
 	ScopeSessionID   int64
 	CommandID        string
 	ExpectedRevision int64
@@ -161,7 +171,7 @@ type correctionFields struct {
 
 func correctionCommand(fields correctionFields) error {
 	return connectapi.FirstInvalid(
-		correctionScope(fields.EventID, fields.ScopeSessionID),
+		correctionScope(fields.EventID, fields.Scope, fields.ScopeSessionID),
 		command.ValidateID(fields.CommandID),
 		connectapi.NonNegativeRevision("expected_revision", fields.ExpectedRevision),
 	)
@@ -181,11 +191,22 @@ func prizegivingScope(eventID, ceremonySessionID int64) error {
 	)
 }
 
-// correctionScope accepts a zero scope_session_id, which addresses the
-// Event-wide correction rather than one Competition Session.
-func correctionScope(eventID, scopeSessionID int64) error {
+// correctionScope needs the Prizegiving or Standalone scope and a positive
+// scope_session_id: the service corrects one Prizegiving or one
+// standalone Competition publication only.
+func correctionScope(
+	eventID int64,
+	scope resultsv1.ResultsPublicationScope,
+	scopeSessionID int64,
+) error {
+	var scopeErr error
+	if scope != resultsv1.ResultsPublicationScope_RESULTS_PUBLICATION_SCOPE_PRIZEGIVING &&
+		scope != resultsv1.ResultsPublicationScope_RESULTS_PUBLICATION_SCOPE_STANDALONE {
+		scopeErr = errors.New("scope must be Prizegiving or Standalone")
+	}
 	return connectapi.FirstInvalid(
 		connectapi.PositiveID("event_id", eventID),
-		connectapi.NonNegativeRevision("scope_session_id", scopeSessionID),
+		scopeErr,
+		connectapi.PositiveID("scope_session_id", scopeSessionID),
 	)
 }

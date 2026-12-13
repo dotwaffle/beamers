@@ -13,6 +13,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/results"
 	"github.com/dotwaffle/beamers/internal/sessioncontrol"
 	"github.com/dotwaffle/beamers/internal/store"
+	"github.com/dotwaffle/beamers/internal/systemactor"
 )
 
 // programFixture is one Competition Program Channel with one Included Entry
@@ -54,6 +55,25 @@ func openProgramFixture(t *testing.T) programFixture {
 		storage: storage, dataDir: dataDir, producer: producer, eventID: eventID,
 		sessionID: sessionID, entryID: entry.ID, now: now,
 	}
+}
+
+// reopen closes the store and opens it again from the data directory, as a
+// process restart does. The caller must use the new store only.
+func (fixture programFixture) reopen(t *testing.T) *store.SQLite {
+	t.Helper()
+	if err := fixture.storage.Close(); err != nil {
+		t.Fatalf("close Program storage: %v", err)
+	}
+	storage, err := store.Open(systemactor.NewContext(t.Context(), systemactor.HostMaintenance), fixture.dataDir)
+	if err != nil {
+		t.Fatalf("open Program storage again: %v", err)
+	}
+	t.Cleanup(func() {
+		if closeErr := storage.Close(); closeErr != nil {
+			t.Errorf("close reopened Program storage: %v", closeErr)
+		}
+	})
+	return storage
 }
 
 // newService starts one Program control service over the store, as one

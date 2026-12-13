@@ -1796,9 +1796,16 @@ func TestBrowserDefersAndResolvesCompetitionEntries(t *testing.T) {
 	page = getFrontendPage(t, operator, server.address, path)
 	if page.status != http.StatusOK ||
 		!strings.Contains(page.body, `name="action" value="record-technical-failure"`) ||
-		strings.Contains(page.body, `name="action" value="create-entry"`) ||
-		strings.Contains(page.body, `name="action" value="resolve-entry"`) {
+		!strings.Contains(page.body, `name="action" value="resolve-entry"`) ||
+		!strings.Contains(page.body, `name="action" value="entry-release-hold"`) ||
+		strings.Contains(page.body, `name="action" value="create-entry"`) {
 		t.Fatalf("Operator Competition Entry controls = %d %q", page.status, page.body)
+	}
+	if created := postFrontendForm(t, operator, server.address, path, url.Values{
+		"csrf_token": {requireFrontendCSRF(t, page)}, "action": {"create-entry"},
+		"command_id": {"operator-create-entry"}, "entry_name": {"Operator Entry"},
+	}); created.status != http.StatusNotFound {
+		t.Fatalf("Operator create-entry = %d %q, want %d", created.status, created.body, http.StatusNotFound)
 	}
 	generation, accountID := frontendProgramBinding(t, page)
 	claimForm := func(commandID, generation, accountID string) url.Values {
@@ -2100,9 +2107,10 @@ func TestBrowserDefersAndResolvesCompetitionEntries(t *testing.T) {
 		{presentedID, "Disqualified", "Rules violation", "Disqualified after review"},
 		{secondDeferredID, "Eligible", "Technical failure accepted", ""},
 	}
+	// The covering Operator resolves these Entries and holds one of them.
 	for index, resolution := range resolutions {
-		page = getFrontendPage(t, administrator, server.address, path)
-		result := postFrontendForm(t, administrator, server.address, path, url.Values{
+		page = getFrontendPage(t, operator, server.address, path)
+		result := postFrontendForm(t, operator, server.address, path, url.Values{
 			"csrf_token":                      {requireFrontendCSRF(t, page)},
 			"action":                          {"resolve-entry"},
 			"command_id":                      {"browser-resolve-" + strconv.Itoa(index)},
@@ -2119,7 +2127,23 @@ func TestBrowserDefersAndResolvesCompetitionEntries(t *testing.T) {
 			)
 		}
 	}
+	page = getFrontendPage(t, operator, server.address, path)
+	if held := postFrontendForm(t, operator, server.address, path, url.Values{
+		"csrf_token":        {requireFrontendCSRF(t, page)},
+		"action":            {"entry-release-hold"},
+		"command_id":        {"operator-entry-release-hold"},
+		"entry_id":          {strconv.FormatInt(secondDeferredID, 10)},
+		"expected_revision": {frontendEntryRevision(t, page.body, int(secondDeferredID))},
+		"hold":              {"true"},
+		"crew_reason":       {"Check the encoder recording"},
+	}); held.status != http.StatusSeeOther {
+		t.Fatalf("Operator Entry Release Hold = %d %q", held.status, held.body)
+	}
 	page = getFrontendPage(t, administrator, server.address, path)
+	if !regexp.MustCompile(`id="entry-release-hold-` + strconv.FormatInt(secondDeferredID, 10) +
+		`-hold"[^>]+checked`).MatchString(page.body) {
+		t.Fatalf("Entry %d is not held after the Operator hold: %q", secondDeferredID, page.body)
+	}
 	for _, want := range []string{"Result: Withheld", "Result: Disqualified", "Result: Eligible"} {
 		if !strings.Contains(page.body, want) {
 			t.Fatalf("resolved browser Entries lack %q: %q", want, page.body)
