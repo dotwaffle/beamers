@@ -1017,17 +1017,6 @@ func (application *application) buildHandler(
 	); err != nil {
 		return nil, err
 	}
-	if err := registerCompetitionRoutes(
-		mux,
-		installation.Authentication(),
-		installation.Competition(),
-		application.config.ListenerAddress,
-		application.config.TracerProvider,
-		application.config.MeterProvider,
-		application.config.Propagator,
-	); err != nil {
-		return nil, err
-	}
 	if err := registerResultsRoutes(
 		mux,
 		installation.Authentication(),

@@ -11,10 +11,8 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/dotwaffle/beamers/internal/competition"
 	"github.com/dotwaffle/beamers/internal/results"
 
-	competitionv1 "github.com/dotwaffle/beamers/gen/beamers/competition/v1"
 	resultsv1 "github.com/dotwaffle/beamers/gen/beamers/results/v1"
 )
 
@@ -131,44 +129,5 @@ func TestResultsCorrectionRPCFitsCharacterLimits(t *testing.T) {
 		t.Errorf("saved Results Correction has a Crew Reason of %d characters, a public note of %d characters, and %d items, want 10000, 10000, and 1 with a 10000-character explanation",
 			utf8.RuneCountInString(correction.Proposal.CrewReason), utf8.RuneCountInString(correction.Proposal.PublicNote),
 			len(correction.Proposal.Items))
-	}
-}
-
-// TestEntryRPCsFitCharacterLimits proves that the Competition route admits
-// CreateEntry and UpdateEntry requests with every text field at its
-// character limit in four-byte letters, escaped as JSON surrogate pairs.
-func TestEntryRPCsFitCharacterLimits(t *testing.T) {
-	fixture := openBackstageFormFixture(t)
-	status, bodyBytes := fixture.postEscapedRPC(
-		t, "/beamers.competition.v1.CompetitionService/CreateEntry",
-		&competitionv1.CreateEntryRequest{
-			EventId: int64(fixture.eventID), SessionId: int64(fixture.competitionID),
-			CommandId: "rpc-limit-create-entry",
-			Name:      fourByteText(200), PublicDetails: fourByteText(10000), CrewNotes: fourByteText(10000),
-		},
-	)
-	if status != http.StatusOK {
-		t.Fatalf("CreateEntry RPC of %d bytes: status = %d, want %d", bodyBytes, status, http.StatusOK)
-	}
-	entry, err := fixture.installation.Competition().CreateEntry(
-		t.Context(), fixture.administrator, competition.CreateEntryInput{
-			EventID: fixture.eventID, SessionID: fixture.competitionID,
-			CommandID: "rpc-limit-create-short-entry", Name: "Short Entry",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create the Entry to update: %v", err)
-	}
-	status, bodyBytes = fixture.postEscapedRPC(
-		t, "/beamers.competition.v1.CompetitionService/UpdateEntry",
-		&competitionv1.UpdateEntryRequest{
-			EventId: int64(fixture.eventID), SessionId: int64(fixture.competitionID),
-			EntryId: int64(entry.ID), CommandId: "rpc-limit-update-entry",
-			ExpectedRevision: int64(entry.Revision),
-			Name:             fourByteText(200), PublicDetails: fourByteText(10000), CrewNotes: fourByteText(10000),
-		},
-	)
-	if status != http.StatusOK {
-		t.Fatalf("UpdateEntry RPC of %d bytes: status = %d, want %d", bodyBytes, status, http.StatusOK)
 	}
 }
