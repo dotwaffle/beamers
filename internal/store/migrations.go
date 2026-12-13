@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -18,7 +19,12 @@ import (
 const minimumManagedUpgradeVersion = 1
 
 //go:embed migrations/*.sql
-var migrationFiles embed.FS
+var committedMigrationFiles embed.FS
+
+// migrationFiles holds the migrations that this binary applies. It is the
+// committed set. A store test can replace it to plan and apply a migration
+// that is not committed.
+var migrationFiles fs.FS = committedMigrationFiles
 
 type migration struct {
 	version  int
@@ -238,7 +244,7 @@ func readMigration(filename string) (migration, error) {
 	if err != nil {
 		return migration{}, fmt.Errorf("parse migration version %q: %w", filename, err)
 	}
-	contents, err := migrationFiles.ReadFile(filepath.Join("migrations", filename))
+	contents, err := fs.ReadFile(migrationFiles, path.Join("migrations", filename))
 	if err != nil {
 		return migration{}, fmt.Errorf("read migration %q: %w", filename, err)
 	}
