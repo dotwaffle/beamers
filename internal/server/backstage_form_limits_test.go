@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net"
@@ -14,8 +15,10 @@ import (
 
 	"github.com/dotwaffle/beamers/internal/activation"
 	"github.com/dotwaffle/beamers/internal/auth"
+	"github.com/dotwaffle/beamers/internal/competition"
 	"github.com/dotwaffle/beamers/internal/events"
 	"github.com/dotwaffle/beamers/internal/operations"
+	"github.com/dotwaffle/beamers/internal/results"
 	"github.com/dotwaffle/beamers/internal/rundown"
 )
 
@@ -219,5 +222,129 @@ func TestCancelSessionFormFitsCharacterLimits(t *testing.T) {
 	}
 	if lifecycle != rundown.SessionCanceled {
 		t.Errorf("Session lifecycle after the cancel-session form = %q, want %q", lifecycle, rundown.SessionCanceled)
+	}
+}
+
+// TestEntryFormsFitCharacterLimits proves that the Entries create-entry and
+// update-entry forms accept the Entry name, public details and Crew notes
+// at their character limits in four-byte letters.
+func TestEntryFormsFitCharacterLimits(t *testing.T) {
+	fixture := openBackstageFormFixture(t)
+	path := fmt.Sprintf("/backstage/events/%d/competitions/%d/entries", fixture.eventID, fixture.competitionID)
+	full := func(name string) (string, string, string) {
+		return name + fourByteText(200-utf8.RuneCountInString(name)), fourByteText(10000), fourByteText(10000)
+	}
+	requireEntry := func(step string, entryID int, name string) competition.Entry {
+		t.Helper()
+		state, err := fixture.installation.Competition().Get(
+			t.Context(), fixture.administrator, fixture.eventID, fixture.competitionID,
+		)
+		if err != nil {
+			t.Fatalf("%s: read the Competition: %v", step, err)
+		}
+		for _, entry := range state.Entries {
+			if (entryID == 0 || entry.ID == entryID) && entry.Name == name {
+				if utf8.RuneCountInString(entry.PublicDetails) != 10000 || utf8.RuneCountInString(entry.CrewNotes) != 10000 {
+					t.Errorf("%s: Entry text has %d and %d characters, want 10000 and 10000", step,
+						utf8.RuneCountInString(entry.PublicDetails), utf8.RuneCountInString(entry.CrewNotes))
+				}
+				return entry
+			}
+		}
+		t.Fatalf("%s: no Entry with the full name in %d Entries", step, len(state.Entries))
+		return competition.Entry{}
+	}
+
+	name, details, notes := full("A")
+	status, bodyBytes := fixture.postBackstageForm(t, path, url.Values{
+		"action": {"create-entry"}, "command_id": {"form-limit-create-entry"},
+		"entry_name": {name}, "public_details": {details}, "crew_notes": {notes},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("create-entry form of %d bytes: status = %d, want %d", bodyBytes, status, http.StatusOK)
+	}
+	created := requireEntry("create-entry", 0, name)
+
+	name, details, notes = full("B")
+	status, bodyBytes = fixture.postBackstageForm(t, path, url.Values{
+		"action": {"update-entry"}, "command_id": {"form-limit-update-entry"},
+		"entry_id": {strconv.Itoa(created.ID)}, "expected_revision": {strconv.Itoa(created.Revision)},
+		"entry_name": {name}, "public_details": {details}, "crew_notes": {notes},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("update-entry form of %d bytes: status = %d, want %d", bodyBytes, status, http.StatusOK)
+	}
+	requireEntry("update-entry", created.ID, name)
+}
+
+// TestResultsCorrectionFormFitsCharacterLimits proves that the Results
+// save-results-correction form accepts a corrected explanation, a Crew
+// Reason and a public note of 10,000 four-byte letters each.
+func TestResultsCorrectionFormFitsCharacterLimits(t *testing.T) {
+	fixture := openBackstageFormFixture(t)
+	service := fixture.installation.Results()
+	if _, err := service.Save(t.Context(), fixture.administrator, results.SaveInput{
+		EventID: fixture.eventID, SessionID: fixture.competitionID,
+		CommandID: "form-limit-save-draft", Disposition: results.NoPublicResults,
+		NoPublicReason: "Not public", PublicExplanation: "Released explanation",
+		Score: results.ScorePolicy{Type: results.Decimal, Unit: "points"},
+	}); err != nil {
+		t.Fatalf("save Results Draft: %v", err)
+	}
+	if _, err := service.ReleaseStandaloneResults(t.Context(), fixture.administrator, results.ReleaseStandaloneResultsInput{
+		EventID: fixture.eventID, CompetitionSessionID: fixture.competitionID, CommandID: "form-limit-release",
+	}); err != nil {
+		t.Fatalf("release standalone Results: %v", err)
+	}
+	history, err := service.GetCorrectionHistory(
+		t.Context(), fixture.administrator, fixture.eventID,
+		results.PublicationScopeStandalone, fixture.competitionID,
+	)
+	if err != nil || len(history.Publications) != 1 {
+		t.Fatalf("load standalone publication history: %d publications, error %v", len(history.Publications), err)
+	}
+	publication := history.Publications[0]
+	var model results.PublicResultsPublication
+	if err = json.Unmarshal([]byte(publication.JSON), &model); err != nil {
+		t.Fatalf("decode standalone publication: %v", err)
+	}
+	if len(model.Items) != 1 || model.Items[0].NoPublicResults == nil {
+		t.Fatalf("standalone publication has %d items, want one No Public Results item", len(model.Items))
+	}
+	model.Items[0].NoPublicResults.Explanation = fourByteText(10000)
+	corrected, err := json.Marshal(model)
+	if err != nil {
+		t.Fatalf("encode the corrected Results: %v", err)
+	}
+	status, bodyBytes := fixture.postBackstageForm(
+		t, fmt.Sprintf("/backstage/events/%d/results", fixture.eventID), url.Values{
+			"action":                       {"save-results-correction"},
+			"command_id":                   {"form-limit-save-correction"},
+			"correction_scope":             {string(results.PublicationScopeStandalone)},
+			"correction_scope_session_id":  {strconv.Itoa(fixture.competitionID)},
+			"expected_correction_revision": {"0"},
+			"base_publication_revision":    {strconv.Itoa(publication.Revision)},
+			"corrected_results_json":       {string(corrected)},
+			"crew_reason":                  {fourByteText(10000)},
+			"public_note":                  {fourByteText(10000)},
+		},
+	)
+	if status != http.StatusOK {
+		t.Fatalf("save-results-correction form of %d bytes: status = %d, want %d", bodyBytes, status, http.StatusOK)
+	}
+	correction, err := service.GetCorrection(
+		t.Context(), fixture.administrator, fixture.eventID,
+		results.PublicationScopeStandalone, fixture.competitionID,
+	)
+	if err != nil {
+		t.Fatalf("load saved Results Correction: %v", err)
+	}
+	if utf8.RuneCountInString(correction.Proposal.CrewReason) != 10000 ||
+		utf8.RuneCountInString(correction.Proposal.PublicNote) != 10000 ||
+		len(correction.Proposal.Items) != 1 || correction.Proposal.Items[0].NoPublicResults == nil ||
+		utf8.RuneCountInString(correction.Proposal.Items[0].NoPublicResults.Explanation) != 10000 {
+		t.Errorf("saved Results Correction has a Crew Reason of %d characters, a public note of %d characters, and %d items, want 10000, 10000, and 1 with a 10000-character explanation",
+			utf8.RuneCountInString(correction.Proposal.CrewReason), utf8.RuneCountInString(correction.Proposal.PublicNote),
+			len(correction.Proposal.Items))
 	}
 }
