@@ -514,8 +514,10 @@ func addPublishImpact(
 		sessions[session.ID] = session
 	}
 	laneLocations := make(map[int]int, len(published.Lanes))
+	publishedLaneLocations := make(map[int]int, len(published.Lanes))
 	for _, lane := range published.Lanes {
 		laneLocations[lane.ID] = lane.LocationID
+		publishedLaneLocations[lane.ID] = lane.LocationID
 	}
 	for _, lane := range draft.Lanes {
 		if _, exists := laneLocations[lane.ID]; !exists {
@@ -557,6 +559,12 @@ func addPublishImpact(
 					return fmt.Errorf("decode Lane %d previous Location impact: %w", change.TargetID, err)
 				}
 				locationIDs[previousLocationID] = struct{}{}
+				// A second move supersedes the first, so the previous value
+				// can be a Draft Location. The Lane leaves its Published
+				// Location too.
+				if publishedLocationID, ok := publishedLaneLocations[change.TargetID]; ok {
+					locationIDs[publishedLocationID] = struct{}{}
+				}
 			}
 		case "Location":
 			locationIDs[change.TargetID] = struct{}{}

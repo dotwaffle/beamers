@@ -203,3 +203,31 @@ func TestPublishImpactCountsLegacyWholeLists(t *testing.T) {
 		})
 	}
 }
+
+// TestPublishImpactKeepsThePublishedLocationOfAMovedLane pins that a Lane
+// moved from A to B and then to C affects A, its Displays and its other
+// Lanes. The second move supersedes the first, so the selected change
+// records B as its previous value.
+func TestPublishImpactKeepsThePublishedLocationOfAMovedLane(t *testing.T) {
+	preview := PublishPreview{
+		ChangeIDs: []int{5},
+		Changes: []DraftChange{{
+			ID: 5, TargetType: "Lane", TargetID: 1, FactKey: "location",
+			PreviousValueJSON: "20", CurrentValueJSON: "30",
+		}},
+	}
+	err := addPublishImpact(&preview, store.CrewRundownState{
+		Lanes: []store.PublishedLane{{ID: 1, LocationID: 10}, {ID: 2, LocationID: 10}},
+	}, store.DraftRundownState{}, []store.PublishImpactDisplay{
+		{ID: 1, Name: "A", LocationID: 10},
+		{ID: 2, Name: "B", LocationID: 20},
+		{ID: 3, Name: "C", LocationID: 30},
+	})
+	if err != nil {
+		t.Fatalf("form repeated move impact: %v", err)
+	}
+	if !slices.Equal(preview.AffectedLanes, []string{"Lane #1", "Lane #2"}) ||
+		!slices.Equal(preview.AffectedDisplays, []string{"Display #1 A", "Display #2 B", "Display #3 C"}) {
+		t.Fatalf("repeated move impact = %+v", preview)
+	}
+}
