@@ -30,6 +30,7 @@ type ResultsPrizegivingPage struct {
 	Designated bool
 	Plan       results.PrizegivingPlan
 	Preview    *results.PrizegivingPreview
+	Correction *ResultsCorrectionPage
 }
 
 type ResultsCorrectionPage struct {
@@ -672,6 +673,9 @@ templ Results(page ResultsPage) {
 										<p><strong>{ prizegiving.Preview.Watermark }</strong></p>
 										<pre>{ prizegiving.Preview.ResultsText }</pre>
 									</article>
+								}
+								if prizegiving.Correction != nil {
+									@ResultsCorrection(page, *prizegiving.Correction)
 								}
 							}
 						</section>

@@ -55,13 +55,14 @@ func TestValidateRequest(t *testing.T) {
 			expectedErr: "competition_session_ids must be a positive supported integer",
 		},
 		{
-			name:    "Event-wide correction accepts an absent scope Session",
-			request: &resultsv1.GetResultsCorrectionRequest{EventId: 1},
+			name:        "correction rejects an absent scope Session",
+			request:     &resultsv1.GetResultsCorrectionRequest{EventId: 1},
+			expectedErr: "scope_session_id must be a positive supported integer",
 		},
 		{
 			name:        "correction rejects a negative scope Session",
 			request:     &resultsv1.GetResultsCorrectionRequest{EventId: 1, ScopeSessionId: -1},
-			expectedErr: "scope_session_id must be a nonnegative supported integer",
+			expectedErr: "scope_session_id must be a positive supported integer",
 		},
 		{
 			name:        "unknown message is refused",

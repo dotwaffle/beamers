@@ -67,6 +67,7 @@ type WorkspacePrizegiving struct {
 	Plan            PrizegivingPlan
 	Preview         *PrizegivingPreview
 	PreviewFindings []PrizegivingPreflightFinding
+	Correction      *WorkspaceCorrection
 }
 
 // WorkspaceCorrection contains current correction and immutable publication state.
@@ -143,10 +144,17 @@ func (service *Service) Workspace(
 			for _, competitionID := range plan.CompetitionSessionIDs {
 				assignments[competitionID] = session.ID
 			}
+			correction, correctionErr := service.workspaceCorrection(
+				ctx, actor, request.EventID, PublicationScopePrizegiving, session.ID,
+			)
+			if correctionErr != nil {
+				return Workspace{}, correctionErr
+			}
 			workspace.Prizegivings = append(
 				workspace.Prizegivings,
 				WorkspacePrizegiving{
 					Session: workspaceSession, Designated: true, Plan: plan,
+					Correction: correction,
 				},
 			)
 		default:
@@ -280,7 +288,7 @@ func (service *Service) workspaceCompetition(
 		})
 	}
 	correction, err := service.workspaceCorrection(
-		ctx, actor, eventID, session.ID,
+		ctx, actor, eventID, PublicationScopeStandalone, session.ID,
 	)
 	if err != nil {
 		return WorkspaceCompetition{}, err
@@ -290,13 +298,17 @@ func (service *Service) workspaceCompetition(
 	}, nil
 }
 
+// workspaceCorrection returns the correction state of one published
+// scope, or nil when the scope has no publication.
 func (service *Service) workspaceCorrection(
 	ctx context.Context,
 	actor auth.Account,
-	eventID, sessionID int,
+	eventID int,
+	scope PublicationScope,
+	sessionID int,
 ) (*WorkspaceCorrection, error) {
 	history, err := service.GetCorrectionHistory(
-		ctx, actor, eventID, PublicationScopeStandalone, sessionID,
+		ctx, actor, eventID, scope, sessionID,
 	)
 	if err != nil {
 		return nil, err
@@ -311,7 +323,7 @@ func (service *Service) workspaceCorrection(
 		}
 	}
 	current, err := service.GetCorrection(
-		ctx, actor, eventID, PublicationScopeStandalone, sessionID,
+		ctx, actor, eventID, scope, sessionID,
 	)
 	if err != nil {
 		return nil, err
@@ -331,7 +343,7 @@ func (service *Service) workspaceCorrection(
 		correctedJSON = string(encoded)
 	}
 	return &WorkspaceCorrection{
-		Scope: PublicationScopeStandalone, ScopeSessionID: sessionID,
+		Scope: scope, ScopeSessionID: sessionID,
 		Current: current, PublicationRevision: latest.Revision,
 		CorrectedResultsJSON:    correctedJSON,
 		PublicationHistoryCount: len(history.Publications),

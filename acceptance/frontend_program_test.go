@@ -7,9 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -763,4 +767,55 @@ func (stream programStream) nextAbove(controlRevision int) programStreamEvent {
 func (stream programStream) close() {
 	_ = stream.body.Close()
 	stream.cancel()
+}
+
+// TestProducerCorrectsAPrizegivingPublication drives a Results Correction
+// of Prizegiving scope through the Results page: save, review and publish.
+// The corrected revision is then public.
+func TestProducerCorrectsAPrizegivingPublication(t *testing.T) {
+	administrator, server := startAuthenticatedAdministratorWithPublicListener(t)
+	fixture := newProgramResultFixture(t, administrator, server)
+	fixture.act("correction-skip-to-final", "SkipToFinal")
+	administrator.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	path := "/backstage/events/1/results"
+	ceremony := strconv.FormatInt(fixture.ceremonyID, 10)
+	targets := []string{"correction_scope", "correction_scope_session_id", "expected_correction_revision", "command_id"}
+	submit := func(action string, extra url.Values) url.Values {
+		t.Helper()
+		page := getFrontendPage(t, administrator, server.address, path)
+		values := frontendFormValues(t, page.body, `name="action" value="`+action+`"`, append(targets, "base_publication_revision")...)
+		if values.Get("correction_scope") != "Prizegiving" || values.Get("correction_scope_session_id") != ceremony {
+			t.Fatalf("%s form targets %v, want the Prizegiving of Ceremony %s", action, values, ceremony)
+		}
+		values.Set("csrf_token", requireFrontendCSRF(t, page))
+		values.Set("action", action)
+		maps.Copy(values, extra)
+		if answer := postFrontendForm(t, administrator, server.address, path, values); answer.status != http.StatusSeeOther {
+			t.Fatalf("%s = %d %q", action, answer.status, answer.body)
+		}
+		return values
+	}
+	page := getFrontendPage(t, administrator, server.address, path)
+	corrected := regexp.MustCompile(`(?s)name="corrected_results_json"[^>]*>([^<]*)</textarea>`).FindStringSubmatch(page.body)
+	if corrected == nil {
+		t.Fatalf("Results page has no corrected Results JSON: %q", page.body)
+	}
+	saved := submit("save-results-correction", url.Values{
+		"corrected_results_json": {html.UnescapeString(corrected[1])},
+		"crew_reason":            {"The recipient name was misspelled."},
+		"public_note":            {"Corrected after the Ceremony."},
+	})
+	if saved.Get("base_publication_revision") != "1" || saved.Get("expected_correction_revision") != "0" {
+		t.Fatalf("first correction form = %v", saved)
+	}
+	submit("review-results-correction", nil)
+	submit("publish-results-correction", nil)
+	publication := fmt.Sprintf("/results/events/1/prizegiving/%s/revisions/2/results.json", ceremony)
+	if published := getFrontendPage(t, authenticatedClient(t), server.publicAddress, publication); published.status != http.StatusOK ||
+		!strings.Contains(published.body, "Corrected after the Ceremony.") {
+		t.Fatalf("corrected Prizegiving publication = %d %q", published.status, published.body)
+	}
+	server.stop(t)
 }

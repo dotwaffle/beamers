@@ -181,11 +181,11 @@ func prizegivingScope(eventID, ceremonySessionID int64) error {
 	)
 }
 
-// correctionScope accepts a zero scope_session_id, which addresses the
-// Event-wide correction rather than one Competition Session.
+// correctionScope needs a positive scope_session_id: the service corrects
+// one Prizegiving or one standalone Competition publication only.
 func correctionScope(eventID, scopeSessionID int64) error {
 	return connectapi.FirstInvalid(
 		connectapi.PositiveID("event_id", eventID),
-		connectapi.NonNegativeRevision("scope_session_id", scopeSessionID),
+		connectapi.PositiveID("scope_session_id", scopeSessionID),
 	)
 }
