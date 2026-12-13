@@ -17,6 +17,13 @@ node = "latest"
 rumdl = "latest"
 shellcheck = "latest"
 
+[env]
+# Share compiled packages across worktrees: without -trimpath, the build
+# cache keys each package by its absolute directory. templ watch mode
+# finds its sources through runtime.Caller, so run a server in that mode
+# with -trimpath=false.
+GOFLAGS = "-trimpath"
+
 [tasks.format]
 description = "Format Go and Markdown sources"
 run = """
