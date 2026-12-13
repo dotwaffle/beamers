@@ -71,4 +71,11 @@ func TestStructuralBlockersClassifyEachSessionRuleOnce(t *testing.T) {
 	if got := codes(both); !slices.Equal(got, []string{"published_structure_invalid", "published_reference_invalid"}) {
 		t.Errorf("blockers of a Session that breaks both kinds = %v, want one of each", got)
 	}
+	// A minimum duration that a duration cannot hold is a structure
+	// blocker, and the missing Location is still a reference blocker.
+	overflowing := placeless
+	overflowing.MinimumDurationSeconds = 9223372037
+	if got := codes(overflowing); !slices.Equal(got, []string{"published_structure_invalid", "published_reference_invalid"}) {
+		t.Errorf("blockers of an overflowing minimum without a Location = %v, want one of each", got)
+	}
 }

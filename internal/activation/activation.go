@@ -332,28 +332,31 @@ func structuralBlockers(state store.ActivationPreflightState) []Finding {
 }
 
 // publishedSessionViolations applies the Session rules to one Published
-// Session. A minimum duration that a time.Duration cannot hold is a
-// minimum duration violation.
+// Session.
 func publishedSessionViolations(session store.PublishedSession) []sessionrules.Violation {
-	const maximumDurationSeconds = int64((1<<63 - 1) / time.Second)
-	if int64(session.MinimumDurationSeconds) > maximumDurationSeconds {
-		return []sessionrules.Violation{{
-			Rule: sessionrules.RuleMinimumDuration, Facts: []string{sessionrules.FactMinimumDuration},
-			Message: "must fit within Planned Time",
-		}}
-	}
 	return sessionrules.Validate(sessionrules.Session{
 		Title: session.Title, Speaker: session.Speaker, Type: session.Type,
 		AudienceVisibility: session.AudienceVisibility,
 		PublicDetails:      session.PublicDetails, CrewNotes: session.CrewNotes,
 		PlannedStart: session.PlannedStart, PlannedEnd: session.PlannedEnd,
 		TimingPolicy:    session.TimingPolicy,
-		MinimumDuration: time.Duration(session.MinimumDurationSeconds) * time.Second,
+		MinimumDuration: minimumDuration(session.MinimumDurationSeconds),
 		StartBoundary:   session.StartBoundary, EndBoundary: session.EndBoundary,
 		UploadDeadline: session.UploadDeadline, SubmissionDeadline: session.SubmissionDeadline,
 		EntryDefault: session.EntryDefaultDisposition,
 		LaneCount:    len(session.LaneIDs), LocationCount: len(session.LocationIDs),
 	})
+}
+
+// minimumDuration converts seconds to a duration. A value that a duration
+// cannot hold becomes a negative duration, which the rules refuse, so the
+// other rules still run.
+func minimumDuration(seconds int) time.Duration {
+	const maximumSeconds = int64((1<<63 - 1) / time.Second)
+	if int64(seconds) > maximumSeconds {
+		return -1
+	}
+	return time.Duration(seconds) * time.Second
 }
 
 // classifyViolations reports whether the violations break a scalar rule,
