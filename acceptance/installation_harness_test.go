@@ -84,6 +84,7 @@ func buildBeamers(t *testing.T) string {
 	if beamersTestBinary == "" {
 		t.Fatal("acceptance binary is unavailable")
 	}
+	trackModuleSources(t)
 	return beamersTestBinary
 }
 
