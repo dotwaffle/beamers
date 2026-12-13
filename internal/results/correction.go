@@ -110,7 +110,7 @@ func publicItemMatchesRef(item PublicResultsItem, ref ResultItemRef) bool {
 		return item.NoPublicResults != nil &&
 			item.NoPublicResults.SessionID == ref.CompetitionSessionID
 	case ResultItemCompetitionAward, ResultItemEventAward:
-		return item.Award != nil
+		return item.Award != nil && item.Award.Key == ref.AwardKey
 	default:
 		return false
 	}
