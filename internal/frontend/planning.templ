@@ -824,8 +824,10 @@ templ Planning(page PlanningPage) {
 									@FieldError(page.Errors, "publish-changes")
 									<button type="submit">Preview publish</button>
 								</form>
-								@discardDraftChangesForm(page)
 							}
+						}
+						if len(page.effectiveChanges()) != 0 {
+							@discardDraftChangesForm(page)
 						}
 						if page.PublishPreview != nil {
 							<h3>Confirm publish</h3>
@@ -1423,6 +1425,19 @@ func reversible(change rundown.DraftChange) bool {
 	return change.PreviousValueJSON != "" && change.PreviousValueJSON != "null"
 }
 
+// effectiveChanges returns every Effective change of the Draft history,
+// newest first. Discard does not depend on what Publish can select now,
+// so the Publish preview, which stops at a Live target, is not the source.
+func (page PlanningPage) effectiveChanges() []rundown.DraftChange {
+	var changes []rundown.DraftChange
+	for _, entry := range page.DraftHistory.Changes {
+		if entry.Change.Status == "Effective" {
+			changes = append(changes, entry.Change)
+		}
+	}
+	return changes
+}
+
 // discardDraftChangesForm restores the prior value of selected Effective
 // changes. No change is selected by default.
 templ discardDraftChangesForm(page PlanningPage) {
@@ -1430,22 +1445,20 @@ templ discardDraftChangesForm(page PlanningPage) {
 		<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
 		<input type="hidden" name="action" value="discard-draft-changes"/>
 		<input type="hidden" name="command_id" value={ page.CommandID }/>
-		<input type="hidden" name="expected_draft_revision" value={ strconv.Itoa(page.CurrentPreview.DraftRevision) }/>
+		<input type="hidden" name="expected_draft_revision" value={ strconv.Itoa(page.DraftHistory.DraftRevision) }/>
 		<fieldset id="discard-changes" { page.Errors.Attributes("discard-changes")... }>
 			<legend>Discard Draft changes</legend>
-			for _, change := range page.CurrentPreview.Changes {
-				if change.Status == "Effective" {
-					if reversible(change) {
-						<label>
-							<input type="checkbox" name="change_id" value={ strconv.Itoa(change.ID) }/>
-							{ draftChangeSentence(change, newDraftEntityNames(page.Draft)) }
-						</label>
-					} else {
-						<p data-irreversible-change={ strconv.Itoa(change.ID) }>
-							{ draftChangeSentence(change, newDraftEntityNames(page.Draft)) }
-							{ " " }A new item cannot be discarded; delete it instead.
-						</p>
-					}
+			for _, change := range page.effectiveChanges() {
+				if reversible(change) {
+					<label>
+						<input type="checkbox" name="change_id" value={ strconv.Itoa(change.ID) }/>
+						{ draftChangeSentence(change, newDraftEntityNames(page.Draft)) }
+					</label>
+				} else {
+					<p data-irreversible-change={ strconv.Itoa(change.ID) }>
+						{ draftChangeSentence(change, newDraftEntityNames(page.Draft)) }
+						{ " " }A new item cannot be discarded; delete it instead.
+					</p>
 				}
 			}
 		</fieldset>
