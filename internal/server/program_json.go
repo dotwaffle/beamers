@@ -532,7 +532,11 @@ func (handlers programJSONHandlers) channel(
 		return programJSONChannelAnswer{}, err
 	}
 	statuses, err := handlers.displays.List(ctx, actor, handlers.displayStream)
-	if err != nil {
+	// An Account without a Crew role in the Active Event sees no Display
+	// summaries, as on the Session operations page.
+	if errors.Is(err, displays.ErrCrewRequired) {
+		statuses = nil
+	} else if err != nil {
 		return programJSONChannelAnswer{}, err
 	}
 	return programJSONChannelAnswer{Channel: programJSONChannelFrom(view, actor.ID, statuses)}, nil
