@@ -637,3 +637,106 @@ func TestExecuteMarksADomainRejectionEnvelopeAsReplayed(t *testing.T) {
 		t.Errorf("replay error of a success receipt = %v, Recorded = %t, want not Recorded", err, Recorded(err))
 	}
 }
+
+// countTableRows counts the rows of one table through a separate read
+// connection.
+func countTableRows(ctx context.Context, t *testing.T, dataDir, table string) int {
+	t.Helper()
+	database, err := sql.Open(
+		"sqlite",
+		"file:"+filepath.Join(dataDir, "beamers.db")+"?mode=ro&_pragma=busy_timeout(5000)",
+	)
+	if err != nil {
+		t.Fatalf("open raw SQLite database: %v", err)
+	}
+	defer func() {
+		if closeErr := database.Close(); closeErr != nil {
+			t.Errorf("close raw SQLite database: %v", closeErr)
+		}
+	}()
+	var count int
+	if err := database.QueryRowContext(
+		ctx, "SELECT count(*) FROM "+table,
+	).Scan(&count); err != nil {
+		t.Fatalf("count %s: %v", table, err)
+	}
+	return count
+}
+
+// TestExecuteAdmitRunsBeforeTheReceiptLookup guards the place of Plan.Admit:
+// it runs after the writer is held and before the Command Receipt lookup,
+// and its error rolls back with no receipt and no Audit Entry.
+func TestExecuteAdmitRunsBeforeTheReceiptLookup(t *testing.T) {
+	storage, actorID, ctx, dataDir := openExecutionTestStore(t)
+	now := time.Date(2026, time.July, 22, 12, 0, 0, 0, time.UTC)
+	identity := func(commandID, payload string) store.CommandIdentity {
+		return store.CommandIdentity{
+			ActorAccountID: actorID, CommandID: commandID,
+			PayloadHash: strings.Repeat(payload, 64), Action: "UpdateAccountProfile",
+			TargetType: "Account", TargetID: "1", Now: now,
+		}
+	}
+	applications := 0
+	plan := func(identity store.CommandIdentity, admit func() error) Plan[string] {
+		return Plan[string]{
+			Storage: storage, Identity: identity,
+			Authorization: Authorization{Facts: authz.Installation()},
+			Admit:         admit,
+			Replay:        func(outcome string) (string, error) { return outcome, nil },
+			Apply: func(*store.CommandTx) (Execution[string], error) {
+				applications++
+				return Success("applied", `"applied"`), nil
+			},
+		}
+	}
+	if _, err := Execute(ctx, plan(identity("admit-held", "a"), nil)); err != nil {
+		t.Fatalf("seed the receipt: %v", err)
+	}
+	receipts := countTableRows(ctx, t, dataDir, "command_receipts")
+	audits := countTableRows(ctx, t, dataDir, "audit_entries")
+	refused := errors.New("caller ended")
+
+	t.Run("conflicting receipt", func(t *testing.T) {
+		applications = 0
+		_, err := Execute(ctx, plan(identity("admit-held", "b"), func() error { return refused }))
+		if !errors.Is(err, refused) || Recorded(err) {
+			t.Fatalf("Execute error = %v (recorded %t), want the unrecorded Admit error", err, Recorded(err))
+		}
+		if got := countTableRows(ctx, t, dataDir, "audit_entries"); got != audits {
+			t.Fatalf("Audit Entries = %d, want %d", got, audits)
+		}
+		if got := countTableRows(ctx, t, dataDir, "command_receipts"); got != receipts {
+			t.Fatalf("receipts = %d, want %d", got, receipts)
+		}
+	})
+	t.Run("no receipt", func(t *testing.T) {
+		applications = 0
+		_, err := Execute(ctx, plan(identity("admit-fresh", "c"), func() error { return refused }))
+		if !errors.Is(err, refused) || Recorded(err) {
+			t.Fatalf("Execute error = %v, want the unrecorded Admit error", err)
+		}
+		if applications != 0 {
+			t.Fatalf("Apply ran %d times after Admit refused", applications)
+		}
+		if got := countTableRows(ctx, t, dataDir, "command_receipts"); got != receipts {
+			t.Fatalf("receipts = %d, want %d", got, receipts)
+		}
+	})
+	t.Run("nil Admit", func(t *testing.T) {
+		applications = 0
+		admitted := 0
+		admit := func() error { admitted++; return nil }
+		fresh, err := Execute(ctx, plan(identity("admit-nil", "d"), admit))
+		if err != nil || fresh != "applied" || applications != 1 || admitted != 1 {
+			t.Fatalf("fresh = %q, %v after %d applications, %d admissions", fresh, err, applications, admitted)
+		}
+		replayed, err := Execute(ctx, plan(identity("admit-nil", "d"), nil))
+		if err != nil || replayed != `"applied"` || applications != 1 {
+			t.Fatalf("replay = %q, %v after %d applications", replayed, err, applications)
+		}
+		_, err = Execute(ctx, plan(identity("admit-nil", "e"), nil))
+		if !errors.Is(err, store.ErrCommandConflict) || !Recorded(err) {
+			t.Fatalf("conflict error = %v, want the recorded conflict", err)
+		}
+	})
+}

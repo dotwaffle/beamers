@@ -70,6 +70,10 @@ type application struct {
 	// closing is set when a shutdown starts, and it is never cleared. A
 	// Restore or an upgrade that finishes later must not admit requests.
 	closing bool
+	// draining is set when the in-flight drain or a shutdown starts, and it
+	// is never cleared. An admission after it keeps refusing mutations and
+	// streams.
+	draining bool
 	// hostSocket accepts host commands. It is nil until Run creates it.
 	hostSocket *hostsocket.Server
 	// scheduledBackup is nil when the scheduled Backup is off. It is not
@@ -380,8 +384,8 @@ func (application *application) runRestoreMaintenance(
 	application.maintenanceKind = ""
 	application.restoring = false
 	application.accepting = reopened.StartupError() == nil
-	application.rejectMutations = false
-	application.rejectStreams = false
+	application.rejectMutations = application.draining
+	application.rejectStreams = application.draining
 	application.config.DisplayStream.Notify()
 	application.config.ScheduleStream.Notify()
 	application.mu.Unlock()
@@ -436,8 +440,8 @@ func (application *application) beginRestore(
 	application.maintenance = false
 	application.maintenanceKind = ""
 	application.accepting = installation != nil && installation.StartupError() == nil
-	application.rejectMutations = false
-	application.rejectStreams = false
+	application.rejectMutations = application.draining
+	application.rejectStreams = application.draining
 	application.mu.Unlock()
 	return nil, context.Cause(ctx)
 }
@@ -451,6 +455,16 @@ func waitClosed(ctx context.Context, done <-chan struct{}) bool {
 	case <-ctx.Done():
 		return false
 	}
+}
+
+// applyUpgrade applies a prepared upgrade. A test replaces it to reach the
+// upgrade admission without a schema change.
+var applyUpgrade = func(
+	ctx context.Context,
+	upgrade *operations.Upgrade,
+	approval operations.UpgradeApproval,
+) (operations.UpgradeResult, error) {
+	return upgrade.Apply(ctx, approval)
 }
 
 // errApplicationClosing means a shutdown started, so no Restore and no
@@ -506,7 +520,7 @@ func (application *application) applyPreparedUpgrade(
 	// the installation opens again. Stop the host socket first. A completed
 	// upgrade starts it again.
 	application.closeHostSocket()
-	result, err := upgrade.Apply(ctx, approval)
+	result, err := applyUpgrade(ctx, upgrade, approval)
 	if err != nil {
 		application.mu.Lock()
 		application.upgradeApplying = false
@@ -541,8 +555,8 @@ func (application *application) applyPreparedUpgrade(
 	application.maintenance = false
 	application.maintenanceKind = ""
 	application.upgradeApplying = false
-	application.rejectMutations = false
-	application.rejectStreams = false
+	application.rejectMutations = application.draining
+	application.rejectStreams = application.draining
 	application.mu.Unlock()
 	application.listenForHostCommands(context.WithoutCancel(ctx))
 	// The upgrade application starts with no installation, so the
@@ -608,6 +622,7 @@ func (application *application) beginShutdown() {
 	application.mu.Lock()
 	defer application.mu.Unlock()
 	application.closing = true
+	application.draining = true
 	application.accepting = false
 	application.maintenance = true
 	application.maintenanceKind = "shutdown"
@@ -625,6 +640,7 @@ func (application *application) beginShutdown() {
 func (application *application) beginInFlightDrain() (int, <-chan struct{}) {
 	application.mu.Lock()
 	defer application.mu.Unlock()
+	application.draining = true
 	application.rejectMutations = true
 	application.rejectStreams = true
 	for id := range application.persistent {

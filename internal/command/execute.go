@@ -108,6 +108,10 @@ type Plan[T any] struct {
 	// the Command Receipt lookup and before Apply. A replayed command returns
 	// its recorded outcome without being judged again.
 	Authorization Authorization
+	// Admit runs after the writer is held and before the Command Receipt lookup.
+	// An error from it rolls back with no receipt and no Audit Entry, and Execute
+	// returns it unrecorded.
+	Admit func() error
 	// Applied runs after a fresh application commits and never after a replay,
 	// so a caller can adopt in-memory state that only the applying execution
 	// produced. It runs before Notify.
@@ -141,6 +145,11 @@ func Execute[T any](ctx context.Context, plan Plan[T]) (T, error) {
 	defer func() {
 		_ = transaction.Rollback()
 	}()
+	if plan.Admit != nil {
+		if admitErr := plan.Admit(); admitErr != nil {
+			return zero, admitErr
+		}
+	}
 
 	original, retry, err := transaction.LookupReceipt(receiptContext, plan.Identity)
 	if errors.Is(err, store.ErrCommandConflict) {
