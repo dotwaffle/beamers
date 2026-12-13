@@ -139,6 +139,12 @@ func (commands *Commands) ImportICalendar(
 				return rejectICalendarImport(rejection{Code: "validation", Field: invalid.Field, Message: invalid.Message})
 			}
 			stored, editErr := transaction.EditDraft(actor.Context(ctx), EditDraftParams(actor.ID, normalized, identity.Now))
+			if ruleErr, broken := errors.AsType[*store.SessionRuleError](editErr); broken {
+				return rejectICalendarImport(sessionRuleRejection(ruleErr, importRuleAdvice(ruleErr)))
+			}
+			if errors.Is(editErr, store.ErrDraftReference) {
+				return rejectICalendarImport(draftReferenceRejection)
+			}
 			if editErr != nil {
 				return command.Execution[CSVImportResult]{}, editErr
 			}

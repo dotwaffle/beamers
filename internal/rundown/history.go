@@ -76,6 +76,10 @@ func (commands *Commands) changeDraftHistory(
 			} else {
 				stored, historyErr = transaction.DiscardDraftChanges(actor.Context(ctx), params)
 			}
+			if ruleErr, broken := errors.AsType[*store.SessionRuleError](historyErr); broken {
+				// The error rolls the command back, so it writes nothing.
+				return command.Execution[EditDraftResult]{}, rejectionError(sessionRuleRejection(ruleErr, ""))
+			}
 			if errors.Is(historyErr, store.ErrDraftReference) {
 				// The error rolls the command back, so it writes nothing.
 				return command.Execution[EditDraftResult]{}, rejectionError(draftReferenceRejection)

@@ -128,34 +128,45 @@ func (transaction *CommandTx) EditDraft(
 		Where(rundown.EventIDEQ(params.EventID)).
 		Only(ctx)
 	if ent.IsNotFound(err) {
-		current, err = transaction.transaction.Rundown.Create().
-			SetEventID(params.EventID).
-			Save(ctx)
+		current, err = nil, nil
 	}
 	if err != nil {
 		return EditDraftResult{}, opaqueError("load Rundown Draft", err)
 	}
 	// The command records a refusal from EditDraft together with the
-	// writes made before it, so every check runs before the Draft revision
-	// advances. After that, an error is opaque and rolls the command back.
+	// writes made before it, so every check runs before the first write:
+	// before the fallback Rundown and before the Draft revision advances.
+	// After that, an error is opaque and rolls the command back.
 	if referenceErr := transaction.validateDraftReferences(ctx, params); referenceErr != nil {
 		return EditDraftResult{}, referenceErr
 	}
-	if sessionErr := transaction.validateSessionDraftUpdates(ctx, params); sessionErr != nil {
+	if sessionErr := transaction.validateSessionDrafts(ctx, params); sessionErr != nil {
 		return EditDraftResult{}, sessionErr
 	}
-	if params.ExpectedDraftRevision > current.DraftRevision {
+	currentRevision := 0
+	if current != nil {
+		currentRevision = current.DraftRevision
+	}
+	if params.ExpectedDraftRevision > currentRevision {
 		return EditDraftResult{}, ErrDraftRevisionConflict
 	}
-	if params.ExpectedDraftRevision < current.DraftRevision {
+	if params.ExpectedDraftRevision < currentRevision {
 		overlaps, overlapErr := transaction.draftOverlaps(ctx, params, params.ExpectedDraftRevision)
 		if overlapErr != nil {
 			return EditDraftResult{}, overlapErr
 		}
 		if len(overlaps) > 0 {
 			return EditDraftResult{}, &DraftRevisionConflictError{
-				CurrentDraftRevision: current.DraftRevision, OverlappingChanges: overlaps,
+				CurrentDraftRevision: currentRevision, OverlappingChanges: overlaps,
 			}
+		}
+	}
+	if current == nil {
+		current, err = transaction.transaction.Rundown.Create().
+			SetEventID(params.EventID).
+			Save(ctx)
+		if err != nil {
+			return EditDraftResult{}, opaqueError("create Rundown Draft", err)
 		}
 	}
 	nextRevision := current.DraftRevision + 1
@@ -326,87 +337,208 @@ func (transaction *CommandTx) EditDraft(
 	return result, nil
 }
 
-// validateSessionDraftUpdates refuses Session updates that would leave a
-// Session in a configuration that its type does not allow or without a
-// Lane. It applies every update of one Session in order, as the write does.
-func (transaction *CommandTx) validateSessionDraftUpdates(
-	ctx context.Context,
-	params EditDraftParams,
-) error {
-	prospects := make(map[int]*sessionDraftProspect)
-	for _, input := range params.Sessions {
-		if input.ID <= 0 {
-			continue
+// validateSessionDrafts refuses an edit that would leave a Session Draft
+// that it creates or changes in breach of the Session rules. It runs
+// before the first write of the edit.
+func (transaction *CommandTx) validateSessionDrafts(ctx context.Context, params EditDraftParams) error {
+	loadSession := func(id int) (sessionFacts, error) {
+		state, err := transaction.transaction.SessionDraft.Query().
+			Where(
+				sessiondraft.SessionIDEQ(id),
+				sessiondraft.HasSessionWith(session.EventIDEQ(params.EventID)),
+			).
+			Only(ctx)
+		if ent.IsNotFound(err) {
+			return sessionFacts{}, ErrDraftReference
 		}
-		prospect, loaded := prospects[input.ID]
-		if !loaded {
-			state, err := transaction.transaction.SessionDraft.Query().
-				Where(
-					sessiondraft.SessionIDEQ(input.ID),
-					sessiondraft.HasSessionWith(session.EventIDEQ(params.EventID)),
-				).
-				Only(ctx)
-			if ent.IsNotFound(err) {
-				return ErrDraftReference
-			}
-			if err != nil {
-				return opaqueError("validate Session Draft configuration", err)
-			}
-			laneIDs, err := state.QueryLanes().IDs(ctx)
-			if err != nil {
-				return opaqueError("validate Session Draft Lanes", err)
-			}
-			prospect = &sessionDraftProspect{
-				configuration: sessionDraftConfigurationOf(state),
-				lanes:         make(map[DraftTarget]struct{}, len(laneIDs)),
-			}
-			for _, id := range laneIDs {
-				prospect.lanes[DraftTarget{ID: id}] = struct{}{}
-			}
-			prospects[input.ID] = prospect
+		if err != nil {
+			return sessionFacts{}, opaqueError("load Session Draft for its rules", err)
 		}
-		if err := prospect.apply(input); err != nil {
-			return err
+		laneIDs, err := state.QueryLanes().IDs(ctx)
+		if err != nil {
+			return sessionFacts{}, opaqueError("load Session Draft Lanes for its rules", err)
 		}
+		locationIDs, err := state.QueryLocations().IDs(ctx)
+		if err != nil {
+			return sessionFacts{}, opaqueError("load Session Draft Locations for its rules", err)
+		}
+		return sessionFactsOfDraft(state, laneIDs, locationIDs, nil), nil
+	}
+	laneLocation := func(id int) (int, error) {
+		state, err := transaction.transaction.Lane.Query().Where(lane.IDEQ(id)).QueryDraft().Only(ctx)
+		if err != nil {
+			return 0, opaqueError("load Lane Draft Location for Session rules", err)
+		}
+		return state.LocationID, nil
+	}
+	prospects, err := sessionDraftProspects(params, loadSession, laneLocation)
+	if err != nil {
+		return err
 	}
 	for _, prospect := range prospects {
-		if err := prospect.configuration.validate(); err != nil {
-			return err
-		}
-		if err := requireSessionDraftLane(len(prospect.lanes)); err != nil {
-			return err
+		if ruleErr := prospect.validate(); ruleErr != nil {
+			return ruleErr
 		}
 	}
 	return nil
 }
 
-// sessionDraftProspect is the Session Draft that the updates of one edit
-// make. A Lane that the edit creates is known by its reference.
+// sessionDraftProspect is the Session Draft that one edit makes. The edit
+// can name a Lane or Location that it creates only by its reference, so
+// the memberships are sets of targets.
 type sessionDraftProspect struct {
-	configuration sessionDraftConfiguration
-	lanes         map[DraftTarget]struct{}
+	sessionID int
+	ref       string
+	title     string
+	facts     sessionFacts
+	lanes     map[DraftTarget]struct{}
+	locations map[DraftTarget]struct{}
 }
 
+func (prospect *sessionDraftProspect) validate() error {
+	facts := prospect.facts.rules()
+	facts.LaneCount, facts.LocationCount = len(prospect.lanes), len(prospect.locations)
+	return sessionRuleError(prospect.sessionID, prospect.ref, prospect.title, facts)
+}
+
+// sessionDraftProspects builds the Session Draft of each Session that the
+// edit creates or updates, in the order that the edit first names them.
+// An update starts from the stored Session Draft and applies every update
+// of the edit in order, as the write does. A creation without an explicit
+// Location infers one from each of its Lanes, as createSessionDraft does:
+// the Location that the edit gives the Lane, or else the stored one.
+func sessionDraftProspects(
+	params EditDraftParams,
+	loadSession func(sessionID int) (sessionFacts, error),
+	laneLocation func(laneID int) (int, error),
+) ([]*sessionDraftProspect, error) {
+	moved := make(map[DraftTarget]DraftTarget, len(params.Lanes))
+	for _, input := range params.Lanes {
+		switch {
+		case input.ID <= 0:
+			moved[DraftTarget{Ref: input.Ref}] = input.Location
+		case containsString(input.UpdateFields, draftFactLocation):
+			moved[DraftTarget{ID: input.ID}] = input.Location
+		}
+	}
+	updated := make(map[int]*sessionDraftProspect)
+	prospects := make([]*sessionDraftProspect, 0, len(params.Sessions))
+	for _, input := range params.Sessions {
+		if input.ID <= 0 {
+			prospect, err := creationProspect(input, moved, laneLocation)
+			if err != nil {
+				return nil, err
+			}
+			prospects = append(prospects, prospect)
+			continue
+		}
+		prospect, loaded := updated[input.ID]
+		if !loaded {
+			facts, err := loadSession(input.ID)
+			if err != nil {
+				return nil, err
+			}
+			prospect = &sessionDraftProspect{
+				sessionID: input.ID, title: facts.title, facts: facts,
+				lanes: draftTargetSet(draftIDs(facts.laneIDs)), locations: draftTargetSet(draftIDs(facts.locationIDs)),
+			}
+			updated[input.ID] = prospect
+			prospects = append(prospects, prospect)
+		}
+		if err := prospect.apply(input); err != nil {
+			return nil, err
+		}
+	}
+	return prospects, nil
+}
+
+func creationProspect(
+	input SessionDraftCreate,
+	moved map[DraftTarget]DraftTarget,
+	laneLocation func(laneID int) (int, error),
+) (*sessionDraftProspect, error) {
+	prospect := &sessionDraftProspect{
+		ref: input.Ref, facts: sessionFactsOfCreation(input),
+		lanes: draftTargetSet(input.Lanes), locations: draftTargetSet(input.Locations),
+	}
+	if len(prospect.locations) > 0 {
+		return prospect, nil
+	}
+	for _, target := range input.Lanes {
+		if movedTo, found := moved[target]; found {
+			prospect.locations[movedTo] = struct{}{}
+			continue
+		}
+		if target.ID <= 0 {
+			// Reference validation refuses an unknown reference first. Count
+			// the Lane as its own Location, since every Lane has one.
+			prospect.locations[DraftTarget{Ref: "lane:" + target.Ref}] = struct{}{}
+			continue
+		}
+		locationID, err := laneLocation(target.ID)
+		if err != nil {
+			return nil, err
+		}
+		prospect.locations[DraftTarget{ID: locationID}] = struct{}{}
+	}
+	return prospect, nil
+}
+
+func draftTargetSet(targets []DraftTarget) map[DraftTarget]struct{} {
+	set := make(map[DraftTarget]struct{}, len(targets))
+	for _, target := range targets {
+		set[target] = struct{}{}
+	}
+	return set
+}
+
+// apply sets each fact that the update selects, as updateSessionDraft and
+// updateSessionMemberships do.
 func (prospect *sessionDraftProspect) apply(input SessionDraftCreate) error {
+	facts := &prospect.facts
 	for _, selected := range input.UpdateFields {
 		switch selected {
-		case "type":
-			prospect.configuration.sessionType = input.Type
+		case draftFactTitle:
+			facts.title = input.Title
+		case draftFactSpeaker:
+			facts.speaker = input.Speaker
+		case draftFactType:
+			facts.sessionType = input.Type
+		case draftFactAudienceVisibility:
+			facts.audienceVisibility = input.AudienceVisibility
+		case draftFactPublicDetails:
+			facts.publicDetails = input.PublicDetails
+		case draftFactCrewNotes:
+			facts.crewNotes = input.CrewNotes
+		case draftFactPlannedStart:
+			facts.plannedStart = input.PlannedStart
+		case draftFactPlannedEnd:
+			facts.plannedEnd = input.PlannedEnd
+		case draftFactTimingPolicy:
+			facts.timingPolicy = input.TimingPolicy
+		case draftFactMinimumDuration:
+			facts.minimumDurationSeconds = input.MinimumDurationSeconds
+		case draftFactStartBoundary:
+			facts.startBoundary = input.StartBoundary
+		case draftFactEndBoundary:
+			facts.endBoundary = input.EndBoundary
 		case "upload_deadline":
-			prospect.configuration.uploadDeadline = input.UploadDeadline
+			facts.uploadDeadline = input.UploadDeadline
 		case "submission_deadline":
-			prospect.configuration.submissionDeadline = input.SubmissionDeadline
+			facts.submissionDeadline = input.SubmissionDeadline
 		case "entry_default_disposition":
-			prospect.configuration.entryDefaultDisposition = input.EntryDefaultDisposition
+			facts.entryDefault = input.EntryDefaultDisposition
 		}
 	}
 	for _, membership := range []struct {
 		field   string
 		targets []DraftTarget
+		set     map[DraftTarget]struct{}
+		adding  bool
 	}{
-		{"add_lanes", input.AddLanes}, {"remove_lanes", input.RemoveLanes},
-		{"add_locations", input.AddLocations}, {"remove_locations", input.RemoveLocations},
-		{"add_tracks", input.AddTracks}, {"remove_tracks", input.RemoveTracks},
+		{"add_lanes", input.AddLanes, prospect.lanes, true}, {"remove_lanes", input.RemoveLanes, prospect.lanes, false},
+		{"add_locations", input.AddLocations, prospect.locations, true}, {"remove_locations", input.RemoveLocations, prospect.locations, false},
+		{"add_tracks", input.AddTracks, nil, true}, {"remove_tracks", input.RemoveTracks, nil, false},
 	} {
 		if !containsString(input.UpdateFields, membership.field) {
 			continue
@@ -414,12 +546,14 @@ func (prospect *sessionDraftProspect) apply(input SessionDraftCreate) error {
 		if len(membership.targets) == 0 {
 			return ErrDraftReference
 		}
+		if membership.set == nil {
+			continue
+		}
 		for _, target := range membership.targets {
-			switch membership.field {
-			case "add_lanes":
-				prospect.lanes[target] = struct{}{}
-			case "remove_lanes":
-				delete(prospect.lanes, target)
+			if membership.adding {
+				membership.set[target] = struct{}{}
+			} else {
+				delete(membership.set, target)
 			}
 		}
 	}
@@ -432,14 +566,6 @@ type sessionDraftConfiguration struct {
 	sessionType                        string
 	uploadDeadline, submissionDeadline time.Time
 	entryDefaultDisposition            string
-}
-
-func sessionDraftConfigurationOf(state *ent.SessionDraft) sessionDraftConfiguration {
-	return sessionDraftConfiguration{
-		sessionType:    string(state.Type),
-		uploadDeadline: state.UploadDeadline, submissionDeadline: state.SubmissionDeadline,
-		entryDefaultDisposition: string(state.EntryDefaultDisposition),
-	}
 }
 
 // validate refuses a configuration that the Session type does not allow:

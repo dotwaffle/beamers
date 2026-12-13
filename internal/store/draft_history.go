@@ -155,21 +155,23 @@ func (transaction *CommandTx) changeDraftHistory(ctx context.Context, params Dra
 	return result, nil
 }
 
-// validateSessionDraft refuses a Session Draft that a Draft edit would
-// refuse to make, with the error that the edit gives.
+// validateSessionDraft refuses a Session Draft that breaks the Session
+// rules, with the error that a Draft edit gives.
 func (transaction *CommandTx) validateSessionDraft(ctx context.Context, sessionID int) error {
 	state, err := transaction.transaction.SessionDraft.Query().Where(sessiondraft.SessionIDEQ(sessionID)).Only(ctx)
 	if err != nil {
 		return opaqueError("load restored Session Draft", err)
 	}
-	if configurationErr := sessionDraftConfigurationOf(state).validate(); configurationErr != nil {
-		return configurationErr
-	}
-	laneCount, err := state.QueryLanes().Count(ctx)
+	laneIDs, err := state.QueryLanes().IDs(ctx)
 	if err != nil {
-		return opaqueError("count restored Session Draft Lanes", err)
+		return opaqueError("load restored Session Draft Lanes", err)
 	}
-	return requireSessionDraftLane(laneCount)
+	locationIDs, err := state.QueryLocations().IDs(ctx)
+	if err != nil {
+		return opaqueError("load restored Session Draft Locations", err)
+	}
+	facts := sessionFactsOfDraft(state, laneIDs, locationIDs, nil)
+	return sessionRuleError(sessionID, "", state.Title, facts.rules())
 }
 
 func (transaction *CommandTx) restoreMembershipDependency(ctx context.Context, inverse *ent.DraftChange, restored json.RawMessage) error {

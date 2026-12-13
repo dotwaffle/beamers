@@ -40,10 +40,18 @@ var rundownAuthorizationRejections = command.RejectionTable{
 // DraftRevisionConflictError describes current overlapping facts for a stale edit.
 type DraftRevisionConflictError = store.DraftRevisionConflictError
 
-// ValidationError describes one actionable invalid Draft field.
+// ValidationError describes one actionable invalid Draft field. A
+// refusal by a Session rule also names the Session, the rule and the
+// Draft facts that the rule reads.
 type ValidationError struct {
 	Field   string
 	Message string
+	// SessionID names an existing Session, and SessionRef a Session that
+	// the edit creates.
+	SessionID  int
+	SessionRef string
+	Rule       string
+	Facts      []string
 }
 
 // Error implements error.
@@ -265,6 +273,10 @@ type rejection struct {
 	Code                 string        `json:"code"`
 	Field                string        `json:"field,omitempty"`
 	Message              string        `json:"message,omitempty"`
+	SessionID            int           `json:"session_id,omitempty"`
+	SessionRef           string        `json:"session_ref,omitempty"`
+	Rule                 string        `json:"rule,omitempty"`
+	Facts                []string      `json:"facts,omitempty"`
 	CurrentDraftRevision int           `json:"current_draft_revision,omitempty"`
 	OverlappingChanges   []DraftChange `json:"overlapping_changes,omitempty"`
 }
@@ -305,6 +317,9 @@ func (commands *Commands) EditDraft(
 				return editDraftRejection(rejection{Code: "validation", Field: invalid.Field, Message: invalid.Message})
 			}
 			stored, editErr := transaction.EditDraft(actor.Context(ctx), EditDraftParams(actor.ID, normalized, identity.Now))
+			if ruleErr, broken := errors.AsType[*store.SessionRuleError](editErr); broken {
+				return editDraftRejection(sessionRuleRejection(ruleErr, ""))
+			}
 			if errors.Is(editErr, store.ErrDraftReference) {
 				return editDraftRejection(draftReferenceRejection)
 			}
@@ -335,6 +350,26 @@ func (commands *Commands) EditDraft(
 // unknown structure or that the Session type does not allow.
 var draftReferenceRejection = rejection{
 	Code: "validation", Field: "references", Message: "must identify Draft structure in this Event",
+}
+
+// sessionRuleRejection is the validation refusal of a Session that breaks
+// a Session rule. It names the first violation, its field and the
+// Session. The advice follows the rule message, for a caller that cannot
+// change the facts that the rule reads.
+func sessionRuleRejection(ruleErr *store.SessionRuleError, advice string) rejection {
+	rejected := rejection{
+		Code: "validation", Field: "sessions", Message: "must satisfy the Session rules",
+		SessionID: ruleErr.SessionID, SessionRef: ruleErr.SessionRef,
+	}
+	if len(ruleErr.Violations) > 0 {
+		first := ruleErr.Violations[0]
+		rejected.Field, rejected.Message = violationField(first), first.Message
+		rejected.Rule, rejected.Facts = first.Rule, first.Facts
+	}
+	if advice != "" {
+		rejected.Message += "; " + advice
+	}
+	return rejected
 }
 
 func editDraftRejection(rejected rejection) (command.Execution[EditDraftResult], error) {
@@ -377,7 +412,11 @@ func rejectionError(rejected rejection) error {
 		}
 		return ErrDraftRevisionConflict
 	case "validation":
-		return &ValidationError{Field: rejected.Field, Message: rejected.Message}
+		return &ValidationError{
+			Field: rejected.Field, Message: rejected.Message,
+			SessionID: rejected.SessionID, SessionRef: rejected.SessionRef,
+			Rule: rejected.Rule, Facts: rejected.Facts,
+		}
 	default:
 		return errors.New("edit Draft command was rejected")
 	}

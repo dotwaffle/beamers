@@ -63,6 +63,43 @@ func SetDraftChangeBefore(ctx context.Context, path string, changeID int, before
 	})
 }
 
+// SetSessionDraftMinimumDuration replaces the minimum duration of one
+// Session Draft, so a test can hold a Session Draft that breaks a Session
+// rule, as data from before the rule can.
+func SetSessionDraftMinimumDuration(ctx context.Context, path string, sessionID, seconds int) error {
+	if sessionID <= 0 {
+		return errors.New("session ID must be positive")
+	}
+	return updateOneRow(ctx, path, "set Session Draft minimum duration",
+		"UPDATE session_drafts SET minimum_duration_seconds = ? WHERE session_id = ?", seconds, sessionID)
+}
+
+// DeleteRundown removes the Rundown of one Event that has no Draft
+// structure, as an Event from before Event creation made its Rundown.
+func DeleteRundown(ctx context.Context, path string, eventID int) error {
+	if eventID <= 0 {
+		return errors.New("event ID must be positive")
+	}
+	return updateOneRow(ctx, path, "delete Rundown", "DELETE FROM rundowns WHERE event_id = ?", eventID)
+}
+
+func updateOneRow(ctx context.Context, path, action, statement string, arguments ...any) error {
+	return mutateSchema(path, func(database *sql.DB) error {
+		result, err := database.ExecContext(ctx, statement, arguments...)
+		if err != nil {
+			return fmt.Errorf("%s: %w", action, err)
+		}
+		updated, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("read %s count: %w", action, err)
+		}
+		if updated != 1 {
+			return fmt.Errorf("%s: changed %d rows", action, updated)
+		}
+		return nil
+	})
+}
+
 // MarkSchemaNewer makes an initialized fixture newer than the executable.
 func MarkSchemaNewer(ctx context.Context, path string) error {
 	return mutateSchema(path, func(database *sql.DB) error {
