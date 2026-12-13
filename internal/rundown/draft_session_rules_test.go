@@ -273,3 +273,69 @@ func TestICalendarImportRefusesASessionThatItCannotMakeValid(t *testing.T) {
 		t.Fatalf("import of a speaker for a broken Session = %v, want the rule refusal with Planning advice", err)
 	}
 }
+
+// TestHistoryChecksTheSessionRulesBeforeItWrites pins that Revert and
+// Discard check the Session Draft that they would leave before their
+// first write. The refusal is recorded, writes nothing else, and replays
+// from its receipt. A success receipt still replays its bare result.
+func TestHistoryChecksTheSessionRulesBeforeItWrites(t *testing.T) {
+	for _, name := range []string{"revert", "discard"} {
+		t.Run(name+" the end extension", func(t *testing.T) {
+			harness := newSessionTypeHarness(t)
+			extension := harness.edit(rundown.SessionDraftInput{
+				PlannedEnd: factStart.Add(3 * time.Hour), UpdateFields: []string{"planned_end"},
+			})["planned_end"]
+			later := harness.edit(rundown.SessionDraftInput{
+				PlannedStart: factStart.Add(150 * time.Minute), UpdateFields: []string{"planned_start"},
+			})["planned_start"]
+			revision, statuses, before := harness.revision(), harness.historyStatuses(), harness.draftSession()
+			input := rundown.DraftHistoryInput{
+				EventID: harness.eventID, CommandID: harness.commandID(name),
+				ExpectedDraftRevision: revision, ChangeIDs: []int{extension},
+			}
+			run := func() error {
+				var err error
+				if name == "revert" {
+					_, err = harness.commands.RevertDraftChange(t.Context(), harness.actor, input)
+				} else {
+					_, err = harness.commands.DiscardDraftChanges(t.Context(), harness.actor, input)
+				}
+				return err
+			}
+			requireRule := func(step string, err error) {
+				t.Helper()
+				var invalid *rundown.ValidationError
+				if !errors.As(err, &invalid) || invalid.Field != "sessions.planned_end" || invalid.Rule != "planned_time" ||
+					invalid.SessionID != harness.targetID || invalid.Message != "must be after planned_start" {
+					t.Fatalf("%s %s of the end extension = %v, want the Planned Time refusal", step, name, err)
+				}
+			}
+			requireRule("first", run())
+			if after := harness.revision(); after != revision {
+				t.Errorf("Draft revision = %d, want %d", after, revision)
+			}
+			if after := harness.historyStatuses(); !slices.Equal(after, statuses) {
+				t.Errorf("Draft history = %v, want %v", after, statuses)
+			}
+			if after := harness.draftSession(); !after.PlannedStart.Equal(before.PlannedStart) || !after.PlannedEnd.Equal(before.PlannedEnd) {
+				t.Errorf("Draft Planned Time = %v-%v, want %v-%v", after.PlannedStart, after.PlannedEnd, before.PlannedStart, before.PlannedEnd)
+			}
+			// Discarding the later start makes the restore valid, so only
+			// the receipt refuses the same command again.
+			discard := rundown.DraftHistoryInput{
+				EventID: harness.eventID, CommandID: harness.commandID("discard-later"),
+				ExpectedDraftRevision: revision, ChangeIDs: []int{later},
+			}
+			discarded, err := harness.commands.DiscardDraftChanges(t.Context(), harness.actor, discard)
+			if err != nil {
+				t.Fatalf("discard the later start: %v", err)
+			}
+			requireRule("replayed", run())
+			replayed, err := harness.commands.DiscardDraftChanges(t.Context(), harness.actor, discard)
+			if err != nil || replayed.DraftRevision != discarded.DraftRevision || len(replayed.Changes) != 1 ||
+				replayed.Changes[0] != discarded.Changes[0] {
+				t.Errorf("replayed Discard = %+v, %v, want %+v", replayed, err, discarded)
+			}
+		})
+	}
+}

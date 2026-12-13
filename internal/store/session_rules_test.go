@@ -2,9 +2,11 @@ package store
 
 import (
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/dotwaffle/beamers/ent"
 	"github.com/dotwaffle/beamers/internal/sessionrules"
 )
 
@@ -140,5 +142,59 @@ func TestCreationProspectInfersTheLocationThatTheEditGivesItsLane(t *testing.T) 
 	prospect, err = creationProspect(created, map[DraftTarget]DraftTarget{{ID: 3}: {Ref: "side"}, {Ref: "new"}: {ID: 9}}, stored)
 	if err != nil || len(prospect.locations) != 2 {
 		t.Fatalf("inferred Locations = %v, %v, want the Location of each Lane", prospect.locations, err)
+	}
+}
+
+func historyChange(id int, factKey, before string) *ent.DraftChange {
+	return &ent.DraftChange{
+		ID: id, TargetType: draftTargetSession, TargetID: 7, FactKey: factKey,
+		PayloadJSON: `{"before":` + before + `,"after":null}`,
+	}
+}
+
+// TestHistoryProspectsRestoreEachChangeInOrder pins that the history check
+// restores every selected change in ID order, as the writes do, including
+// one membership and a whole membership list.
+func TestHistoryProspectsRestoreEachChangeInOrder(t *testing.T) {
+	stored := sessionFactsOfCreation(validSessionCreate())
+	stored.locationIDs = []int{4}
+	load := func(id int) (sessionFacts, error) {
+		if id != 7 {
+			return sessionFacts{}, ErrDraftReference
+		}
+		return stored, nil
+	}
+	late := strconv.Quote(ruleStart.Add(2 * time.Hour).Format(time.RFC3339))
+	tests := []struct {
+		name    string
+		changes []*ent.DraftChange
+		want    string
+	}{
+		{"restore a start after the end", []*ent.DraftChange{historyChange(1, "planned_start", late)}, sessionrules.RulePlannedTime},
+		{"restore the end too", []*ent.DraftChange{
+			historyChange(1, "planned_start", late),
+			historyChange(2, "planned_end", strconv.Quote(ruleStart.Add(3*time.Hour).Format(time.RFC3339))),
+		}, ""},
+		{"remove the only Location", []*ent.DraftChange{historyChange(1, "locations:4", "false")}, sessionrules.RuleLocations},
+		{"restore an empty Lane list", []*ent.DraftChange{historyChange(1, "lanes", "[]")}, sessionrules.RuleLanes},
+		{"replace the Lane list", []*ent.DraftChange{historyChange(1, "lanes", "[]"), historyChange(2, "lanes:5", "true")}, ""},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			prospects, err := historySessionProspects(test.changes, load)
+			if err != nil || len(prospects) != 1 {
+				t.Fatalf("history prospects = %v, %v, want one Session", prospects, err)
+			}
+			got := ""
+			if violations := sessionrules.Validate(prospects[0].facts.rules()); len(violations) > 0 {
+				got = violations[0].Rule
+			}
+			if got != test.want {
+				t.Errorf("first broken rule = %q, want %q", got, test.want)
+			}
+		})
+	}
+	if _, err := historySessionProspects([]*ent.DraftChange{historyChange(1, "title", "null")}, load); !errors.Is(err, ErrDraftChangeIrreversible) {
+		t.Errorf("prospect of a change without a prior value = %v, want %v", err, ErrDraftChangeIrreversible)
 	}
 }

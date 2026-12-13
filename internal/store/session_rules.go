@@ -1,7 +1,11 @@
 package store
 
 import (
+	"encoding/json"
+	"errors"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/dotwaffle/beamers/ent"
@@ -108,6 +112,100 @@ func minimumDuration(seconds int) time.Duration {
 		return -1
 	}
 	return time.Duration(seconds) * time.Second
+}
+
+// apply sets one fact from its recorded value: a scalar fact, one
+// membership (lanes:N), or a whole membership list (lanes), which
+// replaces the list.
+func (facts *sessionFacts) apply(factKey string, encoded json.RawMessage) error {
+	family, encodedID, membership := strings.Cut(factKey, ":")
+	if membership {
+		id, err := strconv.Atoi(encodedID)
+		if err != nil {
+			return errors.New("decode Session membership fact key")
+		}
+		var present bool
+		if err = json.Unmarshal(encoded, &present); err != nil {
+			return errors.New("decode Session membership fact")
+		}
+		ids := facts.membership(family)
+		if ids == nil {
+			return errors.New("unsupported Session membership fact")
+		}
+		*ids = setMembershipID(*ids, id, present)
+		return nil
+	}
+	var destination any
+	switch factKey {
+	case draftFactTitle:
+		destination = &facts.title
+	case draftFactSpeaker:
+		destination = &facts.speaker
+	case draftFactType:
+		destination = &facts.sessionType
+	case draftFactAudienceVisibility:
+		destination = &facts.audienceVisibility
+	case draftFactPublicDetails:
+		destination = &facts.publicDetails
+	case draftFactCrewNotes:
+		destination = &facts.crewNotes
+	case draftFactPlannedStart:
+		destination = &facts.plannedStart
+	case draftFactPlannedEnd:
+		destination = &facts.plannedEnd
+	case draftFactTimingPolicy:
+		destination = &facts.timingPolicy
+	case draftFactMinimumDuration:
+		destination = &facts.minimumDurationSeconds
+	case draftFactStartBoundary:
+		destination = &facts.startBoundary
+	case draftFactEndBoundary:
+		destination = &facts.endBoundary
+	case "upload_deadline":
+		destination = &facts.uploadDeadline
+	case "submission_deadline":
+		destination = &facts.submissionDeadline
+	case "entry_default_disposition":
+		destination = &facts.entryDefault
+	case draftFactLanes, draftFactLocations, draftFactTracks:
+		var ids []int
+		if err := json.Unmarshal(encoded, &ids); err != nil {
+			return errors.New("decode Session membership list")
+		}
+		*facts.membership(factKey) = ids
+		return nil
+	default:
+		return errors.New("unsupported Session fact")
+	}
+	if err := json.Unmarshal(encoded, destination); err != nil {
+		return errors.New("decode Session fact")
+	}
+	return nil
+}
+
+func (facts *sessionFacts) membership(family string) *[]int {
+	switch family {
+	case draftFactLanes:
+		return &facts.laneIDs
+	case draftFactLocations:
+		return &facts.locationIDs
+	case draftFactTracks:
+		return &facts.trackIDs
+	default:
+		return nil
+	}
+}
+
+// setMembershipID returns the IDs with or without one ID. It does not
+// change the given slice, which another copy of the facts can share.
+func setMembershipID(ids []int, id int, present bool) []int {
+	if present {
+		if slices.Contains(ids, id) {
+			return ids
+		}
+		return append(slices.Clip(ids), id)
+	}
+	return slices.DeleteFunc(slices.Clone(ids), func(candidate int) bool { return candidate == id })
 }
 
 // sessionRuleError returns the refusal of a Session that breaks the
