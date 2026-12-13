@@ -1,6 +1,8 @@
 package results
 
 import (
+	"errors"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -123,5 +125,48 @@ func TestBuildPublicResultsModelFormatsPublicScoresAndIndependentAwards(t *testi
 	if model.Items[1].Award == nil ||
 		model.Items[1].Award.Name != "Community Award" {
 		t.Fatalf("independent Award = %+v", model.Items[1])
+	}
+}
+
+func TestBuildPublicResultsModelRequiresIncreasingPositions(t *testing.T) {
+	tests := []struct {
+		name    string
+		orders  []int
+		wantErr bool
+	}{
+		{name: "gaps", orders: []int{2, 4}},
+		{name: "equal", orders: []int{2, 2}, wantErr: true},
+		{name: "decreasing", orders: []int{3, 2}, wantErr: true},
+		{name: "zero", orders: []int{0}, wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			source := PublicResultsSource{
+				EventID: 41, EventSlug: "demo", EventName: "Demo",
+				Revision: 1, Status: ResultsPublicationPartial,
+			}
+			for index, order := range test.orders {
+				key := "award-" + strconv.Itoa(index)
+				source.Items = append(source.Items, PublicResultsSourceItem{
+					Ref: ResultItemRef{
+						Kind: ResultItemEventAward, AwardKey: key,
+						DisplayOrder: order,
+					},
+					Award: &PublicResultsSourceAward{
+						Key: key, Name: "Award", Recipients: []string{"Aurora"},
+					},
+				})
+			}
+			model, err := BuildPublicResultsModel(source)
+			if test.wantErr {
+				if !errors.Is(err, ErrResultsRendering) {
+					t.Fatalf("public Results model error = %v", err)
+				}
+				return
+			}
+			if err != nil || len(model.Items) != len(test.orders) {
+				t.Fatalf("public Results model = %+v, %v", model, err)
+			}
+		})
 	}
 }

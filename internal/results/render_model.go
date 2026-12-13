@@ -81,10 +81,14 @@ func BuildPublicResultsModel(
 		PublishedAt: source.PublishedAt,
 		Items:       make([]PublicResultsItem, 0, len(source.Items)),
 	}
-	for index, sourceItem := range source.Items {
-		if sourceItem.Ref.DisplayOrder != index+1 {
+	// Each released item keeps its position in the locked publication order.
+	// A partial release can therefore have gaps between the positions.
+	previousOrder := 0
+	for _, sourceItem := range source.Items {
+		if sourceItem.Ref.DisplayOrder <= previousOrder {
 			return PublicResultsPublication{}, ErrResultsRendering
 		}
+		previousOrder = sourceItem.Ref.DisplayOrder
 		item, err := buildPublicResultsItem(sourceItem)
 		if err != nil {
 			return PublicResultsPublication{}, err

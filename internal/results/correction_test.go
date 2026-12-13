@@ -169,6 +169,67 @@ func TestBuildCorrectedResultsPublicationRejectsRetraction(t *testing.T) {
 	}
 }
 
+func TestBuildCorrectedResultsPublicationKeepsPublishedPositions(t *testing.T) {
+	published := correctionTestPublication()
+	award := ResultItemRef{
+		Kind: ResultItemEventAward, AwardKey: "community", DisplayOrder: 2,
+	}
+	competition := ResultItemRef{
+		Kind: ResultItemCompetition, CompetitionSessionID: 10, DisplayOrder: 4,
+	}
+	current := published
+	current.Items = []PublicResultsItem{published.Items[1], published.Items[0]}
+	order := []ResultItemRef{award, competition}
+	tests := []struct {
+		name     string
+		proposed []ResultItemRef
+		items    []PublicResultsItem
+		wantErr  bool
+	}{
+		{
+			name:     "published positions",
+			proposed: []ResultItemRef{award, competition},
+			items:    current.Items,
+		},
+		{
+			name: "reorder between published positions",
+			proposed: []ResultItemRef{
+				{Kind: ResultItemCompetition, CompetitionSessionID: 10, DisplayOrder: 2},
+				{Kind: ResultItemEventAward, AwardKey: "community", DisplayOrder: 4},
+			},
+			items: []PublicResultsItem{current.Items[1], current.Items[0]},
+		},
+		{
+			name: "renumbered from one",
+			proposed: []ResultItemRef{
+				{Kind: ResultItemEventAward, AwardKey: "community", DisplayOrder: 1},
+				{Kind: ResultItemCompetition, CompetitionSessionID: 10, DisplayOrder: 2},
+			},
+			items:   current.Items,
+			wantErr: true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := BuildCorrectedResultsPublication(
+				current,
+				order,
+				CorrectionProposal{
+					PublicationOrder: test.proposed,
+					Items:            test.items,
+					Template:         DefaultResultsTextTemplate(),
+					CrewReason:       "Check the published positions.",
+				},
+				time.Now(),
+			)
+			if test.wantErr != errors.Is(err, ErrResultsCorrection) ||
+				!test.wantErr && err != nil {
+				t.Fatalf("Results Correction error = %v, want error %t", err, test.wantErr)
+			}
+		})
+	}
+}
+
 func TestCorrectedPublicationOrderPreservesUnreleasedItems(t *testing.T) {
 	locked := prizegivingItemRefInputs([]ResultItemRef{
 		{Kind: ResultItemCompetition, CompetitionSessionID: 10, DisplayOrder: 1},
