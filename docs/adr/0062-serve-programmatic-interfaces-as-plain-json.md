@@ -56,7 +56,8 @@ It also removed the Connect dependencies `connectrpc.com/connect` and `connectrp
 No route serves an old procedure path.
 The path answers 404, and a browser gets the HTML recovery page.
 
-One `otelhttp` handler on each listener traces every request.
+An `otelhttp` handler wraps the private listener and the public listener, and traces every request on them.
+The HTTP server on the host Unix socket has no `otelhttp` handler.
 The `rpc.server.*` metrics and the span names of the procedures stopped.
 A form route reports under the `http.server.*` metrics and the span name of its listener.
 

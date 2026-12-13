@@ -633,7 +633,8 @@ One structured `slog.Logger` writes authoritatively to standard error.
 When configured, `otelslog` also exports the same records over OTLP so logs correlate with OpenTelemetry traces and metrics.
 Telemetry is optional, bounded, and never blocks live control.
 
-One `otelhttp` handler on each listener instruments every inbound HTTP request.
+An `otelhttp` handler wraps the private listener and the public listener, and instruments every inbound HTTP request on them.
+The HTTP server on the host Unix socket has no `otelhttp` handler.
 Database instrumentation uses `otelsql` with query text, bind values, DSNs, credentials, and low-value spans disabled.
 Telemetry excludes secrets, Attachment contents, and unbounded-cardinality attributes.
 
