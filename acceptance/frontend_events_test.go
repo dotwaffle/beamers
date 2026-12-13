@@ -1716,8 +1716,9 @@ func TestBrowserPlansAndPublishesEvent(t *testing.T) {
 		}
 	}
 
-	const csvMappings = "kind=record_type\nkey=external_key\ntitle=title\nstart=planned_start\nend=planned_end\nlane=lane\nlocation=location"
-	const csvData = "kind,key,title,start,end,lane,location\nSession,browser-session,Imported Session,2026-08-21T11:00:00+02:00,2026-08-21T11:30:00+02:00,Main Stage,Hall Alpha\n"
+	// The key column name holds "=", so a mapping line splits at its last "=".
+	const csvMappings = "kind=record_type\nid=vendor=external_key\ntitle=title\nstart=planned_start\nend=planned_end\nlane=lane\nlocation=location"
+	const csvData = "kind,id=vendor,title,start,end,lane,location\nSession,browser-session,Imported Session,2026-08-21T11:00:00+02:00,2026-08-21T11:30:00+02:00,Main Stage,Hall Alpha\n"
 	invalidCSV := postFrontendForm(t, administrator, server.address, path, url.Values{
 		"csrf_token":   {requireFrontendCSRF(t, page)},
 		"action":       {"csv-preview"},
@@ -1789,14 +1790,27 @@ func TestBrowserPlansAndPublishesEvent(t *testing.T) {
 		t.Fatalf("CSV Draft = %d %q", page.status, page.body)
 	}
 
-	const icalendarData = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:browser-ical\r\nDTSTART:20260821T120000Z\r\nDTEND:20260821T123000Z\r\nSUMMARY:iCalendar Session\r\nLOCATION:Main Stage\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-	icalendarPreview := postFrontendForm(t, administrator, server.address, path, url.Values{
+	// The UID holds a comma and the start is a repeated local time, so the
+	// import needs an occurrence choice that splits at its last two commas.
+	const icalendarData = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:browser,ical\r\nDTSTART;TZID=Europe/Berlin:20261025T023000\r\nDTEND;TZID=Europe/Berlin:20261025T035000\r\nSUMMARY:iCalendar Session\r\nLOCATION:Main Stage\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	const icalendarChoices = "browser,ical,DTSTART,Earlier"
+	unchosen := postFrontendForm(t, administrator, server.address, path, url.Values{
 		"csrf_token":     {requireFrontendCSRF(t, page)},
 		"action":         {"icalendar-preview"},
 		"icalendar_data": {icalendarData},
 	})
+	if unchosen.status != http.StatusOK || !strings.Contains(unchosen.body, "is ambiguous in Europe/Berlin") {
+		t.Fatalf("iCalendar preview without an occurrence choice = %d %q", unchosen.status, unchosen.body)
+	}
+	icalendarPreview := postFrontendForm(t, administrator, server.address, path, url.Values{
+		"csrf_token":        {requireFrontendCSRF(t, page)},
+		"action":            {"icalendar-preview"},
+		"icalendar_data":    {icalendarData},
+		"icalendar_choices": {icalendarChoices},
+	})
 	if icalendarPreview.status != http.StatusOK ||
 		!strings.Contains(icalendarPreview.body, "iCalendar Session") ||
+		strings.Contains(icalendarPreview.body, "is ambiguous") ||
 		!strings.Contains(icalendarPreview.body, "<details open><summary>iCalendar import") ||
 		!strings.Contains(icalendarPreview.body, "Confirm iCalendar import") {
 		t.Fatalf("iCalendar preview = %d %q", icalendarPreview.status, icalendarPreview.body)
@@ -1814,6 +1828,7 @@ func TestBrowserPlansAndPublishesEvent(t *testing.T) {
 	icalendarConfirmation.Set("action", "icalendar-import")
 	icalendarConfirmation.Set("command_id", "browser-import-icalendar")
 	icalendarConfirmation.Set("icalendar_data", icalendarData)
+	icalendarConfirmation.Set("icalendar_choices", icalendarChoices)
 	invalidICalendarConfirmation := icalendarConfirmation
 	invalidICalendarConfirmation.Del("proposal_id")
 	invalidICalendarConfirmation.Set("command_id", "browser-empty-import-icalendar")
@@ -1840,6 +1855,7 @@ func TestBrowserPlansAndPublishesEvent(t *testing.T) {
 	icalendarConfirmation.Set("action", "icalendar-import")
 	icalendarConfirmation.Set("command_id", "browser-import-icalendar")
 	icalendarConfirmation.Set("icalendar_data", icalendarData)
+	icalendarConfirmation.Set("icalendar_choices", icalendarChoices)
 	if imported := postFrontendForm(
 		t, administrator, server.address, path, icalendarConfirmation,
 	); imported.status != http.StatusSeeOther {

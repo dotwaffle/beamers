@@ -1985,8 +1985,11 @@ func icalendarImportFormInput(
 func csvFormMappings(value string) ([]rundown.CSVFieldMapping, error) {
 	var mappings []rundown.CSVFieldMapping
 	for line := range strings.SplitSeq(strings.TrimSpace(value), "\n") {
-		source, target, found := strings.Cut(strings.TrimSpace(line), "=")
-		if !found || strings.TrimSpace(source) == "" || strings.TrimSpace(target) == "" {
+		// A target field name has no "=", but a CSV column name can.
+		line = strings.TrimSpace(line)
+		split := strings.LastIndex(line, "=")
+		source, target := line[:max(split, 0)], line[split+1:]
+		if split < 0 || strings.TrimSpace(source) == "" || strings.TrimSpace(target) == "" {
 			return nil, formValidationError("csv_mappings", "must use one source=target mapping per line")
 		}
 		mappings = append(mappings, rundown.CSVFieldMapping{
@@ -2006,7 +2009,9 @@ func icalendarFormChoices(value string) ([]rundown.ICalendarOccurrenceChoice, er
 	}
 	var choices []rundown.ICalendarOccurrenceChoice
 	for line := range strings.SplitSeq(strings.TrimSpace(value), "\n") {
-		parts := strings.Split(strings.TrimSpace(line), ",")
+		// A UID can hold commas, but a property name and an occurrence
+		// cannot, so the line splits at its last two commas.
+		parts := icalendarChoiceParts(strings.TrimSpace(line))
 		if len(parts) != 3 {
 			return nil, formValidationError(
 				"icalendar_choices",
@@ -2019,6 +2024,21 @@ func icalendarFormChoices(value string) ([]rundown.ICalendarOccurrenceChoice, er
 		})
 	}
 	return choices, nil
+}
+
+// icalendarChoiceParts splits UID,PROPERTY,OCCURRENCE at the last two
+// commas. It returns fewer than three parts when the line has fewer than
+// two commas.
+func icalendarChoiceParts(line string) []string {
+	last := strings.LastIndex(line, ",")
+	if last < 0 {
+		return []string{line}
+	}
+	middle := strings.LastIndex(line[:last], ",")
+	if middle < 0 {
+		return []string{line[:last], line[last+1:]}
+	}
+	return []string{line[:middle], line[middle+1 : last], line[last+1:]}
 }
 
 func formTarget(
