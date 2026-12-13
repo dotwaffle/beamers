@@ -4,9 +4,13 @@ This document tells an agent how to check, prove, and review a change in this re
 
 ## The gate
 
-Run `mise run check` before each commit.
+Before each commit, run `go build ./...`, `go vet ./...`, and `go test -race` for the packages that the commit changes.
+Also test the packages that import them when that is cheap.
+Each commit must build and pass these tests on its own, so that the history stays bisectable.
+
+Run `mise run check` once at the tip of a pull request, before you push.
 It runs the browser tests, the linters, the migration check, the race tests, the vulnerability check, and the build.
-Each commit must pass the gate on its own.
+CI runs the full gate again on each push.
 
 The gate takes about 100 to 140 seconds when its steps run at the same time.
 The race tests are the longest step.
