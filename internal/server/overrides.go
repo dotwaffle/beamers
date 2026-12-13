@@ -11,12 +11,29 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/command"
 	"github.com/dotwaffle/beamers/internal/overrides"
 	"github.com/dotwaffle/beamers/internal/store"
 )
+
+// maxDisplayOverrideBodyBytes bounds one Display Override JSON request that
+// carries text. The largest text is the Override text of 2,000 characters.
+// A JSON client that escapes each four-byte character as "\uXXXX\uXXXX"
+// sends 12 bytes for it, so the text is 12 x 2,000 = 24,000 bytes. The 8 KiB
+// JSON limit stays as the allowance for the other fields.
+const maxDisplayOverrideBodyBytes = maxEncodedCharacterBytes*store.MaxDisplayOverrideTextCharacters +
+	maxAuthBodyBytes
+
+// maxStageMessageConfigurationBodyBytes bounds one Stage Message
+// configuration request. Each of at most 32 presets has text of 2,000
+// characters and two keys of 100 characters. At 12 bytes for each
+// character that is 12 x 32 x 2,200 = 844,800 bytes. The 8 KiB JSON limit
+// stays as the allowance for the other fields.
+const maxStageMessageConfigurationBodyBytes = maxEncodedCharacterBytes*store.MaxStageMessagePresets*
+	(store.MaxDisplayOverrideTextCharacters+100+100) + maxAuthBodyBytes
 
 type overrideHandlers struct {
 	authentication     *auth.Service
@@ -408,7 +425,8 @@ func emergencyQueryInput(
 		return input, rawTargetID, "emergency-target-id",
 			"Enter a positive numeric target ID."
 	}
-	if strings.TrimSpace(input.Text) == "" || len(input.Text) > 2000 {
+	if strings.TrimSpace(input.Text) == "" ||
+		utf8.RuneCountInString(input.Text) > store.MaxDisplayOverrideTextCharacters {
 		return input, rawTargetID, "emergency-text",
 			"Enter an Emergency Alert message of at most 2000 characters."
 	}
@@ -548,7 +566,7 @@ func (handlers overrideHandlers) priorityRequest(
 		return
 	}
 	var input overrides.PriorityInput
-	if err := decodeAuthJSON(response, request, &input); err != nil {
+	if err := decodeAuthJSONLimit(response, request, &input, maxDisplayOverrideBodyBytes); err != nil {
 		http.Error(response, "invalid request", http.StatusBadRequest)
 		return
 	}
@@ -615,7 +633,7 @@ func (handlers overrideHandlers) previewStageMessage(
 		return
 	}
 	var input overrides.SendStageMessageInput
-	if err := decodeAuthJSON(response, request, &input); err != nil {
+	if err := decodeAuthJSONLimit(response, request, &input, maxDisplayOverrideBodyBytes); err != nil {
 		http.Error(response, "invalid request", http.StatusBadRequest)
 		return
 	}
@@ -636,7 +654,7 @@ func (handlers overrideHandlers) configureStageMessages(
 		return
 	}
 	var input overrides.ConfigureInput
-	if err := decodeAuthJSON(response, request, &input); err != nil {
+	if err := decodeAuthJSONLimit(response, request, &input, maxStageMessageConfigurationBodyBytes); err != nil {
 		http.Error(response, "invalid request", http.StatusBadRequest)
 		return
 	}
@@ -657,7 +675,7 @@ func (handlers overrideHandlers) previewTechnicalDifficulties(
 		return
 	}
 	var input overrides.TechnicalDifficultiesInput
-	if err := decodeAuthJSON(response, request, &input); err != nil {
+	if err := decodeAuthJSONLimit(response, request, &input, maxDisplayOverrideBodyBytes); err != nil {
 		http.Error(response, "invalid request", http.StatusBadRequest)
 		return
 	}
@@ -678,7 +696,7 @@ func (handlers overrideHandlers) sendStageMessage(
 		return
 	}
 	var input overrides.SendStageMessageInput
-	if err := decodeAuthJSON(response, request, &input); err != nil {
+	if err := decodeAuthJSONLimit(response, request, &input, maxDisplayOverrideBodyBytes); err != nil {
 		http.Error(response, "invalid request", http.StatusBadRequest)
 		return
 	}
@@ -699,7 +717,7 @@ func (handlers overrideHandlers) activateTechnicalDifficulties(
 		return
 	}
 	var input overrides.TechnicalDifficultiesInput
-	if err := decodeAuthJSON(response, request, &input); err != nil {
+	if err := decodeAuthJSONLimit(response, request, &input, maxDisplayOverrideBodyBytes); err != nil {
 		http.Error(response, "invalid request", http.StatusBadRequest)
 		return
 	}

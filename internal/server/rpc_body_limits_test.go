@@ -12,9 +12,11 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/dotwaffle/beamers/internal/activation"
+	"github.com/dotwaffle/beamers/internal/competition"
 	"github.com/dotwaffle/beamers/internal/results"
 	"github.com/dotwaffle/beamers/internal/rundown"
 
+	competitionv1 "github.com/dotwaffle/beamers/gen/beamers/competition/v1"
 	resultsv1 "github.com/dotwaffle/beamers/gen/beamers/results/v1"
 	sessionv1 "github.com/dotwaffle/beamers/gen/beamers/session/v1"
 )
@@ -100,10 +102,9 @@ func TestCancelSessionRPCFitsCharacterLimits(t *testing.T) {
 }
 
 // TestResultsCorrectionRPCFitsCharacterLimits proves that the Results route
-// admits a SaveResultsCorrection request whose corrected explanation has
-// 10,000 four-byte characters, escaped as JSON surrogate pairs. The Crew
-// Reason and the public note stop at 1000 characters, because the Audit
-// Entry of the correction holds no more.
+// admits a SaveResultsCorrection request whose corrected explanation, Crew
+// Reason, and public note have 10,000 four-byte characters each, escaped as
+// JSON surrogate pairs.
 func TestResultsCorrectionRPCFitsCharacterLimits(t *testing.T) {
 	fixture := openBackstageFormFixture(t)
 	service := fixture.installation.Results()
@@ -159,7 +160,7 @@ func TestResultsCorrectionRPCFitsCharacterLimits(t *testing.T) {
 				ResultsTextTemplate: &resultsv1.ResultsTextTemplate{
 					Revision: int64(publication.Template.Revision), Source: publication.Template.Source,
 				},
-				CrewReason: fourByteText(1000), PublicNote: fourByteText(1000),
+				CrewReason: fourByteText(10000), PublicNote: fourByteText(10000),
 			},
 		},
 	)
@@ -173,10 +174,51 @@ func TestResultsCorrectionRPCFitsCharacterLimits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load saved Results Correction: %v", err)
 	}
-	if utf8.RuneCountInString(correction.Proposal.CrewReason) != 1000 ||
+	if utf8.RuneCountInString(correction.Proposal.CrewReason) != 10000 ||
+		utf8.RuneCountInString(correction.Proposal.PublicNote) != 10000 ||
 		len(correction.Proposal.Items) != 1 || correction.Proposal.Items[0].NoPublicResults == nil ||
 		utf8.RuneCountInString(correction.Proposal.Items[0].NoPublicResults.Explanation) != 10000 {
-		t.Errorf("saved Results Correction has a Crew Reason of %d characters and %d items, want 1000 and 1 with a 10000-character explanation",
-			utf8.RuneCountInString(correction.Proposal.CrewReason), len(correction.Proposal.Items))
+		t.Errorf("saved Results Correction has a Crew Reason of %d characters, a public note of %d characters, and %d items, want 10000, 10000, and 1 with a 10000-character explanation",
+			utf8.RuneCountInString(correction.Proposal.CrewReason), utf8.RuneCountInString(correction.Proposal.PublicNote),
+			len(correction.Proposal.Items))
+	}
+}
+
+// TestEntryRPCsFitCharacterLimits proves that the Competition route admits
+// CreateEntry and UpdateEntry requests with every text field at its
+// character limit in four-byte letters, escaped as JSON surrogate pairs.
+func TestEntryRPCsFitCharacterLimits(t *testing.T) {
+	fixture := openBackstageFormFixture(t)
+	status, bodyBytes := fixture.postEscapedRPC(
+		t, "/beamers.competition.v1.CompetitionService/CreateEntry",
+		&competitionv1.CreateEntryRequest{
+			EventId: int64(fixture.eventID), SessionId: int64(fixture.competitionID),
+			CommandId: "rpc-limit-create-entry",
+			Name:      fourByteText(200), PublicDetails: fourByteText(10000), CrewNotes: fourByteText(10000),
+		},
+	)
+	if status != http.StatusOK {
+		t.Fatalf("CreateEntry RPC of %d bytes: status = %d, want %d", bodyBytes, status, http.StatusOK)
+	}
+	entry, err := fixture.installation.Competition().CreateEntry(
+		t.Context(), fixture.administrator, competition.CreateEntryInput{
+			EventID: fixture.eventID, SessionID: fixture.competitionID,
+			CommandID: "rpc-limit-create-short-entry", Name: "Short Entry",
+		},
+	)
+	if err != nil {
+		t.Fatalf("create the Entry to update: %v", err)
+	}
+	status, bodyBytes = fixture.postEscapedRPC(
+		t, "/beamers.competition.v1.CompetitionService/UpdateEntry",
+		&competitionv1.UpdateEntryRequest{
+			EventId: int64(fixture.eventID), SessionId: int64(fixture.competitionID),
+			EntryId: int64(entry.ID), CommandId: "rpc-limit-update-entry",
+			ExpectedRevision: int64(entry.Revision),
+			Name:             fourByteText(200), PublicDetails: fourByteText(10000), CrewNotes: fourByteText(10000),
+		},
+	)
+	if status != http.StatusOK {
+		t.Fatalf("UpdateEntry RPC of %d bytes: status = %d, want %d", bodyBytes, status, http.StatusOK)
 	}
 }

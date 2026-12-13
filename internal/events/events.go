@@ -859,6 +859,10 @@ func parseDate(field, value string) (time.Time, error) {
 	return parsed, nil
 }
 
+// MaxLanguageTagLength is the most characters that an Event locale or
+// content language can have. A language tag is ASCII.
+const MaxLanguageTagLength = 100
+
 func parseLanguageTag(field, value string, optional bool) (string, error) {
 	value = strings.TrimSpace(value)
 	if value == "" && optional {
@@ -871,7 +875,12 @@ func parseLanguageTag(field, value string, optional bool) (string, error) {
 	if err != nil || tag == language.Und {
 		return "", invalid(field, "must be a recognized BCP 47 language tag such as en-GB")
 	}
-	return tag.String(), nil
+	// The stored form can differ in length from the input.
+	canonical := tag.String()
+	if len(canonical) > MaxLanguageTagLength {
+		return "", invalid(field, "must be at most 100 characters")
+	}
+	return canonical, nil
 }
 
 func containsControl(value string) bool {

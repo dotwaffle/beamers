@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/authz"
@@ -288,7 +289,8 @@ func (service *Service) degradedEmergencyPreviewLocked(
 	input PriorityInput,
 ) (PriorityPreview, error) {
 	input.Text = strings.TrimSpace(input.Text)
-	if input.EventID <= 0 || input.Text == "" || len(input.Text) > 2000 ||
+	if input.EventID <= 0 || input.Text == "" ||
+		utf8.RuneCountInString(input.Text) > store.MaxDisplayOverrideTextCharacters ||
 		!validPriorityTarget(input.Target) {
 		return PriorityPreview{}, ErrInvalidInput
 	}

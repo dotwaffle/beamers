@@ -105,9 +105,7 @@ func TestResultsCorrectionLifecycleIsAppendOnlyAndReviewBound(t *testing.T) {
 
 // TestResultsCorrectionTextCountsCharacters proves that the store keeps a
 // Crew Reason and a public note of 10,000 four-byte characters each, and
-// refuses one character more. The service cannot reach this limit, because
-// it copies the same text into an Audit Entry in the same command, and the
-// Audit Entry limits it to 1000 characters.
+// refuses one character more.
 func TestResultsCorrectionTextCountsCharacters(t *testing.T) {
 	client := openEntTestClient(t)
 	installation := &SQLite{client: client}

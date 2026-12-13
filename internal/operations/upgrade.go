@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/backup"
@@ -364,6 +365,10 @@ func preflightUpgradeDiskSpace(
 }
 
 func validateUpgradeApproval(plan UpgradePlan, approval UpgradeApproval) error {
+	// The reason goes to the Audit Entry reason, after the Backup is made.
+	if utf8.RuneCountInString(approval.Reason) > store.MaxAuditReasonCharacters {
+		return fmt.Errorf("upgrade reason must be at most %d characters", store.MaxAuditReasonCharacters)
+	}
 	if len(plan.LiveBlockers) == 0 && approval.ForceLive {
 		return errors.New("force-live is not permitted without live blockers")
 	}

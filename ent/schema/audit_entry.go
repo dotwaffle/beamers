@@ -31,10 +31,13 @@ func (AuditEntry) Fields() []ent.Field {
 		field.Time("created_at").Default(time.Now).Immutable(),
 		field.String("action").NotEmpty().MaxLen(100).Immutable(),
 		field.String("target_type").NotEmpty().MaxLen(100).Immutable(),
-		field.String("target_id").NotEmpty().MaxLen(100).Immutable(),
+		// A refused Command ID reuse records the Command ID as its target.
+		field.String("target_id").NotEmpty().MaxRuneLen(200).Immutable(),
 		field.Enum("result").Values("Succeeded", "Rejected").Immutable(),
-		field.String("reason").Optional().MaxRuneLen(1000).Immutable(),
-		field.String("note").Optional().MaxRuneLen(1000).Immutable(),
+		// A Results Correction copies its 10,000-character Crew Reason and
+		// public note here.
+		field.String("reason").Optional().MaxRuneLen(10000).Immutable(),
+		field.String("note").Optional().MaxRuneLen(10000).Immutable(),
 	}
 }
 

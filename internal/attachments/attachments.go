@@ -39,6 +39,8 @@ var (
 	ErrInvalidName = errors.New("invalid Attachment name")
 	// ErrInvalidFilename identifies an invalid uploaded filename.
 	ErrInvalidFilename = errors.New("invalid Attachment filename")
+	// ErrInvalidMediaType identifies an uploaded media type that is too long.
+	ErrInvalidMediaType = errors.New("invalid Attachment media type")
 	// ErrCommandConflict means a Command ID was reused for different work.
 	ErrCommandConflict = store.ErrCommandConflict
 	// ErrQuotaExceeded means an upload would take the Account past its
@@ -74,6 +76,12 @@ var (
 const (
 	maxAttachmentBytes = 64 << 20
 	maxReopenDuration  = 7 * 24 * time.Hour
+	// maxMediaTypeBytes is the most bytes that the media type of an
+	// Attachment Version can have.
+	maxMediaTypeBytes = 255
+	// MaxReopenReasonCharacters is the most characters that a Reopen
+	// Window reason can have.
+	MaxReopenReasonCharacters = 1000
 )
 
 // TargetKind is the closed owner vocabulary for scoped attachments.
@@ -336,7 +344,7 @@ func (service *Service) UploadForCrew(
 		(input.TargetType != TargetPresentation && input.TargetType != TargetEntry) {
 		return Version{}, ErrInvalidInput
 	}
-	if err := validateAttachmentInput(input.Name, input.OriginalFilename, input.Body); err != nil {
+	if err := validateAttachmentInput(input.Name, input.OriginalFilename, input.MediaType, input.Body); err != nil {
 		return Version{}, err
 	}
 	if err := command.ValidateID(input.CommandID); err != nil {
@@ -363,7 +371,7 @@ func (service *Service) UploadForAccount(
 		(input.TargetType != TargetEntry && input.TargetType != TargetPresentation) {
 		return Version{}, ErrInvalidInput
 	}
-	if err := validateAttachmentInput(input.Name, input.OriginalFilename, input.Body); err != nil {
+	if err := validateAttachmentInput(input.Name, input.OriginalFilename, input.MediaType, input.Body); err != nil {
 		return Version{}, err
 	}
 	if err := command.ValidateID(input.CommandID); err != nil {
@@ -407,7 +415,7 @@ func (service *Service) storeVersion(
 	now := service.now().UTC()
 	params := store.SaveAttachmentVersionParams{
 		Authorization: authorization,
-		Name:          strings.TrimSpace(name), OriginalFilename: filepath.Base(originalFilename),
+		Name:          strings.TrimSpace(name), OriginalFilename: uploadFilename(originalFilename),
 		MediaType: strings.TrimSpace(mediaType), SizeBytes: storedFile.size,
 		SHA256: storedFile.digest, StorageKey: storedFile.key,
 		UploaderType: uploaderType, UploaderID: uploaderID, Now: now,
@@ -1091,6 +1099,7 @@ func (service *Service) CreateReopenWindow(
 	if input.EventID <= 0 || input.TargetID <= 0 ||
 		(input.TargetType != TargetPresentation && input.TargetType != TargetEntry) ||
 		strings.TrimSpace(input.Reason) == "" ||
+		utf8.RuneCountInString(strings.TrimSpace(input.Reason)) > MaxReopenReasonCharacters ||
 		!input.ExpiresAt.After(now) || input.ExpiresAt.After(now.Add(maxReopenDuration)) {
 		return store.ReopenWindow{}, ErrInvalidInput
 	}
@@ -1197,10 +1206,19 @@ func (service *Service) UpdateReopenWindow(
 	})
 }
 
-func validateAttachmentInput(name, originalFilename string, body io.Reader) error {
+// uploadFilename is the stored form of an uploaded filename: its last path
+// element without surrounding spaces. The check and the store both use it.
+func uploadFilename(originalFilename string) string {
+	return filepath.Base(strings.TrimSpace(originalFilename))
+}
+
+func validateAttachmentInput(name, originalFilename, mediaType string, body io.Reader) error {
 	name = strings.TrimSpace(name)
-	originalFilename = filepath.Base(strings.TrimSpace(originalFilename))
+	originalFilename = uploadFilename(originalFilename)
 	var fieldErrors []error
+	if len(strings.TrimSpace(mediaType)) > maxMediaTypeBytes {
+		fieldErrors = append(fieldErrors, ErrInvalidMediaType)
+	}
 	if name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 200 {
 		fieldErrors = append(fieldErrors, ErrInvalidName)
 	}

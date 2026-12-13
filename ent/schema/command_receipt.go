@@ -31,7 +31,9 @@ func (CommandReceipt) Fields() []ent.Field {
 		field.String("payload_hash").NotEmpty().MaxLen(64).Immutable(),
 		field.String("action").NotEmpty().MaxLen(100).Immutable(),
 		field.String("target_type").NotEmpty().MaxLen(100).Immutable(),
-		field.String("target_id").NotEmpty().MaxLen(100).Immutable(),
+		// A Stage Message sent from a preset names "preset:" and the preset
+		// key as its target. The limit matches the Audit Entry target.
+		field.String("target_id").NotEmpty().MaxRuneLen(200).Immutable(),
 		field.String("outcome_json").NotEmpty().Immutable(),
 		field.Time("created_at").Default(time.Now).Immutable(),
 	}

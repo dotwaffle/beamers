@@ -33,7 +33,7 @@ func (DisplayOverride) Fields() []ent.Field {
 			Values("StageMessage", "TechnicalDifficulties", "UrgentNotice", "EmergencyAlert").
 			Immutable(),
 		field.Enum("presentation").Values("Overlay", "Replace").Default("Overlay").Immutable(),
-		field.String("text").NotEmpty().MaxLen(2000).Immutable(),
+		field.String("text").NotEmpty().MaxRuneLen(2000).Immutable(),
 		field.Enum("emphasis").Values("Normal", "Attention", "Urgent").Default("Normal").Immutable(),
 		field.String("preset_key").Optional().MaxLen(100).Immutable(),
 		field.Bool("until_cleared").Default(false).Immutable(),

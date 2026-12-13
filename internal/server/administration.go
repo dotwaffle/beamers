@@ -19,6 +19,12 @@ import (
 	"github.com/dotwaffle/beamers/internal/rundown"
 )
 
+// maxAdministrationFormBodyBytes bounds one Administration form. The
+// largest text is the offline verification reason of a Recovery Token: 1000
+// characters. At 12 bytes for each character that is 12,000 bytes. The
+// 8 KiB form limit stays as the allowance for the other fields.
+const maxAdministrationFormBodyBytes = maxEncodedCharacterBytes*1_000 + maxAuthBodyBytes
+
 type administrationHandlers struct {
 	browser    frontendHandlers
 	events     *events.Service
@@ -52,7 +58,7 @@ func registerAdministrationRoutes(
 		rundown:    rundownQueries,
 	}
 	route := backstagePageRoute()
-	route.maxBodyBytes = maxAuthBodyBytes
+	route.maxBodyBytes = maxAdministrationFormBodyBytes
 	mux.HandleFunc("/backstage/administration", route, handlers.administration)
 	mux.HandleFunc(authorityPath, route, handlers.authority)
 }

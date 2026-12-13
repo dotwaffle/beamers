@@ -10,6 +10,11 @@ import (
 	"github.com/dotwaffle/beamers/ent/auditentry"
 )
 
+// MaxAuditReasonCharacters is the most characters that the reason of an
+// Audit Entry can hold. A writer whose reason has no limit of its own
+// checks against this one.
+const MaxAuditReasonCharacters = 10000
+
 // AuditEntry is the Administrator-readable projection of one durable action.
 type AuditEntry struct {
 	ID             int

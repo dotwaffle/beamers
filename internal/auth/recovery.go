@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/dotwaffle/beamers/internal/authz"
 	"github.com/dotwaffle/beamers/internal/command"
@@ -258,7 +259,7 @@ func (service *Service) IssueRecoveryToken(
 			switch {
 			case !actor.Administrator:
 				return accountRejectionExecution[RecoveryToken](ErrAdministratorRequired), nil
-			case reason == "" || len(reason) > 1000:
+			case reason == "" || utf8.RuneCountInString(reason) > 1000:
 				return accountRejectionExecution[RecoveryToken](ErrRecoveryReasonRequired), nil
 			}
 			// The identity of the actor was read before this transaction.
