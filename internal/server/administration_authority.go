@@ -121,9 +121,9 @@ func (handlers administrationHandlers) submitAuthority(
 	}
 	commandID := request.Form.Get("command_id")
 	if target.change == auth.AuthorityGrant {
-		err = authentication.GrantAdministrator(request.Context(), actor, cookie.Value, target.account.ID, commandID)
+		err = authentication.Administrators().GrantAdministrator(request.Context(), actor, cookie.Value, target.account.ID, commandID)
 	} else {
-		err = authentication.RevokeAdministrator(request.Context(), actor, cookie.Value, target.account.ID, commandID)
+		err = authentication.Administrators().RevokeAdministrator(request.Context(), actor, cookie.Value, target.account.ID, commandID)
 	}
 	if err == nil {
 		http.Redirect(response, request, "/backstage/administration", http.StatusSeeOther)

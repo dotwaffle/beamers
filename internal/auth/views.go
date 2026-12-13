@@ -23,3 +23,17 @@ type CredentialsService struct{ s *Service }
 
 // Credentials returns the Credentials view of the authentication Service.
 func (service *Service) Credentials() CredentialsService { return CredentialsService{s: service} }
+
+// RecoveryService groups the recovery code, recovery token, and host recovery operations.
+type RecoveryService struct{ s *Service }
+
+// Recovery returns the Recovery view of the authentication Service.
+func (service *Service) Recovery() RecoveryService { return RecoveryService{s: service} }
+
+// AdministratorsService groups the operations that grant and revoke the Administrator role.
+type AdministratorsService struct{ s *Service }
+
+// Administrators returns the Administrators view of the authentication Service.
+func (service *Service) Administrators() AdministratorsService {
+	return AdministratorsService{s: service}
+}

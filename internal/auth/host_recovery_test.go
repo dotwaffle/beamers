@@ -51,28 +51,28 @@ func TestHostRecoveryReplacesCredentialsAndSessions(t *testing.T) {
 		t.Fatalf("sign in before host recovery: %v", err)
 	}
 
-	first, err := service.RecoverAsHost(t.Context(), host, administrator.Handle, false, "host-recover-1")
+	first, err := service.Recovery().RecoverAsHost(t.Context(), host, administrator.Handle, false, "host-recover-1")
 	if err != nil {
 		t.Fatalf("host recovery: %v", err)
 	}
 	if _, err = service.Sessions().Authenticate(t.Context(), before.Token); err != nil {
 		t.Fatalf("issuing a Host Setup Token must not revoke a session: %v", err)
 	}
-	if _, err = service.RecoverAsHost(
+	if _, err = service.Recovery().RecoverAsHost(
 		t.Context(), host, administrator.Handle, false, "host-recover-1",
 	); !errors.Is(err, ErrHostCommandAlreadyApplied) {
 		t.Fatalf("retried host recovery error = %v, want %v", err, ErrHostCommandAlreadyApplied)
 	}
-	second, err := service.RecoverAsHost(t.Context(), host, administrator.Handle, false, "host-recover-2")
+	second, err := service.Recovery().RecoverAsHost(t.Context(), host, administrator.Handle, false, "host-recover-2")
 	if err != nil {
 		t.Fatalf("second host recovery: %v", err)
 	}
-	if _, err = service.RedeemHostSetupToken(
+	if _, err = service.Recovery().RedeemHostSetupToken(
 		t.Context(), first.Token, hostTestPassword, "redeem-replaced", CrewSession); !errors.Is(err, ErrInvalidHostSetupToken) {
 		t.Fatalf("replaced token error = %v, want %v", err, ErrInvalidHostSetupToken)
 	}
 
-	session, err := service.RedeemHostSetupToken(t.Context(), second.Token, hostTestPassword, "redeem-1", CrewSession)
+	session, err := service.Recovery().RedeemHostSetupToken(t.Context(), second.Token, hostTestPassword, "redeem-1", CrewSession)
 	if err != nil {
 		t.Fatalf("redeem Host Setup Token: %v", err)
 	}
@@ -89,7 +89,7 @@ func TestHostRecoveryReplacesCredentialsAndSessions(t *testing.T) {
 	if _, err = service.Sessions().SignIn(t.Context(), administrator.Handle, hostTestPassword, CrewSession); err != nil {
 		t.Fatalf("sign in with the new password: %v", err)
 	}
-	if _, err = service.RedeemHostSetupToken(
+	if _, err = service.Recovery().RedeemHostSetupToken(
 		t.Context(), second.Token, hostTestPassword, "redeem-2", CrewSession); !errors.Is(err, ErrInvalidHostSetupToken) {
 		t.Fatalf("reused token error = %v, want %v", err, ErrInvalidHostSetupToken)
 	}
@@ -121,7 +121,7 @@ func TestHostRecoveryReplacesCredentialsAndSessions(t *testing.T) {
 // unexpired when it is consumed, not when the request arrived.
 func TestHostSetupTokenExpiresAtConsumption(t *testing.T) {
 	service, administrator := openHostTestService(t)
-	issued, err := service.RecoverAsHost(
+	issued, err := service.Recovery().RecoverAsHost(
 		t.Context(), HostActor{User: "uid 1000"}, administrator.Handle, false, "host-recover-expiry",
 	)
 	if err != nil {
@@ -138,7 +138,7 @@ func TestHostSetupTokenExpiresAtConsumption(t *testing.T) {
 		}
 		return issued.ExpiresAt.Add(time.Second)
 	}
-	if _, err = service.RedeemHostSetupToken(
+	if _, err = service.Recovery().RedeemHostSetupToken(
 		t.Context(), issued.Token, hostTestPassword, "redeem-late", CrewSession); !errors.Is(err, ErrInvalidHostSetupToken) {
 		t.Fatalf("redemption after expiry error = %v, want %v", err, ErrInvalidHostSetupToken)
 	}
@@ -156,7 +156,7 @@ func TestStaleAdministratorCannotIssueARecoveryToken(t *testing.T) {
 	}
 	stale := member
 	stale.Administrator = true
-	if _, err = service.IssueRecoveryToken(
+	if _, err = service.Recovery().IssueRecoveryToken(
 		t.Context(), stale, member.ID, "forgot password", "issue-by-stale-identity",
 	); !errors.Is(err, ErrAdministratorRequired) {
 		t.Fatalf("recovery token by a stale identity error = %v, want %v", err, ErrAdministratorRequired)
@@ -168,21 +168,21 @@ func TestStaleAdministratorCannotIssueARecoveryToken(t *testing.T) {
 // by another Administrator.
 func TestRecoveryCountsOnlyAUsableAdministrator(t *testing.T) {
 	service, administrator := openHostTestService(t)
-	if _, err := service.RecoverAsHost(
+	if _, err := service.Recovery().RecoverAsHost(
 		t.Context(), HostActor{User: "root"}, "Grace Admin", true, "host-recover-create",
 	); err != nil {
 		t.Fatalf("create an Administrator without a credential: %v", err)
 	}
-	if _, err := service.IssueRecoveryToken(
+	if _, err := service.Recovery().IssueRecoveryToken(
 		t.Context(), administrator, administrator.ID, "forgot password", "issue-for-last-usable",
 	); !errors.Is(err, ErrLastAdministrator) {
 		t.Fatalf("recovery token for the last usable Administrator error = %v, want %v", err, ErrLastAdministrator)
 	}
-	codes, err := service.ReplaceRecoveryCodes(t.Context(), administrator, "codes-for-last-usable")
+	codes, err := service.Recovery().ReplaceRecoveryCodes(t.Context(), administrator, "codes-for-last-usable")
 	if err != nil {
 		t.Fatalf("replace Recovery Codes: %v", err)
 	}
-	if _, err = service.Recover(
+	if _, err = service.Recovery().Recover(
 		t.Context(), administrator.Handle, codes[0], hostTestPassword, "recover-last-usable", CrewSession); !errors.Is(err, ErrAuthenticationFailed) {
 		t.Fatalf("Recovery Code of the last usable Administrator error = %v, want %v", err, ErrAuthenticationFailed)
 	}
@@ -197,13 +197,13 @@ func TestSignInCannotOutliveARedemption(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("read the credential before redemption: found %t, %v", found, err)
 	}
-	issued, err := service.RecoverAsHost(
+	issued, err := service.Recovery().RecoverAsHost(
 		t.Context(), HostActor{User: "uid 1000"}, administrator.Handle, false, "host-recover-race",
 	)
 	if err != nil {
 		t.Fatalf("host recovery: %v", err)
 	}
-	if _, err = service.RedeemHostSetupToken(t.Context(), issued.Token, hostTestPassword, "redeem-race", CrewSession); err != nil {
+	if _, err = service.Recovery().RedeemHostSetupToken(t.Context(), issued.Token, hostTestPassword, "redeem-race", CrewSession); err != nil {
 		t.Fatalf("redeem: %v", err)
 	}
 	now := service.now().UTC()
@@ -220,17 +220,17 @@ func TestHostRecoveryCreatesAnAdministrator(t *testing.T) {
 	service, administrator := openHostTestService(t)
 	host := HostActor{User: "root"}
 
-	if _, err := service.RecoverAsHost(
+	if _, err := service.Recovery().RecoverAsHost(
 		t.Context(), host, "nobody", false, "host-recover-missing",
 	); !errors.Is(err, ErrAdministratorAccountNotFound) {
 		t.Fatalf("missing Account error = %v, want %v", err, ErrAdministratorAccountNotFound)
 	}
-	if _, err := service.RecoverAsHost(
+	if _, err := service.Recovery().RecoverAsHost(
 		t.Context(), host, administrator.Handle, true, "host-recover-exists",
 	); !errors.Is(err, ErrAccountExists) {
 		t.Fatalf("existing Account error = %v, want %v", err, ErrAccountExists)
 	}
-	issued, err := service.RecoverAsHost(t.Context(), host, "Grace Admin", true, "host-recover-create")
+	issued, err := service.Recovery().RecoverAsHost(t.Context(), host, "Grace Admin", true, "host-recover-create")
 	if err != nil {
 		t.Fatalf("host recovery with a new Account: %v", err)
 	}
@@ -244,7 +244,7 @@ func TestHostRecoveryCreatesAnAdministrator(t *testing.T) {
 	); !errors.Is(err, ErrLastAdministrator) {
 		t.Fatalf("disable before redemption error = %v, want %v", err, ErrLastAdministrator)
 	}
-	if _, err = service.RedeemHostSetupToken(t.Context(), issued.Token, hostTestPassword, "redeem-new", CrewSession); err != nil {
+	if _, err = service.Recovery().RedeemHostSetupToken(t.Context(), issued.Token, hostTestPassword, "redeem-new", CrewSession); err != nil {
 		t.Fatalf("redeem for the new Administrator: %v", err)
 	}
 	if err = service.Accounts().DisableAccount(
@@ -282,18 +282,18 @@ func TestAdministratorAuthorityChanges(t *testing.T) {
 		t.Fatalf("sign in member: %v", err)
 	}
 
-	if err = service.GrantAdministrator(
+	if err = service.Administrators().GrantAdministrator(
 		t.Context(), member, proofTestSession, administrator.ID, "grant-by-member",
 	); !errors.Is(err, ErrAdministratorRequired) {
 		t.Fatalf("grant by a non-Administrator error = %v, want %v", err, ErrAdministratorRequired)
 	}
 	service.recordProof(newProofKey(proofTestSession, AuthorityRevoke, administrator.ID))
-	if err = service.RevokeAdministrator(
+	if err = service.Administrators().RevokeAdministrator(
 		t.Context(), administrator, proofTestSession, administrator.ID, "revoke-last",
 	); !errors.Is(err, ErrLastAdministrator) {
 		t.Fatalf("revoke the last Administrator error = %v, want %v", err, ErrLastAdministrator)
 	}
-	granted, err := service.GrantAdministratorAsHost(t.Context(), host, member.Handle, "host-grant")
+	granted, err := service.Administrators().GrantAdministratorAsHost(t.Context(), host, member.Handle, "host-grant")
 	if err != nil {
 		t.Fatalf("host grant: %v", err)
 	}
@@ -303,7 +303,7 @@ func TestAdministratorAuthorityChanges(t *testing.T) {
 	if _, err = service.Sessions().Authenticate(t.Context(), memberSession.Token); err == nil {
 		t.Fatal("a grant left the sessions of the target active")
 	}
-	if _, err = service.GrantAdministratorAsHost(
+	if _, err = service.Administrators().GrantAdministratorAsHost(
 		t.Context(), host, member.Handle, "host-grant-again",
 	); !errors.Is(err, ErrAdministratorUnchanged) {
 		t.Fatalf("repeated grant error = %v, want %v", err, ErrAdministratorUnchanged)
@@ -313,12 +313,12 @@ func TestAdministratorAuthorityChanges(t *testing.T) {
 	// stale identity that says Administrator must be refused in the same way
 	// after a revocation.
 	service.recordProof(newProofKey(proofTestSession, AuthorityRevoke, member.ID))
-	if err = service.RevokeAdministrator(
+	if err = service.Administrators().RevokeAdministrator(
 		t.Context(), administrator, proofTestSession, member.ID, "revoke-member",
 	); err != nil {
 		t.Fatalf("revoke: %v", err)
 	}
-	if err = service.RevokeAdministrator(
+	if err = service.Administrators().RevokeAdministrator(
 		t.Context(), granted, proofTestSession, administrator.ID, "revoke-by-stale-identity",
 	); !errors.Is(err, ErrAdministratorRequired) {
 		t.Fatalf("revoke by a revoked Administrator error = %v, want %v", err, ErrAdministratorRequired)
@@ -340,22 +340,22 @@ func TestHostCommandsRefuseDegradedStorage(t *testing.T) {
 	service, administrator := openHostTestService(t)
 	service.storageState = staticStorageState(true)
 	host := HostActor{User: "uid 1000"}
-	if _, err := service.RecoverAsHost(
+	if _, err := service.Recovery().RecoverAsHost(
 		t.Context(), host, administrator.Handle, false, "degraded-recover",
 	); !errors.Is(err, ErrStorageDegraded) {
 		t.Fatalf("degraded host recovery error = %v, want %v", err, ErrStorageDegraded)
 	}
-	if _, err := service.GrantAdministratorAsHost(
+	if _, err := service.Administrators().GrantAdministratorAsHost(
 		t.Context(), host, administrator.Handle, "degraded-grant",
 	); !errors.Is(err, ErrStorageDegraded) {
 		t.Fatalf("degraded host grant error = %v, want %v", err, ErrStorageDegraded)
 	}
-	if err := service.RevokeAdministrator(
+	if err := service.Administrators().RevokeAdministrator(
 		t.Context(), administrator, proofTestSession, administrator.ID, "degraded-revoke",
 	); !errors.Is(err, ErrStorageDegraded) {
 		t.Fatalf("degraded revocation error = %v, want %v", err, ErrStorageDegraded)
 	}
-	if _, err := service.RedeemHostSetupToken(
+	if _, err := service.Recovery().RedeemHostSetupToken(
 		t.Context(), "token", hostTestPassword, "degraded-redeem", CrewSession); !errors.Is(err, ErrStorageDegraded) {
 		t.Fatalf("degraded redemption error = %v, want %v", err, ErrStorageDegraded)
 	}
@@ -434,7 +434,7 @@ func TestHostAuthorityNeedsTheHostActorAndTheHostCaller(t *testing.T) {
 // the stored session expire at the same time, set when the token is consumed.
 func TestRedemptionGivesOneSessionExpiry(t *testing.T) {
 	service, administrator := openHostTestService(t)
-	issued, err := service.RecoverAsHost(
+	issued, err := service.Recovery().RecoverAsHost(
 		t.Context(), HostActor{User: "uid 1000"}, administrator.Handle, false, "host-recover-one-expiry",
 	)
 	if err != nil {
@@ -447,7 +447,7 @@ func TestRedemptionGivesOneSessionExpiry(t *testing.T) {
 		current = current.Add(time.Second)
 		return current
 	}
-	session, err := service.RedeemHostSetupToken(t.Context(), issued.Token, hostTestPassword, "redeem-one-expiry", CrewSession)
+	session, err := service.Recovery().RedeemHostSetupToken(t.Context(), issued.Token, hostTestPassword, "redeem-one-expiry", CrewSession)
 	if err != nil {
 		t.Fatalf("redeem: %v", err)
 	}
@@ -482,7 +482,7 @@ func TestAuthorityChangeNeedsAFreshProof(t *testing.T) {
 		t.Fatalf("create Account: %v", err)
 	}
 	grant := func(session string, accountID int, commandID string) error {
-		return service.GrantAdministrator(t.Context(), administrator, session, accountID, commandID)
+		return service.Administrators().GrantAdministrator(t.Context(), administrator, session, accountID, commandID)
 	}
 
 	if err = grant(proofTestSession, member.ID, "grant-without-proof"); !errors.Is(err, ErrFreshProofRequired) {
@@ -519,7 +519,7 @@ func TestAuthorityChangeNeedsAFreshProof(t *testing.T) {
 	if err = grant(proofTestSession, other.ID, "grant-other-target"); !errors.Is(err, ErrFreshProofRequired) {
 		t.Fatalf("grant for another Account error = %v, want %v", err, ErrFreshProofRequired)
 	}
-	if err = service.RevokeAdministrator(
+	if err = service.Administrators().RevokeAdministrator(
 		t.Context(), administrator, proofTestSession, member.ID, "revoke-with-grant-proof",
 	); !errors.Is(err, ErrFreshProofRequired) {
 		t.Fatalf("revoke with a proof for a grant error = %v, want %v", err, ErrFreshProofRequired)

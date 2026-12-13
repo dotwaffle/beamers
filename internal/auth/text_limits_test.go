@@ -117,12 +117,12 @@ func TestRecoveryReasonCountsCharacters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("register the recovery participant: %v", err)
 	}
-	if _, err = service.IssueRecoveryToken(
+	if _, err = service.Recovery().IssueRecoveryToken(
 		t.Context(), administrator, participant.ID, fourByteText(1001), "refuse-long-recovery-reason",
 	); !errors.Is(err, ErrRecoveryReasonRequired) {
 		t.Fatalf("recovery reason of 1001 characters: error = %v, want %v", err, ErrRecoveryReasonRequired)
 	}
-	token, err := service.IssueRecoveryToken(
+	token, err := service.Recovery().IssueRecoveryToken(
 		t.Context(), administrator, participant.ID, fourByteText(1000), "issue-recovery-at-reason-limit",
 	)
 	if err != nil {

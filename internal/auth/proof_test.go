@@ -156,7 +156,7 @@ func TestWebAuthnProofIsItsOwnCeremony(t *testing.T) {
 		service.HasFreshProof(proofTestSession, AuthorityRevoke, member.ID) {
 		t.Fatal("the ceremony did not record exactly the proof that it was started for")
 	}
-	if err = service.GrantAdministrator(
+	if err = service.Administrators().GrantAdministrator(
 		t.Context(), administrator, proofTestSession, member.ID, "grant-with-key",
 	); err != nil {
 		t.Fatalf("grant with a WebAuthn proof: %v", err)

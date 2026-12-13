@@ -89,7 +89,7 @@ func TestPublicSessionCannotChangeCredentialsOfACrewAccount(t *testing.T) {
 	rp := WebAuthnRelyingParty{ID: "beamers.test", Origin: "https://beamers.test"}
 	for name, change := range map[string]func() error{
 		"replace Recovery Codes": func() error {
-			_, changeErr := service.ReplaceRecoveryCodes(t.Context(), withheld, "replace-codes")
+			_, changeErr := service.Recovery().ReplaceRecoveryCodes(t.Context(), withheld, "replace-codes")
 			return changeErr
 		},
 		"remove password": func() error { return service.Credentials().RemovePassword(t.Context(), withheld, "remove-password") },
@@ -120,7 +120,7 @@ func TestPublicSessionCannotChangeCredentialsOfACrewAccount(t *testing.T) {
 	if err != nil || member.Account.CrewAuthorityWithheld {
 		t.Fatalf("public sign-in of an attendee = %+v, %v; want nothing withheld", member, err)
 	}
-	if _, err = service.ReplaceRecoveryCodes(t.Context(), member.Account, "member-replace-codes"); err != nil {
+	if _, err = service.Recovery().ReplaceRecoveryCodes(t.Context(), member.Account, "member-replace-codes"); err != nil {
 		t.Fatalf("attendee replaces Recovery Codes over a public session: %v", err)
 	}
 }
@@ -190,13 +190,13 @@ func TestEachSessionCreationStoresItsPurpose(t *testing.T) {
 		})
 		t.Run("host redemption", func(t *testing.T) {
 			service, administrator := openHostTestService(t)
-			issued, err := service.RecoverAsHost(
+			issued, err := service.Recovery().RecoverAsHost(
 				t.Context(), HostActor{User: "uid 1000"}, administrator.Handle, false, "host-recover",
 			)
 			if err != nil {
 				t.Fatalf("host recovery: %v", err)
 			}
-			session, err := service.RedeemHostSetupToken(
+			session, err := service.Recovery().RedeemHostSetupToken(
 				t.Context(), issued.Token, hostTestPassword, "redeem", purpose,
 			)
 			check(t, service, session, err, purpose)

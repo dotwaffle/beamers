@@ -234,7 +234,7 @@ func (handlers frontendHandlers) profile(response http.ResponseWriter, request *
 		}
 		switch action {
 		case "replace-recovery-codes":
-			codes, replaceErr := handlers.authentication.ReplaceRecoveryCodes(
+			codes, replaceErr := handlers.authentication.Recovery().ReplaceRecoveryCodes(
 				request.Context(),
 				actor,
 				request.Form.Get("command_id"),
@@ -558,7 +558,7 @@ func (handlers frontendHandlers) recover(response http.ResponseWriter, request *
 		writeAuthRateLimit(response, retryAfter)
 		return
 	}
-	session, err := handlers.authentication.Recover(
+	session, err := handlers.authentication.Recovery().Recover(
 		request.Context(),
 		handle,
 		request.Form.Get("credential"),
@@ -663,7 +663,7 @@ func (handlers frontendHandlers) hostSetup(response http.ResponseWriter, request
 		writeAuthRateLimit(response, retryAfter)
 		return
 	}
-	session, err := handlers.authentication.RedeemHostSetupToken(
+	session, err := handlers.authentication.Recovery().RedeemHostSetupToken(
 		request.Context(),
 		request.Form.Get("token"),
 		request.Form.Get("password"),

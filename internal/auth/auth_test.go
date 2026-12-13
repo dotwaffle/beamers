@@ -650,7 +650,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 		t.Fatalf("sign in participant: %v", err)
 	}
 
-	oldCodes, err := service.ReplaceRecoveryCodes(
+	oldCodes, err := service.Recovery().ReplaceRecoveryCodes(
 		t.Context(),
 		participant,
 		"replace-first-recovery-codes",
@@ -658,7 +658,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate first Recovery Codes: %v", err)
 	}
-	if _, err = service.ReplaceRecoveryCodes(
+	if _, err = service.Recovery().ReplaceRecoveryCodes(
 		t.Context(),
 		participant,
 		"replace-first-recovery-codes",
@@ -669,7 +669,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 			ErrRecoveryCodesAlreadyReplaced,
 		)
 	}
-	codes, err := service.ReplaceRecoveryCodes(
+	codes, err := service.Recovery().ReplaceRecoveryCodes(
 		t.Context(),
 		participant,
 		"replace-recovery-codes-again",
@@ -680,7 +680,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 	if len(codes) != recoveryCodeCount || reflect.DeepEqual(oldCodes, codes) {
 		t.Fatalf("replacement Recovery Codes = %v", codes)
 	}
-	if _, err = service.Recover(
+	if _, err = service.Recovery().Recover(
 		t.Context(),
 		participant.Handle,
 		oldCodes[0],
@@ -699,7 +699,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restart authentication service: %v", err)
 	}
-	recovered, err := restarted.Recover(
+	recovered, err := restarted.Recovery().Recover(
 		t.Context(),
 		participant.Handle,
 		codes[0],
@@ -721,7 +721,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 	) {
 		t.Fatalf("old session error = %v, want %v", err, ErrInvalidSession)
 	}
-	if _, err = restarted.Recover(
+	if _, err = restarted.Recovery().Recover(
 		t.Context(),
 		participant.Handle,
 		codes[0],
@@ -729,7 +729,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 		"recover-with-current-code", CrewSession); !errors.Is(err, ErrRecoveryAlreadyCompleted) {
 		t.Fatalf("retried Recovery command error = %v, want %v", err, ErrRecoveryAlreadyCompleted)
 	}
-	if _, err = restarted.Recover(
+	if _, err = restarted.Recovery().Recover(
 		t.Context(),
 		participant.Handle,
 		codes[0],
@@ -738,7 +738,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 		t.Fatalf("reused Recovery Code error = %v, want %v", err, ErrAuthenticationFailed)
 	}
 
-	token, err := restarted.IssueRecoveryToken(
+	token, err := restarted.Recovery().IssueRecoveryToken(
 		t.Context(),
 		administrator,
 		participant.ID,
@@ -758,7 +758,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 		t.Fatalf("session after Administrator recovery error = %v, want %v", err, ErrInvalidSession)
 	}
 	now = now.Add(15 * time.Minute)
-	if _, err = restarted.Recover(
+	if _, err = restarted.Recovery().Recover(
 		t.Context(),
 		participant.Handle,
 		token.Token,
@@ -766,7 +766,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 		"recover-with-expired-token", CrewSession); !errors.Is(err, ErrAuthenticationFailed) {
 		t.Fatalf("expired Administrator Recovery Token error = %v, want %v", err, ErrAuthenticationFailed)
 	}
-	validToken, err := restarted.IssueRecoveryToken(
+	validToken, err := restarted.Recovery().IssueRecoveryToken(
 		t.Context(),
 		administrator,
 		participant.ID,
@@ -776,7 +776,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reissue Administrator Recovery Token: %v", err)
 	}
-	if _, err = restarted.Recover(
+	if _, err = restarted.Recovery().Recover(
 		t.Context(),
 		participant.Handle,
 		validToken.Token,
@@ -796,7 +796,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 		"replacement correct horse battery staple", CrewSession); !errors.Is(err, ErrAuthenticationFailed) {
 		t.Fatalf("replaced Credential error = %v, want %v", err, ErrAuthenticationFailed)
 	}
-	if _, err = restarted.Recover(
+	if _, err = restarted.Recovery().Recover(
 		t.Context(),
 		participant.Handle,
 		validToken.Token,
@@ -804,7 +804,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 		"reuse-administrator-token", CrewSession); !errors.Is(err, ErrAuthenticationFailed) {
 		t.Fatalf("reused Administrator Recovery Token error = %v, want %v", err, ErrAuthenticationFailed)
 	}
-	if _, err = restarted.IssueRecoveryToken(
+	if _, err = restarted.Recovery().IssueRecoveryToken(
 		t.Context(),
 		administrator,
 		administrator.ID,
@@ -813,7 +813,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 	); !errors.Is(err, ErrLastAdministrator) {
 		t.Fatalf("last Administrator recovery error = %v, want %v", err, ErrLastAdministrator)
 	}
-	administratorCodes, err := restarted.ReplaceRecoveryCodes(
+	administratorCodes, err := restarted.Recovery().ReplaceRecoveryCodes(
 		t.Context(),
 		administrator,
 		"replace-last-administrator-codes",
@@ -821,7 +821,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("replace last Administrator Recovery Codes: %v", err)
 	}
-	if _, err = restarted.Recover(
+	if _, err = restarted.Recovery().Recover(
 		t.Context(),
 		administrator.Handle,
 		administratorCodes[0],

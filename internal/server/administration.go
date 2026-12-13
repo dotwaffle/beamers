@@ -269,7 +269,7 @@ func (handlers administrationHandlers) issueRecoveryToken(
 	if err != nil {
 		return nil, err
 	}
-	token, err := handlers.browser.authentication.IssueRecoveryToken(
+	token, err := handlers.browser.authentication.Recovery().IssueRecoveryToken(
 		request.Context(),
 		actor,
 		accountID,

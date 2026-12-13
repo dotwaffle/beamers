@@ -274,7 +274,7 @@ func TestSceneIDBrowserFlowNeverMergesMutableProfiles(t *testing.T) {
 		authentication.HasFreshProof(administrator.Token, auth.AuthorityRevoke, target) {
 		t.Fatal("the SceneID proof flow did not record exactly the proof that it was started for")
 	}
-	if err = authentication.GrantAdministrator(
+	if err = authentication.Administrators().GrantAdministrator(
 		t.Context(), administrator.Account, administrator.Token, target, "grant-with-sceneid-proof",
 	); err != nil {
 		t.Fatalf("grant with a SceneID proof: %v", err)

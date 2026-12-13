@@ -37,7 +37,7 @@ func (commands hostCommands) GrantAdministrator(
 	hostUser string,
 	request hostsocket.GrantRequest,
 ) (hostsocket.GrantResult, error) {
-	granted, err := commands.authentication.GrantAdministratorAsHost(
+	granted, err := commands.authentication.Administrators().GrantAdministratorAsHost(
 		ctx, auth.HostActor{User: hostUser}, request.Account, hostCommandID(),
 	)
 	if err != nil {
@@ -51,7 +51,7 @@ func (commands hostCommands) RecoverAccount(
 	hostUser string,
 	request hostsocket.RecoverRequest,
 ) (hostsocket.RecoverResult, error) {
-	issued, err := commands.authentication.RecoverAsHost(
+	issued, err := commands.authentication.Recovery().RecoverAsHost(
 		ctx, auth.HostActor{User: hostUser}, request.Account, request.Create, hostCommandID(),
 	)
 	if err != nil {
