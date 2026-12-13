@@ -79,7 +79,7 @@ func TestWebAuthnProofIsItsOwnCeremony(t *testing.T) {
 	service, administrator := openHostTestService(t)
 	rp := proofTestRelyingParty
 	authenticator, credential := registerProofTestCredential(t, service, administrator)
-	member, err := service.CreateAccount(
+	member, err := service.Accounts().CreateAccount(
 		t.Context(), administrator, "Mel Member", "member correct horse battery", "create-member",
 	)
 	if err != nil {

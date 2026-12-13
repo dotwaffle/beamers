@@ -84,7 +84,7 @@ func (handlers authenticationHandlers) bootstrap(
 		writeAuthRateLimit(response, retryAfter)
 		return
 	}
-	session, err := handlers.service.BootstrapAdministrator(
+	session, err := handlers.service.Accounts().BootstrapAdministrator(
 		request.Context(),
 		input.BootstrapToken,
 		input.Name,

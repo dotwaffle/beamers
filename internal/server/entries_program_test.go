@@ -130,11 +130,11 @@ func entriesProgramTestHandlers(t *testing.T) (entryHandlers, auth.Account, stri
 	if err != nil {
 		t.Fatalf("create authentication service: %v", err)
 	}
-	bootstrap, err := authentication.IssueBootstrap(t.Context())
+	bootstrap, err := authentication.Accounts().IssueBootstrap(t.Context())
 	if err != nil {
 		t.Fatalf("issue bootstrap: %v", err)
 	}
-	session, err := authentication.BootstrapAdministrator(
+	session, err := authentication.Accounts().BootstrapAdministrator(
 		t.Context(), bootstrap, "Ada Admin", purposeTestPassword, auth.CrewSession,
 	)
 	if err != nil {

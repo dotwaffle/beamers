@@ -79,7 +79,7 @@ func TestFederatedIdentityLinksAndCreatesOnlyDistinctAccounts(t *testing.T) {
 		false, CrewSession); !errors.Is(err, ErrRegistrationClosed) {
 		t.Fatalf("provider-disabled creation error = %v, want %v", err, ErrRegistrationClosed)
 	}
-	if err = service.SetRegistrationOpen(t.Context(), administrator, false); err != nil {
+	if err = service.Accounts().SetRegistrationOpen(t.Context(), administrator, false); err != nil {
 		t.Fatalf("close Registration Policy: %v", err)
 	}
 	if _, created, err = service.FederatedSignIn(
@@ -98,7 +98,7 @@ func TestFederatedIdentityLinksAndCreatesOnlyDistinctAccounts(t *testing.T) {
 		true, CrewSession); !errors.Is(err, ErrRegistrationClosed) {
 		t.Fatalf("closed registration error = %v, want %v", err, ErrRegistrationClosed)
 	}
-	if err = service.DisableAccount(
+	if err = service.Accounts().DisableAccount(
 		t.Context(),
 		administrator,
 		first.Account.ID,

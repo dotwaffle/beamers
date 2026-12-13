@@ -17,7 +17,7 @@ func degradeAfterWarmUp(service *Service) {
 // degraded.
 func TestDisabledAccountLeavesTheSessionCache(t *testing.T) {
 	service, administrator := openHostTestService(t)
-	member, err := service.CreateAccount(
+	member, err := service.Accounts().CreateAccount(
 		t.Context(), administrator, "Mel Member", "member correct horse battery", "create-member",
 	)
 	if err != nil {
@@ -30,7 +30,7 @@ func TestDisabledAccountLeavesTheSessionCache(t *testing.T) {
 	if _, err = service.AuthenticatePreviouslyValidated(t.Context(), session.Token); err != nil {
 		t.Fatalf("validate session: %v", err)
 	}
-	if err = service.DisableAccount(
+	if err = service.Accounts().DisableAccount(
 		t.Context(), administrator, member.ID, "disable-member", "access_revoked",
 	); err != nil {
 		t.Fatalf("disable Account: %v", err)

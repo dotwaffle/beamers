@@ -153,11 +153,11 @@ func prepareRealisticCapacityFixture(tb testing.TB) capacityFixture {
 	if err != nil {
 		t.Fatalf("open realistic installation: %v", err)
 	}
-	bootstrap, err := installation.Authentication().IssueBootstrap(t.Context())
+	bootstrap, err := installation.Authentication().Accounts().IssueBootstrap(t.Context())
 	if err != nil {
 		t.Fatalf("issue realistic bootstrap: %v", err)
 	}
-	session, err := installation.Authentication().BootstrapAdministrator(
+	session, err := installation.Authentication().Accounts().BootstrapAdministrator(
 		t.Context(),
 		bootstrap,
 		"Realistic Administrator",

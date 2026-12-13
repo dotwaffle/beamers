@@ -106,7 +106,7 @@ func registerFrontendRoutes(
 }
 
 func (handlers frontendHandlers) register(response http.ResponseWriter, request *http.Request) {
-	setupRequired, err := handlers.authentication.SetupRequired(request.Context())
+	setupRequired, err := handlers.authentication.Accounts().SetupRequired(request.Context())
 	if err != nil {
 		handlers.frontendError(response, request, "read setup state", err)
 		return
@@ -115,7 +115,7 @@ func (handlers frontendHandlers) register(response http.ResponseWriter, request 
 		http.Redirect(response, request, "/setup", http.StatusSeeOther)
 		return
 	}
-	open, err := handlers.authentication.RegistrationOpen(request.Context())
+	open, err := handlers.authentication.Accounts().RegistrationOpen(request.Context())
 	if err != nil {
 		handlers.frontendError(response, request, "read Registration Policy", err)
 		return
@@ -157,7 +157,7 @@ func (handlers frontendHandlers) register(response http.ResponseWriter, request 
 		writeAuthRateLimit(response, retryAfter)
 		return
 	}
-	_, err = handlers.authentication.Register(
+	_, err = handlers.authentication.Accounts().Register(
 		request.Context(),
 		handle,
 		displayName,
@@ -357,7 +357,7 @@ func (handlers frontendHandlers) profile(response http.ResponseWriter, request *
 			)
 			return
 		}
-		err = handlers.authentication.UpdateProfile(
+		err = handlers.authentication.Profiles().UpdateProfile(
 			request.Context(),
 			actor,
 			request.Form.Get("display_name"),
@@ -447,7 +447,7 @@ func (handlers frontendHandlers) renderProfile(
 	submitted bool,
 	formErrors frontend.FormErrors,
 ) {
-	found, err := handlers.authentication.Profile(request.Context(), actor)
+	found, err := handlers.authentication.Profiles().Profile(request.Context(), actor)
 	if err != nil {
 		handlers.frontendError(response, request, "read Profile", err)
 		return
@@ -767,7 +767,7 @@ func (handlers frontendHandlers) publicProfile(
 	if !frontendReadAllowed(response, request) {
 		return
 	}
-	found, ok, err := handlers.authentication.PublicProfile(
+	found, ok, err := handlers.authentication.Profiles().PublicProfile(
 		request.Context(),
 		request.PathValue("handle"),
 	)
@@ -815,7 +815,7 @@ func (handlers frontendHandlers) registrationPolicy(
 		if !handlers.validForm(response, request) {
 			return
 		}
-		err = handlers.authentication.SetRegistrationOpen(
+		err = handlers.authentication.Accounts().SetRegistrationOpen(
 			request.Context(),
 			actor,
 			request.Form.Get("registration_open") == "true",
@@ -830,7 +830,7 @@ func (handlers frontendHandlers) registrationPolicy(
 		frontendMethodNotAllowed(response, http.MethodGet+", "+http.MethodHead+", "+http.MethodPost)
 		return
 	}
-	open, err := handlers.authentication.RegistrationOpen(request.Context())
+	open, err := handlers.authentication.Accounts().RegistrationOpen(request.Context())
 	if err != nil {
 		handlers.frontendError(response, request, "read Registration Policy", err)
 		return
@@ -1230,7 +1230,7 @@ func (handlers frontendHandlers) shell(
 		shell.accountName = account.Name
 		shell.backstage = backstageAccessible(request) &&
 			backstageAvailable(backstageNavigation(account, ""))
-		shell.reducedEffects, err = handlers.authentication.ReducedEffects(
+		shell.reducedEffects, err = handlers.authentication.Profiles().ReducedEffects(
 			request.Context(),
 			cookie.Value,
 		)
@@ -1256,7 +1256,7 @@ func (handlers frontendHandlers) root(response http.ResponseWriter, request *htt
 	if !frontendReadAllowed(response, request) {
 		return
 	}
-	setupRequired, err := handlers.authentication.SetupRequired(request.Context())
+	setupRequired, err := handlers.authentication.Accounts().SetupRequired(request.Context())
 	if err != nil {
 		handlers.frontendError(response, request, "read setup state", err)
 		return
@@ -1345,7 +1345,7 @@ func (handlers frontendHandlers) publicEvent(
 }
 
 func (handlers frontendHandlers) setup(response http.ResponseWriter, request *http.Request) {
-	setupRequired, err := handlers.authentication.SetupRequired(request.Context())
+	setupRequired, err := handlers.authentication.Accounts().SetupRequired(request.Context())
 	if err != nil {
 		handlers.frontendError(response, request, "read setup state", err)
 		return
@@ -1381,7 +1381,7 @@ func (handlers frontendHandlers) setup(response http.ResponseWriter, request *ht
 		writeAuthRateLimit(response, retryAfter)
 		return
 	}
-	session, err := handlers.authentication.BootstrapFirstAccount(
+	session, err := handlers.authentication.Accounts().BootstrapFirstAccount(
 		request.Context(),
 		request.Form.Get("bootstrap_token"),
 		request.Form.Get("handle"),
@@ -1440,7 +1440,7 @@ func (handlers frontendHandlers) setup(response http.ResponseWriter, request *ht
 }
 
 func (handlers frontendHandlers) signIn(response http.ResponseWriter, request *http.Request) {
-	setupRequired, err := handlers.authentication.SetupRequired(request.Context())
+	setupRequired, err := handlers.authentication.Accounts().SetupRequired(request.Context())
 	if err != nil {
 		handlers.frontendError(response, request, "read setup state", err)
 		return
@@ -1643,7 +1643,7 @@ func (handlers frontendHandlers) effects(response http.ResponseWriter, request *
 	}
 	enabled := request.Form.Get("reduce_effects") == "true"
 	if cookie, err := sessionCookie(request); err == nil {
-		if err = handlers.authentication.SetReducedEffects(
+		if err = handlers.authentication.Profiles().SetReducedEffects(
 			request.Context(),
 			cookie.Value,
 			enabled,

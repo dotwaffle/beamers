@@ -70,7 +70,7 @@ func TestPublicSessionHasNoCrewAuthority(t *testing.T) {
 // without Crew authority keeps its self-service over a public session.
 func TestPublicSessionCannotChangeCredentialsOfACrewAccount(t *testing.T) {
 	service, administrator := openHostTestService(t)
-	if _, err := service.CreateAccount(
+	if _, err := service.Accounts().CreateAccount(
 		t.Context(), administrator, "Mel Member", "member correct horse battery", "create-member",
 	); err != nil {
 		t.Fatalf("create Account: %v", err)
@@ -179,11 +179,11 @@ func TestEachSessionCreationStoresItsPurpose(t *testing.T) {
 	for _, purpose := range []SessionPurpose{PublicSession, CrewSession} {
 		t.Run("bootstrap", func(t *testing.T) {
 			service := openUninitializedTestService(t)
-			bootstrap, err := service.IssueBootstrap(t.Context())
+			bootstrap, err := service.Accounts().IssueBootstrap(t.Context())
 			if err != nil {
 				t.Fatalf("issue bootstrap: %v", err)
 			}
-			session, err := service.BootstrapAdministrator(
+			session, err := service.Accounts().BootstrapAdministrator(
 				t.Context(), bootstrap, "First Admin", "first administrator password", purpose,
 			)
 			check(t, service, session, err, purpose)

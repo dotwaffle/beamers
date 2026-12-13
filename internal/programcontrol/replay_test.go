@@ -125,7 +125,7 @@ func programRequester(t *testing.T, fixture programFixture) auth.Account {
 	if err != nil {
 		t.Fatalf("create Authentication service: %v", err)
 	}
-	created, err := authentication.CreateAccount(
+	created, err := authentication.Accounts().CreateAccount(
 		t.Context(), fixture.producer, "requester", "requester-password-1", "create-program-requester",
 	)
 	if err != nil {

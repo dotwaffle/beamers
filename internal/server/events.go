@@ -163,7 +163,7 @@ func (handlers eventHandlers) disableAccount(response http.ResponseWriter, reque
 		http.Error(response, "invalid request", http.StatusBadRequest)
 		return
 	}
-	err = handlers.authentication.DisableAccount(
+	err = handlers.authentication.Accounts().DisableAccount(
 		request.Context(), actor, accountID, input.CommandID, input.Reason,
 	)
 	switch {
@@ -193,7 +193,7 @@ func (handlers eventHandlers) listAuditEntries(response http.ResponseWriter, req
 	if !ok {
 		return
 	}
-	found, err := handlers.authentication.ListAuditEntries(request.Context(), actor)
+	found, err := handlers.authentication.Accounts().ListAuditEntries(request.Context(), actor)
 	if errors.Is(err, auth.ErrAdministratorRequired) {
 		http.Error(response, "Administrator authority required", http.StatusForbidden)
 		return
@@ -364,7 +364,7 @@ func (handlers eventHandlers) createAccount(response http.ResponseWriter, reques
 		http.Error(response, "invalid request", http.StatusBadRequest)
 		return
 	}
-	created, err := handlers.authentication.CreateAccount(
+	created, err := handlers.authentication.Accounts().CreateAccount(
 		request.Context(), actor, input.Name, input.Password, input.CommandID,
 	)
 	switch {
@@ -409,7 +409,7 @@ func (handlers eventHandlers) listAccounts(response http.ResponseWriter, request
 	if !ok {
 		return
 	}
-	found, err := handlers.authentication.ListAccounts(request.Context(), actor)
+	found, err := handlers.authentication.Accounts().ListAccounts(request.Context(), actor)
 	if errors.Is(err, auth.ErrAdministratorRequired) {
 		http.Error(response, "Administrator authority required", http.StatusForbidden)
 		return

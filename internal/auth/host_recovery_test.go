@@ -27,7 +27,7 @@ func openHostTestService(t *testing.T) (*Service, Account) {
 
 func hostAuditEntries(t *testing.T, service *Service, administrator Account, action string) []AuditEntry {
 	t.Helper()
-	entries, err := service.ListAuditEntries(t.Context(), administrator)
+	entries, err := service.Accounts().ListAuditEntries(t.Context(), administrator)
 	if err != nil {
 		t.Fatalf("list Audit Entries: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestHostSetupTokenExpiresAtConsumption(t *testing.T) {
 // of the actor is checked inside the transaction.
 func TestStaleAdministratorCannotIssueARecoveryToken(t *testing.T) {
 	service, administrator := openHostTestService(t)
-	member, err := service.CreateAccount(
+	member, err := service.Accounts().CreateAccount(
 		t.Context(), administrator, "Mel Member", "member correct horse battery", "create-member",
 	)
 	if err != nil {
@@ -239,7 +239,7 @@ func TestHostRecoveryCreatesAnAdministrator(t *testing.T) {
 	}
 	// The new Administrator has no credential, so the first is still the last
 	// usable Administrator.
-	if err = service.DisableAccount(
+	if err = service.Accounts().DisableAccount(
 		t.Context(), administrator, administrator.ID, "disable-before-redeem", "crew_departed",
 	); !errors.Is(err, ErrLastAdministrator) {
 		t.Fatalf("disable before redemption error = %v, want %v", err, ErrLastAdministrator)
@@ -247,7 +247,7 @@ func TestHostRecoveryCreatesAnAdministrator(t *testing.T) {
 	if _, err = service.RedeemHostSetupToken(t.Context(), issued.Token, hostTestPassword, "redeem-new", CrewSession); err != nil {
 		t.Fatalf("redeem for the new Administrator: %v", err)
 	}
-	if err = service.DisableAccount(
+	if err = service.Accounts().DisableAccount(
 		t.Context(), administrator, administrator.ID, "disable-after-redeem", "crew_departed",
 	); err != nil {
 		t.Fatalf("disable after redemption: %v", err)
@@ -271,7 +271,7 @@ func TestHostRecoveryCreatesAnAdministrator(t *testing.T) {
 func TestAdministratorAuthorityChanges(t *testing.T) {
 	service, administrator := openHostTestService(t)
 	host := HostActor{User: "uid 1000"}
-	member, err := service.CreateAccount(
+	member, err := service.Accounts().CreateAccount(
 		t.Context(), administrator, "Mel Member", "member correct horse battery", "create-member",
 	)
 	if err != nil {
@@ -323,7 +323,7 @@ func TestAdministratorAuthorityChanges(t *testing.T) {
 	); !errors.Is(err, ErrAdministratorRequired) {
 		t.Fatalf("revoke by a revoked Administrator error = %v, want %v", err, ErrAdministratorRequired)
 	}
-	if err = service.DisableAccount(
+	if err = service.Accounts().DisableAccount(
 		t.Context(), granted, administrator.ID, "disable-by-stale-identity", "crew_departed",
 	); !errors.Is(err, ErrAdministratorRequired) {
 		t.Fatalf("disable by a revoked Administrator error = %v, want %v", err, ErrAdministratorRequired)
@@ -469,13 +469,13 @@ const proofTestSession = "proof-test-session-token"
 // expires, and that a retry of an applied command needs no new proof.
 func TestAuthorityChangeNeedsAFreshProof(t *testing.T) {
 	service, administrator := openHostTestService(t)
-	member, err := service.CreateAccount(
+	member, err := service.Accounts().CreateAccount(
 		t.Context(), administrator, "Mel Member", "member correct horse battery", "create-member",
 	)
 	if err != nil {
 		t.Fatalf("create Account: %v", err)
 	}
-	other, err := service.CreateAccount(
+	other, err := service.Accounts().CreateAccount(
 		t.Context(), administrator, "Olive Other", "other correct horse battery", "create-other",
 	)
 	if err != nil {

@@ -138,7 +138,7 @@ func TestAccountSubmissionBrowserFlowKeepsEntriesPresentationsAndFilesPrivate(t 
 		t.Fatal("published submission Competition or Presentation missing")
 	}
 	const attendeePassword = "attendee correct horse battery staple"
-	attendee, err := installation.Authentication().CreateAccountWithDisplayName(
+	attendee, err := installation.Authentication().Accounts().CreateAccountWithDisplayName(
 		t.Context(),
 		administrator,
 		"attendee",
@@ -149,7 +149,7 @@ func TestAccountSubmissionBrowserFlowKeepsEntriesPresentationsAndFilesPrivate(t 
 	if err != nil {
 		t.Fatalf("create attendee Account: %v", err)
 	}
-	other, err := installation.Authentication().CreateAccountWithDisplayName(
+	other, err := installation.Authentication().Accounts().CreateAccountWithDisplayName(
 		t.Context(),
 		administrator,
 		"other",

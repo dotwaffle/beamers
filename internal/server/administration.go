@@ -201,7 +201,7 @@ func (handlers administrationHandlers) createAccount(
 	request *http.Request,
 	actor auth.Account,
 ) error {
-	_, err := handlers.browser.authentication.CreateAccountWithDisplayName(
+	_, err := handlers.browser.authentication.Accounts().CreateAccountWithDisplayName(
 		request.Context(),
 		actor,
 		request.Form.Get("account_handle"),
@@ -252,7 +252,7 @@ func (handlers administrationHandlers) disableAccount(
 	if err != nil {
 		return err
 	}
-	return handlers.browser.authentication.DisableAccount(
+	return handlers.browser.authentication.Accounts().DisableAccount(
 		request.Context(),
 		actor,
 		accountID,
@@ -348,7 +348,7 @@ func (handlers administrationHandlers) render(
 	preflight *activation.Preflight,
 	recoveryToken *auth.RecoveryToken,
 ) {
-	accounts, err := handlers.browser.authentication.ListAccounts(request.Context(), actor)
+	accounts, err := handlers.browser.authentication.Accounts().ListAccounts(request.Context(), actor)
 	if err != nil {
 		handlers.browser.frontendError(response, request, "list Accounts", err)
 		return
@@ -368,7 +368,7 @@ func (handlers administrationHandlers) render(
 		handlers.browser.frontendError(response, request, "list Event Slug Aliases", err)
 		return
 	}
-	auditEntries, err := handlers.browser.authentication.ListAuditEntries(
+	auditEntries, err := handlers.browser.authentication.Accounts().ListAuditEntries(
 		request.Context(),
 		actor,
 	)

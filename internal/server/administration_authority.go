@@ -89,7 +89,7 @@ func (handlers administrationHandlers) authorityRequest(
 	if !known || accountID < 1 {
 		return authorityRequest{}, false, nil
 	}
-	accounts, err := handlers.browser.authentication.ListAccounts(request.Context(), actor)
+	accounts, err := handlers.browser.authentication.Accounts().ListAccounts(request.Context(), actor)
 	if err != nil {
 		return authorityRequest{}, false, err
 	}

@@ -47,11 +47,11 @@ func purposeTestRoutes(t *testing.T, policy interfacePolicy) http.Handler {
 	if err != nil {
 		t.Fatalf("create authentication service: %v", err)
 	}
-	bootstrap, err := service.IssueBootstrap(t.Context())
+	bootstrap, err := service.Accounts().IssueBootstrap(t.Context())
 	if err != nil {
 		t.Fatalf("issue bootstrap: %v", err)
 	}
-	if _, err = service.BootstrapAdministrator(
+	if _, err = service.Accounts().BootstrapAdministrator(
 		t.Context(), bootstrap, "Ada Admin", purposeTestPassword, auth.CrewSession,
 	); err != nil {
 		t.Fatalf("bootstrap Administrator: %v", err)

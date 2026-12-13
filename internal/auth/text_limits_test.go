@@ -33,7 +33,7 @@ func TestAccountTextCountsCharacters(t *testing.T) {
 	}
 	for _, refusal := range registrationRefusals {
 		t.Run("refuse registration "+refusal.name, func(t *testing.T) {
-			if _, registerErr := service.Register(
+			if _, registerErr := service.Accounts().Register(
 				t.Context(), refusal.handle, refusal.displayName, password,
 			); !errors.Is(registerErr, ErrInvalidAccountDetails) {
 				t.Fatalf("registration with a %s of 201 characters: error = %v, want %v",
@@ -41,7 +41,7 @@ func TestAccountTextCountsCharacters(t *testing.T) {
 			}
 		})
 	}
-	registered, err := service.Register(t.Context(), fourByteText(200), fourByteText(200), password)
+	registered, err := service.Accounts().Register(t.Context(), fourByteText(200), fourByteText(200), password)
 	if err != nil {
 		t.Fatalf("register an Account at every character limit: %v", err)
 	}
@@ -58,12 +58,12 @@ func TestAccountTextCountsCharacters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("authenticate the registered Account: %v", err)
 	}
-	if err = service.UpdateProfile(
+	if err = service.Profiles().UpdateProfile(
 		t.Context(), authenticated, fourByteText(201), true, nil, "refuse-long-profile-name",
 	); !errors.Is(err, ErrInvalidAccountDetails) {
 		t.Fatalf("Public Profile display name of 201 characters: error = %v, want %v", err, ErrInvalidAccountDetails)
 	}
-	if err = service.UpdateProfile(
+	if err = service.Profiles().UpdateProfile(
 		t.Context(), authenticated, fourByteText(200), true, nil, "publish-profile-at-character-limit",
 	); err != nil {
 		t.Fatalf("publish a Public Profile at the character limit: %v", err)
@@ -111,7 +111,7 @@ func TestAccountTextCountsCharacters(t *testing.T) {
 // an internal error.
 func TestRecoveryReasonCountsCharacters(t *testing.T) {
 	service, administrator := openAccountTestService(t)
-	participant, err := service.Register(
+	participant, err := service.Accounts().Register(
 		t.Context(), "recovery-participant", "Recovery Participant", "recovery correct horse battery staple",
 	)
 	if err != nil {

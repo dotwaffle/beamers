@@ -198,7 +198,7 @@ func TestWebAuthnCredentialLifecycleSurvivesRestart(t *testing.T) {
 	); !errors.Is(err, ErrFinalCredential) {
 		t.Fatalf("revoke final WebAuthn Credential error = %v, want %v", err, ErrFinalCredential)
 	}
-	audits, err := restarted.ListAuditEntries(t.Context(), account)
+	audits, err := restarted.Accounts().ListAuditEntries(t.Context(), account)
 	if err != nil {
 		t.Fatalf("list WebAuthn Audit Entries: %v", err)
 	}

@@ -58,7 +58,7 @@ func TestBootstrapFirstAccountRejectsInvalidIdentityFields(t *testing.T) {
 		{name: "display name", handle: "ada", displayName: ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			_, err := service.BootstrapFirstAccount(
+			_, err := service.Accounts().BootstrapFirstAccount(
 				t.Context(),
 				token,
 				testCase.handle,
@@ -74,7 +74,7 @@ func TestBootstrapFirstAccountRejectsInvalidIdentityFields(t *testing.T) {
 
 func TestDemoPasswordRequiresExplicitConfiguration(t *testing.T) {
 	service, administrator := openAccountTestService(t)
-	_, err := service.CreateAccount(
+	_, err := service.Accounts().CreateAccount(
 		t.Context(),
 		administrator,
 		"demo-user",
@@ -88,7 +88,7 @@ func TestDemoPasswordRequiresExplicitConfiguration(t *testing.T) {
 
 func TestAdministratorAccountCreationRequiresDisplayName(t *testing.T) {
 	service, administrator := openAccountTestService(t)
-	_, err := service.CreateAccountWithDisplayName(
+	_, err := service.Accounts().CreateAccountWithDisplayName(
 		t.Context(),
 		administrator,
 		"pat",
@@ -99,7 +99,7 @@ func TestAdministratorAccountCreationRequiresDisplayName(t *testing.T) {
 	if !errors.Is(err, ErrInvalidAccountDetails) {
 		t.Fatalf("Create Account error = %v, want %v", err, ErrInvalidAccountDetails)
 	}
-	_, err = service.CreateAccountWithDisplayName(
+	_, err = service.Accounts().CreateAccountWithDisplayName(
 		t.Context(),
 		administrator,
 		"pat",
@@ -116,10 +116,10 @@ func TestOpenRegistrationSeparatesHandleFromDisplayName(t *testing.T) {
 	service, administrator := openAccountTestService(t)
 	service.random = rand.Reader
 
-	if open, err := service.RegistrationOpen(t.Context()); err != nil || !open {
+	if open, err := service.Accounts().RegistrationOpen(t.Context()); err != nil || !open {
 		t.Fatalf("default Registration Policy = %t, %v; want open", open, err)
 	}
-	registered, err := service.Register(
+	registered, err := service.Accounts().Register(
 		t.Context(),
 		"pat",
 		"Pat Participant",
@@ -131,7 +131,7 @@ func TestOpenRegistrationSeparatesHandleFromDisplayName(t *testing.T) {
 	if registered.Handle != "pat" || registered.Name != "Pat Participant" {
 		t.Fatalf("registered Account = %+v", registered)
 	}
-	if _, err = service.Register(
+	if _, err = service.Accounts().Register(
 		t.Context(),
 		"PAT",
 		"Someone Else",
@@ -139,7 +139,7 @@ func TestOpenRegistrationSeparatesHandleFromDisplayName(t *testing.T) {
 	); !errors.Is(err, ErrAccountExists) {
 		t.Fatalf("case-insensitive duplicate error = %v, want %v", err, ErrAccountExists)
 	}
-	if _, err = service.Register(
+	if _, err = service.Accounts().Register(
 		t.Context(),
 		"pat-two",
 		"Pat Participant",
@@ -156,16 +156,16 @@ func TestOpenRegistrationSeparatesHandleFromDisplayName(t *testing.T) {
 		t.Fatalf("case-insensitive sign-in = %+v, %v", session.Account, err)
 	}
 
-	if err = service.SetRegistrationOpen(t.Context(), registered, false); !errors.Is(
+	if err = service.Accounts().SetRegistrationOpen(t.Context(), registered, false); !errors.Is(
 		err,
 		ErrAdministratorRequired,
 	) {
 		t.Fatalf("participant policy update error = %v, want %v", err, ErrAdministratorRequired)
 	}
-	if err = service.SetRegistrationOpen(t.Context(), administrator, false); err != nil {
+	if err = service.Accounts().SetRegistrationOpen(t.Context(), administrator, false); err != nil {
 		t.Fatalf("close registration: %v", err)
 	}
-	if _, err = service.Register(
+	if _, err = service.Accounts().Register(
 		t.Context(),
 		"closed",
 		"Closed Registration",
@@ -184,7 +184,7 @@ func TestOpenRegistrationSeparatesHandleFromDisplayName(t *testing.T) {
 func TestPublicProfileIsPrivateByDefaultAndDetachedOnDisable(t *testing.T) {
 	service, administrator := openAccountTestService(t)
 	service.random = rand.Reader
-	registered, err := service.Register(
+	registered, err := service.Accounts().Register(
 		t.Context(),
 		"profile-owner",
 		"Private Person",
@@ -193,7 +193,7 @@ func TestPublicProfileIsPrivateByDefaultAndDetachedOnDisable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("register profile owner: %v", err)
 	}
-	if _, found, profileErr := service.PublicProfile(
+	if _, found, profileErr := service.Profiles().PublicProfile(
 		t.Context(),
 		"PROFILE-OWNER",
 	); profileErr != nil || found {
@@ -211,7 +211,7 @@ func TestPublicProfileIsPrivateByDefaultAndDetachedOnDisable(t *testing.T) {
 	if err != nil || authenticated.Handle != "profile-owner" {
 		t.Fatalf("authenticated Profile owner = %+v, %v", authenticated, err)
 	}
-	if err = service.UpdateProfile(
+	if err = service.Profiles().UpdateProfile(
 		t.Context(),
 		authenticated,
 		"Shared Display Name",
@@ -221,7 +221,7 @@ func TestPublicProfileIsPrivateByDefaultAndDetachedOnDisable(t *testing.T) {
 	); err != nil {
 		t.Fatalf("publish Public Profile: %v", err)
 	}
-	profile, found, err := service.PublicProfile(t.Context(), "profile-owner")
+	profile, found, err := service.Profiles().PublicProfile(t.Context(), "profile-owner")
 	if err != nil || !found {
 		t.Fatalf("published Public Profile = found %t, %v", found, err)
 	}
@@ -230,7 +230,7 @@ func TestPublicProfileIsPrivateByDefaultAndDetachedOnDisable(t *testing.T) {
 		len(profile.Entries) != 0 {
 		t.Fatalf("published Public Profile = %+v", profile)
 	}
-	if _, err = service.Register(
+	if _, err = service.Accounts().Register(
 		t.Context(),
 		"disabled-account-2",
 		"Collision Guard",
@@ -238,7 +238,7 @@ func TestPublicProfileIsPrivateByDefaultAndDetachedOnDisable(t *testing.T) {
 	); err != nil {
 		t.Fatalf("register collision Handle: %v", err)
 	}
-	if err = service.DisableAccount(
+	if err = service.Accounts().DisableAccount(
 		t.Context(),
 		administrator,
 		registered.ID,
@@ -247,7 +247,7 @@ func TestPublicProfileIsPrivateByDefaultAndDetachedOnDisable(t *testing.T) {
 	); err != nil {
 		t.Fatalf("disable profile owner: %v", err)
 	}
-	if _, found, err = service.PublicProfile(t.Context(), "profile-owner"); err != nil || found {
+	if _, found, err = service.Profiles().PublicProfile(t.Context(), "profile-owner"); err != nil || found {
 		t.Fatalf("disabled Public Profile = found %t, %v", found, err)
 	}
 }
@@ -259,7 +259,7 @@ func TestPublicProfileIsPrivateByDefaultAndDetachedOnDisable(t *testing.T) {
 // Display Name once a later command has changed it.
 func TestUpdateProfileReplayDoesNotRegressSessionCache(t *testing.T) {
 	service, _ := openAccountTestService(t)
-	if _, err := service.Register(
+	if _, err := service.Accounts().Register(
 		t.Context(),
 		"replay-owner",
 		"Original Name",
@@ -279,19 +279,19 @@ func TestUpdateProfileReplayDoesNotRegressSessionCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("authenticate replay owner: %v", err)
 	}
-	if err = service.UpdateProfile(
+	if err = service.Profiles().UpdateProfile(
 		t.Context(), authenticated, "Alice", false, nil, "update-a",
 	); err != nil {
 		t.Fatalf("apply command A: %v", err)
 	}
-	if err = service.UpdateProfile(
+	if err = service.Profiles().UpdateProfile(
 		t.Context(), authenticated, "Bob", false, nil, "update-b",
 	); err != nil {
 		t.Fatalf("apply command B: %v", err)
 	}
 	// Replay command A: same CommandID and payload as the first call, so
 	// command.Execute takes the Replay path instead of re-applying.
-	if err = service.UpdateProfile(
+	if err = service.Profiles().UpdateProfile(
 		t.Context(), authenticated, "Alice", false, nil, "update-a",
 	); err != nil {
 		t.Fatalf("replay command A: %v", err)
@@ -307,7 +307,7 @@ func TestUpdateProfileReplayDoesNotRegressSessionCache(t *testing.T) {
 func TestCreateAccountRetryDoesNotRetainPasswordIdentity(t *testing.T) {
 	service, administrator := openAccountTestService(t)
 
-	first, err := service.CreateAccount(
+	first, err := service.Accounts().CreateAccount(
 		t.Context(),
 		administrator,
 		"Pat Producer",
@@ -317,7 +317,7 @@ func TestCreateAccountRetryDoesNotRetainPasswordIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create Account: %v", err)
 	}
-	retried, err := service.CreateAccount(
+	retried, err := service.Accounts().CreateAccount(
 		t.Context(),
 		administrator,
 		" pat producer ",
@@ -331,11 +331,11 @@ func TestCreateAccountRetryDoesNotRetainPasswordIdentity(t *testing.T) {
 		t.Fatalf("retry Account = %+v, want original %+v", retried, first)
 	}
 
-	accounts, err := service.ListAccounts(t.Context(), administrator)
+	accounts, err := service.Accounts().ListAccounts(t.Context(), administrator)
 	if err != nil {
 		t.Fatalf("list Accounts: %v", err)
 	}
-	audits, err := service.ListAuditEntries(t.Context(), administrator)
+	audits, err := service.Accounts().ListAuditEntries(t.Context(), administrator)
 	if err != nil {
 		t.Fatalf("list Audit Entries: %v", err)
 	}
@@ -344,7 +344,7 @@ func TestCreateAccountRetryDoesNotRetainPasswordIdentity(t *testing.T) {
 	}
 
 	for _, password := range []string{"first rejected password", "second rejected password"} {
-		if _, err = service.CreateAccount(
+		if _, err = service.Accounts().CreateAccount(
 			t.Context(),
 			administrator,
 			"Pat Producer",
@@ -354,7 +354,7 @@ func TestCreateAccountRetryDoesNotRetainPasswordIdentity(t *testing.T) {
 			t.Fatalf("rejected Account retry error = %v, want %v", err, ErrAccountExists)
 		}
 	}
-	if _, err = service.CreateAccount(
+	if _, err = service.Accounts().CreateAccount(
 		t.Context(),
 		administrator,
 		"Different Account",
@@ -363,7 +363,7 @@ func TestCreateAccountRetryDoesNotRetainPasswordIdentity(t *testing.T) {
 	); !errors.Is(err, ErrCommandConflict) {
 		t.Fatalf("different Account reuse error = %v, want %v", err, ErrCommandConflict)
 	}
-	audits, err = service.ListAuditEntries(t.Context(), administrator)
+	audits, err = service.Accounts().ListAuditEntries(t.Context(), administrator)
 	if err != nil {
 		t.Fatalf("list final Audit Entries: %v", err)
 	}
@@ -396,11 +396,11 @@ func TestAuthenticateUsesOnlyUnexpiredPreviouslyValidatedSessionDuringStorageFai
 	if err != nil {
 		t.Fatalf("create authentication service: %v", err)
 	}
-	bootstrap, err := service.IssueBootstrap(t.Context())
+	bootstrap, err := service.Accounts().IssueBootstrap(t.Context())
 	if err != nil {
 		t.Fatalf("issue bootstrap: %v", err)
 	}
-	session, err := service.BootstrapAdministrator(
+	session, err := service.Accounts().BootstrapAdministrator(
 		t.Context(),
 		bootstrap,
 		"Ada Admin",
@@ -552,11 +552,11 @@ func TestSignInBoundsSessionsAndPrunesExpiryWithoutTokenReuse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create authentication service: %v", err)
 	}
-	bootstrap, err := service.IssueBootstrap(t.Context())
+	bootstrap, err := service.Accounts().IssueBootstrap(t.Context())
 	if err != nil {
 		t.Fatalf("issue bootstrap: %v", err)
 	}
-	oldest, err := service.BootstrapAdministrator(
+	oldest, err := service.Accounts().BootstrapAdministrator(
 		t.Context(),
 		bootstrap,
 		"Ada Admin",
@@ -632,7 +632,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 	now := time.Date(2026, time.July, 27, 15, 0, 0, 0, time.UTC)
 	service.now = func() time.Time { return now }
 
-	participant, err := service.Register(
+	participant, err := service.Accounts().Register(
 		t.Context(),
 		"pat",
 		"Pat Participant",
@@ -834,7 +834,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 		)
 	}
 
-	audit, err := restarted.ListAuditEntries(t.Context(), administrator)
+	audit, err := restarted.Accounts().ListAuditEntries(t.Context(), administrator)
 	if err != nil {
 		t.Fatalf("list recovery Audit Entries: %v", err)
 	}
@@ -892,11 +892,11 @@ func openAccountTestService(t *testing.T) (*Service, Account) {
 	if err != nil {
 		t.Fatalf("create authentication service: %v", err)
 	}
-	bootstrap, err := service.IssueBootstrap(t.Context())
+	bootstrap, err := service.Accounts().IssueBootstrap(t.Context())
 	if err != nil {
 		t.Fatalf("issue bootstrap: %v", err)
 	}
-	session, err := service.BootstrapAdministrator(
+	session, err := service.Accounts().BootstrapAdministrator(
 		t.Context(),
 		bootstrap,
 		"Ada Admin",

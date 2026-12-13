@@ -102,11 +102,11 @@ func TestSceneIDBrowserFlowNeverMergesMutableProfiles(t *testing.T) {
 			t.Errorf("close installation: %v", closeErr)
 		}
 	})
-	bootstrap, err := installation.Authentication().IssueBootstrap(t.Context())
+	bootstrap, err := installation.Authentication().Accounts().IssueBootstrap(t.Context())
 	if err != nil {
 		t.Fatalf("issue bootstrap: %v", err)
 	}
-	administrator, err := installation.Authentication().BootstrapAdministrator(
+	administrator, err := installation.Authentication().Accounts().BootstrapAdministrator(
 		t.Context(),
 		bootstrap,
 		"Ada Admin",
