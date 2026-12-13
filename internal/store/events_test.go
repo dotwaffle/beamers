@@ -427,7 +427,7 @@ func createAccountCommand(
 		PayloadHash: params.PayloadHash, Action: "CreateAccount", TargetType: "Account", Now: params.Now,
 	}
 	return executeTestCommand(t, installation, ctx, identity, func(transaction *CommandTx) (AccountCredential, error) {
-		return transaction.CreateAccount(ctx, params)
+		return transaction.Access().CreateAccount(ctx, params)
 	}, func(created AccountCredential) string { return strconv.Itoa(created.ID) })
 }
 

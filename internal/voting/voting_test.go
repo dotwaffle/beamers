@@ -146,7 +146,7 @@ func votingFixture(
 	if err != nil {
 		t.Fatalf("begin Voting attendee creation: %v", err)
 	}
-	account, err := transaction.CreateAccount(
+	account, err := transaction.Access().CreateAccount(
 		producer.Context(t.Context()),
 		store.CreateAccountParams{
 			ActorAccountID: producer.ID, Name: "Attendee", NormalizedName: "attendee",

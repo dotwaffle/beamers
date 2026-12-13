@@ -35,12 +35,12 @@ var (
 // Account is an enabled Administrator now. A command that changes or removes
 // Administrator authority calls it in its transaction, because the identity
 // of the caller was read before the transaction started.
-func (transaction *CommandTx) RequireAdministrator(ctx context.Context, actorAccountID int) error {
+func (view AccessTx) RequireAdministrator(ctx context.Context, actorAccountID int) error {
 	if err := requireActor(ctx, "CommandTx.RequireAdministrator"); err != nil {
 		return err
 	}
 
-	current, err := transaction.transaction.Account.Query().Where(
+	current, err := view.tx.transaction.Account.Query().Where(
 		account.IDEQ(actorAccountID),
 		account.AdministratorEQ(true),
 		account.DisabledAtIsNil(),
@@ -59,7 +59,7 @@ func (transaction *CommandTx) RequireAdministrator(ctx context.Context, actorAcc
 //
 // A revocation is refused with ErrLastAdministrator unless another usable
 // Administrator remains. The check and the write share this transaction.
-func (transaction *CommandTx) SetAdministrator(
+func (view AccessTx) SetAdministrator(
 	ctx context.Context,
 	accountID int,
 	administrator bool,
@@ -69,7 +69,7 @@ func (transaction *CommandTx) SetAdministrator(
 		return AccountCredential{}, err
 	}
 
-	client := transaction.transaction.Client()
+	client := view.tx.transaction.Client()
 	target, err := client.Account.Query().Where(
 		account.IDEQ(accountID),
 		account.DisabledAtIsNil(),
@@ -100,7 +100,7 @@ func (transaction *CommandTx) SetAdministrator(
 
 // FindEnabledAccountID returns the ID of the enabled Account with this
 // normalized name.
-func (transaction *CommandTx) FindEnabledAccountID(
+func (view AccessTx) FindEnabledAccountID(
 	ctx context.Context,
 	normalizedName string,
 ) (int, error) {
@@ -108,7 +108,7 @@ func (transaction *CommandTx) FindEnabledAccountID(
 		return 0, err
 	}
 
-	id, err := transaction.transaction.Account.Query().Where(
+	id, err := view.tx.transaction.Account.Query().Where(
 		account.NormalizedNameEQ(normalizedName),
 		account.DisabledAtIsNil(),
 	).OnlyID(ctx)
@@ -133,7 +133,7 @@ type HostAdministratorParams struct {
 
 // CreateHostAdministrator creates an enabled Administrator Account without a
 // credential.
-func (transaction *CommandTx) CreateHostAdministrator(
+func (view AccessTx) CreateHostAdministrator(
 	ctx context.Context,
 	params HostAdministratorParams,
 ) (AccountCredential, error) {
@@ -141,7 +141,7 @@ func (transaction *CommandTx) CreateHostAdministrator(
 		return AccountCredential{}, err
 	}
 
-	created, err := transaction.transaction.Account.Create().
+	created, err := view.tx.transaction.Account.Create().
 		SetName(params.Name).
 		SetNormalizedName(params.NormalizedName).
 		SetWebauthnUserHandle(params.WebAuthnUserHandle).
@@ -168,7 +168,7 @@ type HostSetupTokenParams struct {
 // IssueHostSetupToken stores the digest of a new Host Setup Token for one
 // enabled Account. It deletes each earlier token of that Account, so one token
 // is outstanding for each Account.
-func (transaction *CommandTx) IssueHostSetupToken(
+func (view AccessTx) IssueHostSetupToken(
 	ctx context.Context,
 	params HostSetupTokenParams,
 ) error {
@@ -176,7 +176,7 @@ func (transaction *CommandTx) IssueHostSetupToken(
 		return err
 	}
 
-	client := transaction.transaction.Client()
+	client := view.tx.transaction.Client()
 	enabled, err := client.Account.Query().Where(
 		account.IDEQ(params.AccountID),
 		account.DisabledAtIsNil(),
@@ -244,7 +244,7 @@ type RedeemHostSetupParams struct {
 // Recovery Code and Recovery Token, sets the password, revokes each session,
 // and creates one new session. The person who lost access may have lost
 // control of the old credentials, so none of them stays active.
-func (transaction *CommandTx) RedeemHostSetupToken(
+func (view AccessTx) RedeemHostSetupToken(
 	ctx context.Context,
 	params RedeemHostSetupParams,
 ) (AccountCredential, error) {
@@ -252,7 +252,7 @@ func (transaction *CommandTx) RedeemHostSetupToken(
 		return AccountCredential{}, err
 	}
 
-	client := transaction.transaction.Client()
+	client := view.tx.transaction.Client()
 	target, err := client.Account.Query().Where(
 		account.IDEQ(params.AccountID),
 		account.DisabledAtIsNil(),

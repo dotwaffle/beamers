@@ -24,7 +24,7 @@ type FederatedIdentity struct {
 }
 
 // LinkFederatedIdentity persists a provider subject inside a command transaction.
-func (transaction *CommandTx) LinkFederatedIdentity(
+func (view AccessTx) LinkFederatedIdentity(
 	ctx context.Context,
 	accountID int,
 	provider string,
@@ -35,12 +35,12 @@ func (transaction *CommandTx) LinkFederatedIdentity(
 		return FederatedIdentity{}, err
 	}
 
-	if _, err := transaction.transaction.Account.Query().
+	if _, err := view.tx.transaction.Account.Query().
 		Where(account.IDEQ(accountID), account.DisabledAtIsNil()).
 		Only(ctx); err != nil {
 		return FederatedIdentity{}, opaqueError("read Federated Identity Account", err)
 	}
-	found, err := transaction.transaction.FederatedIdentity.Query().
+	found, err := view.tx.transaction.FederatedIdentity.Query().
 		Where(
 			federatedidentity.ProviderEQ(provider),
 			federatedidentity.SubjectEQ(subject),
@@ -48,7 +48,7 @@ func (transaction *CommandTx) LinkFederatedIdentity(
 		Only(ctx)
 	switch {
 	case ent.IsNotFound(err):
-		created, createErr := transaction.transaction.FederatedIdentity.Create().
+		created, createErr := view.tx.transaction.FederatedIdentity.Create().
 			SetAccountID(accountID).
 			SetProvider(provider).
 			SetSubject(subject).

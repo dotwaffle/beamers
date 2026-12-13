@@ -116,14 +116,14 @@ func (service *Service) GrantAdministratorAsHost(
 			return Account{}, hostReplayError(outcome)
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[Account], error) {
-			accountID, findErr := transaction.FindEnabledAccountID(ctx, normalizedName)
+			accountID, findErr := transaction.Access().FindEnabledAccountID(ctx, normalizedName)
 			if errors.Is(findErr, ErrAdministratorAccountNotFound) {
 				return accountRejectionExecution[Account](findErr).WithAudit(details), nil
 			}
 			if findErr != nil {
 				return command.Execution[Account]{}, findErr
 			}
-			updated, setErr := transaction.SetAdministrator(ctx, accountID, true, identity.Now)
+			updated, setErr := transaction.Access().SetAdministrator(ctx, accountID, true, identity.Now)
 			if errors.Is(setErr, ErrAdministratorUnchanged) {
 				return accountRejectionExecution[Account](setErr).
 					WithAudit(details).WithTargetID(strconv.Itoa(accountID)), nil
@@ -203,7 +203,7 @@ func (service *Service) RecoverAsHost(
 			if targetErr != nil {
 				return command.Execution[HostSetupToken]{}, targetErr
 			}
-			if issueErr := transaction.IssueHostSetupToken(ctx, store.HostSetupTokenParams{
+			if issueErr := transaction.Access().IssueHostSetupToken(ctx, store.HostSetupTokenParams{
 				AccountID: target.ID, TokenHash: tokenDigest(token),
 				Now: identity.Now, ExpiresAt: expiresAt,
 			}); issueErr != nil {
@@ -231,13 +231,13 @@ func hostRecoveryTarget(
 	create bool,
 ) (Account, error) {
 	if create {
-		created, err := transaction.CreateHostAdministrator(ctx, params)
+		created, err := transaction.Access().CreateHostAdministrator(ctx, params)
 		if err != nil {
 			return Account{}, err
 		}
 		return account(created), nil
 	}
-	accountID, err := transaction.FindEnabledAccountID(ctx, params.NormalizedName)
+	accountID, err := transaction.Access().FindEnabledAccountID(ctx, params.NormalizedName)
 	if err != nil {
 		return Account{}, err
 	}
@@ -308,7 +308,7 @@ func (service *Service) RedeemHostSetupToken(
 			// the token must be unexpired when it is consumed.
 			consumedAt := service.now().UTC()
 			expiresAt = consumedAt.Add(service.sessionTTL)
-			updated, redeemErr := transaction.RedeemHostSetupToken(ctx, store.RedeemHostSetupParams{
+			updated, redeemErr := transaction.Access().RedeemHostSetupToken(ctx, store.RedeemHostSetupParams{
 				AccountID: target.ID, TokenHash: tokenHash, PasswordHash: passwordHash,
 				SessionHash: tokenDigest(sessionToken), SessionCrew: purpose == CrewSession,
 				Now:           consumedAt,
@@ -407,7 +407,7 @@ func (service *Service) setAdministrator(
 			return struct{}{}, nil
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[struct{}], error) {
-			setErr := transaction.RequireAdministrator(ctx, actor.ID)
+			setErr := transaction.Access().RequireAdministrator(ctx, actor.ID)
 			// The proof is consumed here, after the receipt lookup: a retry
 			// of an applied command needs no new proof, and a command without
 			// a proof is recorded as a refusal.
@@ -415,7 +415,7 @@ func (service *Service) setAdministrator(
 				setErr = ErrFreshProofRequired
 			}
 			if setErr == nil {
-				_, setErr = transaction.SetAdministrator(ctx, accountID, administrator, identity.Now)
+				_, setErr = transaction.Access().SetAdministrator(ctx, accountID, administrator, identity.Now)
 			}
 			if errors.Is(setErr, ErrAdministratorRequired) ||
 				errors.Is(setErr, ErrFreshProofRequired) ||

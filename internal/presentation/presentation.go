@@ -189,7 +189,7 @@ func (service *Service) AssignSubmitter(
 		"Submitter Account #"+strconv.Itoa(input.AccountID),
 		nil,
 		func(transaction *store.CommandTx, _ time.Time) (store.PresentationSubmission, error) {
-			return transaction.AssignPresentationSubmitter(
+			return transaction.Presentation().AssignPresentationSubmitter(
 				actor.Context(ctx),
 				store.AssignPresentationSubmitterParams{
 					EventID: input.EventID, SessionID: input.SessionID,
@@ -241,7 +241,7 @@ func (service *Service) UpdateSubmission(
 		"",
 		service.notifyPublicDetails,
 		func(transaction *store.CommandTx, now time.Time) (store.PresentationSubmission, error) {
-			return transaction.UpdatePresentationSubmission(
+			return transaction.Presentation().UpdatePresentationSubmission(
 				actor.Context(ctx),
 				store.UpdatePresentationSubmissionParams{
 					EventID: input.EventID, SessionID: input.SessionID, AccountID: actor.ID,

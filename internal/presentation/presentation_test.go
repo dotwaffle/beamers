@@ -218,7 +218,7 @@ func createPresentationTestAccount(
 	if err != nil {
 		t.Fatalf("begin Presentation Account creation: %v", err)
 	}
-	created, err := transaction.CreateAccount(
+	created, err := transaction.Access().CreateAccount(
 		producer.Context(t.Context()),
 		store.CreateAccountParams{
 			ActorAccountID: producer.ID, Name: name, NormalizedName: handle,

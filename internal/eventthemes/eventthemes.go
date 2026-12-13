@@ -224,7 +224,7 @@ func (service *Service) CreateDraft(
 			if validationErr := themevalue.ValidateEventDraft(input.Config); validationErr != nil {
 				return rejectRevision("invalid_theme", validationErr), nil
 			}
-			created, createErr := transaction.CreateEventThemeRevision(
+			created, createErr := transaction.Themes().CreateEventThemeRevision(
 				actor.Context(ctx), eventID, input.Config, actor.ID, identity.Now,
 			)
 			if createErr != nil {
@@ -271,7 +271,7 @@ func (service *Service) Activate(
 		Apply: func(transaction *store.CommandTx) (command.Execution[Revision], error) {
 			selected := inheritedRevision(eventID)
 			if input.RevisionID > 0 {
-				stored, loadErr := transaction.LoadEventThemeRevision(
+				stored, loadErr := transaction.Themes().LoadEventThemeRevision(
 					actor.Context(ctx), eventID, input.RevisionID,
 				)
 				if errors.Is(loadErr, ErrRevisionNotFound) {
@@ -282,7 +282,7 @@ func (service *Service) Activate(
 				}
 				selected = revision(stored)
 			}
-			base, loadErr := transaction.LoadActiveInstallationThemeRevision(actor.Context(ctx))
+			base, loadErr := transaction.Themes().LoadActiveInstallationThemeRevision(actor.Context(ctx))
 			if loadErr != nil {
 				return command.Execution[Revision]{}, loadErr
 			}
@@ -293,7 +293,7 @@ func (service *Service) Activate(
 			if len(themevalue.EventActivationFindings(baseConfig, selected.Config)) > 0 {
 				return rejectRevision("activation_blocked", ErrActivationBlocked), nil
 			}
-			stored, activateErr := transaction.ActivateEventThemeRevision(
+			stored, activateErr := transaction.Themes().ActivateEventThemeRevision(
 				actor.Context(ctx),
 				eventID,
 				input.RevisionID,

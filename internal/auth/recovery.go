@@ -66,7 +66,7 @@ func (service *Service) ReplaceRecoveryCodes(
 			return nil, nil
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[[]string], error) {
-			if replaceErr := transaction.ReplaceRecoveryCodes(
+			if replaceErr := transaction.Access().ReplaceRecoveryCodes(
 				actor.Context(ctx),
 				actor.ID,
 				hashes,
@@ -167,7 +167,7 @@ func (service *Service) Recover(
 				command.Execution[recoveryCommandResult],
 				error,
 			) {
-				updated, recoverErr := transaction.RecoverAccount(
+				updated, recoverErr := transaction.Access().RecoverAccount(
 					account(recoverable).Context(ctx),
 					store.RecoverAccountParams{
 						NormalizedName: normalizedName,
@@ -263,13 +263,13 @@ func (service *Service) IssueRecoveryToken(
 				return accountRejectionExecution[RecoveryToken](ErrRecoveryReasonRequired), nil
 			}
 			// The identity of the actor was read before this transaction.
-			if currentErr := transaction.RequireAdministrator(actor.Context(ctx), actor.ID); currentErr != nil {
+			if currentErr := transaction.Access().RequireAdministrator(actor.Context(ctx), actor.ID); currentErr != nil {
 				if errors.Is(currentErr, ErrAdministratorRequired) {
 					return accountRejectionExecution[RecoveryToken](currentErr), nil
 				}
 				return command.Execution[RecoveryToken]{}, currentErr
 			}
-			issueErr := transaction.IssueRecoveryToken(actor.Context(ctx), store.RecoveryTokenParams{
+			issueErr := transaction.Access().IssueRecoveryToken(actor.Context(ctx), store.RecoveryTokenParams{
 				AccountID: accountID,
 				TokenHash: tokenDigest(token),
 				Now:       now,

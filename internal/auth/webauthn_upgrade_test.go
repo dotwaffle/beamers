@@ -30,7 +30,7 @@ func TestWebAuthnSignsInWithVersion017Credential(t *testing.T) {
 		t.Fatalf("begin credential import: %v", err)
 	}
 	defer func() { _ = transaction.Rollback() }()
-	if _, err = transaction.AddWebAuthnCredential(
+	if _, err = transaction.Access().AddWebAuthnCredential(
 		ctx, account.ID, fixture.Signing.ID, "Existing passkey", fixture.Credential, "", service.now(),
 	); err != nil {
 		t.Fatalf("import old credential: %v", err)
