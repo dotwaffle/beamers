@@ -21,13 +21,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"connectrpc.com/connect"
-
-	programv1 "github.com/dotwaffle/beamers/gen/beamers/program/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/program/v1/programv1connect"
-	resultsv1 "github.com/dotwaffle/beamers/gen/beamers/results/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/results/v1/resultsv1connect"
 )
 
 //go:embed browser_audit.js
@@ -991,9 +984,8 @@ func TestBrowserCertification(t *testing.T) {
 	report.ProgramOutput = programOutput
 	assertSecondaryCrewControl(t, secondCrewDriver, programOutput)
 	closeBrowserSession(t, secondCrewDriver)
-	programClient := beginBrowserReveal(
-		t, administrator, server, prizegivingSessionID,
-	)
+	program := newProgramJSONClient(t, administrator, server.address, prizegivingSessionID)
+	beginBrowserReveal(t, crewDriver, program)
 	overrideDriver := startBrowserSession(
 		t, client, secondCrewDriverEndpoint, config,
 	)
@@ -1012,8 +1004,7 @@ func TestBrowserCertification(t *testing.T) {
 		overrideDriver,
 		origin,
 		displays,
-		programClient,
-		prizegivingSessionID,
+		program,
 	)
 	report.Pages = append(report.Pages, controlEvidence, confirmationEvidence)
 	report.ProgramOutput = programOutput
@@ -1266,8 +1257,7 @@ func certifyOverrideConfirmation(
 	driver *webDriver,
 	origin string,
 	displays []browserDisplayCertification,
-	programClient programv1connect.ProgramControlServiceClient,
-	sessionID int64,
+	program programJSONClient,
 ) (browserPageEvidence, browserPageEvidence, browserProgramOutputEvidence) {
 	t.Helper()
 	target := origin + "/backstage/events/1/control"
@@ -1340,7 +1330,7 @@ func certifyOverrideConfirmation(
 			t.Fatalf("Display %d did not apply Emergency Alert: %v", index+1, err)
 		}
 	}
-	assertBrowserRevealPaused(t, programClient, sessionID)
+	assertBrowserRevealPaused(t, program)
 	clicked, err := driver.evaluateString(
 		t.Context(),
 		`const link = document.querySelector('a[href*="/clear-confirmation"]'); `+
@@ -1383,15 +1373,11 @@ func certifyOverrideConfirmation(
 			t.Fatalf("Display %d did not clear Emergency Alert: %v", index+1, err)
 		}
 	}
-	programOutput := waitForBrowserRevealCompletion(t, programClient, sessionID)
+	programOutput := waitForBrowserRevealCompletion(t, program)
 	return controlEvidence, confirmationEvidence, programOutput
 }
 
-func assertBrowserRevealPaused(
-	t *testing.T,
-	client programv1connect.ProgramControlServiceClient,
-	sessionID int64,
-) {
+func assertBrowserRevealPaused(t *testing.T, program programJSONClient) {
 	t.Helper()
 	timer := time.NewTimer(4 * time.Second)
 	defer timer.Stop()
@@ -1400,48 +1386,31 @@ func assertBrowserRevealPaused(
 		t.Fatal(t.Context().Err())
 	case <-timer.C:
 	}
-	channel, err := client.GetProgramChannel(
-		t.Context(),
-		connect.NewRequest(&programv1.GetProgramChannelRequest{
-			EventId: 1, SessionId: sessionID,
-		}),
-	)
-	if err != nil ||
-		channel.Msg.GetChannel().GetProgramOutput().GetResult().GetStatus() !=
-			programv1.ResultStageStatus_RESULT_STAGE_STATUS_REVEALING {
-		t.Fatalf("Result Reveal did not remain paused under Emergency Alert: %+v, %v", channel, err)
+	if output := program.channel().ProgramOutput; output == nil || output.Result == nil ||
+		output.Result.Status != "Revealing" {
+		t.Fatalf("Result Reveal did not remain paused under Emergency Alert: %+v", output)
 	}
 }
 
-func waitForBrowserRevealCompletion(
-	t *testing.T,
-	client programv1connect.ProgramControlServiceClient,
-	sessionID int64,
-) browserProgramOutputEvidence {
+func waitForBrowserRevealCompletion(t *testing.T, program programJSONClient) browserProgramOutputEvidence {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		channel, err := client.GetProgramChannel(
-			t.Context(),
-			connect.NewRequest(&programv1.GetProgramChannelRequest{
-				EventId: 1, SessionId: sessionID,
-			}),
-		)
-		if err == nil &&
-			channel.Msg.GetChannel().GetProgramOutput().GetResult().GetStatus() ==
-				programv1.ResultStageStatus_RESULT_STAGE_STATUS_REVEALED {
-			output := channel.Msg.GetChannel().GetProgramOutput()
+		channel := program.channel()
+		if output := channel.ProgramOutput; output != nil && output.Result != nil &&
+			output.Result.Status == "Revealed" {
 			entryID := ""
-			if output.GetEntryId() != 0 {
-				entryID = strconv.FormatInt(output.GetEntryId(), 10)
+			if output.Ref.EntryID != 0 {
+				entryID = strconv.Itoa(output.Ref.EntryID)
 			}
+			// Crew control names the wire kind of the item.
 			return browserProgramOutputEvidence{
-				Kind: output.GetKind().String(), EntryID: entryID, Title: output.GetTitle(),
-				Revision: strconv.FormatInt(channel.Msg.GetChannel().GetLiveStateRevision(), 10),
+				Kind: browserProgramItemWireKind(output.Ref.Kind), EntryID: entryID, Title: output.Title,
+				Revision: strconv.Itoa(channel.LiveStateRevision),
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("Result Reveal did not resume after Emergency clear: %+v, %v", channel, err)
+			t.Fatalf("Result Reveal did not resume after Emergency clear: %+v", channel.ProgramOutput)
 		}
 		select {
 		case <-t.Context().Done():
@@ -1514,50 +1483,11 @@ func prepareReleasedBrowserResults(
 ) int64 {
 	t.Helper()
 	entryID := createEntryThroughEntries(t, client, server.address, competitionID, "create-browser-results-entry", "Browser Certified Result")
-	placement := int64(1)
-	resultsClient := connectClient(resultsv1connect.NewResultsServiceClient, client, server.address)
-	draft, err := resultsClient.SaveCompetitionResultsDraft(
-		t.Context(),
-		connect.NewRequest(&resultsv1.SaveCompetitionResultsDraftRequest{
-			EventId: 1, SessionId: competitionID,
-			CommandId:        "save-browser-results",
-			ExpectedRevision: 0,
-			Disposition:      resultsv1.ResultsDisposition_RESULTS_DISPOSITION_PUBLISH,
-			Score: &resultsv1.ScorePolicy{
-				Type:           resultsv1.ScoreType_SCORE_TYPE_NONE,
-				Visibility:     resultsv1.ScoreVisibility_SCORE_VISIBILITY_PUBLIC,
-				Requirement:    resultsv1.ScoreRequirement_SCORE_REQUIREMENT_OPTIONAL,
-				Interpretation: resultsv1.ScoreInterpretation_SCORE_INTERPRETATION_INFORMATIONAL,
-			},
-			Standings: []*resultsv1.CompetitionResultStanding{{
-				EntryId:   entryID,
-				Standing:  resultsv1.ResultStanding_RESULT_STANDING_PLACED,
-				Placement: &placement, DisplayOrder: 1,
-			}},
-		}),
-	)
-	if err != nil {
-		t.Fatalf("save browser Results: %v", err)
-	}
-	if _, err = resultsClient.MarkCompetitionResultsReady(
-		t.Context(),
-		connect.NewRequest(&resultsv1.MarkCompetitionResultsReadyRequest{
-			EventId: 1, SessionId: competitionID,
-			CommandId:        "ready-browser-results",
-			ExpectedRevision: draft.Msg.GetDraft().GetRevision(),
-		}),
-	); err != nil {
-		t.Fatalf("ready browser Results: %v", err)
-	}
-	if _, err = resultsClient.ReleaseStandaloneResults(
-		t.Context(),
-		connect.NewRequest(&resultsv1.ReleaseStandaloneResultsRequest{
-			EventId: 1, CompetitionSessionId: competitionID,
-			CommandId: "release-browser-results",
-		}),
-	); err != nil {
-		t.Fatalf("release browser Results: %v", err)
-	}
+	saveReadyResults(t, client, server.address, competitionID, entryID, "browser-results")
+	resultsCommand(t, client, server.address, "release browser Results", url.Values{
+		"action": {"release-standalone-results"}, "command_id": {"release-browser-results"},
+		"competition_session_id": {strconv.FormatInt(competitionID, 10)},
+	})
 	return entryID
 }
 
@@ -1567,13 +1497,34 @@ func prepareBrowserPrizegiving(
 	server *runningServer,
 ) int64 {
 	t.Helper()
-	plannedStart := time.Date(2099, 8, 21, 14, 0, 0, 0, time.UTC)
+	ceremonyID := prepareLockedPrizegiving(
+		t, client, server, "Browser Prizegiving",
+		time.Date(2099, 8, 21, 14, 0, 0, 0, time.UTC), "ProgressiveOnReveal",
+	)
+	startSessionThroughOperations(t, client, server.address, ceremonyID, "start-browser-prizegiving")
+	return ceremonyID
+}
+
+// prepareLockedPrizegiving publishes a Competition and a Ceremony named
+// after the Prizegiving, places one Entry, and designates and locks a
+// Prizegiving plan of that Competition with the release policy, through
+// the Planning, Entries and Results pages. It returns the Ceremony ID.
+func prepareLockedPrizegiving(
+	t *testing.T,
+	client *http.Client,
+	server *runningServer,
+	name string,
+	plannedStart time.Time,
+	releasePolicy string,
+) int64 {
+	t.Helper()
+	slug := strings.ToLower(strings.ReplaceAll(name, " ", "-"))
 	laneID := planningFirstStructureID(t, client, server.address, "session_lane_id")
 	locationID := planningFirstStructureID(t, client, server.address, "session_location_id")
 	// The form adds one Session per edit, so the two Sessions of the
 	// Prizegiving are two edits and one Publish.
-	changes := planningDraft(t, client, server.address, 1, "add-browser-prizegiving", planningSession{
-		Title: "Browser Prizegiving Source", Type: "Competition", Visibility: "Public",
+	changes := planningDraft(t, client, server.address, 1, "add-"+slug, planningSession{
+		Title: name + " Source", Type: "Competition", Visibility: "Public",
 		Start: plannedStart.Add(-time.Hour), End: plannedStart,
 		TimingPolicy: "FixedEnd", MinimumDuration: 30 * time.Minute,
 		StartBoundary: "Hard", EndBoundary: "Hard",
@@ -1581,141 +1532,94 @@ func prepareBrowserPrizegiving(
 		SubmissionDeadline: plannedStart.Add(-90 * time.Minute), EntryDefault: "Included",
 		Timezone: "Europe/Berlin",
 	}.values(t))
-	changes = append(changes, planningDraft(t, client, server.address, 1, "add-browser-prizegiving-ceremony", planningSession{
-		Title: "Browser Prizegiving", Type: "Ceremony", Visibility: "Public",
+	changes = append(changes, planningDraft(t, client, server.address, 1, "add-"+slug+"-ceremony", planningSession{
+		Title: name, Type: "Ceremony", Visibility: "Public",
 		Start: plannedStart, End: plannedStart.Add(time.Hour),
 		TimingPolicy: "FixedEnd", MinimumDuration: 30 * time.Minute,
 		StartBoundary: "Hard", EndBoundary: "Hard",
 		LaneID: laneID, LocationID: locationID, Timezone: "Europe/Berlin",
 	}.values(t))...)
-	planningPublish(t, client, server.address, 1, "publish-browser-prizegiving", changes)
+	planningPublish(t, client, server.address, 1, "publish-"+slug, changes)
 	sessions := planningSessionIDs(t, getFrontendPage(t, client, server.address, planningPagePath(1)).body)
-	competitionID, ceremonyID := sessions["Browser Prizegiving Source"], sessions["Browser Prizegiving"]
+	competitionID, ceremonyID := sessions[name+" Source"], sessions[name]
 	if competitionID == 0 || ceremonyID == 0 {
-		t.Fatalf("browser Prizegiving Session IDs = competition %d, ceremony %d",
-			competitionID, ceremonyID)
+		t.Fatalf("%s Session IDs = competition %d, ceremony %d", name, competitionID, ceremonyID)
 	}
 
-	entryID := createEntryThroughEntries(t, client, server.address, competitionID, "create-browser-prizegiving-entry", "Browser Reveal Winner")
-	placement := int64(1)
-	resultsClient := connectClient(resultsv1connect.NewResultsServiceClient, client, server.address)
-	draft, err := resultsClient.SaveCompetitionResultsDraft(
-		t.Context(),
-		connect.NewRequest(&resultsv1.SaveCompetitionResultsDraftRequest{
-			EventId: 1, SessionId: competitionID,
-			CommandId:        "save-browser-prizegiving-results",
-			ExpectedRevision: 0,
-			Disposition:      resultsv1.ResultsDisposition_RESULTS_DISPOSITION_PUBLISH,
-			Score: &resultsv1.ScorePolicy{
-				Type:           resultsv1.ScoreType_SCORE_TYPE_NONE,
-				Visibility:     resultsv1.ScoreVisibility_SCORE_VISIBILITY_PUBLIC,
-				Requirement:    resultsv1.ScoreRequirement_SCORE_REQUIREMENT_OPTIONAL,
-				Interpretation: resultsv1.ScoreInterpretation_SCORE_INTERPRETATION_INFORMATIONAL,
-			},
-			Standings: []*resultsv1.CompetitionResultStanding{{
-				EntryId: entryID, Standing: resultsv1.ResultStanding_RESULT_STANDING_PLACED,
-				Placement: &placement, DisplayOrder: 1,
-			}},
-		}),
-	)
-	if err != nil {
-		t.Fatalf("save browser Prizegiving Results: %v", err)
-	}
-	if _, err = resultsClient.MarkCompetitionResultsReady(
-		t.Context(),
-		connect.NewRequest(&resultsv1.MarkCompetitionResultsReadyRequest{
-			EventId: 1, SessionId: competitionID,
-			CommandId:        "ready-browser-prizegiving-results",
-			ExpectedRevision: draft.Msg.GetDraft().GetRevision(),
-		}),
-	); err != nil {
-		t.Fatalf("ready browser Prizegiving Results: %v", err)
-	}
-	if _, err = resultsClient.DesignatePrizegiving(
-		t.Context(),
-		connect.NewRequest(&resultsv1.DesignatePrizegivingRequest{
-			EventId: 1, CeremonySessionId: ceremonyID,
-			CommandId: "designate-browser-prizegiving",
-		}),
-	); err != nil {
-		t.Fatalf("designate browser Prizegiving: %v", err)
-	}
-	item := &resultsv1.ResultItem{
-		Kind:                 resultsv1.ResultItemKind_RESULT_ITEM_KIND_COMPETITION_RESULTS,
-		CompetitionSessionId: competitionID, DisplayOrder: 1,
-		RevealMethod: resultsv1.RevealMethod_REVEAL_METHOD_SEQUENTIAL_PODIUM,
-	}
-	plan, err := resultsClient.SavePrizegivingPlan(
-		t.Context(),
-		connect.NewRequest(&resultsv1.SavePrizegivingPlanRequest{
-			EventId: 1, CeremonySessionId: ceremonyID,
-			CommandId:             "save-browser-prizegiving-plan",
-			CompetitionSessionIds: []int64{competitionID},
-			Sequence:              []*resultsv1.ResultItem{item},
-			PublicationOrder: []*resultsv1.ResultItemRef{{
-				Kind: item.GetKind(), CompetitionSessionId: competitionID, DisplayOrder: 1,
-			}},
-			ResultsTextTemplate: &resultsv1.ResultsTextTemplate{
-				Revision: 1, Source: "{{.EventTitle}}\n",
-			},
-			ReleasePolicy: resultsv1.ResultsReleasePolicy_RESULTS_RELEASE_POLICY_PROGRESSIVE_ON_REVEAL,
-		}),
-	)
-	if err != nil {
-		t.Fatalf("save browser Prizegiving plan: %v", err)
-	}
-	if _, err = resultsClient.RunPrizegivingPreflight(
-		t.Context(),
-		connect.NewRequest(&resultsv1.RunPrizegivingPreflightRequest{
-			EventId: 1, CeremonySessionId: ceremonyID,
-			CommandId:        "lock-browser-prizegiving-plan",
-			ExpectedRevision: plan.Msg.GetPlan().GetRevision(),
-		}),
-	); err != nil {
-		t.Fatalf("lock browser Prizegiving plan: %v", err)
-	}
-	startSessionThroughOperations(t, client, server.address, ceremonyID, "start-browser-prizegiving")
+	entryID := createEntryThroughEntries(t, client, server.address, competitionID, "create-"+slug+"-entry", name+" Winner")
+	saveReadyResults(t, client, server.address, competitionID, entryID, slug+"-results")
+	ceremony := strconv.FormatInt(ceremonyID, 10)
+	competition := strconv.FormatInt(competitionID, 10)
+	resultsCommand(t, client, server.address, "designate "+name, url.Values{
+		"action": {"designate-prizegiving"}, "command_id": {"designate-" + slug},
+		"ceremony_session_id": {ceremony},
+	})
+	resultsCommand(t, client, server.address, "save "+name+" plan", url.Values{
+		"action": {"save-prizegiving-plan"}, "command_id": {"save-" + slug + "-plan"},
+		"ceremony_session_id": {ceremony}, "expected_revision": {"0"},
+		"plan_competition_session_id":    {competition},
+		"item_kind":                      {"CompetitionResults"},
+		"item_competition_session_id":    {competition},
+		"item_award_key":                 {""},
+		"sequence_display_order":         {"1"},
+		"reveal_method":                  {"SequentialPodium"},
+		"publication_display_order":      {"1"},
+		"results_text_template_revision": {"1"},
+		"results_text_template":          {"{{.EventTitle}}\n"},
+		"release_policy":                 {releasePolicy},
+	})
+	resultsCommand(t, client, server.address, "lock "+name+" plan", url.Values{
+		"action": {"run-prizegiving-preflight"}, "command_id": {"lock-" + slug + "-plan"},
+		"ceremony_session_id": {ceremony}, "expected_revision": {"1"},
+	})
 	return ceremonyID
 }
 
+// beginBrowserReveal clicks the Reveal button of the Result on Program
+// Output in the Crew control page, and waits until the channel shows the
+// Reveal running. The page offers the button to the owner of the channel
+// only while a Result that has not been revealed is on Program Output.
 func beginBrowserReveal(
 	t *testing.T,
-	httpClient *http.Client,
-	server *runningServer,
-	sessionID int64,
-) programv1connect.ProgramControlServiceClient {
+	driver *webDriver,
+	program programJSONClient,
+) {
 	t.Helper()
-	client := connectClient(programv1connect.NewProgramControlServiceClient, httpClient, server.address)
-	current, err := client.GetProgramChannel(
+	if output := program.channel().ProgramOutput; output == nil || output.Result == nil {
+		t.Fatalf("browser Prizegiving Program Output is not a Result: %+v", output)
+	}
+	const reveal = `document.querySelector('[data-result-action="Reveal"]')`
+	if err := driver.waitFor(
 		t.Context(),
-		connect.NewRequest(&programv1.GetProgramChannelRequest{
-			EventId: 1, SessionId: sessionID,
-		}),
-	)
-	if err != nil {
-		t.Fatalf("load browser Prizegiving Program Channel: %v", err)
+		15*time.Second,
+		`const button = `+reveal+`; return button !== null && !button.hidden && !button.disabled;`,
+	); err != nil {
+		t.Fatalf("wait for the Crew Reveal control: %v", err)
 	}
-	channel := current.Msg.GetChannel()
-	if channel.GetProgramOutput().GetResult() == nil {
-		t.Fatalf("browser Prizegiving Program Output is not a Result: %+v", channel)
-	}
-	revealing, err := client.ActOnResult(
+	// The click marks the command pending at once, which relabels the
+	// button as its exact retry, so the label is read before the click.
+	clicked, err := driver.evaluateString(
 		t.Context(),
-		connect.NewRequest(&programv1.ActOnResultRequest{
-			EventId: 1, SessionId: sessionID,
-			CommandId:                    "reveal-browser-prizegiving-result",
-			Action:                       programv1.ResultAction_RESULT_ACTION_REVEAL,
-			Item:                         channel.GetProgramOutput(),
-			ExpectedProgramRevision:      channel.GetLiveStateRevision(),
-			ExpectedControlStateRevision: channel.GetControlStateRevision(),
-		}),
+		`const button = `+reveal+`; const label = button.textContent; button.click(); return label;`,
 	)
-	if err != nil ||
-		revealing.Msg.GetChannel().GetProgramOutput().GetResult().GetStatus() !=
-			programv1.ResultStageStatus_RESULT_STAGE_STATUS_REVEALING {
-		t.Fatalf("begin browser Result Reveal: %+v, %v", revealing, err)
+	if err != nil || !strings.HasPrefix(clicked, "Reveal") {
+		t.Fatalf("click Crew Reveal control = %q, %v", clicked, err)
 	}
-	return client
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		output := program.channel().ProgramOutput
+		if output != nil && output.Result != nil && output.Result.Status == "Revealing" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Crew Reveal control did not begin the Result Reveal: %+v", output)
+		}
+		select {
+		case <-t.Context().Done():
+			t.Fatal(t.Context().Err())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 func certifyResultsPage(

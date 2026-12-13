@@ -481,7 +481,12 @@ func TestBrowserControlsProgramOutputAndOverrides(t *testing.T) {
 		taken.ProgramOutput.Result == nil {
 		t.Fatalf("take browser Prizegiving Result: %+v", taken.ProgramOutput)
 	}
-	beginBrowserReveal(t, administrator, server, prizegivingID)
+	revealing := programResultFixture{t: t, program: programClient, ceremonyID: prizegivingID}
+	revealing.act("reveal-browser-prizegiving-result", "Reveal")
+	if output := programClient.channel().ProgramOutput; output == nil || output.Result == nil ||
+		output.Result.Status != "Revealing" {
+		t.Fatalf("begin browser Result Reveal: %+v", output)
+	}
 	page = getFrontendPage(t, administrator, server.address, path)
 	if prizegivingID <= 0 ||
 		!strings.Contains(

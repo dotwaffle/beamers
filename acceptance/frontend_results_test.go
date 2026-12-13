@@ -1,12 +1,14 @@
 package acceptance_test
 
 import (
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBrowserStagesAndReviewsCompetitionResults(t *testing.T) {
@@ -983,4 +985,174 @@ func TestBrowserPublishesAndCorrectsStandaloneResults(t *testing.T) {
 			t.Fatalf("public Event Awards %s = %d %q", label, response.status, response.body)
 		}
 	}
+}
+
+// resultsDraftView is the Results page state of one Competition Results
+// Draft.
+type resultsDraftView struct {
+	revision       string
+	ready          bool
+	disposition    string
+	noPublicReason string
+}
+
+// resultsCompetitionSection returns the Results page section of one
+// Competition.
+func resultsCompetitionSection(t *testing.T, body string, competitionID int64) string {
+	t.Helper()
+	marker := `name="competition_session_id" value="` + strconv.FormatInt(competitionID, 10) + `"`
+	for _, section := range strings.Split(body, "<section>")[1:] {
+		section, _, _ = strings.Cut(section, "</section>")
+		if strings.Contains(section, "Draft revision") && strings.Contains(section, marker) {
+			return section
+		}
+	}
+	t.Fatalf("Results page has no section for Competition %d: %q", competitionID, body)
+	return ""
+}
+
+// resultsDraftForm returns the fields of the Save Results Draft form of one
+// Competition, as a browser submits them.
+func resultsDraftForm(t *testing.T, client *http.Client, address string, competitionID int64) url.Values {
+	t.Helper()
+	page := getFrontendPage(t, client, address, "/backstage/events/1/results")
+	return frontendFormFields(frontendForm(t, resultsCompetitionSection(t, page.body, competitionID),
+		`value="save-results-draft"`))
+}
+
+func resultsDraftState(t *testing.T, client *http.Client, address string, competitionID int64) resultsDraftView {
+	t.Helper()
+	page := getFrontendPage(t, client, address, "/backstage/events/1/results")
+	section := resultsCompetitionSection(t, page.body, competitionID)
+	revision := regexp.MustCompile(`Draft revision <code>(\d+)</code>`).FindStringSubmatch(section)
+	if revision == nil {
+		t.Fatalf("Results section has no Draft revision: %q", section)
+	}
+	fields := frontendFormFields(frontendForm(t, section, `value="save-results-draft"`))
+	return resultsDraftView{
+		revision:       revision[1],
+		ready:          strings.Contains(section, `data-tone="success">Ready</span>`),
+		disposition:    fields.Get("disposition"),
+		noPublicReason: fields.Get("no_public_reason"),
+	}
+}
+
+// resultsReadyValues returns a Mark Ready submission of one Competition
+// Results Draft at an expected revision.
+func resultsReadyValues(
+	t *testing.T,
+	client *http.Client,
+	address string,
+	competitionID int64,
+	commandID, expectedRevision string,
+) url.Values {
+	t.Helper()
+	page := getFrontendPage(t, client, address, "/backstage/events/1/results")
+	return url.Values{
+		"csrf_token":             {requireFrontendCSRF(t, page)},
+		"action":                 {"mark-results-ready"},
+		"command_id":             {commandID},
+		"competition_session_id": {strconv.FormatInt(competitionID, 10)},
+		"expected_revision":      {expectedRevision},
+	}
+}
+
+// resultsPagePath is the Backstage Results page of Event 1.
+const resultsPagePath = "/backstage/events/1/results"
+
+// resultsCommand posts one Results page command with the page's CSRF token
+// and requires the 303 of a committed command.
+func resultsCommand(t *testing.T, client *http.Client, address, label string, values url.Values) {
+	t.Helper()
+	values.Set("csrf_token", requireFrontendCSRF(t, getFrontendPage(t, client, address, resultsPagePath)))
+	postFrontendCommand(t, client, address, resultsPagePath, label, values)
+}
+
+// saveReadyResults saves a Publish Results Draft that places one Entry
+// first, and marks that revision Ready, through the Results page.
+func saveReadyResults(t *testing.T, client *http.Client, address string, competitionID, entryID int64, commandPrefix string) {
+	t.Helper()
+	draft := resultsDraftForm(t, client, address, competitionID)
+	draft.Set("command_id", "save-"+commandPrefix)
+	draft.Set("disposition", "Publish")
+	draft.Set("score_type", "None")
+	draft.Set("score_visibility", "Public")
+	draft.Set("score_requirement", "Optional")
+	draft.Set("score_interpretation", "Informational")
+	draft["standing_entry_id"] = []string{strconv.FormatInt(entryID, 10)}
+	draft["standing"] = []string{"Placed"}
+	draft["placement"] = []string{"1"}
+	draft["display_order"] = []string{"1"}
+	draft["score"] = []string{""}
+	postFrontendCommand(t, client, address, resultsPagePath, "save "+commandPrefix, draft)
+	saved := resultsDraftState(t, client, address, competitionID)
+	postFrontendCommand(t, client, address, resultsPagePath, "mark "+commandPrefix+" Ready",
+		resultsReadyValues(t, client, address, competitionID, "ready-"+commandPrefix, saved.revision))
+	if ready := resultsDraftState(t, client, address, competitionID); !ready.ready || ready.revision != saved.revision {
+		t.Fatalf("%s Results Draft = %+v, want revision %s Ready", commandPrefix, ready, saved.revision)
+	}
+}
+
+// TestProducerFiresThePrizegivingResultsCue releases a locked All At Cue
+// Prizegiving through the cue form of the Results page. The cue publishes
+// the Final Results once: an exact retry changes nothing. A Prizegiving
+// with another release policy has no cue form and refuses a cue.
+func TestProducerFiresThePrizegivingResultsCue(t *testing.T) {
+	administrator, server := startAuthenticatedAdministratorWithPublicListener(t)
+	prepareActiveSchedule(t, administrator, server)
+	cueID := prepareLockedPrizegiving(t, administrator, server, "Cue Prizegiving",
+		time.Date(2099, 8, 21, 16, 0, 0, 0, time.UTC), "AllAtCue")
+	progressiveID := prepareLockedPrizegiving(t, administrator, server, "Progressive Prizegiving",
+		time.Date(2099, 8, 21, 19, 0, 0, 0, time.UTC), "ProgressiveOnReveal")
+	publicPath := func(ceremonyID int64, suffix string) string {
+		return "/results/events/1/prizegiving/" + strconv.FormatInt(ceremonyID, 10) + suffix
+	}
+	public := func(path string) frontendResponse {
+		t.Helper()
+		return getFrontendPage(t, authenticatedClient(t), server.publicAddress, path)
+	}
+	if before := public(publicPath(cueID, "")); before.status != http.StatusNotFound {
+		t.Fatalf("All At Cue Results before the cue = %d %q, want 404", before.status, before.body)
+	}
+
+	page := getFrontendPage(t, administrator, server.address, resultsPagePath)
+	cueMarker := func(ceremonyID int64) string {
+		return `name="ceremony_session_id" value="` + strconv.FormatInt(ceremonyID, 10) + `"`
+	}
+	cue := frontendFormFields(frontendForm(t, page.body, `value="fire-prizegiving-cue"`, cueMarker(cueID)))
+	if forms := strings.Count(page.body, `value="fire-prizegiving-cue"`); forms != 1 {
+		t.Fatalf("Results page has %d cue forms, want one for the All At Cue Prizegiving only", forms)
+	}
+	cue.Set("command_id", "fire-cue-prizegiving")
+	postFrontendCommand(t, administrator, server.address, resultsPagePath, "fire the Results cue", cue)
+	released := public(publicPath(cueID, "/revisions/1/results.json"))
+	if released.status != http.StatusOK ||
+		!strings.Contains(released.body, `"status": "Final"`) ||
+		!strings.Contains(released.body, "Cue Prizegiving Source") {
+		t.Fatalf("Results released at the cue = %d %q", released.status, released.body)
+	}
+	postFrontendCommand(t, administrator, server.address, resultsPagePath, "retry the Results cue", cue)
+	if replayed := public(publicPath(cueID, "/revisions/2/results.json")); replayed.status != http.StatusNotFound {
+		t.Fatalf("retried Results cue made revision 2: %d %q", replayed.status, replayed.body)
+	}
+	// The retry replays the receipt of the first cue, so only one cue
+	// command commits.
+	if audits := sessionAudits(t, administrator, server.address, "FirePrizegivingResultsCue", cueID); !maps.Equal(audits, map[string]int{"Succeeded": 1}) {
+		t.Fatalf("Results cue Audit Entries = %v, want one Succeeded", audits)
+	}
+
+	refused := maps.Clone(cue)
+	refused.Set("command_id", "fire-cue-progressive-prizegiving")
+	refused.Set("ceremony_session_id", strconv.FormatInt(progressiveID, 10))
+	answer := postFrontendForm(t, withoutRedirects(administrator), server.address, resultsPagePath, refused)
+	if answer.status != http.StatusUnprocessableEntity || !strings.Contains(answer.body, "release policy") {
+		t.Fatalf("cue of a Progressive On Reveal Prizegiving = %d %q, want 422", answer.status, answer.body)
+	}
+	if progressive := public(publicPath(progressiveID, "")); progressive.status != http.StatusNotFound {
+		t.Fatalf("refused cue published Results = %d %q", progressive.status, progressive.body)
+	}
+	if audits := sessionAudits(t, administrator, server.address, "FirePrizegivingResultsCue", progressiveID); audits["Succeeded"] != 0 || len(audits) != 1 {
+		t.Fatalf("refused Results cue Audit Entries = %v, want one Rejected", audits)
+	}
+	server.stop(t)
 }

@@ -13,12 +13,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"connectrpc.com/connect"
-	"google.golang.org/protobuf/proto"
-
-	resultsv1 "github.com/dotwaffle/beamers/gen/beamers/results/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/results/v1/resultsv1connect"
 )
 
 func TestProducerCreatesIncludedCompetitionEntry(t *testing.T) {
@@ -182,103 +176,65 @@ func TestProducerStagesAndReviewsCompetitionResults(t *testing.T) {
 	competitionID, _ := addCompetitionSession(t, administrator, server)
 	firstID := createEntryThroughEntries(t, administrator, server.address, competitionID, "create-results-entry-first", "First Result")
 	secondID := createEntryThroughEntries(t, administrator, server.address, competitionID, "create-results-entry-second", "Second Result")
-	resultsClient := connectClient(resultsv1connect.NewResultsServiceClient, administrator, server.address)
-	initial, err := resultsClient.GetCompetitionResultsDraft(
-		t.Context(),
-		connect.NewRequest(&resultsv1.GetCompetitionResultsDraftRequest{
-			EventId: 1, SessionId: competitionID,
-		}),
-	)
-	if err != nil || initial.Msg.GetDraft().GetRevision() != 0 ||
-		initial.Msg.GetDraft().GetDisposition() !=
-			resultsv1.ResultsDisposition_RESULTS_DISPOSITION_PENDING {
-		t.Fatalf("initial Results Draft = %+v, %v", initial, err)
+	initial := resultsDraftState(t, administrator, server.address, competitionID)
+	if initial.revision != "0" || initial.ready || initial.disposition != "Pending" {
+		t.Fatalf("initial Results Draft = %+v, want revision 0 Pending and not Ready", initial)
 	}
-	saved, err := resultsClient.SaveCompetitionResultsDraft(
-		t.Context(),
-		connect.NewRequest(&resultsv1.SaveCompetitionResultsDraftRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "save-results-draft",
-			ExpectedRevision: 0,
-			Disposition:      resultsv1.ResultsDisposition_RESULTS_DISPOSITION_PUBLISH,
-			Score: &resultsv1.ScorePolicy{
-				Type:           resultsv1.ScoreType_SCORE_TYPE_NONE,
-				Visibility:     resultsv1.ScoreVisibility_SCORE_VISIBILITY_PUBLIC,
-				Requirement:    resultsv1.ScoreRequirement_SCORE_REQUIREMENT_OPTIONAL,
-				Interpretation: resultsv1.ScoreInterpretation_SCORE_INTERPRETATION_INFORMATIONAL,
-			},
-			Standings: []*resultsv1.CompetitionResultStanding{
-				{
-					EntryId:   firstID,
-					Standing:  resultsv1.ResultStanding_RESULT_STANDING_PLACED,
-					Placement: proto.Int64(1), DisplayOrder: 1,
-				},
-				{
-					EntryId:      secondID,
-					Standing:     resultsv1.ResultStanding_RESULT_STANDING_UNPLACED,
-					DisplayOrder: 2,
-				},
-			},
-		}),
-	)
-	if err != nil || saved.Msg.GetDraft().GetRevision() != 1 ||
-		saved.Msg.GetDraft().GetReady() {
-		t.Fatalf("save Results Draft = %+v, %v", saved, err)
+	save := resultsDraftForm(t, administrator, server.address, competitionID)
+	save.Set("command_id", "save-results-draft")
+	save.Set("disposition", "Publish")
+	save.Set("score_type", "None")
+	save.Set("score_visibility", "Public")
+	save.Set("score_requirement", "Optional")
+	save.Set("score_interpretation", "Informational")
+	save["standing_entry_id"] = []string{strconv.FormatInt(firstID, 10), strconv.FormatInt(secondID, 10)}
+	save["standing"] = []string{"Placed", "Unplaced"}
+	save["placement"] = []string{"1", ""}
+	save["display_order"] = []string{"1", "2"}
+	save["score"] = []string{"", ""}
+	postFrontendCommand(t, administrator, server.address, resultsPagePath, "save Results Draft", save)
+	if saved := resultsDraftState(t, administrator, server.address, competitionID); saved.revision != "1" ||
+		saved.ready || saved.disposition != "Publish" {
+		t.Fatalf("saved Results Draft = %+v, want revision 1 Publish and not Ready", saved)
 	}
-	ready, err := resultsClient.MarkCompetitionResultsReady(
-		t.Context(),
-		connect.NewRequest(&resultsv1.MarkCompetitionResultsReadyRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "review-results-draft",
-			ExpectedRevision: 1,
-		}),
-	)
-	if err != nil || !ready.Msg.GetDraft().GetReady() ||
-		ready.Msg.GetDraft().GetRevision() != 1 {
-		t.Fatalf("mark Results Ready = %+v, %v", ready, err)
+	postFrontendCommand(t, administrator, server.address, resultsPagePath, "mark Results Ready",
+		resultsReadyValues(t, administrator, server.address, competitionID, "review-results-draft", "1"))
+	if ready := resultsDraftState(t, administrator, server.address, competitionID); ready.revision != "1" || !ready.ready {
+		t.Fatalf("Ready Results Draft = %+v, want revision 1 and Ready", ready)
 	}
 	rename := entriesForm(t, administrator, server.address, competitionID, firstID, operationAction("update-entry"))
 	rename.Set("command_id", "update-reviewed-results-entry")
 	rename.Set("entry_name", "Renamed Result")
 	entriesCommand(t, administrator, server.address, competitionID, "update reviewed Results Entry", rename)
-	superseded, err := resultsClient.GetCompetitionResultsDraft(
-		t.Context(),
-		connect.NewRequest(&resultsv1.GetCompetitionResultsDraftRequest{
-			EventId: 1, SessionId: competitionID,
-		}),
-	)
-	if err != nil || superseded.Msg.GetDraft().GetRevision() != 2 ||
-		superseded.Msg.GetDraft().GetReady() {
-		t.Fatalf("superseded Results Draft = %+v, %v", superseded, err)
+	if superseded := resultsDraftState(t, administrator, server.address, competitionID); superseded.revision != "2" ||
+		superseded.ready {
+		t.Fatalf("superseded Results Draft = %+v, want revision 2 and not Ready", superseded)
 	}
-	noPublic, err := resultsClient.SaveCompetitionResultsDraft(
-		t.Context(),
-		connect.NewRequest(&resultsv1.SaveCompetitionResultsDraftRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "withhold-public-results",
-			ExpectedRevision:   2,
-			Disposition:        resultsv1.ResultsDisposition_RESULTS_DISPOSITION_NO_PUBLIC_RESULTS,
-			NoPublicCrewReason: "Judging could not be completed",
-			PublicExplanation:  "No results published.",
-			Score: &resultsv1.ScorePolicy{
-				Type:           resultsv1.ScoreType_SCORE_TYPE_NONE,
-				Visibility:     resultsv1.ScoreVisibility_SCORE_VISIBILITY_PUBLIC,
-				Requirement:    resultsv1.ScoreRequirement_SCORE_REQUIREMENT_OPTIONAL,
-				Interpretation: resultsv1.ScoreInterpretation_SCORE_INTERPRETATION_INFORMATIONAL,
-			},
-		}),
-	)
-	if err != nil || noPublic.Msg.GetDraft().GetRevision() != 3 ||
-		noPublic.Msg.GetDraft().GetReady() ||
-		noPublic.Msg.GetDraft().GetNoPublicCrewReason() == "" {
-		t.Fatalf("save No Public Results revision = %+v, %v", noPublic, err)
+	withhold := resultsDraftForm(t, administrator, server.address, competitionID)
+	withhold.Set("command_id", "withhold-public-results")
+	withhold.Set("disposition", "NoPublicResults")
+	withhold.Set("no_public_reason", "Judging could not be completed")
+	withhold.Set("public_explanation", "No results published.")
+	withhold.Set("score_type", "None")
+	withhold.Set("score_visibility", "Public")
+	withhold.Set("score_requirement", "Optional")
+	withhold.Set("score_interpretation", "Informational")
+	for _, field := range []string{"standing_entry_id", "standing", "placement", "display_order", "score"} {
+		withhold.Del(field)
 	}
-	_, staleReadyErr := resultsClient.MarkCompetitionResultsReady(
-		t.Context(),
-		connect.NewRequest(&resultsv1.MarkCompetitionResultsReadyRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "stale-results-review",
-			ExpectedRevision: 1,
-		}),
-	)
-	if connect.CodeOf(staleReadyErr) != connect.CodeAborted {
-		t.Fatalf("stale Results Ready error = %v, want Aborted", staleReadyErr)
+	postFrontendCommand(t, administrator, server.address, resultsPagePath, "save No Public Results", withhold)
+	if noPublic := resultsDraftState(t, administrator, server.address, competitionID); noPublic.revision != "3" ||
+		noPublic.ready || noPublic.disposition != "NoPublicResults" ||
+		noPublic.noPublicReason != "Judging could not be completed" {
+		t.Fatalf("No Public Results Draft = %+v, want revision 3 with the Crew Reason and not Ready", noPublic)
+	}
+	stale := postFrontendForm(t, withoutRedirects(administrator), server.address, resultsPagePath,
+		resultsReadyValues(t, administrator, server.address, competitionID, "stale-results-review", "1"))
+	if stale.status != http.StatusConflict || !strings.Contains(stale.body, "Results changed") {
+		t.Fatalf("stale Results Ready = %d %q, want 409 Results changed", stale.status, stale.body)
+	}
+	if after := resultsDraftState(t, administrator, server.address, competitionID); after.revision != "3" || after.ready {
+		t.Fatalf("Results Draft after a stale Ready = %+v, want revision 3 and not Ready", after)
 	}
 	server.stop(t)
 }
