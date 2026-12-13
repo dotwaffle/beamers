@@ -4,7 +4,6 @@ go 1.27.1
 
 require (
 	connectrpc.com/connect v1.21.1
-	connectrpc.com/otelconnect v0.9.0
 	entgo.io/ent v0.14.6
 	github.com/XSAM/otelsql v0.44.0
 	github.com/a-h/templ v0.3.1118

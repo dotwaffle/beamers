@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
@@ -11,14 +12,10 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
-// TestInstrumentInboundHTTPSkipsConnectRoutes confirms otelhttp does not
-// record its own span for Connect RPC paths. otelconnect's interceptor
-// already instruments those end to end (see registerConnectRoute); a
-// second, outer otelhttp span for the same request would both duplicate
-// exported spans and metric series, and would extract and trust inbound
-// trace context ahead of otelconnect's own remote-context handling,
-// which is exactly what ADR 0035 says the two layers must avoid.
-func TestInstrumentInboundHTTPSkipsConnectRoutes(t *testing.T) {
+// TestInstrumentInboundHTTPRecordsEveryPath confirms that otelhttp is the
+// one instrumentation path. Each request gets exactly one server span,
+// also on a path that a Connect service used before ADR 0062 removed it.
+func TestInstrumentInboundHTTPRecordsEveryPath(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()
 	tracerProvider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
 	t.Cleanup(func() {
@@ -34,30 +31,28 @@ func TestInstrumentInboundHTTPSkipsConnectRoutes(t *testing.T) {
 		Propagator:     propagation.TraceContext{},
 	}, "beamers.test", next)
 
-	connectRequest := httptest.NewRequestWithContext(
-		t.Context(), http.MethodPost, "/beamers.competition.v1.CompetitionService/List", http.NoBody,
-	)
-	handler.ServeHTTP(httptest.NewRecorder(), connectRequest)
-
-	plainRequest := httptest.NewRequestWithContext(
-		t.Context(), http.MethodGet, "/diagnostics", http.NoBody,
-	)
-	handler.ServeHTTP(httptest.NewRecorder(), plainRequest)
+	paths := []string{
+		"/beamers.competition.v1.CompetitionService/GetCompetition",
+		"/diagnostics",
+	}
+	for _, path := range paths {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, http.NoBody)
+		handler.ServeHTTP(httptest.NewRecorder(), request)
+	}
 
 	spans := recorder.Ended()
-	if len(spans) != 1 {
-		t.Fatalf("recorded %d spans, want exactly 1 for the non-Connect request", len(spans))
+	if len(spans) != len(paths) {
+		t.Fatalf("recorded %d spans, want %d, one for each request", len(spans), len(paths))
 	}
-	var sawPath bool
-	for _, attribute := range spans[0].Attributes() {
-		if string(attribute.Key) == "url.path" || string(attribute.Key) == "http.target" {
-			if attribute.Value.AsString() != "/diagnostics" {
-				t.Fatalf("recorded span for path %q, want /diagnostics", attribute.Value.AsString())
+	var recorded []string
+	for _, span := range spans {
+		for _, attribute := range span.Attributes() {
+			if string(attribute.Key) == "url.path" {
+				recorded = append(recorded, attribute.Value.AsString())
 			}
-			sawPath = true
 		}
 	}
-	if !sawPath {
-		t.Fatalf("recorded span has no url.path/http.target attribute: %+v", spans[0].Attributes())
+	if !slices.Equal(recorded, paths) {
+		t.Fatalf("recorded spans for paths %q, want %q", recorded, paths)
 	}
 }
