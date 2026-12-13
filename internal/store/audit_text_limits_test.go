@@ -48,3 +48,25 @@ func TestCommandConflictAuditHoldsLongestCommandID(t *testing.T) {
 		t.Errorf("conflict Audit Entries for the longest Command ID = %d, want 1", count)
 	}
 }
+
+// TestUpgradeAuditHoldsLongestReason proves that the storage upgrade Audit
+// Entry holds a reason of MaxAuditReasonCharacters four-byte characters,
+// the limit that the upgrade approval checks.
+func TestUpgradeAuditHoldsLongestReason(t *testing.T) {
+	installation := openEventTestInstallation(t)
+	ctx := hostMaintenanceContext(t.Context())
+	reason := strings.Repeat("\U00020000", MaxAuditReasonCharacters)
+	if err := installation.RecordUpgradeAudit(ctx, UpgradeAudit{
+		HostAuthority: true, FromVersion: 1, ToVersion: 2,
+		BackupPath: "/backups/backup.zip", Reason: reason, ForcedLive: true,
+		Now: time.Date(2026, time.July, 22, 12, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("record upgrade Audit Entry with the longest reason: %v", err)
+	}
+	count, err := installation.client.AuditEntry.Query().
+		Where(auditentry.ActionEQ("ForceLiveStorageUpgrade"), auditentry.ReasonEQ(reason)).
+		Count(ctx)
+	if err != nil || count != 1 {
+		t.Fatalf("upgrade Audit Entries with the longest reason = %d, %v; want 1", count, err)
+	}
+}

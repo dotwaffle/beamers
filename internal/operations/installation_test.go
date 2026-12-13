@@ -93,6 +93,31 @@ func TestForceLiveIsRejectedWithoutLiveState(t *testing.T) {
 	}
 }
 
+// TestUpgradeApprovalLimitsReason proves that an upgrade approval accepts
+// a reason of as many four-byte characters as the Audit Entry reason
+// holds, and refuses one character more before the upgrade starts.
+func TestUpgradeApprovalLimitsReason(t *testing.T) {
+	plan := UpgradePlan{
+		LiveBlockers:     []string{"Live Session"},
+		RequiresApproval: true,
+		PreviewDigest:    "exact-preview",
+	}
+	approval := func(count int) UpgradeApproval {
+		return UpgradeApproval{
+			ApproveConsequences: true, AcknowledgeNoDownMigration: true,
+			ForceLive: true, Reason: strings.Repeat("\U00020000", count),
+			HostAuthority: true, PreviewDigest: plan.PreviewDigest,
+		}
+	}
+	if err := validateUpgradeApproval(plan, approval(store.MaxAuditReasonCharacters)); err != nil {
+		t.Fatalf("upgrade reason at the Audit Entry limit: %v", err)
+	}
+	err := validateUpgradeApproval(plan, approval(store.MaxAuditReasonCharacters+1))
+	if err == nil || !strings.Contains(err.Error(), "upgrade reason must be at most") {
+		t.Fatalf("upgrade reason one character over the Audit Entry limit: error = %v", err)
+	}
+}
+
 func TestThemeActivationUsesInstallationDisplayNotification(t *testing.T) {
 	now := time.Date(2026, 7, 29, 12, 0, 0, 0, time.UTC)
 	dataDir := t.TempDir()
