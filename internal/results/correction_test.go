@@ -10,6 +10,7 @@ import (
 )
 
 func TestBuildCorrectedResultsPublicationPreservesCoverageAndAllowsReorder(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 8, 21, 16, 0, 0, 0, time.UTC)
 	current := correctionTestPublication()
 	backfillPublicResultsEventIdentity(&current.Event, 41, "demo")
@@ -69,6 +70,7 @@ func TestBuildCorrectedResultsPublicationPreservesCoverageAndAllowsReorder(t *te
 }
 
 func TestBuildCorrectedResultsPublicationRejectsConcealedPublicDetails(t *testing.T) {
+	t.Parallel()
 	order := []ResultItemRef{
 		{Kind: ResultItemCompetition, CompetitionSessionID: 10, DisplayOrder: 1},
 		{Kind: ResultItemEventAward, AwardKey: "community", DisplayOrder: 2},
@@ -100,6 +102,7 @@ func TestBuildCorrectedResultsPublicationRejectsConcealedPublicDetails(t *testin
 	}
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			current := correctionTestPublication()
 			current.Items[0].Competition.Placed[0].Score = "10"
 			current.Items[0].Competition.Unplaced[0].Message = "Unplaced"
@@ -127,6 +130,7 @@ func TestBuildCorrectedResultsPublicationRejectsConcealedPublicDetails(t *testin
 }
 
 func TestBuildCorrectedResultsPublicationRejectsRetraction(t *testing.T) {
+	t.Parallel()
 	current := correctionTestPublication()
 	order := []ResultItemRef{
 		{Kind: ResultItemCompetition, CompetitionSessionID: 10, DisplayOrder: 1},
@@ -231,6 +235,7 @@ func TestBuildCorrectedResultsPublicationKeepsPublishedPositions(t *testing.T) {
 }
 
 func TestCorrectedPublicationOrderPreservesUnreleasedItems(t *testing.T) {
+	t.Parallel()
 	locked := prizegivingItemRefInputs([]ResultItemRef{
 		{Kind: ResultItemCompetition, CompetitionSessionID: 10, DisplayOrder: 1},
 		{Kind: ResultItemCompetition, CompetitionSessionID: 20, DisplayOrder: 2},
@@ -255,6 +260,7 @@ func TestCorrectedPublicationOrderPreservesUnreleasedItems(t *testing.T) {
 }
 
 func TestCorrectionFromStoreFailsClosedOnMalformedRevision(t *testing.T) {
+	t.Parallel()
 	if _, err := correctionFromStore(store.ResultsCorrection{}); err != nil {
 		t.Fatalf("empty Results Correction error = %v", err)
 	}
@@ -266,6 +272,7 @@ func TestCorrectionFromStoreFailsClosedOnMalformedRevision(t *testing.T) {
 }
 
 func TestPreservePublishedResultsMatchesCorrectedItemsByIdentity(t *testing.T) {
+	t.Parallel()
 	correction := &PublicResultsCorrection{PreviousRevision: 1}
 	frozen := PublicResultsPublication{
 		Event: PublicResultsEvent{

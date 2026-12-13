@@ -10,6 +10,7 @@ import (
 )
 
 func TestReviewAcceptsCompetitionRankingAndExplicitUnplacedOrder(t *testing.T) {
+	t.Parallel()
 	draft := Draft{
 		Disposition: Publish,
 		Score: ScorePolicy{
@@ -42,6 +43,7 @@ func TestReviewAcceptsCompetitionRankingAndExplicitUnplacedOrder(t *testing.T) {
 }
 
 func TestReviewRequiresUnplacedEntriesInLockedOrder(t *testing.T) {
+	t.Parallel()
 	draft := Draft{
 		Disposition: Publish,
 		Score:       ScorePolicy{Type: None},
@@ -63,6 +65,7 @@ func TestReviewRequiresUnplacedEntriesInLockedOrder(t *testing.T) {
 }
 
 func TestValidateDraftAcceptsExplicitNoPublicResultsWithoutStandings(t *testing.T) {
+	t.Parallel()
 	draft := Draft{
 		Disposition:    NoPublicResults,
 		NoPublicReason: "Judging could not be completed",
@@ -79,6 +82,7 @@ func TestValidateDraftAcceptsExplicitNoPublicResultsWithoutStandings(t *testing.
 }
 
 func TestReviewRequiresExactScoresWithoutDerivingPlacement(t *testing.T) {
+	t.Parallel()
 	firstScore := "9.50"
 	draft := Draft{
 		Disposition: Publish,
@@ -123,6 +127,7 @@ func TestReviewRequiresExactScoresWithoutDerivingPlacement(t *testing.T) {
 }
 
 func TestValidateDraftRejectsScoresBeyondStorageBounds(t *testing.T) {
+	t.Parallel()
 	decimal := strings.Repeat("1", 201)
 	draft := Draft{
 		Disposition: Publish,
@@ -142,6 +147,7 @@ func TestValidateDraftRejectsScoresBeyondStorageBounds(t *testing.T) {
 }
 
 func TestValidateAwardsRequiresNamedRecipientsWithoutDuplicateKeys(t *testing.T) {
+	t.Parallel()
 	valid := []Award{{
 		Key: "judges-choice", Name: "Judges' Choice", DisplayOrder: 1,
 		Recipients: []AwardRecipient{
@@ -200,6 +206,7 @@ func TestValidateAwardsRequiresNamedRecipientsWithoutDuplicateKeys(t *testing.T)
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			if err := ValidateAwards(test.awards); !errors.Is(err, ErrInvalidAward) {
 				t.Fatalf("ValidateAwards error = %v", err)
 			}
@@ -208,6 +215,7 @@ func TestValidateAwardsRequiresNamedRecipientsWithoutDuplicateKeys(t *testing.T)
 }
 
 func TestCompetitionAwardSaveClonesPlacementAndScore(t *testing.T) {
+	t.Parallel()
 	score := "9.75"
 	current := store.CompetitionResultsDraft{
 		EventID: 3, SessionID: 7, Revision: 4, Disposition: "Publish",
@@ -244,6 +252,7 @@ func TestCompetitionAwardSaveClonesPlacementAndScore(t *testing.T) {
 }
 
 func TestCompetitionAwardPromotionChangeRequiresAuthority(t *testing.T) {
+	t.Parallel()
 	current := []store.CompetitionAward{{
 		Key: "judges-choice", Name: "Judges' Choice", DisplayOrder: 1,
 		Recipients: []store.AwardRecipientInput{{EntryID: 41}},

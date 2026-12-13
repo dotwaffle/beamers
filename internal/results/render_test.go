@@ -8,6 +8,7 @@ import (
 )
 
 func TestRenderPublicationKeepsHTMLTextAndJSONOnOneModel(t *testing.T) {
+	t.Parallel()
 	publication := PublicResultsPublication{
 		SchemaVersion: "1",
 		Event: PublicResultsEvent{
@@ -97,6 +98,7 @@ func TestRenderPublicationKeepsHTMLTextAndJSONOnOneModel(t *testing.T) {
 }
 
 func TestRenderPublicationUsesOnlyFrozenAllowlistedTemplateState(t *testing.T) {
+	t.Parallel()
 	publication := PublicResultsPublication{
 		SchemaVersion: "1",
 		Event:         PublicResultsEvent{ID: 41, Slug: "demo", Name: "Demo"},
@@ -132,6 +134,7 @@ revision={{ .Revision }}`,
 }
 
 func TestRenderPublicationFailsInsteadOfFallingBack(t *testing.T) {
+	t.Parallel()
 	publication := PublicResultsPublication{
 		SchemaVersion: "1",
 		Event:         PublicResultsEvent{ID: 41, Slug: "demo", Name: "Demo"},

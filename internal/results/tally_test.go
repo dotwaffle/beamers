@@ -8,6 +8,7 @@ import (
 )
 
 func TestFollowsVotingTallyPreservesTiesAndOrdering(t *testing.T) {
+	t.Parallel()
 	tally := store.VotingTally{Entries: []votingvalue.Entry{
 		{EntryID: 10, Total: 8, Count: 2},
 		{EntryID: 20, Total: 8, Count: 2},

@@ -7,6 +7,7 @@ import (
 )
 
 func TestDefaultPrizegivingOrderUsesPlannedTimeAndAwardsLast(t *testing.T) {
+	t.Parallel()
 	early := PrizegivingCompetitionOrderSource{
 		SessionID: 12, PlannedStart: time.Date(2026, 8, 21, 10, 0, 0, 0, time.UTC),
 		Draft: Draft{
@@ -51,6 +52,7 @@ func TestDefaultPrizegivingOrderUsesPlannedTimeAndAwardsLast(t *testing.T) {
 }
 
 func TestPrizegivingTakeAndRevealPreserveLockedTruth(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 8, 21, 14, 0, 0, 0, time.UTC)
 	for _, test := range []struct {
 		name       string
@@ -72,6 +74,7 @@ func TestPrizegivingTakeAndRevealPreserveLockedTruth(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			locked := LockedResultItem{
 				ResultItem: ResultItem{
 					Kind: ResultItemCompetition, CompetitionSessionID: 11,
@@ -111,6 +114,7 @@ func TestPrizegivingTakeAndRevealPreserveLockedTruth(t *testing.T) {
 }
 
 func TestPrizegivingRevealCompletionAndSkipActionsAreMonotonic(t *testing.T) {
+	t.Parallel()
 	startedAt := time.Date(2026, 8, 21, 14, 0, 0, 0, time.UTC)
 	locked := LockedResultItem{
 		ResultItem: ResultItem{
@@ -191,6 +195,7 @@ func TestPrizegivingRevealCompletionAndSkipActionsAreMonotonic(t *testing.T) {
 }
 
 func TestPrizegivingRevealPausePreservesElapsedPresentationTime(t *testing.T) {
+	t.Parallel()
 	startedAt := time.Date(2026, 8, 21, 14, 0, 0, 0, time.UTC)
 	current := ResultItemStageState{
 		Status:          ResultItemRevealing,
@@ -240,6 +245,7 @@ func TestPrizegivingRevealPausePreservesElapsedPresentationTime(t *testing.T) {
 }
 
 func TestPrizegivingRevealPauseIgnoresResolvedStatesAndRepeatedCoverage(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 8, 21, 14, 0, 0, 0, time.UTC)
 	revealed := ResultItemStageState{Status: ResultItemRevealed}
 	if got := SetPrizegivingRevealPaused(revealed, true, now); got != revealed {
@@ -296,6 +302,7 @@ func prizegivingStageStateEffectiveAt(
 }
 
 func TestPrizegivingEndListsEveryUnresolvedResultItem(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 8, 21, 14, 0, 0, 0, time.UTC)
 	noPublic := LockedResultItem{
 		ResultItem: ResultItem{
@@ -347,6 +354,7 @@ func TestPrizegivingEndListsEveryUnresolvedResultItem(t *testing.T) {
 }
 
 func TestPrizegivingPreflightLocksExactReviewedSources(t *testing.T) {
+	t.Parallel()
 	competitionItem := ResultItem{
 		Kind: ResultItemCompetition, CompetitionSessionID: 11,
 		DisplayOrder: 1, RevealMethod: RevealSequentialPodium,
@@ -430,6 +438,7 @@ func TestPrizegivingPreflightLocksExactReviewedSources(t *testing.T) {
 }
 
 func TestPrizegivingPreflightReportsEveryReleaseBlocker(t *testing.T) {
+	t.Parallel()
 	input := PrizegivingPreflightInput{
 		EventID:               3,
 		CeremonySessionID:     7,
@@ -524,6 +533,7 @@ func TestPrizegivingPreflightReportsEveryReleaseBlocker(t *testing.T) {
 }
 
 func TestPrizegivingPreflightRequiresExactItemsInBothOrders(t *testing.T) {
+	t.Parallel()
 	score := "9.5"
 	input := PrizegivingPreflightInput{
 		EventID:               3,
@@ -603,6 +613,7 @@ func TestPrizegivingPreflightRequiresExactItemsInBothOrders(t *testing.T) {
 }
 
 func TestPrizegivingPreviewAndRehearsalAreWatermarkedAndSideEffectFree(t *testing.T) {
+	t.Parallel()
 	plan := PrizegivingPlan{
 		ID: 5, EventID: 3, CeremonySessionID: 7, Revision: 4, Locked: true,
 		Lock: PrizegivingPreflightLock{
@@ -667,6 +678,7 @@ func TestPrizegivingPreviewAndRehearsalAreWatermarkedAndSideEffectFree(t *testin
 }
 
 func TestPrizegivingPreflightDoesNotRequireScoresForNoPublicResults(t *testing.T) {
+	t.Parallel()
 	item := ResultItem{
 		Kind: ResultItemNoPublicResults, CompetitionSessionID: 11,
 		DisplayOrder: 1, RevealMethod: RevealStatic,

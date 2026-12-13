@@ -10,6 +10,7 @@ import (
 )
 
 func TestEventPublicationCombinesScopesInFrozenPlannedOrder(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 8, 21, 14, 0, 0, 0, time.UTC)
 	competitions := []store.PrizegivingCompetitionOrderState{
 		{

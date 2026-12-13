@@ -18,6 +18,7 @@ import (
 // puts A first. Each release and a partial Results Correction keep the
 // locked position of each item, and the next Reveal appends A.
 func TestProgressivePublicationKeepsLockedPositions(t *testing.T) {
+	t.Parallel()
 	storage, actor, eventID, _ := openPrizegivingApplicationTest(t)
 	nowValue := time.Date(2026, 8, 21, 14, 0, 0, 0, time.UTC)
 	now := func() time.Time { return nowValue }

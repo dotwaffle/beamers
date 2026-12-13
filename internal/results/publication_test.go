@@ -3,6 +3,7 @@ package results
 import "testing"
 
 func TestProgressiveResultsPublicationIsMonotonicAndOmitsHeldItems(t *testing.T) {
+	t.Parallel()
 	competition := ResultItemRef{
 		Kind: ResultItemCompetition, CompetitionSessionID: 11, DisplayOrder: 1,
 	}
@@ -68,6 +69,7 @@ func TestProgressiveResultsPublicationIsMonotonicAndOmitsHeldItems(t *testing.T)
 }
 
 func TestAtomicResultsPublicationPoliciesReleaseOnlyAtTheirTrigger(t *testing.T) {
+	t.Parallel()
 	item := ResultItemRef{
 		Kind: ResultItemCompetition, CompetitionSessionID: 11, DisplayOrder: 1,
 	}
@@ -111,6 +113,7 @@ func TestAtomicResultsPublicationPoliciesReleaseOnlyAtTheirTrigger(t *testing.T)
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			before := test.input
 			before.CueFired = false
 			before.CeremonyEnded = false
@@ -135,6 +138,7 @@ func TestAtomicResultsPublicationPoliciesReleaseOnlyAtTheirTrigger(t *testing.T)
 }
 
 func TestResultsPublicationNeverRetractsPreviouslyReleasedItems(t *testing.T) {
+	t.Parallel()
 	first := ResultItemRef{
 		Kind: ResultItemCompetition, CompetitionSessionID: 11, DisplayOrder: 1,
 	}
@@ -162,6 +166,7 @@ func TestResultsPublicationNeverRetractsPreviouslyReleasedItems(t *testing.T) {
 }
 
 func TestProgressiveContinuationMatchesCorrectedItemsByIdentity(t *testing.T) {
+	t.Parallel()
 	correctedAward := ResultItemRef{
 		Kind: ResultItemEventAward, AwardKey: "community", DisplayOrder: 1,
 	}

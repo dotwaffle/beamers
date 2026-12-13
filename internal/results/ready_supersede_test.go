@@ -13,6 +13,7 @@ import (
 // of the Competition turns a Ready Results Draft into a new revision that
 // is not Ready, and that a review of the old revision is then refused.
 func TestAnEntryUpdateSupersedesReadyResults(t *testing.T) {
+	t.Parallel()
 	storage, actor, eventID, _ := openPrizegivingApplicationTest(t)
 	now := func() time.Time { return time.Date(2026, 8, 21, 8, 0, 0, 0, time.UTC) }
 	_, competitionID := publishPrizegivingSessions(t, storage, actor, eventID, now)
