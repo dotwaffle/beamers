@@ -172,6 +172,11 @@ type DisplayConfigurationInput struct {
 	CommandID             string `json:"command_id"`
 }
 
+// maximumDisplayConfigurationBytes is the storage limit of the encoded
+// Display configuration. It must equal MaxLen of the display_configuration
+// field in ent/schema/event.go.
+const maximumDisplayConfigurationBytes = 4096
+
 // DisplayConfiguration is one Event's committed Display presentation.
 type DisplayConfiguration struct {
 	EventID       int `json:"event_id"`
@@ -611,6 +616,13 @@ func (service *Service) ConfigureDisplays(
 	encodedConfiguration, err := json.Marshal(input.Configuration)
 	if err != nil {
 		return DisplayConfiguration{}, errors.New("encode Display configuration")
+	}
+	if len(encodedConfiguration) > maximumDisplayConfigurationBytes {
+		return DisplayConfiguration{}, invalid(
+			"configuration",
+			"is too large: the encoded Display configuration must not exceed "+
+				strconv.Itoa(maximumDisplayConfigurationBytes)+" bytes",
+		)
 	}
 	payloadHash := command.PayloadHash(
 		strconv.Itoa(eventID),

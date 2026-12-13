@@ -135,3 +135,38 @@ func openNotificationTest(t *testing.T) (*store.SQLite, auth.Account) {
 	}
 	return storage, auth.Account{ID: created.ID, Name: created.Name, Administrator: true}
 }
+
+// TestConfigureDisplaysRefusesOversizedConfiguration proves that a
+// configuration that fits each field limit, but not the storage limit of
+// the whole encoded configuration, gets a validation error.
+func TestConfigureDisplaysRefusesOversizedConfiguration(t *testing.T) {
+	storage, administrator := openNotificationTest(t)
+	service, err := events.New(storage, time.Now, nil, nil)
+	if err != nil {
+		t.Fatalf("create Event service: %v", err)
+	}
+	created, err := service.Create(t.Context(), administrator, events.CreateInput{
+		Name: "BeamConf 2099", PlannedStartDate: "2099-08-21", PlannedEndDate: "2099-08-23",
+		Timezone: "Europe/Berlin", EventLocale: "de-DE", EventDayBoundary: "06:00",
+		CommandID: "create-oversized-event",
+	})
+	if err != nil {
+		t.Fatalf("create Event: %v", err)
+	}
+	administrator.EventRoles = map[int]viewer.Role{created.ID: viewer.Producer}
+	configuration := displayviews.DefaultConfiguration()
+	configuration.Theme.Branding = strings.Repeat("\U00020000", 200)
+	configuration.SessionTimerThresholds = make(map[int][]displayviews.TimerThreshold)
+	for sessionID := 1; sessionID <= 30; sessionID++ {
+		configuration.SessionTimerThresholds[sessionID] = displayviews.DefaultConfiguration().TimerThresholds
+	}
+	_, err = service.ConfigureDisplays(t.Context(), administrator, created.ID, events.DisplayConfigurationInput{
+		Configuration:         configuration,
+		ExpectedEventRevision: created.Revision,
+		CommandID:             "configure-oversized-displays",
+	})
+	var validation *events.ValidationError
+	if !errors.As(err, &validation) || !strings.Contains(validation.Message, "too large") {
+		t.Fatalf("oversized Display configuration error = %v, want a too large validation error", err)
+	}
+}

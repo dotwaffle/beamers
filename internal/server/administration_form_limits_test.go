@@ -41,6 +41,11 @@ func TestRecoveryTokenFormFitsReasonLimit(t *testing.T) {
 		return response.StatusCode, len(values.Encode()), string(body)
 	}
 	status, bodyBytes, body := issue("recovery-form-over-limit", 1001)
+	// A browser counts UTF-16 code units, so the field allows twice the
+	// character limit. The service enforces the limit of 1000 characters.
+	if !strings.Contains(body, `maxlength="2000"`) {
+		t.Errorf("recovery reason field has no maxlength of 2000 (twice the character limit)")
+	}
 	if status == http.StatusBadRequest || !strings.Contains(body, `aria-describedby="`+reasonField+`-error"`) {
 		t.Fatalf("recovery reason of 1001 characters (%d bytes): status = %d, want the reason field error",
 			bodyBytes, status)

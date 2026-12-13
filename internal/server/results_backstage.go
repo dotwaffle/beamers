@@ -29,13 +29,23 @@ const (
 	// hidden fields, Standings, Awards, and the corrected Results items.
 	// A request with many rows can still be too large.
 	resultsBodyAllowanceBytes = 128 << 10
-	// maxResultsBodyBytes bounds one Backstage Results form. The largest
-	// fixed text is in a Results Draft: 10,000 + 10,000 + 1,000 + 100
-	// characters for the Crew Reason, the public explanation, the tally
-	// override reason, and the score unit. At 12 bytes for each character
-	// that is 253,200 bytes. A Results Correction has 10,000 + 10,000
-	// characters, 240,000 bytes.
-	maxResultsBodyBytes = maxEncodedCharacterBytes*(10_000+10_000+1_000+100) +
+	// maxResultsDraftCharacters is the largest fixed text of a Results
+	// Draft: the Crew Reason (10,000), the public explanation (10,000),
+	// the tally override reason (1,000), and the score unit (100).
+	maxResultsDraftCharacters = 10_000 + 10_000 + 1_000 + 100
+	// maxResultsCorrectionCharacters is the largest fixed text of a
+	// Results Correction: the Crew Reason (10,000), the public note
+	// (10,000), and two public explanations of 10,000 characters in the
+	// corrected Results JSON. Each further explanation, and each other
+	// item, Entry, and Award of the corrected Results, is a variable-length
+	// collection that the allowance covers.
+	maxResultsCorrectionCharacters = 10_000 + 10_000 + 2*10_000
+	// maxResultsBodyBytes bounds one Backstage Results form. It allows 12
+	// bytes for each character of the larger fixed text, a Results
+	// Correction with 40,000 characters (480,000 bytes), and adds the
+	// allowance. A Results Draft needs 253,200 bytes without the allowance.
+	maxResultsBodyBytes = maxEncodedCharacterBytes*
+		max(maxResultsDraftCharacters, maxResultsCorrectionCharacters) +
 		resultsBodyAllowanceBytes
 )
 
