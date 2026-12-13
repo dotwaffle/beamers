@@ -279,6 +279,7 @@ function createConsole(env) {
   function adopt(channel, sequence) {
     const encoded = JSON.stringify(channel);
     const changed = encoded !== state.lastBody;
+    const previousViewer = viewerAccount();
     state.lastBody = encoded;
     state.channel = channel;
     // An entry that is still uncertain after a later read can be
@@ -286,7 +287,13 @@ function createConsole(env) {
     for (const entry of state.pending.values()) {
       if (entry.uncertain && entry.uncertainSequence < sequence) entry.dismissible = true;
     }
-    if (state.suspended) resume();
+    if (state.suspended) {
+      resume();
+    } else if (previousViewer !== undefined && previousViewer !== channel.viewer_account_id) {
+      // The stream of the earlier Account marks that Account connected.
+      // The pending commands of that Account stay hidden and unsent.
+      openStream();
+    }
     if (changed) renderChannel();
     renderControls();
     renderPending();

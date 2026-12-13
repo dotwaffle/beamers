@@ -739,6 +739,48 @@ test("a read without a signed-in Account suspends the page", async () => {
   assert.match(env.node("#connection-status").textContent, /^Live revision 7/);
 });
 
+// Account 1 has an uncertain Take. Another tab signs in as Account 2, and
+// the next read succeeds without an Account mismatch first.
+test("a read of another Account replaces the stream and hides earlier commands", async () => {
+  const {env} = await started();
+  env.commandAnswers.push(new Error("timeout"));
+  await click(env.node("#take"));
+  const staleRetry = env.pendingButton("Retry exact Take");
+  const posts = env.posts().length;
+  env.channel = channel({viewer_account_id: 2});
+  env.streams[0].emit("invalidate");
+  await flush();
+  assert.equal(env.streams.length, 2);
+  assert.equal(env.streams[0].closed, true);
+  assert.equal(env.openStreams().length, 1);
+  assert.equal(env.openStreams()[0], env.streams[1]);
+  assert.equal(env.pendingText(), "");
+  assert.equal(env.node("#take").textContent, "Take Preview");
+  // The closed stream of Account 1 triggers nothing.
+  const reads = env.reads().length;
+  env.streams[0].emit("invalidate");
+  await flush();
+  assert.equal(env.reads().length, reads);
+  await click(staleRetry);
+  assert.equal(env.posts().length, posts);
+  await click(env.node("#take"));
+  assert.equal(env.posts().length, posts + 1);
+  const sent = JSON.parse(env.posts().at(-1).init.body);
+  assert.equal(sent.expected_account_id, 2);
+  assert.notEqual(sent.command_id, JSON.parse(env.posts()[0].init.body).command_id);
+  // A later read of the same Account keeps the stream.
+  env.streams[1].emit("invalidate");
+  await flush();
+  assert.equal(env.streams.length, 2);
+  // Account 1 signs in again: its entry shows again and Account 2's hides.
+  env.channel = channel({viewer_account_id: 1});
+  env.streams[1].emit("invalidate");
+  await flush();
+  assert.equal(env.streams.length, 3);
+  assert.equal(env.openStreams().length, 1);
+  assert.match(env.pendingText(), /^Take: no answer yet/);
+});
+
 // Account 1 has an uncertain Take. Another tab signs in as an Account that
 // may not read the channel, and the next read is refused.
 test("a refused channel read suspends the page until an authorized read", async () => {
