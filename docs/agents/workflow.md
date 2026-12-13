@@ -41,7 +41,6 @@ These mistakes passed a local test run in past changes.
 - Generate templ code with `go generate ./<package>`.
   A `templ generate -f` from the repository root writes another source path into the generated file, and the CI check then fails.
 - Schema text limits count characters (`MaxRuneLen`), not bytes.
-  The Display Override text still counts bytes (`MaxLen`) until issue #272 changes it.
   A route body limit allows `maxEncodedCharacterBytes` (12) bytes for each character of its text fields.
 - In JavaScript tests, do not pass fake DOM nodes to `assert.equal` or `assert.deepEqual`.
   A failure prints the whole linked graph of nodes and can use all memory.

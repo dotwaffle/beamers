@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dotwaffle/beamers/ent"
 	"github.com/dotwaffle/beamers/ent/displayassignment"
@@ -120,6 +121,10 @@ const (
 	// StageMessageUrgent requests immediate attention without emergency semantics.
 	StageMessageUrgent StageMessageEmphasis = "Urgent"
 )
+
+// MaxDisplayOverrideTextCharacters is the most characters that the text of
+// a Display Override or a Stage Message Preset can have.
+const MaxDisplayOverrideTextCharacters = 2000
 
 // StageMessagePreset contains Event-configured activation defaults.
 type StageMessagePreset struct {
@@ -784,7 +789,7 @@ func normalizePriorityOverride(
 ) (ActivatePriorityOverrideParams, error) {
 	params.Text = strings.TrimSpace(params.Text)
 	params.Target.Key = strings.TrimSpace(params.Target.Key)
-	if params.Text == "" || len(params.Text) > 2000 ||
+	if params.Text == "" || utf8.RuneCountInString(params.Text) > MaxDisplayOverrideTextCharacters ||
 		!validDisplayOverrideTarget(params.Target) {
 		return ActivatePriorityOverrideParams{}, ErrDisplayOverrideInput
 	}
@@ -846,7 +851,8 @@ func normalizeTechnicalDifficulties(
 	if params.Text == "" {
 		params.Text = "Technical Difficulties\nPlease wait while the issue is resolved."
 	}
-	if !validDisplayGroupKey(params.TargetGroupKey) || len(params.Text) > 2000 ||
+	if !validDisplayGroupKey(params.TargetGroupKey) ||
+		utf8.RuneCountInString(params.Text) > MaxDisplayOverrideTextCharacters ||
 		(!params.UntilCleared && (params.Duration <= 0 || params.Duration > 24*time.Hour)) {
 		return ActivateTechnicalDifficultiesParams{}, ErrDisplayOverrideInput
 	}
@@ -1246,7 +1252,7 @@ func resolveStageMessage(
 	if params.Emphasis == "" {
 		params.Emphasis = StageMessageNormal
 	}
-	if params.Text == "" || len(params.Text) > 2000 ||
+	if params.Text == "" || utf8.RuneCountInString(params.Text) > MaxDisplayOverrideTextCharacters ||
 		!validDisplayGroupKey(params.TargetGroupKey) ||
 		!validStageMessageEmphasis(params.Emphasis) ||
 		(!params.UntilCleared &&
@@ -1279,7 +1285,7 @@ func normalizeStageMessagePreset(preset StageMessagePreset) StageMessagePreset {
 
 func validStageMessagePreset(preset StageMessagePreset) bool {
 	return validDisplayGroupKey(preset.Key) &&
-		preset.Text != "" && len(preset.Text) <= 2000 &&
+		preset.Text != "" && utf8.RuneCountInString(preset.Text) <= MaxDisplayOverrideTextCharacters &&
 		validDisplayGroupKey(preset.TargetGroupKey) &&
 		preset.DurationSeconds >= 0 && preset.DurationSeconds <= 24*60*60 &&
 		validStageMessageEmphasis(preset.Emphasis)
