@@ -213,6 +213,11 @@ func (handler *Handler) channel(
 	state programcontrol.State,
 	bestEffortDisplayStatus bool,
 ) (*programv1.ProgramChannel, error) {
+	if state.Unavailable {
+		// The command has its outcome, but its channel no longer loads; the
+		// RPC answers as it did when the load failed before the command.
+		return nil, errChannelUnavailable
+	}
 	account, err := connectapi.ActorFromContext(ctx)
 	if err != nil {
 		return nil, err
@@ -359,6 +364,10 @@ func ownerMessage(found programcontrol.Owner) *programv1.ControlOwner {
 	}
 }
 
+// errChannelUnavailable reports a command outcome whose Program Channel could
+// not be projected; it answers as an internal failure.
+var errChannelUnavailable = errors.New("program channel unavailable")
+
 // ErrorInterceptor translates Program control errors into stable codes.
 func ErrorInterceptor() connect.Interceptor {
 	return connectapi.ErrorInterceptor(connectError)
@@ -373,8 +382,14 @@ func connectError(err error) error {
 		errors.Is(err, programcontrol.ErrHandoverUnavailable),
 		errors.Is(err, programcontrol.ErrTakeoverConfirmation),
 		errors.Is(err, programcontrol.ErrResultTransition),
-		errors.Is(err, programcontrol.ErrResultRevealRunning):
+		errors.Is(err, programcontrol.ErrResultRevealRunning),
+		errors.Is(err, programcontrol.ErrEventNotActive),
+		errors.Is(err, programcontrol.ErrPrizegivingNotLive),
+		errors.Is(err, programcontrol.ErrEntryOrderLocked):
 		return connect.NewError(connect.CodeFailedPrecondition, err)
+	case errors.Is(err, programcontrol.ErrEntryNotFound),
+		errors.Is(err, programcontrol.ErrSessionNotFound):
+		return connect.NewError(connect.CodeNotFound, err)
 	case errors.Is(err, programcontrol.ErrProgramRevision),
 		errors.Is(err, programcontrol.ErrControlRevision),
 		errors.Is(err, programcontrol.ErrEntryRevision),
@@ -384,7 +399,8 @@ func connectError(err error) error {
 		return connect.NewError(connect.CodeAborted, err)
 	case errors.Is(err, programcontrol.ErrPreviewItem),
 		errors.Is(err, programcontrol.ErrProgramItem),
-		errors.Is(err, programcontrol.ErrEntryDefer):
+		errors.Is(err, programcontrol.ErrEntryDefer),
+		errors.Is(err, programcontrol.ErrEntryOrderInvalid):
 		return connect.NewError(connect.CodeInvalidArgument, err)
 	default:
 		return connect.NewError(connect.CodeInternal, errors.New("program control request failed"))

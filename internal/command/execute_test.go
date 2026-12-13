@@ -452,3 +452,143 @@ func TestCapabilityRefusalPrecedesLoadingTheTarget(t *testing.T) {
 		t.Errorf("target was loaded %d times for a command the table already refused", loads)
 	}
 }
+
+// TestExecuteMarksOnlyRefusalsThatAReceiptRecords pins the rule that a
+// client relies on: a refusal releases a pending command only when a
+// committed Command Receipt answers every copy of the command the same way.
+func TestExecuteMarksOnlyRefusalsThatAReceiptRecords(t *testing.T) {
+	storage, actorID, ctx, dataDir := openExecutionTestStore(t)
+	now := time.Date(2026, time.July, 22, 15, 0, 0, 0, time.UTC)
+	identity := func(commandID, action string) store.CommandIdentity {
+		return store.CommandIdentity{
+			ActorAccountID: actorID, CommandID: commandID, PayloadHash: strings.Repeat("a", 64),
+			Action: action, TargetType: "Account", TargetID: "1", Now: now,
+		}
+	}
+	refused := errors.New("not allowed")
+	replay := func(outcome string) (string, error) {
+		var result string
+		err := store.DecodeCommandReceipt(outcome, &result)
+		return result, err
+	}
+	rejecting := func(commandID string) Plan[string] {
+		return Plan[string]{
+			Storage: storage, Identity: identity(commandID, "UpdateAccountProfile"),
+			Authorization: Authorization{Facts: authz.Installation()},
+			Replay:        replay,
+			Apply: func(*store.CommandTx) (Execution[string], error) {
+				return Reject("", store.CommandRejection{Code: "not_allowed"}, refused), nil
+			},
+		}
+	}
+
+	// A fresh rejection, then its replay from the receipt.
+	plan := rejecting("recorded-rejection")
+	for attempt := range 2 {
+		_, err := Execute(ctx, plan)
+		if !Recorded(err) || Replayed(err) != (attempt == 1) {
+			t.Fatalf("rejection attempt %d = %v, recorded %t, replayed %t",
+				attempt, err, Recorded(err), Replayed(err))
+		}
+		if attempt == 0 && (!errors.Is(err, refused) || err.Error() != refused.Error()) {
+			t.Fatalf("fresh rejection = %q, want the refusal text unchanged", err)
+		}
+	}
+
+	// A command conflict comes from the receipt lookup.
+	conflict := plan
+	conflict.Identity.PayloadHash = strings.Repeat("b", 64)
+	if _, err := Execute(ctx, conflict); !Recorded(err) || !Replayed(err) ||
+		!errors.Is(err, store.ErrCommandConflict) {
+		t.Fatalf("conflict = %v, want a recorded conflict from the receipt", err)
+	}
+
+	// A Capability Table refusal, then its replay.
+	stranger := viewer.NewContext(t.Context(), viewer.Identity{AccountID: actorID})
+	operatorRequired := errors.New("operator required")
+	table := Plan[string]{
+		Storage: storage,
+		Identity: store.CommandIdentity{
+			ActorAccountID: actorID, CommandID: "recorded-table-refusal",
+			PayloadHash: strings.Repeat("f", 64), Action: "StartSession",
+			TargetType: "Session", TargetID: "1", Now: now,
+		},
+		Authorization: Authorization{
+			EventID: 1,
+			LoadFacts: func(context.Context, *store.CommandTx) (authz.Facts, error) {
+				return authz.Facts{}, errors.New("target lookup must not happen")
+			},
+			Refusals: RejectionTable{
+				Rejections: []Rejection{{Err: operatorRequired, Code: "operator_required"}},
+			},
+		},
+		Replay: replay,
+		Apply: func(*store.CommandTx) (Execution[string], error) {
+			return Execution[string]{}, errors.New("application must not run")
+		},
+	}
+	for attempt := range 2 {
+		_, err := Execute(stranger, table)
+		if !Recorded(err) || Replayed(err) != (attempt == 1) || !errors.Is(err, operatorRequired) {
+			t.Fatalf("table refusal attempt %d = %v, recorded %t, replayed %t",
+				attempt, err, Recorded(err), Replayed(err))
+		}
+	}
+
+	// An application error records nothing.
+	failing := plan
+	failing.Identity = identity("unrecorded-application-error", "UpdateAccountProfile")
+	failing.Apply = func(*store.CommandTx) (Execution[string], error) {
+		return Execution[string]{}, refused
+	}
+	if _, err := Execute(ctx, failing); err == nil || Recorded(err) || Replayed(err) {
+		t.Fatalf("application error = %v, want unrecorded", err)
+	}
+
+	// A successful receipt that fails to decode on replay is not a refusal.
+	succeeding := plan
+	succeeding.Identity = identity("unrecorded-replay-failure", "UpdateAccountProfile")
+	succeeding.Apply = func(*store.CommandTx) (Execution[string], error) {
+		return Success("done", `"done"`), nil
+	}
+	if _, err := Execute(ctx, succeeding); err != nil {
+		t.Fatalf("seed successful receipt: %v", err)
+	}
+	succeeding.Replay = func(string) (string, error) { return "", refused }
+	if _, err := Execute(ctx, succeeding); err == nil || Recorded(err) {
+		t.Fatalf("replay failure of a success = %v, want unrecorded", err)
+	}
+
+	// A rejection whose receipt fails to persist or to commit is not
+	// recorded.
+	installCommandFailures(t, dataDir)
+	for _, commandID := range []string{
+		"executor-notification-persistence-failure",
+		"executor-notification-commit-failure",
+	} {
+		if _, err := Execute(ctx, rejecting(commandID)); err == nil || Recorded(err) {
+			t.Fatalf("rejection %s = %v, want an unrecorded failure", commandID, err)
+		}
+		refusal := table
+		refusal.Identity.CommandID = commandID
+		refusal.Identity.PayloadHash = strings.Repeat("9", 64)
+		if _, err := Execute(stranger, refusal); err == nil || Recorded(err) {
+			t.Fatalf("table refusal %s = %v, want an unrecorded failure", commandID, err)
+		}
+	}
+}
+
+func TestKeepRecordedMovesTheMarkToTheMappedError(t *testing.T) {
+	t.Parallel()
+	mapped := errors.New("mapped")
+	if got := KeepRecorded(errors.New("plain"), mapped); Recorded(got) || !errors.Is(got, mapped) {
+		t.Fatalf("unrecorded source = %v, want the plain mapped error", got)
+	}
+	for _, replayed := range []bool{false, true} {
+		source := markRecorded(errors.New("source"), replayed)
+		got := KeepRecorded(source, mapped)
+		if !Recorded(got) || Replayed(got) != replayed || !errors.Is(got, mapped) {
+			t.Fatalf("recorded source, replayed %t = %v, want the mapped error with the same mark", replayed, got)
+		}
+	}
+}

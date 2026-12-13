@@ -447,6 +447,17 @@ func TestDiscardReactivatesRemainingFactAndBaselineRevertIsNotSelectable(t *test
 	if len(reverted.Changes) != 1 || reverted.Changes[0].Status != "Reverted" {
 		t.Fatalf("baseline Revert = %+v, want Reverted evidence", reverted)
 	}
+	history, err := queries.DraftHistory(t.Context(), actor, eventID)
+	if err != nil {
+		t.Fatalf("read Draft history: %v", err)
+	}
+	if history.DraftRevision != reverted.DraftRevision || len(history.Changes) == 0 ||
+		history.Changes[0].Change.ID != reverted.Changes[0].ID || history.Changes[0].Change.Status != "Reverted" {
+		t.Fatalf("Draft history after the baseline Revert = %+v", history)
+	}
+	if _, deniedErr := queries.DraftHistory(t.Context(), revoked, eventID); !errors.Is(deniedErr, rundown.ErrEventAccessDenied) {
+		t.Errorf("Draft history without Event crew authority = %v, want %v", deniedErr, rundown.ErrEventAccessDenied)
+	}
 	none, err := queries.PublishPreview(t.Context(), actor, rundown.PublishPreviewInput{EventID: eventID})
 	if err != nil {
 		t.Fatalf("preview baseline Revert: %v", err)
@@ -663,6 +674,14 @@ func TestMemoizedCrewRundownFollowsPublishedRevisions(t *testing.T) {
 
 func openRundownTest(t *testing.T) (*store.SQLite, auth.Account, int) {
 	t.Helper()
+	storage, actor, eventID, _ := openRundownTestIn(t)
+	return storage, actor, eventID
+}
+
+// openRundownTestIn is openRundownTest that also returns the data
+// directory, for a test that installs a storage fixture.
+func openRundownTestIn(t *testing.T) (*store.SQLite, auth.Account, int, string) {
+	t.Helper()
 	dataDir := t.TempDir()
 	if err := store.Initialize(systemactor.NewContext(t.Context(), systemactor.HostMaintenance), dataDir); err != nil {
 		t.Fatalf("initialize storage: %v", err)
@@ -708,5 +727,45 @@ func openRundownTest(t *testing.T) (*store.SQLite, auth.Account, int) {
 		t.Fatalf("grant Producer: %v", err)
 	}
 	administrator.EventRoles = map[int]viewer.Role{event.ID: viewer.Producer}
-	return storage, administrator, event.ID
+	return storage, administrator, event.ID, dataDir
+}
+
+// TestDraftHistoryRefusesAChangeWithoutAPriorValue pins that Discard and
+// Revert of a creation return the irreversible sentinel and change nothing.
+func TestDraftHistoryRefusesAChangeWithoutAPriorValue(t *testing.T) {
+	storage, actor, eventID := openRundownTest(t)
+	commands, err := rundown.NewCommands(storage, time.Now, nil, nil)
+	if err != nil {
+		t.Fatalf("create Rundown Commands: %v", err)
+	}
+	queries, err := rundown.NewQueries(storage, nil)
+	if err != nil {
+		t.Fatalf("create Rundown Queries: %v", err)
+	}
+	created, err := commands.EditDraft(t.Context(), actor, rundown.EditDraftInput{
+		EventID: eventID, CommandID: "irreversible-create", ExpectedDraftRevision: 0,
+		Locations: []rundown.LocationDraftInput{{Ref: "created", Name: "Created Location"}},
+	})
+	if err != nil {
+		t.Fatalf("create Location: %v", err)
+	}
+	input := rundown.DraftHistoryInput{
+		EventID: eventID, ExpectedDraftRevision: created.DraftRevision,
+		ChangeIDs: []int{created.Changes[0].ID},
+	}
+	input.CommandID = "irreversible-discard"
+	if _, discardErr := commands.DiscardDraftChanges(t.Context(), actor, input); !errors.Is(discardErr, rundown.ErrDraftChangeIrreversible) {
+		t.Fatalf("Discard of a creation = %v, want %v", discardErr, rundown.ErrDraftChangeIrreversible)
+	}
+	input.CommandID = "irreversible-revert"
+	if _, revertErr := commands.RevertDraftChange(t.Context(), actor, input); !errors.Is(revertErr, rundown.ErrDraftChangeIrreversible) {
+		t.Fatalf("Revert of a creation = %v, want %v", revertErr, rundown.ErrDraftChangeIrreversible)
+	}
+	current, err := queries.PublishPreview(t.Context(), actor, rundown.PublishPreviewInput{EventID: eventID})
+	if err != nil {
+		t.Fatalf("preview after the refusals: %v", err)
+	}
+	if current.DraftRevision != created.DraftRevision || len(current.ChangeIDs) != 1 || current.ChangeIDs[0] != created.Changes[0].ID {
+		t.Fatalf("Draft after the refusals = revision %d, changes %v", current.DraftRevision, current.ChangeIDs)
+	}
 }

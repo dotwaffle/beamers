@@ -42,7 +42,6 @@ const (
 	codeMethodNotAllowed       = "method_not_allowed"
 	codeSecureTransport        = "secure_transport_required"
 	codeCrossOriginRequest     = "cross_origin_request_rejected"
-	codeMaintenance            = "maintenance"
 	displayFrameOutcomeOK      = "ok"
 	displayFrameMeterName      = "github.com/dotwaffle/beamers/internal/server"
 	displayFramesCounter       = "beamers.display.frames"
@@ -274,7 +273,7 @@ func (handlers displayFrameHandlers) refuseFrame(
 ) {
 	handlers.frames.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", code)))
 	handlers.refusals.log(ctx, handlers.logger, "Display frame refused", code, cause)
-	writeJSONError(response, status, code, message)
+	writeJSONError(response, status, jsonError{Code: code, Message: message})
 }
 
 func (handlers displayFrameHandlers) refuseAcknowledgment(
@@ -286,7 +285,7 @@ func (handlers displayFrameHandlers) refuseAcknowledgment(
 ) {
 	handlers.acknowledgments.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", code)))
 	handlers.refusals.log(ctx, handlers.logger, "Display acknowledgment refused", code, cause)
-	writeJSONError(response, status, code, message)
+	writeJSONError(response, status, jsonError{Code: code, Message: message})
 }
 
 // allowed checks the method and the transport, and answers in the JSON form.
@@ -298,13 +297,17 @@ func (handlers displayFrameHandlers) allowed(
 	setAuthHeaders(response)
 	if request.Method != method {
 		response.Header().Set("Allow", method)
-		writeJSONError(response, http.StatusMethodNotAllowed, codeMethodNotAllowed, "method not allowed")
+		writeJSONError(response, http.StatusMethodNotAllowed, jsonError{
+			Code: codeMethodNotAllowed, Message: "method not allowed",
+		})
 		return false
 	}
 	if !requestIsSecure(request) &&
 		!handlers.allowPlaintextDisplay &&
 		!requestPlaintextAllowed(request) {
-		writeJSONError(response, http.StatusForbidden, codeSecureTransport, "secure transport required")
+		writeJSONError(response, http.StatusForbidden, jsonError{
+			Code: codeSecureTransport, Message: "secure transport required",
+		})
 		return false
 	}
 	return true
@@ -356,26 +359,6 @@ func setDisplayVersionHeaders(response http.ResponseWriter, snapshot displays.Sn
 	response.Header().Set("X-Beamers-Display-Asset", snapshot.AssetVersion)
 	response.Header().Set("X-Beamers-Display-Protocol", snapshot.ProtocolVersion)
 	response.Header().Set(displayMarkupHeader, displays.MarkupContractVersion)
-}
-
-// writeJSONError writes the JSON error form {"code", "message"}.
-func writeJSONError(response http.ResponseWriter, status int, code, message string) {
-	response.Header().Set("Content-Type", "application/json")
-	response.Header().Set("Cache-Control", "no-store")
-	response.Header().Set("X-Content-Type-Options", "nosniff")
-	response.WriteHeader(status)
-	if err := json.NewEncoder(response).Encode(struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
-	}{Code: code, Message: message}); err != nil {
-		return
-	}
-}
-
-// jsonErrorCode derives an error code from a route error message, such as
-// secure_transport_required from "secure transport required".
-func jsonErrorCode(message string) string {
-	return strings.ReplaceAll(strings.ToLower(message), " ", "_")
 }
 
 // displayRefusalLog writes at most one line per refusal code per interval.

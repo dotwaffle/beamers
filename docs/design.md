@@ -385,6 +385,22 @@ Commands carry an expected Live State Revision and stable command identity.
 Stale commands are rejected with the current state, and an exact retry returns its original result rather than applying twice.
 Control takeover is explicit and audited.
 
+The Program control page reads the Program Channel and sends its commands through JSON routes under `/crew/program/{sessionID}` (ADR 0062).
+Each command names the Account of the channel read that the page shows, and the server refuses a command that names a different Account.
+Once a read, a stream event, or a command answer shows that another Account is signed in, the page hides the pending commands of the earlier Account and never sends them.
+The page learns of a sign-in in another tab only from its next read or stream event.
+A command sent before then names the earlier Account, the server refuses it before the command runs, and that refusal suspends the page.
+The page promises nothing beyond that.
+Each event of the Program stream (`GET /crew/program/{sessionID}/events`) names the Account that the stream is bound to.
+The page closes a stream of a different Account and reads the channel again.
+A channel read by a signed-in console publishes a timed Result that is already due.
+For this reason, the channel read accepts only a same-origin request from the current client build.
+Two limits apply until the server owns timed publication:
+
+- A page on another origin can open the Program control page for a signed-in operator.
+  The page then reads the channel and publishes a Result that was already due.
+- When no console is open, a timed Result is not published until the next channel read, the next Result command, or the end of the Ceremony.
+
 ### Overrides
 
 Overrides temporarily supersede normal Views without changing the Rundown or Session state.
@@ -457,6 +473,8 @@ Version one begins with unary RPCs.
 SSE carries scoped, revisioned change notifications and heartbeats to public browsers, signed-in Accounts, Displays, and Crew consoles.
 Connect provides complete snapshots and commands.
 A Display gets its server-rendered frame from `GET /display/frame` and acknowledges it with `POST /display/acknowledgment`, both as JSON over HTTP with the Display cookie (ADR 0064).
+The Program control page uses JSON routes with the Account cookie (ADR 0062).
+An error on these routes has a fixed code and message, and never the text of an internal error.
 A client resnapshots, and a Display requests its frame, after reconnect, a sequence gap, an Active Event change, or incompatible state.
 Slow subscribers are disconnected and recover from a snapshot rather than blocking commands.
 

@@ -14,11 +14,16 @@ import (
 	"github.com/dotwaffle/beamers/ent/draftchange"
 	"github.com/dotwaffle/beamers/ent/lane"
 	"github.com/dotwaffle/beamers/ent/location"
+	"github.com/dotwaffle/beamers/ent/predicate"
 	"github.com/dotwaffle/beamers/ent/rundown"
 	"github.com/dotwaffle/beamers/ent/session"
 	"github.com/dotwaffle/beamers/ent/sessiondraft"
 	"github.com/dotwaffle/beamers/ent/track"
 )
+
+// ErrDraftChangeIrreversible means a Draft change records no prior value,
+// so Discard and Revert cannot restore one. A creation is such a change.
+var ErrDraftChangeIrreversible = errors.New("draft change has no reversible fact evidence")
 
 // DraftHistoryParams identifies one revision-bound history operation.
 type DraftHistoryParams struct {
@@ -84,15 +89,24 @@ func (transaction *CommandTx) changeDraftHistory(ctx context.Context, params Dra
 		return EditDraftResult{}, opaqueError("record Draft history edit", err)
 	}
 	result := EditDraftResult{DraftRevision: nextRevision}
+	sessionIDs := make(map[int]struct{})
 	for _, change := range changes {
+		if change.TargetType == draftTargetSession {
+			sessionIDs[change.TargetID] = struct{}{}
+		}
 		var evidence struct {
 			Before json.RawMessage `json:"before"`
 			After  json.RawMessage `json:"after"`
 		}
 		if err = json.Unmarshal([]byte(change.PayloadJSON), &evidence); err != nil || len(evidence.Before) == 0 || string(evidence.Before) == "null" {
-			return EditDraftResult{}, errors.New("draft change has no reversible fact evidence")
+			return EditDraftResult{}, ErrDraftChangeIrreversible
 		}
-		currentFact, currentErr := transaction.currentDraftFact(ctx, change)
+		if currentErr := transaction.requireCurrentDraftEvidence(ctx, change); currentErr != nil {
+			return EditDraftResult{}, currentErr
+		}
+		// The inverse records the value that the Draft holds now, which a
+		// Live Detail Correction can have set without Effective evidence.
+		currentFact, currentErr := transaction.draftFacts().value(ctx, change.TargetType, change.TargetID, change.FactKey)
 		if currentErr != nil {
 			return EditDraftResult{}, currentErr
 		}
@@ -133,7 +147,29 @@ func (transaction *CommandTx) changeDraftHistory(ctx context.Context, params Dra
 		}
 		result.Changes = append(result.Changes, draftChangeResult(inverse))
 	}
+	for sessionID := range sessionIDs {
+		if validationErr := transaction.validateSessionDraft(ctx, sessionID); validationErr != nil {
+			return EditDraftResult{}, validationErr
+		}
+	}
 	return result, nil
+}
+
+// validateSessionDraft refuses a Session Draft that a Draft edit would
+// refuse to make, with the error that the edit gives.
+func (transaction *CommandTx) validateSessionDraft(ctx context.Context, sessionID int) error {
+	state, err := transaction.transaction.SessionDraft.Query().Where(sessiondraft.SessionIDEQ(sessionID)).Only(ctx)
+	if err != nil {
+		return opaqueError("load restored Session Draft", err)
+	}
+	if configurationErr := sessionDraftConfigurationOf(state).validate(); configurationErr != nil {
+		return configurationErr
+	}
+	laneCount, err := state.QueryLanes().Count(ctx)
+	if err != nil {
+		return opaqueError("count restored Session Draft Lanes", err)
+	}
+	return requireSessionDraftLane(laneCount)
 }
 
 func (transaction *CommandTx) restoreMembershipDependency(ctx context.Context, inverse *ent.DraftChange, restored json.RawMessage) error {
@@ -169,11 +205,33 @@ func (transaction *CommandTx) restoreMembershipDependency(ctx context.Context, i
 	return transaction.createDraftDependency(ctx, inverse.ID, creation.ID)
 }
 
+// reactivateSupersededDraftFact makes the change that a Discard restores
+// Effective again, so the Effective change of the fact describes the
+// restored Draft value. A Discard restores the before value of the
+// discarded change. When that value is the Published value, no change is
+// reactivated. Otherwise the newest superseded change recorded before the
+// discarded change, in (revision, ID) order, is reactivated, but only when
+// its after value is the restored value: a superseded change from before a
+// Publish, a Revert, or a Live Detail Correction describes an older Draft
+// value.
 func (transaction *CommandTx) reactivateSupersededDraftFact(ctx context.Context, discarded *ent.DraftChange) error {
+	var restored struct {
+		Before json.RawMessage `json:"before"`
+	}
+	if err := json.Unmarshal([]byte(discarded.PayloadJSON), &restored); err != nil {
+		return errors.New("decode discarded Draft fact evidence")
+	}
+	baseline, err := transaction.publishedDraftFact(ctx, discarded)
+	if err != nil {
+		return err
+	}
+	if len(baseline) > 0 && bytes.Equal(baseline, restored.Before) {
+		return nil
+	}
 	prior, err := transaction.transaction.DraftChange.Query().Where(
 		draftchange.EventIDEQ(discarded.EventID), draftchange.TargetTypeEQ(discarded.TargetType),
 		draftchange.TargetIDEQ(discarded.TargetID), draftchange.FactKeyEQ(discarded.FactKey),
-		draftchange.StatusEQ(draftchange.StatusSuperseded), draftchange.RevisionLT(discarded.Revision),
+		draftchange.StatusEQ(draftchange.StatusSuperseded), recordedBefore(discarded),
 	).Order(ent.Desc(draftchange.FieldRevision), ent.Desc(draftchange.FieldID)).First(ctx)
 	if ent.IsNotFound(err) {
 		return nil
@@ -187,17 +245,23 @@ func (transaction *CommandTx) reactivateSupersededDraftFact(ctx context.Context,
 	if err = json.Unmarshal([]byte(prior.PayloadJSON), &evidence); err != nil {
 		return errors.New("decode superseded Draft fact evidence")
 	}
-	baseline, err := transaction.publishedDraftFact(ctx, discarded)
-	if err != nil {
-		return err
-	}
-	if len(baseline) > 0 && bytes.Equal(baseline, evidence.After) {
+	if !bytes.Equal(evidence.After, restored.Before) {
 		return nil
 	}
 	if _, err = transaction.transaction.DraftChange.UpdateOne(prior).SetStatus(draftchange.StatusEffective).Save(ctx); err != nil {
 		return opaqueError("reactivate superseded Draft fact", err)
 	}
 	return nil
+}
+
+// recordedBefore selects the Draft changes recorded before the change, in
+// (revision, ID) order. One Draft edit can record several changes of one
+// fact, and they share its revision.
+func recordedBefore(change *ent.DraftChange) predicate.DraftChange {
+	return draftchange.Or(
+		draftchange.RevisionLT(change.Revision),
+		draftchange.And(draftchange.RevisionEQ(change.Revision), draftchange.IDLT(change.ID)),
+	)
 }
 
 func (transaction *CommandTx) publishedDraftFact(ctx context.Context, selected *ent.DraftChange) (json.RawMessage, error) {
@@ -335,6 +399,12 @@ func (facts rundownDraftFacts) creationValue(creation *ent.DraftChange, factKey 
 				value = input.StartBoundary
 			case "end_boundary":
 				value = input.EndBoundary
+			case "upload_deadline":
+				value = input.UploadDeadline
+			case "submission_deadline":
+				value = input.SubmissionDeadline
+			case "entry_default_disposition":
+				value = input.EntryDefaultDisposition
 			case "lanes":
 				value = targetIDs(input.Lanes)
 			case "locations":
@@ -354,25 +424,135 @@ func (facts rundownDraftFacts) creationValue(creation *ent.DraftChange, factKey 
 	return encoded, nil
 }
 
-func (transaction *CommandTx) currentDraftFact(ctx context.Context, selected *ent.DraftChange) (json.RawMessage, error) {
-	current, err := transaction.transaction.DraftChange.Query().Where(
+// requireCurrentDraftEvidence refuses a history operation on a fact that
+// has no Effective or Published change.
+func (transaction *CommandTx) requireCurrentDraftEvidence(ctx context.Context, selected *ent.DraftChange) error {
+	exists, err := transaction.transaction.DraftChange.Query().Where(
 		draftchange.EventIDEQ(selected.EventID), draftchange.TargetTypeEQ(selected.TargetType),
 		draftchange.TargetIDEQ(selected.TargetID), draftchange.FactKeyEQ(selected.FactKey),
 		draftchange.StatusIn(draftchange.StatusEffective, draftchange.StatusPublished),
-	).Order(ent.Desc(draftchange.FieldRevision), ent.Desc(draftchange.FieldID)).First(ctx)
-	if ent.IsNotFound(err) {
-		return nil, errors.New("draft fact has no current evidence")
+	).Exist(ctx)
+	if err != nil {
+		return opaqueError("load current Draft fact evidence", err)
+	}
+	if !exists {
+		return errors.New("draft fact has no current evidence")
+	}
+	return nil
+}
+
+// value returns the materialized Draft value of one fact, encoded as a
+// Draft edit records it.
+func (facts rundownDraftFacts) value(ctx context.Context, targetType string, targetID int, factKey string) (json.RawMessage, error) {
+	if err := facts.validate(targetType, factKey); err != nil {
+		return nil, err
+	}
+	client := facts.transaction.transaction
+	var value any
+	switch targetType {
+	case draftTargetLocation:
+		state, err := client.Location.Query().Where(location.IDEQ(targetID)).QueryDraft().Only(ctx)
+		if err != nil {
+			return nil, ErrDraftReference
+		}
+		value = state.Name
+	case draftTargetTrack:
+		state, err := client.Track.Query().Where(track.IDEQ(targetID)).QueryDraft().Only(ctx)
+		if err != nil {
+			return nil, ErrDraftReference
+		}
+		value = state.Name
+	case draftTargetLane:
+		state, err := client.Lane.Query().Where(lane.IDEQ(targetID)).QueryDraft().Only(ctx)
+		if err != nil {
+			return nil, ErrDraftReference
+		}
+		switch factKey {
+		case draftFactName:
+			value = state.Name
+		case draftFactLocation:
+			value = state.LocationID
+		}
+	case draftTargetSession:
+		state, err := client.Session.Query().Where(session.IDEQ(targetID)).QueryDraft().Only(ctx)
+		if err != nil {
+			return nil, ErrDraftReference
+		}
+		value, err = sessionDraftValue(ctx, state, factKey)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if value == nil {
+		return nil, errors.New("unsupported current Draft fact")
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return nil, errors.New("encode current Draft fact")
+	}
+	return encoded, nil
+}
+
+// sessionDraftValue returns one fact of a Session Draft with the Go type
+// that a Draft edit records for it.
+func sessionDraftValue(ctx context.Context, state *ent.SessionDraft, factKey string) (any, error) {
+	family, encodedID, membership := strings.Cut(factKey, ":")
+	var ids []int
+	var err error
+	switch family {
+	case draftFactLanes:
+		ids, err = state.QueryLanes().IDs(ctx)
+	case draftFactLocations:
+		ids, err = state.QueryLocations().IDs(ctx)
+	case draftFactTracks:
+		ids, err = state.QueryTracks().IDs(ctx)
 	}
 	if err != nil {
-		return nil, opaqueError("load current Draft fact evidence", err)
+		return nil, opaqueError("load Session Draft memberships", err)
 	}
-	var evidence struct {
-		After json.RawMessage `json:"after"`
+	if membership {
+		id, parseErr := strconv.Atoi(encodedID)
+		if parseErr != nil {
+			return nil, errors.New("decode Draft membership fact key")
+		}
+		return slices.Contains(ids, id), nil
 	}
-	if err = json.Unmarshal([]byte(current.PayloadJSON), &evidence); err != nil {
-		return nil, errors.New("decode current Draft fact evidence")
+	switch factKey {
+	case draftFactLanes, draftFactLocations, draftFactTracks:
+		return ids, nil
+	case draftFactTitle:
+		return state.Title, nil
+	case draftFactSpeaker:
+		return state.Speaker, nil
+	case draftFactType:
+		return string(state.Type), nil
+	case draftFactAudienceVisibility:
+		return string(state.AudienceVisibility), nil
+	case draftFactPublicDetails:
+		return state.PublicDetails, nil
+	case draftFactCrewNotes:
+		return state.CrewNotes, nil
+	case draftFactPlannedStart:
+		return state.PlannedStart, nil
+	case draftFactPlannedEnd:
+		return state.PlannedEnd, nil
+	case draftFactTimingPolicy:
+		return string(state.TimingPolicy), nil
+	case draftFactMinimumDuration:
+		return state.MinimumDurationSeconds, nil
+	case draftFactStartBoundary:
+		return string(state.StartBoundary), nil
+	case draftFactEndBoundary:
+		return string(state.EndBoundary), nil
+	case "upload_deadline":
+		return state.UploadDeadline, nil
+	case "submission_deadline":
+		return state.SubmissionDeadline, nil
+	case "entry_default_disposition":
+		return string(state.EntryDefaultDisposition), nil
+	default:
+		return nil, errors.New("unsupported current Session Draft fact")
 	}
-	return evidence.After, nil
 }
 
 func (facts rundownDraftFacts) apply(ctx context.Context, targetType string, targetID int, factKey string, encoded json.RawMessage) error {
@@ -566,7 +746,13 @@ func (transaction *CommandTx) applySessionDraftFact(ctx context.Context, targetI
 	case "entry_default_disposition":
 		var value string
 		err = json.Unmarshal(encoded, &value)
-		update.SetEntryDefaultDisposition(sessiondraft.EntryDefaultDisposition(value))
+		// A Session without its own default records an empty value, which
+		// the Draft holds as no value, as a Draft edit does.
+		if value == "" {
+			update.ClearEntryDefaultDisposition()
+		} else {
+			update.SetEntryDefaultDisposition(sessiondraft.EntryDefaultDisposition(value))
+		}
 	case "lanes":
 		var value []int
 		err = json.Unmarshal(encoded, &value)

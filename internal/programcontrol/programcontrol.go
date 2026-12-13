@@ -3,6 +3,7 @@ package programcontrol
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -50,6 +51,23 @@ var (
 	ErrResultTransition = results.ErrResultItemTransition
 	// ErrResultRevealRunning means Reveal completion was requested too early.
 	ErrResultRevealRunning = results.ErrResultRevealRunning
+	// ErrEventNotActive means the Event is not the Active Event.
+	ErrEventNotActive = store.ErrEventNotActive
+	// ErrPrizegivingNotLive means a Result Take or a Result action targeted a
+	// Ceremony that is not Live.
+	ErrPrizegivingNotLive = store.ErrPrizegivingNotLive
+	// ErrEntryOrderLocked means an Entry Take came before the Competition is
+	// Live or after it ended.
+	ErrEntryOrderLocked = store.ErrEntryOrderLocked
+	// ErrEntryOrderInvalid means the taken Entry is not in the Entry Order.
+	ErrEntryOrderInvalid = store.ErrEntryOrderInvalid
+	// ErrEntryNotFound means a Defer named no Entry of the Competition.
+	ErrEntryNotFound = store.ErrCompetitionEntryNotFound
+	// ErrSessionNotFound means the command named no Session of the Event.
+	ErrSessionNotFound = store.ErrSessionNotFound
+	// ErrControlGeneration means the command names ownership state of
+	// another Service, such as one before a restart, a Restore or an upgrade.
+	ErrControlGeneration = errors.New("program control generation is stale")
 )
 
 // ControlAction selects one explicit ownership transition.
@@ -81,7 +99,34 @@ type State struct {
 	ControlRevision   int
 	Owner             *Owner
 	HandoverRequester *Owner
-	Preview           Item
+	// Preview is the selected item as the channel shows it now. It is the
+	// zero Item when PreviewUnavailable is true.
+	Preview Item
+	// PreviewUnavailable means the selected Preview is no longer an item of
+	// the channel, for example because its Entry left the Entry Order.
+	PreviewUnavailable bool
+	// Unavailable means the command has its outcome, but the Program Channel
+	// could not be loaded afterwards to project it. The other fields are
+	// empty.
+	Unavailable bool
+}
+
+// View is the control View of one Program Channel: a State built from one
+// store snapshot, with the guard values that its commands name.
+type View struct {
+	State
+	// Generation names the ownership state that State shows.
+	Generation string
+	// EntryOrder is set only when the channel has an Entry item.
+	EntryOrder *EntryOrder
+	// EntryRevisions maps each Entry item to its Entry revision.
+	EntryRevisions map[int]int
+}
+
+// EntryOrder holds the Entry Order guard values that an Entry Take names.
+type EntryOrder struct {
+	Revision    int
+	Fingerprint string
 }
 
 // ControlInput changes volatile Program Channel ownership.
@@ -91,6 +136,7 @@ type ControlInput struct {
 	Confirmed          bool
 	CommandID          string
 	ExpectedRevision   int
+	ControlGeneration  string
 }
 
 // SelectPreviewInput changes only the current owner's process-local Preview.
@@ -99,6 +145,7 @@ type SelectPreviewInput struct {
 	Item               Item
 	CommandID          string
 	ExpectedRevision   int
+	ControlGeneration  string
 }
 
 // TakeInput durably commits one exact Preview as Program Output.
@@ -110,6 +157,7 @@ type TakeInput struct {
 	Item                       Item
 	ExpectedEntryOrderRevision int
 	EntryOrderFingerprint      string
+	ControlGeneration          string
 }
 
 // DeferEntryInput advances past one exact unpresented canonical Entry.
@@ -119,6 +167,7 @@ type DeferEntryInput struct {
 	ExpectedEntryRevision       int
 	ExpectedProgramRevision     int
 	ExpectedControlRevision     int
+	ControlGeneration           string
 }
 
 // ResultAction selects one explicit Prizegiving Result transition.
@@ -143,6 +192,7 @@ type ResultActionInput struct {
 	Item                    Item
 	ExpectedProgramRevision int
 	ExpectedControlRevision int
+	ControlGeneration       string
 }
 
 // TakeResult distinguishes a new durable commit from an exact receipt replay.
@@ -164,6 +214,8 @@ type channelControl struct {
 	mu          sync.Mutex
 	state       controlState
 	connections map[int]int
+	// users counts the calls that hold this value. Service.mu guards it.
+	users int
 }
 
 type rejectionCode string
@@ -184,6 +236,13 @@ const (
 	rejectionEntryDefer           rejectionCode = "competition_entry_defer_invalid"
 	rejectionResultTransition     rejectionCode = "prizegiving_result_transition_invalid"
 	rejectionResultRevealRunning  rejectionCode = "prizegiving_result_reveal_running"
+	rejectionEventNotActive       rejectionCode = "program_event_not_active"
+	rejectionPrizegivingNotLive   rejectionCode = "prizegiving_not_live"
+	rejectionEntryOrderLocked     rejectionCode = "competition_entry_order_locked"
+	rejectionEntryOrderInvalid    rejectionCode = "competition_entry_order_invalid"
+	rejectionEntryNotFound        rejectionCode = "competition_entry_not_found"
+	rejectionSessionNotFound      rejectionCode = "session_not_found"
+	rejectionControlGeneration    rejectionCode = "program_control_generation_stale"
 )
 
 type controlReceipt struct {
@@ -208,6 +267,9 @@ type Service struct {
 	notifyVoting   func()
 	mu             sync.Mutex
 	controls       map[int]*channelControl
+	// generation names the ownership state of this Service. It never
+	// changes, and a new Service never reuses it.
+	generation string
 }
 
 // New creates a Program control service. Its empty control map deliberately
@@ -232,19 +294,63 @@ func New(
 	return &Service{
 		storage: storage, publications: publications, now: now,
 		notifyDisplays: notifyDisplays, notifyProgram: notifyProgram, notifyVoting: notifyVoting,
-		controls: make(map[int]*channelControl),
+		controls:   make(map[int]*channelControl),
+		generation: rand.Text(),
 	}, nil
 }
 
-func (service *Service) controlFor(sessionID int) *channelControl {
+// Generation names the process-local ownership state of this Service. One
+// opened installation has one Service, so a restart, a Restore or an
+// upgrade starts a new generation, together with new ownership state.
+func (service *Service) Generation() string {
+	return service.generation
+}
+
+// withGeneration appends a supplied generation to a payload identity. An
+// empty generation adds nothing, so a command without one keeps the payload
+// hash that it had before generations existed.
+func withGeneration(payload []string, generation string) []string {
+	if generation == "" {
+		return payload
+	}
+	return append(payload, "generation:"+generation)
+}
+
+// staleGeneration reports whether a command names the ownership state of
+// another Service. An empty generation is not supplied, and is not checked.
+func (service *Service) staleGeneration(generation string) bool {
+	return generation != "" && generation != service.generation
+}
+
+// acquireControl returns the ownership state of a Program Channel and
+// counts one user of it. Each call needs one releaseControl after the
+// user unlocks the value.
+func (service *Service) acquireControl(sessionID int) *channelControl {
 	service.mu.Lock()
 	defer service.mu.Unlock()
-	if found := service.controls[sessionID]; found != nil {
-		return found
+	owned := service.controls[sessionID]
+	if owned == nil {
+		owned = &channelControl{connections: make(map[int]int)}
+		service.controls[sessionID] = owned
 	}
-	created := &channelControl{connections: make(map[int]int)}
-	service.controls[sessionID] = created
-	return created
+	owned.users++
+	return owned
+}
+
+// releaseControl removes the ownership state of a Program Channel when no
+// call holds it and it is still empty. A Session that does not exist
+// therefore keeps no state. A removed value is empty, so it is equal to the
+// value that the next call creates.
+func (service *Service) releaseControl(sessionID int, owned *channelControl) {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	owned.users--
+	// No other call holds the value, and service.mu orders its earlier
+	// changes before this read. An open stream holds the value until its
+	// release.
+	if owned.users == 0 && owned.state == (controlState{}) {
+		delete(service.controls, sessionID)
+	}
 }
 
 // OpenConnection tracks one live control View and publishes presence transitions.
@@ -256,18 +362,14 @@ func (service *Service) OpenConnection(
 	if !authz.Holds(actor.Identity(), eventID, authz.OperateProgramChannel) {
 		return State{}, nil, ErrOperatorRequired
 	}
-	if _, err := service.storage.LoadProgramChannelAt(
-		actor.Context(ctx), eventID, sessionID, service.now().UTC(),
-	); err != nil {
-		return State{}, nil, err
-	}
-	owned := service.controlFor(sessionID)
+	owned := service.acquireControl(sessionID)
 	owned.mu.Lock()
 	channel, err := service.storage.LoadProgramChannelAt(
 		actor.Context(ctx), eventID, sessionID, service.now().UTC(),
 	)
 	if err != nil {
 		owned.mu.Unlock()
+		service.releaseControl(sessionID, owned)
 		return State{}, nil, err
 	}
 	owned.connections[actor.ID]++
@@ -320,6 +422,7 @@ func (service *Service) OpenConnection(
 				}
 			}
 			owned.mu.Unlock()
+			service.releaseControl(sessionID, owned)
 			if disconnected && service.notifyProgram != nil {
 				service.notifyProgram()
 			}
@@ -331,11 +434,11 @@ func (service *Service) OpenConnection(
 func (service *Service) controlIdentity(actor auth.Account, input ControlInput) store.CommandIdentity {
 	return store.CommandIdentity{
 		ActorAccountID: actor.ID, CommandID: input.CommandID,
-		PayloadHash: command.PayloadHash(
+		PayloadHash: command.PayloadHash(withGeneration([]string{
 			strconv.Itoa(input.EventID), strconv.Itoa(input.SessionID),
 			string(input.Action), strconv.FormatBool(input.Confirmed),
 			strconv.Itoa(input.ExpectedRevision),
-		),
+		}, input.ControlGeneration)...),
 		Action:     "ChangeProgramControl" + string(input.Action),
 		TargetType: "ProgramChannel", TargetID: strconv.Itoa(input.SessionID),
 		Now: service.now().UTC(),
@@ -348,6 +451,7 @@ func (service *Service) previewIdentity(actor auth.Account, input SelectPreviewI
 		strconv.Itoa(input.ExpectedRevision),
 	}
 	payload = append(payload, programItemIdentity(input.Item)...)
+	payload = withGeneration(payload, input.ControlGeneration)
 	return store.CommandIdentity{
 		ActorAccountID: actor.ID, CommandID: input.CommandID,
 		PayloadHash: command.PayloadHash(payload...),
@@ -368,6 +472,7 @@ func (service *Service) takeIdentity(actor auth.Account, input TakeInput) store.
 		strconv.Itoa(input.ExpectedEntryOrderRevision),
 		input.EntryOrderFingerprint,
 	)
+	payload = withGeneration(payload, input.ControlGeneration)
 	return store.CommandIdentity{
 		ActorAccountID: actor.ID, CommandID: input.CommandID,
 		PayloadHash: command.PayloadHash(payload...),
@@ -379,12 +484,12 @@ func (service *Service) takeIdentity(actor auth.Account, input TakeInput) store.
 func (service *Service) deferIdentity(actor auth.Account, input DeferEntryInput) store.CommandIdentity {
 	return store.CommandIdentity{
 		ActorAccountID: actor.ID, CommandID: input.CommandID,
-		PayloadHash: command.PayloadHash(
+		PayloadHash: command.PayloadHash(withGeneration([]string{
 			strconv.Itoa(input.EventID), strconv.Itoa(input.SessionID),
 			strconv.Itoa(input.EntryID), strconv.Itoa(input.ExpectedEntryRevision),
 			strconv.Itoa(input.ExpectedProgramRevision),
 			strconv.Itoa(input.ExpectedControlRevision),
-		),
+		}, input.ControlGeneration)...),
 		Action: "DeferCompetitionEntry", TargetType: "CompetitionEntry",
 		TargetID: strconv.Itoa(input.EntryID), Now: service.now().UTC(),
 	}
@@ -405,6 +510,7 @@ func (service *Service) resultIdentity(
 		strconv.Itoa(input.ExpectedProgramRevision),
 		strconv.Itoa(input.ExpectedControlRevision),
 	)
+	payload = withGeneration(payload, input.ControlGeneration)
 	return store.CommandIdentity{
 		ActorAccountID: actor.ID, CommandID: input.CommandID,
 		PayloadHash: command.PayloadHash(payload...),
@@ -467,7 +573,9 @@ func (service *Service) auditOperatorRejection(
 	if err != nil {
 		var rejected *store.RejectedCommandError
 		if errors.As(err, &rejected) {
-			return rejectionError(rejected.Rejection.Code, "program command rejected")
+			return command.KeepRecorded(
+				err, rejectionError(rejected.Rejection.Code, "program command rejected"),
+			)
 		}
 	}
 	return err
@@ -503,13 +611,66 @@ func (service *Service) ReconcileAndCurrent(
 	return service.currentAt(ctx, actor, eventID, sessionID, now)
 }
 
+// ControlView commits elapsed publication, then returns the control View
+// from one store snapshot. The titles, the Entry revisions and the Entry
+// Order fingerprint therefore describe the same Entry rows, and a command
+// that names them is refused when an Entry changed since.
+func (service *Service) ControlView(
+	ctx context.Context,
+	actor auth.Account,
+	eventID, sessionID int,
+) (View, error) {
+	if !authz.Holds(actor.Identity(), eventID, authz.OperateProgramChannel) {
+		return View{}, ErrOperatorRequired
+	}
+	now := service.now().UTC()
+	if err := service.reconcileProgressivePublication(
+		ctx, actor, eventID, sessionID, now,
+	); err != nil {
+		return View{}, err
+	}
+	owned := service.acquireControl(sessionID)
+	defer service.releaseControl(sessionID, owned)
+	owned.mu.Lock()
+	defer owned.mu.Unlock()
+	snapshot, err := service.storage.LoadProgramControlSnapshot(
+		actor.Context(ctx), eventID, sessionID, now,
+	)
+	if err != nil {
+		return View{}, err
+	}
+	view := View{
+		State:      service.state(snapshot.Channel, owned.state),
+		Generation: service.generation,
+	}
+	if snapshot.EntryOrder == nil || !hasEntryItem(snapshot.Channel.Items) {
+		return view, nil
+	}
+	view.EntryOrder = &EntryOrder{
+		Revision:    snapshot.EntryOrder.Revision,
+		Fingerprint: snapshot.EntryOrder.Fingerprint,
+	}
+	view.EntryRevisions = snapshot.EntryRevisions
+	return view, nil
+}
+
+func hasEntryItem(items []store.ProgramItem) bool {
+	for _, item := range items {
+		if item.Kind == store.ProgramItemEntry {
+			return true
+		}
+	}
+	return false
+}
+
 func (service *Service) currentAt(
 	ctx context.Context,
 	actor auth.Account,
 	eventID, sessionID int,
 	now time.Time,
 ) (State, error) {
-	owned := service.controlFor(sessionID)
+	owned := service.acquireControl(sessionID)
+	defer service.releaseControl(sessionID, owned)
 	owned.mu.Lock()
 	defer owned.mu.Unlock()
 	channel, err := service.storage.LoadProgramChannelAt(
@@ -658,6 +819,8 @@ type controlCommand struct {
 	identity  store.CommandIdentity
 	eventID   int
 	sessionID int
+	// generation is the control generation that the command names.
+	generation string
 	// unavailable is the failure a replayed rejection restores to when this
 	// package no longer recognizes its recorded code.
 	unavailable string
@@ -693,22 +856,10 @@ func (service *Service) runControlCommand(
 			scope:    scope,
 		})
 	}
-	if _, err := service.storage.LoadProgramChannelAt(
-		actor.Context(ctx), channelCommand.eventID, channelCommand.sessionID,
-		service.now().UTC(),
-	); err != nil {
-		return State{}, err
-	}
-	owned := service.controlFor(channelCommand.sessionID)
+	owned := service.acquireControl(channelCommand.sessionID)
+	defer service.releaseControl(channelCommand.sessionID, owned)
 	owned.mu.Lock()
 	defer owned.mu.Unlock()
-	channel, err := service.storage.LoadProgramChannelAt(
-		actor.Context(ctx), channelCommand.eventID, channelCommand.sessionID,
-		service.now().UTC(),
-	)
-	if err != nil {
-		return State{}, err
-	}
 	current := owned.state
 	var executionState controlState
 	ctx = actor.Context(ctx)
@@ -733,7 +884,23 @@ func (service *Service) runControlCommand(
 			executionState = receipt.control()
 			return executionState, nil
 		},
-		Apply: func(_ *store.CommandTx) (command.Execution[controlState], error) {
+		Apply: func(transaction *store.CommandTx) (command.Execution[controlState], error) {
+			// The generation check runs after the receipt lookup, so an
+			// exact repeat of a committed command still replays.
+			if service.staleGeneration(channelCommand.generation) {
+				return controlRejection(
+					current, rejectionControlGeneration, ErrControlGeneration,
+				), nil
+			}
+			channel, loadErr := transaction.LoadProgramChannelAt(
+				ctx, channelCommand.eventID, channelCommand.sessionID, channelCommand.identity.Now,
+			)
+			if loadErr != nil {
+				if code, refusal := channelLoadRefusal(loadErr); refusal != nil {
+					return controlRejection(current, code, refusal), nil
+				}
+				return command.Execution[controlState]{}, loadErr
+			}
 			execution, applyErr := channelCommand.apply(current, channel)
 			if applyErr != nil {
 				return command.Execution[controlState]{}, applyErr
@@ -745,11 +912,60 @@ func (service *Service) runControlCommand(
 	if err != nil {
 		var rejected *store.RejectedCommandError
 		if errors.As(err, &rejected) {
-			err = rejectionError(rejected.Rejection.Code, channelCommand.unavailable)
+			err = command.KeepRecorded(
+				err, rejectionError(rejected.Rejection.Code, channelCommand.unavailable),
+			)
 		}
-		return service.state(channel, current), err
+		return service.stateAfterCommand(ctx, channelCommand.eventID, channelCommand.sessionID, current), err
 	}
-	return service.state(channel, next), nil
+	return service.stateAfterCommand(ctx, channelCommand.eventID, channelCommand.sessionID, next), nil
+}
+
+// stateAfterCommand projects the Program Channel after a command has its
+// outcome. A channel that no longer loads does not change that outcome: the
+// State reports Unavailable, and the caller keeps the command's answer.
+func (service *Service) stateAfterCommand(
+	ctx context.Context,
+	eventID, sessionID int,
+	control controlState,
+) State {
+	channel, err := service.storage.LoadProgramChannelAt(ctx, eventID, sessionID, service.now().UTC())
+	if err != nil {
+		return State{Unavailable: true}
+	}
+	return service.state(channel, control)
+}
+
+// channelLoadRefusal returns the recorded refusal for a Program Channel that a
+// command cannot load, or a nil error when the failure is not one of them.
+// Such a load fails before the command writes anything, so its receipt can
+// record it. Any other load failure stays unrecorded.
+func channelLoadRefusal(err error) (rejectionCode, error) {
+	if errors.Is(err, ErrProgramItem) {
+		return rejectionProgramItemInvalid, ErrProgramItem
+	}
+	return "", nil
+}
+
+// loadCommandChannel loads the Program Channel as the first step of a durable
+// command, inside its transaction, so an exact repeat replays its receipt
+// without it. A refusal it classifies comes back as the command's rejection.
+func loadCommandChannel(
+	ctx context.Context,
+	transaction *store.CommandTx,
+	eventID, sessionID int,
+	now time.Time,
+	control controlState,
+) (store.ProgramChannelState, *command.Execution[takeReceipt], error) {
+	channel, err := transaction.LoadProgramChannelAt(ctx, eventID, sessionID, now)
+	if err == nil {
+		return channel, nil, nil
+	}
+	if code, refusal := channelLoadRefusal(err); refusal != nil {
+		rejection := takeRejection(store.ProgramChannelState{}, control, code, refusal)
+		return store.ProgramChannelState{}, &rejection, nil
+	}
+	return store.ProgramChannelState{}, nil, err
 }
 
 // Control applies one explicit process-local ownership transition.
@@ -762,6 +978,7 @@ func (service *Service) Control(
 		identity:    service.controlIdentity(actor, input),
 		eventID:     input.EventID,
 		sessionID:   input.SessionID,
+		generation:  input.ControlGeneration,
 		unavailable: "program control command rejected",
 		apply: func(
 			current controlState,
@@ -929,6 +1146,7 @@ func (service *Service) SelectPreview(
 		identity:    service.previewIdentity(actor, input),
 		eventID:     input.EventID,
 		sessionID:   input.SessionID,
+		generation:  input.ControlGeneration,
 		unavailable: "program Preview command rejected",
 		apply: func(
 			control controlState,
@@ -980,6 +1198,8 @@ type channelCommand struct {
 	identity  store.CommandIdentity
 	eventID   int
 	sessionID int
+	// generation is the control generation that the command names.
+	generation string
 	// notify publishes freshness hints for the projections this command changed.
 	notify func(takeReceipt)
 	// scope loads the facts this command's Capability Table row is judged
@@ -1020,13 +1240,8 @@ func (service *Service) runChannelCommand(
 			scope:    scope,
 		})
 	}
-	if _, err := service.storage.LoadProgramChannelAt(
-		actor.Context(ctx), durableCommand.eventID, durableCommand.sessionID,
-		service.now().UTC(),
-	); err != nil {
-		return TakeResult{}, err
-	}
-	owned := service.controlFor(durableCommand.sessionID)
+	owned := service.acquireControl(durableCommand.sessionID)
+	defer service.releaseControl(durableCommand.sessionID, owned)
 	owned.mu.Lock()
 	defer owned.mu.Unlock()
 	control := owned.state
@@ -1055,6 +1270,12 @@ func (service *Service) runChannelCommand(
 			return replayed, nil
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[takeReceipt], error) {
+			if service.staleGeneration(durableCommand.generation) {
+				return takeRejection(
+					store.ProgramChannelState{}, control,
+					rejectionControlGeneration, ErrControlGeneration,
+				), nil
+			}
 			execution, applyErr := durableCommand.apply(transaction, control)
 			if applyErr != nil {
 				return command.Execution[takeReceipt]{}, applyErr
@@ -1066,12 +1287,14 @@ func (service *Service) runChannelCommand(
 	if err != nil {
 		var rejected *store.RejectedCommandError
 		if errors.As(err, &rejected) {
-			err = takeError(rejected.Rejection.Code)
+			err = command.KeepRecorded(err, takeError(rejected.Rejection.Code))
 		}
 		return TakeResult{}, err
 	}
 	return TakeResult{
-		State:     service.state(outcome.Channel, outcome.Control.control()),
+		State: service.stateAfterCommand(
+			ctx, durableCommand.eventID, durableCommand.sessionID, outcome.Control.control(),
+		),
 		Committed: committed,
 	}, nil
 }
@@ -1085,6 +1308,7 @@ func (service *Service) Take(
 	identity := service.takeIdentity(actor, input)
 	return service.runChannelCommand(ctx, actor, channelCommand{
 		identity: identity, eventID: input.EventID, sessionID: input.SessionID,
+		generation: input.ControlGeneration,
 		notify: func(receipt takeReceipt) {
 			service.notifyOutput(receipt.Channel.Output.Kind == store.ProgramItemEntry)
 		},
@@ -1113,29 +1337,27 @@ func applyTake(
 	application takeApplication,
 ) (command.Execution[takeReceipt], error) {
 	input, control := application.input, application.control
+	current, refused, loadErr := loadCommandChannel(
+		actor.Context(ctx), application.transaction,
+		input.EventID, input.SessionID, application.now, control,
+	)
+	if refused != nil || loadErr != nil {
+		return orRejection(refused, loadErr)
+	}
 	if control.revision != input.ExpectedControlRevision {
 		return takeRejection(
-			store.ProgramChannelState{}, control, rejectionControlRevision, ErrControlRevision,
+			current, control, rejectionControlRevision, ErrControlRevision,
 		), nil
 	}
 	if !control.hasOwner || control.owner.AccountID != actor.ID {
 		return takeRejection(
-			store.ProgramChannelState{},
-			control,
-			rejectionControlOwnerRequired,
-			ErrControlOwnerRequired,
+			current, control, rejectionControlOwnerRequired, ErrControlOwnerRequired,
 		), nil
 	}
 	if !control.preview.SameIdentity(storedItem(input.Item)) {
 		return takeRejection(
-			store.ProgramChannelState{}, control, rejectionPreviewItemInvalid, ErrPreviewItem,
+			current, control, rejectionPreviewItemInvalid, ErrPreviewItem,
 		), nil
-	}
-	current, loadErr := application.transaction.LoadProgramChannelAt(
-		actor.Context(ctx), input.EventID, input.SessionID, application.now,
-	)
-	if loadErr != nil {
-		return command.Execution[takeReceipt]{}, loadErr
 	}
 	if current.Revision != input.ExpectedRevision {
 		return takeRejection(
@@ -1159,28 +1381,23 @@ func applyTake(
 			current, control, rejectionProgramItemInvalid, ErrProgramItem,
 		), nil
 	}
-	taken, takeErr := application.transaction.TakeProgramItem(
-		actor.Context(ctx),
-		store.TakeProgramItemParams{
-			EventID: input.EventID, SessionID: input.SessionID,
-			ExpectedRevision: input.ExpectedRevision, Item: selected,
-			ExpectedEntryOrderRevision: input.ExpectedEntryOrderRevision,
-			EntryOrderFingerprint:      input.EntryOrderFingerprint,
-			Now:                        application.now,
-			ResultState:                resultState,
-		},
-	)
+	params := store.TakeProgramItemParams{
+		EventID: input.EventID, SessionID: input.SessionID,
+		ExpectedRevision: input.ExpectedRevision, Item: selected,
+		ExpectedEntryOrderRevision: input.ExpectedEntryOrderRevision,
+		EntryOrderFingerprint:      input.EntryOrderFingerprint,
+		Now:                        application.now,
+		ResultState:                resultState,
+	}
+	// The check runs every store guard before the first write, so its
+	// refusal commits with the Command Receipt and no partial work.
+	if checkErr := application.transaction.CheckTakeProgramItem(
+		actor.Context(ctx), params,
+	); checkErr != nil {
+		return checkedRejection(current, control, checkErr)
+	}
+	taken, takeErr := application.transaction.TakeProgramItem(actor.Context(ctx), params)
 	if takeErr != nil {
-		switch {
-		case errors.Is(takeErr, store.ErrEntryOrderRevision):
-			return takeRejection(
-				current, control, rejectionEntryOrderRevision, store.ErrEntryOrderRevision,
-			), nil
-		case errors.Is(takeErr, store.ErrEntryOrderPreviewStale):
-			return takeRejection(
-				current, control, rejectionEntryOrderStale, store.ErrEntryOrderPreviewStale,
-			), nil
-		}
 		return command.Execution[takeReceipt]{}, takeErr
 	}
 	return channelExecution(taken, control, "encode Program Output outcome")
@@ -1214,6 +1431,7 @@ func (service *Service) DeferEntry(
 	identity := service.deferIdentity(actor, input)
 	return service.runChannelCommand(ctx, actor, channelCommand{
 		identity: identity, eventID: input.EventID, sessionID: input.SessionID,
+		generation: input.ControlGeneration,
 		notify: func(takeReceipt) {
 			if service.notifyProgram != nil {
 				service.notifyProgram()
@@ -1247,11 +1465,12 @@ func applyDeferEntry(
 	application deferApplication,
 ) (command.Execution[takeReceipt], error) {
 	input, control := application.input, application.control
-	current, loadErr := application.transaction.LoadProgramChannelAt(
-		actor.Context(ctx), input.EventID, input.SessionID, application.now,
+	current, refused, loadErr := loadCommandChannel(
+		actor.Context(ctx), application.transaction,
+		input.EventID, input.SessionID, application.now, control,
 	)
-	if loadErr != nil {
-		return command.Execution[takeReceipt]{}, loadErr
+	if refused != nil || loadErr != nil {
+		return orRejection(refused, loadErr)
 	}
 	if control.revision != input.ExpectedControlRevision {
 		return takeRejection(
@@ -1268,25 +1487,20 @@ func applyDeferEntry(
 			current, control, rejectionProgramRevision, ErrProgramRevision,
 		), nil
 	}
+	params := store.DeferCompetitionEntryParams{
+		EventID: input.EventID, SessionID: input.SessionID, EntryID: input.EntryID,
+		ExpectedEntryRevision:   input.ExpectedEntryRevision,
+		ExpectedProgramRevision: input.ExpectedProgramRevision,
+		Now:                     application.now,
+	}
+	if checkErr := application.transaction.CheckDeferCompetitionEntry(
+		actor.Context(ctx), params,
+	); checkErr != nil {
+		return checkedRejection(current, control, checkErr)
+	}
 	if _, deferErr := application.transaction.DeferCompetitionEntry(
-		actor.Context(ctx),
-		store.DeferCompetitionEntryParams{
-			EventID: input.EventID, SessionID: input.SessionID, EntryID: input.EntryID,
-			ExpectedEntryRevision:   input.ExpectedEntryRevision,
-			ExpectedProgramRevision: input.ExpectedProgramRevision,
-			Now:                     application.now,
-		},
+		actor.Context(ctx), params,
 	); deferErr != nil {
-		switch {
-		case errors.Is(deferErr, store.ErrCompetitionEntryRevision):
-			return takeRejection(
-				current, control, rejectionEntryRevision, ErrEntryRevision,
-			), nil
-		case errors.Is(deferErr, store.ErrCompetitionEntryDefer):
-			return takeRejection(
-				current, control, rejectionEntryDefer, ErrEntryDefer,
-			), nil
-		}
 		return command.Execution[takeReceipt]{}, deferErr
 	}
 	deferred, loadErr := application.transaction.LoadProgramChannelAt(
@@ -1308,7 +1522,8 @@ func (service *Service) ActOnResult(
 	identity := service.resultIdentity(actor, input)
 	return service.runChannelCommand(ctx, actor, channelCommand{
 		identity: identity, eventID: input.EventID, sessionID: input.SessionID,
-		notify: func(takeReceipt) { service.notifyOutput(false) },
+		generation: input.ControlGeneration,
+		notify:     func(takeReceipt) { service.notifyOutput(false) },
 		apply: func(
 			transaction *store.CommandTx,
 			control controlState,
@@ -1318,6 +1533,17 @@ func (service *Service) ActOnResult(
 			})
 		},
 	})
+}
+
+// orRejection returns the rejection of a command, or its failure.
+func orRejection(
+	rejection *command.Execution[takeReceipt],
+	err error,
+) (command.Execution[takeReceipt], error) {
+	if rejection != nil {
+		return *rejection, nil
+	}
+	return command.Execution[takeReceipt]{}, err
 }
 
 // channelExecution commits one advanced Program Channel with the Preview its
@@ -1364,11 +1590,12 @@ func (service *Service) applyResultAction(
 	application resultApplication,
 ) (command.Execution[takeReceipt], error) {
 	input, control := application.input, application.control
-	current, err := application.transaction.LoadProgramChannelAt(
-		actor.Context(ctx), input.EventID, input.SessionID, application.now,
+	current, refused, err := loadCommandChannel(
+		actor.Context(ctx), application.transaction,
+		input.EventID, input.SessionID, application.now, control,
 	)
-	if err != nil {
-		return command.Execution[takeReceipt]{}, err
+	if refused != nil || err != nil {
+		return orRejection(refused, err)
 	}
 	selected, code, validationErr := validateResultAction(
 		actor, input, current, control,
@@ -1385,6 +1612,11 @@ func (service *Service) applyResultAction(
 			code = rejectionResultRevealRunning
 		}
 		return takeRejection(current, control, code, transitionErr), nil
+	}
+	if checkErr := application.transaction.CheckPrizegivingResultAction(
+		actor.Context(ctx), input.EventID, input.SessionID,
+	); checkErr != nil {
+		return checkedRejection(current, control, checkErr)
 	}
 	updated, err := persistResultAction(ctx, actor, resultPersistence{
 		input: input, now: application.now, transaction: application.transaction,
@@ -1613,10 +1845,18 @@ func (service *Service) state(channel store.ProgramChannelState, control control
 	result := State{
 		Channel:         exposedChannel(channel),
 		ControlRevision: control.revision,
-		Preview:         exposedItem(control.preview),
 	}
-	if result.Preview.Kind == "" {
+	// The stored Preview keeps the title and Result state of its selection.
+	// The channel item of the same identity shows them as they are now.
+	switch control.preview.Kind {
+	case "":
 		result.Preview = result.Channel.Next
+	default:
+		if current, found := selectItem(channel.Items, control.preview); found {
+			result.Preview = exposedItem(current)
+		} else {
+			result.PreviewUnavailable = true
+		}
 	}
 	if control.hasOwner {
 		copied := control.owner
@@ -1751,6 +1991,21 @@ func takeRejection(
 	}, err)
 }
 
+// checkedRejection records the refusal of a store check that runs before
+// the first write. An error that the table does not classify fails the
+// command without a receipt, so its outcome stays uncertain.
+func checkedRejection(
+	current store.ProgramChannelState,
+	control controlState,
+	checkErr error,
+) (command.Execution[takeReceipt], error) {
+	code, known := programRejections.Code(checkErr)
+	if !known {
+		return command.Execution[takeReceipt]{}, checkErr
+	}
+	return takeRejection(current, control, rejectionCode(code), checkErr), nil
+}
+
 func takeError(code string) error {
 	return rejectionError(code, "program Take rejected")
 }
@@ -1775,6 +2030,13 @@ var programRejections = command.RejectionTable{
 		{Err: ErrEntryDefer, Code: string(rejectionEntryDefer)},
 		{Err: ErrResultTransition, Code: string(rejectionResultTransition)},
 		{Err: ErrResultRevealRunning, Code: string(rejectionResultRevealRunning)},
+		{Err: ErrEventNotActive, Code: string(rejectionEventNotActive)},
+		{Err: ErrPrizegivingNotLive, Code: string(rejectionPrizegivingNotLive)},
+		{Err: ErrEntryOrderLocked, Code: string(rejectionEntryOrderLocked)},
+		{Err: ErrEntryOrderInvalid, Code: string(rejectionEntryOrderInvalid)},
+		{Err: ErrEntryNotFound, Code: string(rejectionEntryNotFound)},
+		{Err: ErrSessionNotFound, Code: string(rejectionSessionNotFound)},
+		{Err: ErrControlGeneration, Code: string(rejectionControlGeneration)},
 	},
 	RecordMessage: true,
 }

@@ -321,8 +321,8 @@ func TestDisplayFrameRoutesAnswerEarlyErrorsInJSON(t *testing.T) {
 		return response
 	}
 	frame := serve("/display/frame")
-	if frame.Code != http.StatusForbidden || jsonCode(t, frame) != codeSecureTransport {
-		t.Fatalf("plain HTTP frame = %d %q, want 403 secure_transport_required", frame.Code, jsonCode(t, frame))
+	if frame.Code != http.StatusForbidden || jsonCode(t, frame) != jsonCodePermissionDenied {
+		t.Fatalf("plain HTTP frame = %d %q, want 403 permission_denied", frame.Code, jsonCode(t, frame))
 	}
 	page := serve("/display")
 	if page.Code != http.StatusForbidden || page.Header().Get("Content-Type") == "application/json" {

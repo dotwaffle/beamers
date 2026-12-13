@@ -849,10 +849,10 @@ func TestShutdownStopsASchedulerThatNeverStarted(t *testing.T) {
 		if err := os.Mkdir(dataDir, 0o700); err != nil {
 			t.Fatalf("create data directory: %v", err)
 		}
-		application := newUpgradeApplication(applicationConfig{Config: Config{
+		application := newTestUpgradeApplication(t, applicationConfig{Config: Config{
 			DataDir: dataDir, AttachmentsDir: filepath.Join(dataDir, "attachments"),
 			Logger: slog.New(slog.DiscardHandler),
-		}, ScheduledBackup: privateBackupTarget(t, dataDir, "")}, nil)
+		}, ScheduledBackup: privateBackupTarget(t, dataDir, "")})
 		if application.scheduledBackup == nil {
 			t.Fatal("the upgrade application has no scheduler")
 		}

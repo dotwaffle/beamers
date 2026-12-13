@@ -146,7 +146,7 @@ func Execute[T any](ctx context.Context, plan Plan[T]) (T, error) {
 		if commitErr := transaction.CommitConflict(receiptContext, plan.Identity); commitErr != nil {
 			return zero, commitErr
 		}
-		return zero, store.ErrCommandConflict
+		return zero, markRecorded(store.ErrCommandConflict, true)
 	}
 	if err != nil {
 		return zero, err
@@ -154,10 +154,13 @@ func Execute[T any](ctx context.Context, plan Plan[T]) (T, error) {
 	if retry {
 		if refusal := plan.replayRefusal(original); refusal != nil {
 			_ = transaction.Rollback()
-			return zero, refusal
+			return zero, markRecorded(refusal, true)
 		}
 		value, replayErr := plan.Replay(original)
 		if replayErr != nil {
+			if replayedRejection(original, replayErr) {
+				return zero, markRecorded(replayErr, true)
+			}
 			return zero, replayErr
 		}
 		_ = transaction.Rollback()
@@ -201,7 +204,10 @@ func Execute[T any](ctx context.Context, plan Plan[T]) (T, error) {
 	if err := transaction.Commit(); err != nil {
 		return zero, errors.Join(execution.returnError, err)
 	}
-	if execution.returnError == nil && execution.rejection == nil && !execution.rejected {
+	if execution.rejection != nil || execution.rejected {
+		return execution.value, markRecorded(execution.returnError, false)
+	}
+	if execution.returnError == nil {
 		if plan.Applied != nil {
 			plan.Applied()
 		}
@@ -347,5 +353,68 @@ func (plan Plan[T]) commitRejection(
 	if commitErr := transaction.Commit(); commitErr != nil {
 		return true, errors.Join(returned, commitErr)
 	}
-	return true, returned
+	return true, markRecorded(returned, false)
+}
+
+// RecordedError marks a refusal that a committed Command Receipt records for
+// the actor and the command ID. A repeat of the same command gets the same
+// refusal from the receipt.
+type RecordedError struct {
+	Err error
+	// Replayed is true when the refusal comes from a receipt that existed
+	// before this execution, and false when this execution recorded it.
+	Replayed bool
+}
+
+// Error returns the text of the recorded refusal unchanged.
+func (recorded *RecordedError) Error() string {
+	return recorded.Err.Error()
+}
+
+// Unwrap returns the recorded refusal.
+func (recorded *RecordedError) Unwrap() error {
+	return recorded.Err
+}
+
+// Recorded reports whether a committed Command Receipt records err. An error
+// that Execute joined with a failure to record or to commit is not recorded.
+func Recorded(err error) bool {
+	var recorded *RecordedError
+	return errors.As(err, &recorded)
+}
+
+// Replayed reports whether err is a recorded refusal that Execute answered
+// from a receipt that existed before the execution.
+func Replayed(err error) bool {
+	var recorded *RecordedError
+	return errors.As(err, &recorded) && recorded.Replayed
+}
+
+// KeepRecorded returns replacement with the mark of err. A caller that maps
+// a recorded refusal to another error keeps the mark, and whether the
+// refusal was replayed, with it.
+func KeepRecorded(err, replacement error) error {
+	var recorded *RecordedError
+	if !errors.As(err, &recorded) {
+		return replacement
+	}
+	return markRecorded(replacement, recorded.Replayed)
+}
+
+func markRecorded(err error, replayed bool) error {
+	if err == nil || Recorded(err) {
+		return err
+	}
+	return &RecordedError{Err: err, Replayed: replayed}
+}
+
+// replayedRejection reports whether a replay failed because the receipt
+// records a rejection. A receipt that fails to decode is not a rejection.
+func replayedRejection(original string, replayErr error) bool {
+	var rejected *store.RejectedCommandError
+	if errors.As(replayErr, &rejected) {
+		return true
+	}
+	var ignored struct{}
+	return errors.As(store.DecodeCommandReceipt(original, &ignored), &rejected)
 }

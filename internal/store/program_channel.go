@@ -21,7 +21,8 @@ var (
 	ErrProgramRevision = errors.New("program Channel revision conflict")
 	// ErrProgramItem means Preview selected no current Competition Program Item.
 	ErrProgramItem = errors.New("invalid Program Item")
-	// ErrPrizegivingNotLive means a Result Item Take targeted a non-Live Ceremony.
+	// ErrPrizegivingNotLive means a Result Item Take or a Result action
+	// targeted a Ceremony that is not Live.
 	ErrPrizegivingNotLive = errors.New("Prizegiving Ceremony is not Live")
 )
 
@@ -171,6 +172,46 @@ func (installation *SQLite) LoadProgramChannel(
 	)
 }
 
+// ProgramControlSnapshot is one Program Channel together with the guard
+// values of its Competition, all read in one read transaction.
+type ProgramControlSnapshot struct {
+	Channel ProgramChannelState
+	// EntryOrder is set only for a Competition channel.
+	EntryOrder *ProgramEntryOrder
+	// EntryRevisions maps each Included Entry to its revision.
+	EntryRevisions map[int]int
+}
+
+// ProgramEntryOrder holds the Entry Order guard values that an Entry Take
+// names.
+type ProgramEntryOrder struct {
+	Revision    int
+	Fingerprint string
+}
+
+// LoadProgramControlSnapshot returns the Program Channel, the Entry Order
+// revision and fingerprint, and the Entry revisions from one read
+// transaction. Titles, revisions and the fingerprint therefore describe the
+// same Entry rows.
+func (installation *SQLite) LoadProgramControlSnapshot(
+	ctx context.Context,
+	eventID, sessionID int,
+	observedAt time.Time,
+) (ProgramControlSnapshot, error) {
+	if err := requireActor(ctx, "SQLite.LoadProgramControlSnapshot"); err != nil {
+		return ProgramControlSnapshot{}, err
+	}
+
+	return withReadTx(
+		ctx, installation.readClient(), "load Program control snapshot",
+		func(transaction *ent.Tx) (ProgramControlSnapshot, error) {
+			return loadProgramSnapshot(
+				ctx, transaction.Client(), eventID, sessionID, observedAt,
+			)
+		},
+	)
+}
+
 // LoadProgramChannelAt includes Result completion derived from server time.
 func (installation *SQLite) LoadProgramChannelAt(
 	ctx context.Context,
@@ -216,6 +257,83 @@ func (transaction *CommandTx) LoadProgramChannelAt(
 	)
 }
 
+// CheckTakeProgramItem returns the refusal that TakeProgramItem returns
+// before its first write, and writes nothing. A caller records a refusal of
+// this check. An error of TakeProgramItem after a passed check is a failure
+// of the write itself.
+func (transaction *CommandTx) CheckTakeProgramItem(
+	ctx context.Context,
+	params TakeProgramItemParams,
+) error {
+	if err := requireActor(ctx, "CommandTx.CheckTakeProgramItem"); err != nil {
+		return err
+	}
+	_, err := transaction.planTakeProgramItem(ctx, params)
+	return err
+}
+
+// takeProgramItemPlan is a Take that passed every guard and awaits its writes.
+type takeProgramItemPlan struct {
+	state    ProgramChannelState
+	selected ProgramItem
+	index    int
+	entry    entrySlidePlan
+}
+
+// planTakeProgramItem runs every guard of a Take and writes nothing.
+func (transaction *CommandTx) planTakeProgramItem(
+	ctx context.Context,
+	params TakeProgramItemParams,
+) (takeProgramItemPlan, error) {
+	if err := transaction.requireActiveEvent(ctx, params.EventID); err != nil {
+		return takeProgramItemPlan{}, err
+	}
+	state, err := loadProgramChannel(
+		ctx, transaction.transaction.Client(), params.EventID, params.SessionID, params.Now,
+	)
+	if err != nil {
+		return takeProgramItemPlan{}, err
+	}
+	if state.Revision != params.ExpectedRevision {
+		return takeProgramItemPlan{state: state}, ErrProgramRevision
+	}
+	selected, index, ok := findProgramItem(state.Items, params.Item)
+	if !ok {
+		return takeProgramItemPlan{}, ErrProgramItem
+	}
+	plan := takeProgramItemPlan{state: state, selected: selected, index: index}
+	switch selected.Kind {
+	case ProgramItemEntry:
+		plan.entry, err = transaction.planTakeCompetitionEntrySlide(ctx, TakeEntrySlideParams{
+			EventID: params.EventID, SessionID: params.SessionID,
+			ExpectedRevision:   params.ExpectedEntryOrderRevision,
+			PreviewFingerprint: params.EntryOrderFingerprint,
+			EntryID:            selected.EntryID, Now: params.Now,
+		})
+		if err != nil {
+			return takeProgramItemPlan{}, err
+		}
+	case ProgramItemResult:
+		if params.ResultState == nil ||
+			selected.Result == nil ||
+			params.ResultState.Ref != selected.Result.Ref {
+			return takeProgramItemPlan{}, ErrProgramItem
+		}
+		ceremony, loadErr := transaction.transaction.Session.Get(ctx, params.SessionID)
+		if loadErr != nil {
+			return takeProgramItemPlan{}, opaqueError(
+				"load Prizegiving Ceremony before Take",
+				loadErr,
+			)
+		}
+		if ceremony.Lifecycle != session.LifecycleLive {
+			return takeProgramItemPlan{}, ErrPrizegivingNotLive
+		}
+	default:
+	}
+	return plan, nil
+}
+
 // TakeProgramItem atomically commits Program Output and any first Entry lock.
 func (transaction *CommandTx) TakeProgramItem(
 	ctx context.Context,
@@ -225,48 +343,17 @@ func (transaction *CommandTx) TakeProgramItem(
 		return ProgramChannelState{}, err
 	}
 
-	if err := transaction.requireActiveEvent(ctx, params.EventID); err != nil {
-		return ProgramChannelState{}, err
-	}
-	state, err := loadProgramChannel(
-		ctx, transaction.transaction.Client(), params.EventID, params.SessionID, params.Now,
-	)
+	plan, err := transaction.planTakeProgramItem(ctx, params)
 	if err != nil {
-		return ProgramChannelState{}, err
+		return plan.state, err
 	}
-	if state.Revision != params.ExpectedRevision {
-		return state, ErrProgramRevision
-	}
-	selected, index, ok := findProgramItem(state.Items, params.Item)
-	if !ok {
-		return ProgramChannelState{}, ErrProgramItem
-	}
+	state, selected, index := plan.state, plan.selected, plan.index
 	if selected.Kind == ProgramItemEntry {
-		if _, err = transaction.TakeCompetitionEntrySlide(ctx, TakeEntrySlideParams{
-			EventID: params.EventID, SessionID: params.SessionID,
-			ExpectedRevision:   params.ExpectedEntryOrderRevision,
-			PreviewFingerprint: params.EntryOrderFingerprint,
-			EntryID:            selected.EntryID, Now: params.Now,
-		}); err != nil {
+		if _, err = transaction.takeCompetitionEntrySlide(ctx, plan.entry); err != nil {
 			return ProgramChannelState{}, err
 		}
 	}
 	if selected.Kind == ProgramItemResult {
-		if params.ResultState == nil ||
-			selected.Result == nil ||
-			params.ResultState.Ref != selected.Result.Ref {
-			return ProgramChannelState{}, ErrProgramItem
-		}
-		ceremony, loadErr := transaction.transaction.Session.Get(ctx, params.SessionID)
-		if loadErr != nil {
-			return ProgramChannelState{}, opaqueError(
-				"load Prizegiving Ceremony before Take",
-				loadErr,
-			)
-		}
-		if ceremony.Lifecycle != session.LifecycleLive {
-			return ProgramChannelState{}, ErrPrizegivingNotLive
-		}
 		if updateErr := transaction.savePrizegivingStageState(
 			ctx,
 			params.EventID,
@@ -312,6 +399,46 @@ func (transaction *CommandTx) TakeProgramItem(
 	)
 }
 
+// CheckPrizegivingResultAction returns the refusal of the state that every
+// Prizegiving Result action requires, and writes nothing: the Event is the
+// Active Event and its Ceremony is Live. A caller records a refusal of this
+// check before ApplyPrizegivingResultAction or SkipPrizegivingResultFromStage
+// writes.
+func (transaction *CommandTx) CheckPrizegivingResultAction(
+	ctx context.Context,
+	eventID, sessionID int,
+) error {
+	if err := requireActor(ctx, "CommandTx.CheckPrizegivingResultAction"); err != nil {
+		return err
+	}
+	return transaction.checkPrizegivingResultAction(ctx, eventID, sessionID)
+}
+
+// checkPrizegivingResultAction is the guard that both Result writes share.
+// A Result action outside a Live Ceremony would restart or change a
+// presentation on Displays after the Ceremony ended or before it started.
+func (transaction *CommandTx) checkPrizegivingResultAction(
+	ctx context.Context,
+	eventID, sessionID int,
+) error {
+	if err := transaction.requireActiveEvent(ctx, eventID); err != nil {
+		return err
+	}
+	ceremony, err := transaction.transaction.Session.Query().
+		Where(session.IDEQ(sessionID), session.EventIDEQ(eventID)).
+		Only(ctx)
+	if ent.IsNotFound(err) {
+		return ErrSessionNotFound
+	}
+	if err != nil {
+		return opaqueError("load Prizegiving Ceremony for Result action", err)
+	}
+	if ceremony.Lifecycle != session.LifecycleLive {
+		return ErrPrizegivingNotLive
+	}
+	return nil
+}
+
 // ApplyPrizegivingResultAction atomically persists stage and Program Output state.
 func (transaction *CommandTx) ApplyPrizegivingResultAction(
 	ctx context.Context,
@@ -321,7 +448,9 @@ func (transaction *CommandTx) ApplyPrizegivingResultAction(
 		return ProgramChannelState{}, err
 	}
 
-	if err := transaction.requireActiveEvent(ctx, params.EventID); err != nil {
+	if err := transaction.checkPrizegivingResultAction(
+		ctx, params.EventID, params.SessionID,
+	); err != nil {
 		return ProgramChannelState{}, err
 	}
 	current, err := transaction.LoadProgramChannelAt(
@@ -391,7 +520,9 @@ func (transaction *CommandTx) SkipPrizegivingResultFromStage(
 		return ProgramChannelState{}, err
 	}
 
-	if err := transaction.requireActiveEvent(ctx, params.EventID); err != nil {
+	if err := transaction.checkPrizegivingResultAction(
+		ctx, params.EventID, params.SessionID,
+	); err != nil {
 		return ProgramChannelState{}, err
 	}
 	current, err := transaction.LoadProgramChannel(
@@ -448,30 +579,41 @@ func loadProgramChannel(
 	eventID, sessionID int,
 	observedAt time.Time,
 ) (ProgramChannelState, error) {
+	snapshot, err := loadProgramSnapshot(ctx, client, eventID, sessionID, observedAt)
+	return snapshot.Channel, err
+}
+
+func loadProgramSnapshot(
+	ctx context.Context,
+	client *ent.Client,
+	eventID, sessionID int,
+	observedAt time.Time,
+) (ProgramControlSnapshot, error) {
 	found, err := client.Session.Query().
 		Where(session.IDEQ(sessionID), session.EventIDEQ(eventID)).
 		Only(ctx)
 	if ent.IsNotFound(err) {
-		return ProgramChannelState{}, ErrProgramItem
+		return ProgramControlSnapshot{}, ErrProgramItem
 	}
 	if err != nil {
-		return ProgramChannelState{}, opaqueError("load Program Channel Session", err)
+		return ProgramControlSnapshot{}, opaqueError("load Program Channel Session", err)
 	}
 	version, err := found.QueryPublishedVersions().
 		Order(ent.Desc(sessionpublishedversion.FieldPublishedRevision)).
 		First(ctx)
 	if err != nil {
-		return ProgramChannelState{}, opaqueError("load Program Channel Session version", err)
+		return ProgramControlSnapshot{}, opaqueError("load Program Channel Session version", err)
 	}
 	switch version.Type {
 	case sessionpublishedversion.TypeCompetition:
 		return loadCompetitionProgramChannel(ctx, client, found, version)
 	case sessionpublishedversion.TypeCeremony:
-		return loadPrizegivingProgramChannel(
+		channel, err := loadPrizegivingProgramChannel(
 			ctx, client, found, version, observedAt,
 		)
+		return ProgramControlSnapshot{Channel: channel}, err
 	default:
-		return ProgramChannelState{}, ErrProgramItem
+		return ProgramControlSnapshot{}, ErrProgramItem
 	}
 }
 
@@ -480,7 +622,9 @@ func loadCompetitionProgramChannel(
 	client *ent.Client,
 	found *ent.Session,
 	version *ent.SessionPublishedVersion,
-) (ProgramChannelState, error) {
+) (ProgramControlSnapshot, error) {
+	// The Entry query and competitionEntryOrder are the ones that the Take
+	// guard uses, so the fingerprint here is the one that a Take accepts.
 	entries, err := client.CompetitionEntry.Query().
 		Where(
 			competitionentry.CompetitionSessionIDEQ(found.ID),
@@ -489,16 +633,16 @@ func loadCompetitionProgramChannel(
 		Order(ent.Asc(competitionentry.FieldCreatedAt), ent.Asc(competitionentry.FieldID)).
 		All(ctx)
 	if err != nil {
-		return ProgramChannelState{}, opaqueError("load Program Channel Entries", err)
+		return ProgramControlSnapshot{}, opaqueError("load Program Channel Entries", err)
 	}
-	order, _, err := competitionEntryOrder(found, entries)
+	order, fingerprint, err := competitionEntryOrder(found, entries)
 	if err != nil {
-		return ProgramChannelState{}, err
+		return ProgramControlSnapshot{}, err
 	}
 	items := competitionProgramItems(version.Title, order.EntryIDs, entries)
 	locationIDs, err := version.QueryLocations().IDs(ctx)
 	if err != nil {
-		return ProgramChannelState{}, opaqueError("load Program Channel Locations", err)
+		return ProgramControlSnapshot{}, opaqueError("load Program Channel Locations", err)
 	}
 	state := ProgramChannelState{
 		EventID: found.EventID, SessionID: found.ID, Name: version.Title,
@@ -511,7 +655,17 @@ func loadCompetitionProgramChannel(
 	}
 	state.Output.Title = programItemTitle(state.Output, version.Title, entries)
 	setProgramContext(&state, found.ProgramCursor)
-	return state, nil
+	revisions := make(map[int]int, len(entries))
+	for _, entry := range entries {
+		revisions[entry.ID] = entry.Revision
+	}
+	return ProgramControlSnapshot{
+		Channel: state,
+		EntryOrder: &ProgramEntryOrder{
+			Revision: found.EntryOrderRevision, Fingerprint: fingerprint,
+		},
+		EntryRevisions: revisions,
+	}, nil
 }
 
 func loadPrizegivingProgramChannel(

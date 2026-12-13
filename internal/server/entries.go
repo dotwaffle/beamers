@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"log/slog"
@@ -613,6 +614,10 @@ func (handlers entryHandlers) submitEntryLiveAction(
 		)
 		return err
 	case "claim-control":
+		generation, err := programFormBinding(request, actor)
+		if err != nil {
+			return err
+		}
 		revision, err := entryFormNonnegativeInt(request, "expected_control_revision")
 		if err != nil {
 			return err
@@ -623,11 +628,16 @@ func (handlers entryHandlers) submitEntryLiveAction(
 			programcontrol.ControlInput{
 				EventID: eventID, SessionID: sessionID,
 				Action: programcontrol.ControlClaim, ExpectedRevision: revision,
-				CommandID: request.Form.Get("command_id"),
+				CommandID:         request.Form.Get("command_id"),
+				ControlGeneration: generation,
 			},
 		)
-		return err
+		return handlers.programFormOutcome(request.Context(), "claim-control", err)
 	case "defer-entry":
+		generation, err := programFormBinding(request, actor)
+		if err != nil {
+			return err
+		}
 		entryID, entryRevision, err := entryFormTarget(request)
 		if err != nil {
 			return err
@@ -648,9 +658,10 @@ func (handlers entryHandlers) submitEntryLiveAction(
 				CommandID:             request.Form.Get("command_id"),
 				ExpectedEntryRevision: entryRevision, ExpectedProgramRevision: programRevision,
 				ExpectedControlRevision: controlRevision,
+				ControlGeneration:       generation,
 			},
 		)
-		return err
+		return handlers.programFormOutcome(request.Context(), "defer-entry", err)
 	default:
 		return competition.ErrInvalidInput
 	}
@@ -875,6 +886,42 @@ func entryFormPositiveInt(request *http.Request, field string) (int, error) {
 	return value, nil
 }
 
+// errProgramFormAccount means a Program form was rendered for another
+// Account than the one that submits it.
+var errProgramFormAccount = errors.New("program form Account mismatch")
+
+// errProgramFormUnrecorded means a Program command failed, and no Command
+// Receipt records a refusal. The command can still apply later, so the
+// page reports no refusal.
+var errProgramFormUnrecorded = errors.New("program form outcome unknown")
+
+// programFormOutcome keeps a refusal of a Program command only when a
+// Command Receipt records it. An invalid command ID depends only on the
+// form, so it stays a refusal.
+// The cause of an unrecorded failure goes only to the server log.
+func (handlers entryHandlers) programFormOutcome(ctx context.Context, action string, err error) error {
+	if err == nil || command.Recorded(err) || errors.Is(err, command.ErrInvalidID) {
+		return err
+	}
+	handlers.browser.logger.WarnContext(ctx, "Program form outcome unknown", "action", action, "error", err)
+	return errProgramFormUnrecorded
+}
+
+// programFormBinding returns the control generation of a Program form after
+// it checks that the form was rendered for the signed-in Account. Both
+// members are required; the check runs before any service call.
+func programFormBinding(request *http.Request, actor auth.Account) (string, error) {
+	generation := request.Form.Get("control_generation")
+	expected, err := strconv.Atoi(request.Form.Get("expected_account_id"))
+	if generation == "" || err != nil || expected <= 0 {
+		return "", competition.ErrInvalidInput
+	}
+	if expected != actor.ID {
+		return "", errProgramFormAccount
+	}
+	return generation, nil
+}
+
 func entryFormNonnegativeInt(request *http.Request, field string) (int, error) {
 	value, err := strconv.Atoi(strings.TrimSpace(request.Form.Get(field)))
 	if err != nil || value < 0 {
@@ -957,6 +1004,7 @@ func (handlers entryHandlers) render(
 			Navigation:     prologue.Navigation,
 			CommandID:      commandID, Event: event, State: state, Preflight: preflight,
 			Attachments: attachmentState, Program: programState,
+			ControlGeneration:  handlers.program.Generation(),
 			SubmissionAccounts: submissionAccounts,
 			SubmittedAction:    request.Form.Get("action"), Form: request.Form, Errors: formErrors,
 		},
@@ -1085,6 +1133,8 @@ func createReopenWindowFormErrors(values url.Values, targetID int) frontend.Form
 func entryError(err error) (int, string) {
 	var validation *rundown.ValidationError
 	switch {
+	case errors.Is(err, errProgramFormUnrecorded):
+		return http.StatusInternalServerError, "Program control did not answer. Reload and try again."
 	case errors.As(err, &validation):
 		return http.StatusUnprocessableEntity, validation.Error()
 	case errors.Is(err, competition.ErrInvalidInput), errors.Is(err, command.ErrInvalidID):
@@ -1130,7 +1180,10 @@ func entryError(err error) (int, string) {
 	case errors.Is(err, attachments.ErrProducerRequired),
 		errors.Is(err, attachments.ErrUploadTargetNotFound):
 		return http.StatusNotFound, "Attachment target not found."
+	case errors.Is(err, errProgramFormAccount):
+		return http.StatusConflict, "Another Account is signed in; reload the page."
 	case errors.Is(err, programcontrol.ErrControlRevision),
+		errors.Is(err, programcontrol.ErrControlGeneration),
 		errors.Is(err, programcontrol.ErrProgramRevision),
 		errors.Is(err, programcontrol.ErrEntryRevision),
 		errors.Is(err, programcontrol.ErrCommandConflict):

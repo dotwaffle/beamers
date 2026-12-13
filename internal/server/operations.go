@@ -6,7 +6,10 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/dotwaffle/beamers/internal/activation"
@@ -18,6 +21,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/events"
 	"github.com/dotwaffle/beamers/internal/frontend"
 	"github.com/dotwaffle/beamers/internal/rundown"
+	"github.com/dotwaffle/beamers/internal/schedulebaseline"
 	"github.com/dotwaffle/beamers/internal/sessioncontrol"
 )
 
@@ -36,6 +40,8 @@ type operationHandlers struct {
 	competition *competition.Service
 	displays    *displays.Service
 	stream      *displaystream.Hub
+	baseline    *schedulebaseline.Queries
+	capture     *schedulebaseline.Commands
 }
 
 type operationPreview struct {
@@ -48,9 +54,68 @@ type operationPreview struct {
 	laneIDs       []int
 	locationIDs   []int
 	reinstatement *sessioncontrol.ReinstatePreview
+	pullForward   *sessioncontrol.PullForwardPreview
+	// baseline is the Public Schedule Baseline preview; baselineCaptured
+	// means the preview found the baseline captured.
+	baseline         *schedulebaseline.Preview
+	baselineCaptured bool
+}
+
+// shown reports whether the preview renders a confirmation section.
+func (preview operationPreview) shown() bool {
+	return preview.target != nil || preview.end != nil || preview.reinstatement != nil ||
+		preview.pullForward != nil || preview.baseline != nil || preview.baselineCaptured
 }
 
 var errInvalidOperationInput = errors.New("invalid operation input")
+
+// errControlForm means a submission of a new control broke its form rules:
+// the POST URL had a query string, or the body repeated a scalar field.
+var errControlForm = errors.New("invalid control form")
+
+// controlForm returns the posted fields of a control that follows the form
+// rules of ADR 0062. It refuses a POST URL with a query string, so no field
+// can come from the URL, and a body that repeats a field other than the
+// listed multi fields.
+func controlForm(request *http.Request, multi ...string) (url.Values, error) {
+	if request.URL.RawQuery != "" || request.URL.ForceQuery {
+		return nil, errControlForm
+	}
+	for name, values := range request.PostForm {
+		if len(values) > 1 && !slices.Contains(multi, name) {
+			return nil, errControlForm
+		}
+	}
+	return request.PostForm, nil
+}
+
+// errBaselineConfirmation means a Public Schedule Baseline capture was not
+// confirmed. The handler refuses it, because the command has no
+// confirmation member.
+var errBaselineConfirmation = errors.New("public schedule baseline capture requires confirmation")
+
+// controlRevisionValue matches a non-negative decimal revision.
+var controlRevisionValue = regexp.MustCompile(`^(0|[1-9]\d{0,17})$`)
+
+// controlPositiveID parses one required positive decimal field of a
+// control form.
+func controlPositiveID(form url.Values, name string) (int, error) {
+	value := form.Get(name)
+	if !decimalIDValue.MatchString(value) {
+		return 0, errControlForm
+	}
+	return strconv.Atoi(value)
+}
+
+// controlRevision parses one required non-negative revision field of a
+// control form.
+func controlRevision(form url.Values, name string) (int, error) {
+	value := form.Get(name)
+	if !controlRevisionValue.MatchString(value) {
+		return 0, errControlForm
+	}
+	return strconv.Atoi(value)
+}
 
 func registerOperationRoutes(
 	mux *routeMux,
@@ -62,6 +127,8 @@ func registerOperationRoutes(
 	competitionService *competition.Service,
 	displayService *displays.Service,
 	stream *displaystream.Hub,
+	baselineQueries *schedulebaseline.Queries,
+	baselineCommands *schedulebaseline.Commands,
 	logger *slog.Logger,
 ) {
 	handlers := operationHandlers{
@@ -73,69 +140,23 @@ func registerOperationRoutes(
 		activation: activationService, events: eventService,
 		rundown: rundownQueries, sessions: sessionService,
 		competition: competitionService, displays: displayService, stream: stream,
+		baseline: baselineQueries, capture: baselineCommands,
 	}
 	route := backstagePageRoute()
 	route.maxBodyBytes = maxOperationsFormBodyBytes
 	mux.HandleFunc("/backstage/events/{eventID}/operations", route, handlers.operations)
+	// A Live Detail Correction, at 12 bytes for each of its 10,400
+	// characters, fits in the same limit.
+	liveDetails := backstagePageRoute()
+	liveDetails.maxBodyBytes = maxOperationsFormBodyBytes
+	mux.HandleFunc("/backstage/events/{eventID}/operations/live-details", liveDetails, handlers.liveDetails)
 }
 
 func (handlers operationHandlers) operations(
 	response http.ResponseWriter,
 	request *http.Request,
 ) {
-	actor, ok := handlers.browser.browserAccount(response, request)
-	if !ok {
-		return
-	}
-	eventID, err := positivePathID(request, "eventID")
-	if err != nil {
-		http.NotFound(response, request)
-		return
-	}
-	var event events.Event
-	if actor.Administrator {
-		allEvents, listErr := handlers.events.List(request.Context(), actor)
-		err = listErr
-		for _, candidate := range allEvents {
-			if candidate.ID == eventID {
-				event = candidate
-				break
-			}
-		}
-		if err == nil && event.ID == 0 {
-			err = events.ErrEventNotFound
-		}
-	} else {
-		event, err = handlers.events.CrewEvent(request.Context(), actor, eventID)
-	}
-	if errors.Is(err, events.ErrEventAccessDenied) {
-		http.Error(response, "Event crew authority required", http.StatusForbidden)
-		return
-	}
-	if errors.Is(err, events.ErrEventNotFound) {
-		http.NotFound(response, request)
-		return
-	}
-	if err != nil {
-		handlers.browser.frontendError(response, request, "read Event", err)
-		return
-	}
-	if actor.Administrator && !actor.CanOperateEvent(eventID) {
-		active, activeErr := handlers.activation.ActiveEvent(request.Context(), actor)
-		if activeErr != nil {
-			handlers.browser.frontendError(response, request, "read Active Event", activeErr)
-			return
-		}
-		if active.EventID != eventID {
-			http.NotFound(response, request)
-			return
-		}
-	}
-	if !actor.Administrator && !actor.CanOperateEvent(eventID) {
-		http.Error(response, "Session operation authority required", http.StatusForbidden)
-		return
-	}
-	prologue, ok := handlers.browser.backstagePagePrologue(response, request, actor)
+	actor, event, prologue, ok := handlers.operationsAccess(response, request)
 	if !ok {
 		return
 	}
@@ -155,6 +176,139 @@ func (handlers operationHandlers) operations(
 	}
 }
 
+// liveDetails corrects the public details of a Live Session. It answers a
+// refusal with the Operations page.
+func (handlers operationHandlers) liveDetails(
+	response http.ResponseWriter,
+	request *http.Request,
+) {
+	actor, event, prologue, ok := handlers.operationsAccess(response, request)
+	if !ok {
+		return
+	}
+	if request.Method != http.MethodPost {
+		frontendMethodNotAllowed(response, http.MethodPost)
+		return
+	}
+	if !handlers.browser.validForm(response, request) {
+		return
+	}
+	var preview operationPreview
+	if err := handlers.correctLiveDetails(request, actor, event.ID, &preview); err != nil {
+		handlers.renderOperationError(response, request, actor, event, prologue, err, preview)
+		return
+	}
+	http.Redirect(
+		response, request,
+		"/backstage/events/"+strconv.Itoa(event.ID)+"/operations",
+		http.StatusSeeOther,
+	)
+}
+
+// correctLiveDetails builds the correction from the posted fields only.
+// Form submission sends CRLF line breaks; the service counts runes and
+// hashes the text, so the handler stores LF.
+func (handlers operationHandlers) correctLiveDetails(
+	request *http.Request,
+	actor auth.Account,
+	eventID int,
+	preview *operationPreview,
+) error {
+	form, err := controlForm(request, "update_fields")
+	if err != nil {
+		return err
+	}
+	if form.Get("action") != "correct-live-details" {
+		return errControlForm
+	}
+	if preview.sessionID, err = controlPositiveID(form, "session_id"); err != nil {
+		return err
+	}
+	// A Live Session has passed Start, so its revision is positive.
+	if preview.revision, err = controlPositiveID(form, "expected_live_state_revision"); err != nil {
+		return err
+	}
+	text := func(name string) string {
+		return strings.ReplaceAll(form.Get(name), "\r\n", "\n")
+	}
+	_, err = handlers.sessions.CorrectLiveDetails(request.Context(), actor, sessioncontrol.CorrectLiveDetailsInput{
+		EventID: eventID, SessionID: preview.sessionID,
+		CommandID:                 form.Get("command_id"),
+		ExpectedLiveStateRevision: preview.revision,
+		Confirmed:                 form.Get("confirmed") == "true",
+		Title:                     text("title"),
+		Speaker:                   text("speaker"),
+		PublicDetails:             text("public_details"),
+		UpdateFields:              form["update_fields"],
+	})
+	return err
+}
+
+// operationsAccess authenticates the actor of an Operations route and loads
+// its Event and page prologue.
+func (handlers operationHandlers) operationsAccess(
+	response http.ResponseWriter,
+	request *http.Request,
+) (auth.Account, events.Event, backstagePrologue, bool) {
+	actor, ok := handlers.browser.browserAccount(response, request)
+	if !ok {
+		return auth.Account{}, events.Event{}, backstagePrologue{}, false
+	}
+	eventID, err := positivePathID(request, "eventID")
+	if err != nil {
+		http.NotFound(response, request)
+		return auth.Account{}, events.Event{}, backstagePrologue{}, false
+	}
+	var event events.Event
+	if actor.Administrator {
+		allEvents, listErr := handlers.events.List(request.Context(), actor)
+		err = listErr
+		for _, candidate := range allEvents {
+			if candidate.ID == eventID {
+				event = candidate
+				break
+			}
+		}
+		if err == nil && event.ID == 0 {
+			err = events.ErrEventNotFound
+		}
+	} else {
+		event, err = handlers.events.CrewEvent(request.Context(), actor, eventID)
+	}
+	if errors.Is(err, events.ErrEventAccessDenied) {
+		http.Error(response, "Event crew authority required", http.StatusForbidden)
+		return auth.Account{}, events.Event{}, backstagePrologue{}, false
+	}
+	if errors.Is(err, events.ErrEventNotFound) {
+		http.NotFound(response, request)
+		return auth.Account{}, events.Event{}, backstagePrologue{}, false
+	}
+	if err != nil {
+		handlers.browser.frontendError(response, request, "read Event", err)
+		return auth.Account{}, events.Event{}, backstagePrologue{}, false
+	}
+	if actor.Administrator && !actor.CanOperateEvent(eventID) {
+		active, activeErr := handlers.activation.ActiveEvent(request.Context(), actor)
+		if activeErr != nil {
+			handlers.browser.frontendError(response, request, "read Active Event", activeErr)
+			return auth.Account{}, events.Event{}, backstagePrologue{}, false
+		}
+		if active.EventID != eventID {
+			http.NotFound(response, request)
+			return auth.Account{}, events.Event{}, backstagePrologue{}, false
+		}
+	}
+	if !actor.Administrator && !actor.CanOperateEvent(eventID) {
+		http.Error(response, "Session operation authority required", http.StatusForbidden)
+		return auth.Account{}, events.Event{}, backstagePrologue{}, false
+	}
+	prologue, ok := handlers.browser.backstagePagePrologue(response, request, actor)
+	if !ok {
+		return auth.Account{}, events.Event{}, backstagePrologue{}, false
+	}
+	return actor, event, prologue, true
+}
+
 func (handlers operationHandlers) submit(
 	response http.ResponseWriter,
 	request *http.Request,
@@ -171,6 +325,14 @@ func (handlers operationHandlers) submit(
 		err = handlers.enrollDisplay(request, actor)
 	case "assign-display":
 		err = handlers.assignDisplay(request, actor, event.ID)
+	case "preview-pull-forward":
+		err = handlers.previewPullForward(request, actor, event.ID, &preview)
+	case "pull-forward":
+		err = handlers.pullForward(request, actor, event.ID, &preview)
+	case "preview-schedule-baseline":
+		err = handlers.previewBaseline(request, actor, event.ID, &preview)
+	case "capture-schedule-baseline":
+		err = handlers.captureBaseline(request, actor, event.ID)
 	default:
 		preview.sessionID, preview.revision, err = operationSessionInput(request)
 		if err == nil {
@@ -183,7 +345,7 @@ func (handlers operationHandlers) submit(
 		)
 		return
 	}
-	if preview.target != nil || preview.end != nil || preview.reinstatement != nil {
+	if preview.shown() {
 		handlers.render(
 			response, request, actor, event, prologue,
 			http.StatusOK, nil, preview,
@@ -248,6 +410,131 @@ func (handlers operationHandlers) submitSessionAction(
 	default:
 		return errInvalidOperationInput
 	}
+}
+
+// previewPullForward reads which later Sessions an early End can move.
+// The preview carries no revision: the confirmation binds it.
+func (handlers operationHandlers) previewPullForward(
+	request *http.Request,
+	actor auth.Account,
+	eventID int,
+	preview *operationPreview,
+) error {
+	form, err := controlForm(request)
+	if err != nil {
+		return err
+	}
+	if preview.sessionID, err = controlPositiveID(form, "session_id"); err != nil {
+		return err
+	}
+	return handlers.readPullForward(request, actor, eventID, preview)
+}
+
+func (handlers operationHandlers) readPullForward(
+	request *http.Request,
+	actor auth.Account,
+	eventID int,
+	preview *operationPreview,
+) error {
+	found, err := handlers.sessions.PreviewPullForward(
+		request.Context(), actor,
+		sessioncontrol.PreviewPullForwardInput{EventID: eventID, SessionID: preview.sessionID},
+	)
+	if err != nil {
+		return err
+	}
+	preview.pullForward = &found
+	return nil
+}
+
+// pullForward confirms one Pull Forward preview. The command input comes
+// from the posted fields only, so an exact resubmit replays.
+func (handlers operationHandlers) pullForward(
+	request *http.Request,
+	actor auth.Account,
+	eventID int,
+	preview *operationPreview,
+) error {
+	form, err := controlForm(request)
+	if err != nil {
+		return err
+	}
+	if preview.sessionID, err = controlPositiveID(form, "session_id"); err != nil {
+		return err
+	}
+	// An Ended Session has passed Start and End, so its revision is positive.
+	if preview.revision, err = controlPositiveID(form, "expected_live_state_revision"); err != nil {
+		return err
+	}
+	_, err = handlers.sessions.PullForward(request.Context(), actor, sessioncontrol.PullForwardInput{
+		EventID: eventID, SessionID: preview.sessionID,
+		CommandID:                 form.Get("command_id"),
+		ExpectedLiveStateRevision: preview.revision,
+		PreviewFingerprint:        form.Get("preview_fingerprint"),
+		Confirmed:                 form.Get("confirmed") == "true",
+	})
+	return err
+}
+
+// previewBaseline reads the Public Sessions that a capture records.
+func (handlers operationHandlers) previewBaseline(
+	request *http.Request,
+	actor auth.Account,
+	eventID int,
+	preview *operationPreview,
+) error {
+	if _, err := controlForm(request); err != nil {
+		return err
+	}
+	return handlers.readBaseline(request, actor, eventID, preview)
+}
+
+// readBaseline reads the baseline preview. A captured baseline is a
+// status, not an error.
+func (handlers operationHandlers) readBaseline(
+	request *http.Request,
+	actor auth.Account,
+	eventID int,
+	preview *operationPreview,
+) error {
+	found, err := handlers.baseline.Preview(request.Context(), actor, eventID)
+	if errors.Is(err, schedulebaseline.ErrAlreadyCaptured) {
+		preview.baselineCaptured = true
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	preview.baseline = &found
+	return nil
+}
+
+// captureBaseline confirms one baseline preview from the posted fields
+// only, so an exact resubmit replays.
+func (handlers operationHandlers) captureBaseline(
+	request *http.Request,
+	actor auth.Account,
+	eventID int,
+) error {
+	form, err := controlForm(request)
+	if err != nil {
+		return err
+	}
+	revision, err := controlRevision(form, "published_revision")
+	if err != nil {
+		return err
+	}
+	if form.Get("confirmed") != "true" {
+		return errBaselineConfirmation
+	}
+	_, err = handlers.capture.Capture(request.Context(), actor, schedulebaseline.CaptureInput{
+		EventID: eventID, CommandID: form.Get("command_id"),
+		Confirmation: schedulebaseline.Confirmation{
+			PublishedRevision: revision, Fingerprint: form.Get("fingerprint"),
+		},
+		AcknowledgedEventName: form.Get("acknowledged_event_name"),
+	})
+	return err
 }
 
 func (handlers operationHandlers) previewTarget(
@@ -461,6 +748,18 @@ func (handlers operationHandlers) refreshOperationPreview(
 			forecastStart,
 		)
 	}
+	if request.Form.Get("action") == "pull-forward" && preview.sessionID > 0 &&
+		(errors.Is(reason, sessioncontrol.ErrLiveStateRevisionConflict) ||
+			errors.Is(reason, sessioncontrol.ErrPullForwardPreviewStale) ||
+			errors.Is(reason, sessioncontrol.ErrPullForwardConfirmation)) {
+		return handlers.readPullForward(request, actor, event.ID, preview)
+	}
+	if request.Form.Get("action") == "capture-schedule-baseline" &&
+		(errors.Is(reason, schedulebaseline.ErrStalePreview) ||
+			errors.Is(reason, schedulebaseline.ErrNonActiveAcknowledgment) ||
+			errors.Is(reason, errBaselineConfirmation)) {
+		return handlers.readBaseline(request, actor, event.ID, preview)
+	}
 	if request.Form.Get("action") == "end-session" &&
 		(errors.Is(reason, sessioncontrol.ErrLiveStateRevisionConflict) ||
 			errors.Is(reason, sessioncontrol.ErrDeferredEntriesConfirmation) ||
@@ -508,6 +807,24 @@ var operationFormErrorRules = []formErrorRule{
 		matchErrAny(sessioncontrol.ErrLiveStateRevisionConflict, sessioncontrol.ErrDeferredEntriesPreviewStale)),
 		"confirmed_deferred_entries", "Deferred Entries confirmation",
 		"The deferred Entry preview changed; review and confirm again."),
+	rule(matchAll(matchAction("pull-forward"),
+		matchErrAny(sessioncontrol.ErrLiveStateRevisionConflict, sessioncontrol.ErrPullForwardPreviewStale)),
+		"confirmed", "Pull Forward confirmation",
+		"The timing preview changed; review and confirm Pull Forward again."),
+	rule(matchAll(matchErr(sessioncontrol.ErrPullForwardConfirmation), matchAction("pull-forward")),
+		"confirmed", "Pull Forward confirmation", "Confirm Pull Forward."),
+	rule(matchAll(matchErr(sessioncontrol.ErrLiveDetailConfirmation), matchAction("correct-live-details")),
+		"confirmed", "Correction confirmation", "Confirm the correction."),
+	rule(matchAll(matchErr(sessioncontrol.ErrLiveDetailFields), matchAction("correct-live-details")),
+		"update_fields", "Fields to correct",
+		"Choose at least one field; a title needs 1 to 200 characters, a speaker at most 200, public details at most 10,000."),
+	rule(matchAll(matchErr(schedulebaseline.ErrStalePreview), matchAction("capture-schedule-baseline")),
+		"confirmed", "Capture confirmation",
+		"The Public Schedule changed; review the preview and capture again."),
+	rule(matchAll(matchErr(errBaselineConfirmation), matchAction("capture-schedule-baseline")),
+		"confirmed", "Capture confirmation", "Confirm the capture."),
+	rule(matchAll(matchErr(schedulebaseline.ErrNonActiveAcknowledgment), matchAction("capture-schedule-baseline")),
+		"acknowledged_event_name", "Event name", "Type the Event name exactly as shown."),
 	rule(matchAll(matchErr(sessioncontrol.ErrDeferredEntriesConfirmation), matchAction("end-session")),
 		"confirmed_deferred_entries", "Deferred Entries confirmation", "Confirm deferred Entries."),
 	rule(matchAll(matchErr(errInvalidOperationInput), matchAction("preview-adjust-target")),
@@ -617,7 +934,8 @@ func operationError(err error) (int, string, bool) {
 	switch {
 	case errors.As(err, &validation):
 		return http.StatusBadRequest, "Check the operation details and try again.", true
-	case errors.Is(err, errInvalidOperationInput):
+	case errors.Is(err, errInvalidOperationInput),
+		errors.Is(err, errControlForm):
 		return http.StatusBadRequest, "Check the operation details and try again.", true
 	case errors.Is(err, command.ErrInvalidID):
 		return http.StatusUnprocessableEntity, "A valid command identity is required.", true
@@ -638,6 +956,17 @@ func operationError(err error) (int, string, bool) {
 		return http.StatusConflict, err.Error(), true
 	case errors.Is(err, displays.ErrDisplayNotFound):
 		return http.StatusNotFound, "Display not found.", true
+	case errors.Is(err, schedulebaseline.ErrProducerRequired):
+		return http.StatusForbidden, "Producer authority required.", true
+	case errors.Is(err, schedulebaseline.ErrStalePreview):
+		return http.StatusConflict, "The Public Schedule changed; review the preview again.", true
+	case errors.Is(err, schedulebaseline.ErrAlreadyCaptured):
+		return http.StatusConflict, "The Public Schedule Baseline is already captured.", true
+	case errors.Is(err, schedulebaseline.ErrInvalidBaseline):
+		return http.StatusUnprocessableEntity, "Every Public Session needs a valid Forecast Start before capture.", true
+	case errors.Is(err, schedulebaseline.ErrNonActiveAcknowledgment),
+		errors.Is(err, errBaselineConfirmation):
+		return http.StatusUnprocessableEntity, "Check the Public Schedule Baseline details and try again.", true
 	case errors.Is(err, sessioncontrol.ErrLiveStateRevisionConflict):
 		return http.StatusConflict, "Session changed; reload and try again.", true
 	case errors.Is(err, sessioncontrol.ErrCompetitionPreflightBlocked):
@@ -657,18 +986,22 @@ func operationError(err error) (int, string, bool) {
 		errors.Is(err, sessioncontrol.ErrEventNotActive):
 		return http.StatusConflict, "Session operation is no longer available.", true
 	case errors.Is(err, sessioncontrol.ErrTargetPreviewStale),
-		errors.Is(err, sessioncontrol.ErrReinstatePreviewStale):
+		errors.Is(err, sessioncontrol.ErrReinstatePreviewStale),
+		errors.Is(err, sessioncontrol.ErrPullForwardPreviewStale):
 		return http.StatusConflict, "Timing preview is stale; run it again.", true
 	case errors.Is(err, sessioncontrol.ErrTargetConfirmation),
 		errors.Is(err, sessioncontrol.ErrHardBoundaryConfirmation),
-		errors.Is(err, sessioncontrol.ErrReinstateConfirmation):
+		errors.Is(err, sessioncontrol.ErrReinstateConfirmation),
+		errors.Is(err, sessioncontrol.ErrPullForwardConfirmation):
 		return http.StatusConflict, "Confirm the timing preview and Hard Boundary warning.", true
 	case errors.Is(err, sessioncontrol.ErrReinstatePlacement),
 		errors.Is(err, sessioncontrol.ErrPresetNotConfigured),
 		errors.Is(err, sessioncontrol.ErrTargetBeforeNow),
 		errors.Is(err, sessioncontrol.ErrNoCountdownTarget),
 		errors.Is(err, sessioncontrol.ErrCancelConfirmation),
-		errors.Is(err, sessioncontrol.ErrCancellationText):
+		errors.Is(err, sessioncontrol.ErrCancellationText),
+		errors.Is(err, sessioncontrol.ErrLiveDetailConfirmation),
+		errors.Is(err, sessioncontrol.ErrLiveDetailFields):
 		return http.StatusUnprocessableEntity, "Check the Session operation details and try again.", true
 	default:
 		return 0, "", false
@@ -714,8 +1047,7 @@ func (handlers operationHandlers) render(
 	commandIDs := make(map[string]string, len(state.Sessions)*5)
 	operableSessionIDs := make(map[int]bool, len(state.Sessions))
 	for _, session := range state.Sessions {
-		if session.ID == preview.sessionID &&
-			(preview.target != nil || preview.end != nil || preview.reinstatement != nil) {
+		if session.ID == preview.sessionID && preview.shown() {
 			preview.revision = session.LiveStateRevision
 		}
 		if !canAccessCompetition(actor, event.ID, session) {
@@ -728,6 +1060,8 @@ func (handlers operationHandlers) render(
 			"cancel-session",
 			"adjust-target",
 			"reinstate-session",
+			"pull-forward",
+			"correct-live-details",
 		} {
 			commandIDs[action+":"+strconv.Itoa(session.ID)], err = planningCommandID(
 				handlers.browser.random,
@@ -753,6 +1087,13 @@ func (handlers operationHandlers) render(
 		handlers.browser.frontendError(response, request, "create Display Enrollment command identity", err)
 		return
 	}
+	if preview.baseline != nil {
+		commandIDs["capture-schedule-baseline"], err = planningCommandID(handlers.browser.random)
+		if err != nil {
+			handlers.browser.frontendError(response, request, "create Baseline command identity", err)
+			return
+		}
+	}
 	handlers.browser.render(
 		response,
 		request,
@@ -777,6 +1118,9 @@ func (handlers operationHandlers) render(
 			PreviewRevision:       preview.revision,
 			Adjustment:            preview.adjustment,
 			ReinstatePreview:      preview.reinstatement,
+			PullForwardPreview:    preview.pullForward,
+			BaselinePreview:       preview.baseline,
+			BaselineCaptured:      preview.baselineCaptured,
 			ForecastStart:         preview.forecastStart,
 			LaneIDs:               preview.laneIDs,
 			LocationIDs:           preview.locationIDs,

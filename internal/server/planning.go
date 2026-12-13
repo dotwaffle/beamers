@@ -21,15 +21,17 @@ import (
 	"github.com/dotwaffle/beamers/internal/events"
 	"github.com/dotwaffle/beamers/internal/frontend"
 	"github.com/dotwaffle/beamers/internal/rundown"
+	"github.com/dotwaffle/beamers/internal/sessioncontrol"
 	"github.com/dotwaffle/beamers/internal/store"
 )
 
 type planningHandlers struct {
-	browser     frontendHandlers
-	events      *events.Service
-	attachments *attachments.Service
-	commands    *rundown.Commands
-	queries     *rundown.Queries
+	browser        frontendHandlers
+	events         *events.Service
+	attachments    *attachments.Service
+	commands       *rundown.Commands
+	queries        *rundown.Queries
+	sessionControl *sessioncontrol.Service
 }
 
 func registerPlanningRoutes(
@@ -39,6 +41,7 @@ func registerPlanningRoutes(
 	attachmentService *attachments.Service,
 	commands *rundown.Commands,
 	queries *rundown.Queries,
+	sessionControl *sessioncontrol.Service,
 	logger *slog.Logger,
 ) {
 	handlers := planningHandlers{
@@ -47,10 +50,11 @@ func registerPlanningRoutes(
 			logger:         logger,
 			random:         rand.Reader,
 		},
-		events:      eventService,
-		attachments: attachmentService,
-		commands:    commands,
-		queries:     queries,
+		events:         eventService,
+		attachments:    attachmentService,
+		commands:       commands,
+		queries:        queries,
+		sessionControl: sessionControl,
 	}
 	route := backstagePageRoute()
 	route.maxBodyBytes = maxRundownRPCBodyBytes
@@ -87,10 +91,30 @@ func (handlers planningHandlers) sessions(
 		http.NotFound(response, request)
 		return
 	}
+	historyID, historyRequested, valid := sessionHistoryQuery(request.URL.RawQuery)
+	if !valid {
+		http.Error(response, "Invalid Run history request.", http.StatusBadRequest)
+		return
+	}
 	event, err := handlers.events.CrewEvent(request.Context(), actor, eventID)
 	if err != nil {
 		handlers.browser.frontendError(response, request, "read Event", err)
 		return
+	}
+	var history *frontend.SessionHistoryPanel
+	if historyRequested {
+		found, historyErr := handlers.sessionControl.History(request.Context(), actor, eventID, historyID)
+		switch {
+		case errors.Is(historyErr, sessioncontrol.ErrSessionNotFound):
+			// Backstage pages answer an unknown target with the recovery page.
+			http.NotFound(response, request)
+			return
+		case historyErr != nil:
+			handlers.browser.frontendError(response, request, "read Session history", historyErr)
+			return
+		default:
+			history = &frontend.SessionHistoryPanel{SessionID: historyID, History: found}
+		}
 	}
 	var state rundown.CrewRundown
 	if canReadBackstageRundown(actor, eventID) {
@@ -120,8 +144,31 @@ func (handlers planningHandlers) sessions(
 			Navigation:     prologue.Navigation,
 			Event:          event, Role: string(role), Sessions: state.Sessions,
 			Manage: manage, Producer: actor.CanProduceEvent(eventID),
+			History: history,
 		},
 	))
+}
+
+// sessionHistoryQuery returns the Session that the optional history member
+// of the Sessions page names. A present member holds exactly one positive
+// decimal ID without a sign or a leading zero; a malformed query is invalid.
+func sessionHistoryQuery(rawQuery string) (sessionID int, requested, valid bool) {
+	values, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return 0, false, false
+	}
+	raw, requested := values["history"]
+	if !requested {
+		return 0, false, true
+	}
+	if len(raw) != 1 || !decimalIDValue.MatchString(raw[0]) {
+		return 0, true, false
+	}
+	sessionID, err = strconv.Atoi(raw[0])
+	if err != nil {
+		return 0, true, false
+	}
+	return sessionID, true, true
 }
 
 func (handlers planningHandlers) overview(response http.ResponseWriter, request *http.Request) {
@@ -1069,6 +1116,15 @@ func (handlers planningHandlers) submit(
 				}
 			}
 		}
+	case "delete-draft-session":
+		err = handlers.deleteDraftSession(request, actor, eventID)
+		mutated = err == nil
+	case "discard-draft-changes":
+		err = handlers.discardDraftChanges(request, actor, eventID)
+		mutated = err == nil
+	case "revert-draft-change":
+		err = handlers.revertDraftChange(request, actor, eventID)
+		mutated = err == nil
 	default:
 		err = formValidationError("action", "must identify a planning action")
 	}
@@ -1098,6 +1154,140 @@ func (handlers planningHandlers) submit(
 		request.Form.Get("icalendar_data"),
 		request.Form.Get("icalendar_choices"),
 	)
+}
+
+var (
+	// errDraftSessionDeletionConfirmation means a Draft Session deletion
+	// was not confirmed. The handler refuses it, because the command has
+	// no confirmation member.
+	errDraftSessionDeletionConfirmation = errors.New("draft session deletion requires confirmation")
+	// errDiscardSelection means a Draft discard selected no change.
+	errDiscardSelection = errors.New("draft discard requires a change selection")
+	// errDiscardConfirmation means a Draft discard was not confirmed.
+	errDiscardConfirmation = errors.New("draft discard requires confirmation")
+)
+
+// planningControlField is the form field of one handler refusal of a
+// planning control.
+type planningControlField struct {
+	err            error
+	field          func(values url.Values) string
+	label, message string
+}
+
+var planningControlFields = []planningControlField{
+	{errDraftSessionDeletionConfirmation, func(values url.Values) string {
+		sessionID, _ := strconv.Atoi(values.Get("session_id"))
+		return frontend.PlanningFieldID("session", sessionID, "delete_confirmed")
+	}, "Deletion confirmation", "Confirm the deletion."},
+	{errDiscardSelection, func(url.Values) string { return "discard-changes" },
+		"Changes to discard", "Choose at least one change to discard."},
+	{errDiscardConfirmation, func(url.Values) string { return "discard-confirmed" },
+		"Discard confirmation", "Confirm the discard."},
+}
+
+// controlChangeIDs parses the selected Draft change IDs of a control form.
+// It refuses a malformed or repeated ID.
+func controlChangeIDs(form url.Values) ([]int, error) {
+	ids := make([]int, 0, len(form["change_id"]))
+	for _, value := range form["change_id"] {
+		if !decimalIDValue.MatchString(value) {
+			return nil, errControlForm
+		}
+		id, err := strconv.Atoi(value)
+		if err != nil || slices.Contains(ids, id) {
+			return nil, errControlForm
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+// discardDraftChanges restores the prior value of each selected Effective
+// change from the posted fields only.
+func (handlers planningHandlers) discardDraftChanges(
+	request *http.Request,
+	actor auth.Account,
+	eventID int,
+) error {
+	form, err := controlForm(request, "change_id")
+	if err != nil {
+		return err
+	}
+	revision, err := controlRevision(form, "expected_draft_revision")
+	if err != nil {
+		return err
+	}
+	changeIDs, err := controlChangeIDs(form)
+	if err != nil {
+		return err
+	}
+	if len(changeIDs) == 0 {
+		return errDiscardSelection
+	}
+	if form.Get("confirmed") != "true" {
+		return errDiscardConfirmation
+	}
+	_, err = handlers.commands.DiscardDraftChanges(request.Context(), actor, rundown.DraftHistoryInput{
+		EventID: eventID, ExpectedDraftRevision: revision,
+		CommandID: form.Get("command_id"), ChangeIDs: changeIDs,
+	})
+	return err
+}
+
+// deleteDraftSession permanently deletes one never-Published Draft Session
+// from the posted fields only.
+func (handlers planningHandlers) deleteDraftSession(
+	request *http.Request,
+	actor auth.Account,
+	eventID int,
+) error {
+	form, err := controlForm(request)
+	if err != nil {
+		return err
+	}
+	sessionID, err := controlPositiveID(form, "session_id")
+	if err != nil {
+		return err
+	}
+	revision, err := controlRevision(form, "expected_draft_revision")
+	if err != nil {
+		return err
+	}
+	if form.Get("confirmed") != "true" {
+		return errDraftSessionDeletionConfirmation
+	}
+	_, err = handlers.commands.DeleteDraftSession(request.Context(), actor, rundown.DeleteDraftSessionInput{
+		EventID: eventID, SessionID: sessionID,
+		CommandID: form.Get("command_id"), ExpectedDraftRevision: revision,
+	})
+	return err
+}
+
+// revertDraftChange appends the inverse of one Draft change from the posted
+// fields only. Revert publishes nothing, so it needs no confirmation.
+func (handlers planningHandlers) revertDraftChange(
+	request *http.Request,
+	actor auth.Account,
+	eventID int,
+) error {
+	form, err := controlForm(request)
+	if err != nil {
+		return err
+	}
+	revision, err := controlRevision(form, "expected_draft_revision")
+	if err != nil {
+		return err
+	}
+	changeID, err := controlPositiveID(form, "change_id")
+	if err != nil {
+		return err
+	}
+	_, err = handlers.commands.RevertDraftChange(request.Context(), actor, rundown.DraftHistoryInput{
+		EventID: eventID, ExpectedDraftRevision: revision,
+		CommandID: form.Get("command_id"), ChangeIDs: []int{changeID},
+	})
+	return err
 }
 
 func (handlers planningHandlers) render(
@@ -1140,6 +1330,11 @@ func (handlers planningHandlers) render(
 		handlers.browser.frontendError(response, request, "read Draft review", err)
 		return
 	}
+	history, err := handlers.queries.DraftHistory(request.Context(), actor, eventID)
+	if err != nil {
+		handlers.browser.frontendError(response, request, "read Draft change history", err)
+		return
+	}
 	commandID, err := planningCommandID(handlers.browser.random)
 	if err != nil {
 		handlers.browser.frontendError(response, request, "create command identity", err)
@@ -1159,6 +1354,7 @@ func (handlers planningHandlers) render(
 		ReducedEffects: prologue.ReducedEffects,
 		Navigation:     prologue.Navigation,
 		Event:          event, Rundown: crew, Draft: draft, SessionBases: sessionBases, CurrentPreview: current,
+		DraftHistory:   history,
 		PublishPreview: publishPreview, CSVPreview: csvPreview,
 		ICalendarPreview: icalendarPreview, CSVData: csvData, CSVMappings: csvMappings,
 		ICalendarData: icalendarData, ICalendarChoices: icalendarChoices,
@@ -1171,6 +1367,13 @@ func planningFormErrors(err error, values url.Values) (int, frontend.FormErrors)
 	status, message := planningError(err)
 	if err == nil {
 		return status, nil
+	}
+	for _, control := range planningControlFields {
+		if errors.Is(err, control.err) {
+			return status, frontend.FormErrors{{
+				FieldID: control.field(values), Label: control.label, Message: control.message,
+			}}
+		}
 	}
 	var validation *rundown.ValidationError
 	if !errors.As(err, &validation) {
@@ -1319,6 +1522,18 @@ func planningError(err error) (int, string) {
 		return http.StatusUnprocessableEntity, "Check the Attachment release settings and confirmation."
 	case errors.Is(err, events.ErrEventSlugUnavailable):
 		return http.StatusConflict, "Event Slug is already in use."
+	case errors.Is(err, errControlForm):
+		return http.StatusBadRequest, "Check the planning details and try again."
+	case errors.Is(err, errDraftSessionDeletionConfirmation),
+		errors.Is(err, errDiscardSelection),
+		errors.Is(err, errDiscardConfirmation):
+		return http.StatusUnprocessableEntity, "Check the planning details and try again."
+	case errors.Is(err, rundown.ErrDraftChangeIrreversible):
+		return http.StatusConflict, "A change without a prior value cannot be restored; delete a new item instead."
+	case errors.Is(err, rundown.ErrDraftSessionDeletion):
+		return http.StatusConflict, "Only a never-Published, unreferenced Draft Session can be deleted."
+	case errors.Is(err, rundown.ErrSessionNotFound):
+		return http.StatusNotFound, "Session not found."
 	case errors.Is(err, rundown.ErrDraftRevisionConflict):
 		return http.StatusConflict, "Draft changed. Reload and review the latest revision."
 	case errors.Is(err, rundown.ErrStalePreview):

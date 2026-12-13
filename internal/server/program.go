@@ -57,6 +57,16 @@ func registerProgramControlRoutes(
 	}); err != nil {
 		return err
 	}
+	responses, counterErr := newJSONResponseCounter(meterProvider)
+	if counterErr != nil {
+		return counterErr
+	}
+	registerProgramJSONRoutes(mux, jsonDependencies{
+		authentication: authentication, buildVersion: buildVersion,
+		logger: logger, responses: responses,
+	}, programJSONHandlers{
+		service: service, displays: displayService, displayStream: displayStream,
+	})
 	handlers := programViewHandlers{
 		authentication: authentication,
 		service:        service, logger: logger,
@@ -66,9 +76,9 @@ func registerProgramControlRoutes(
 	}
 	mux.HandleFunc(
 		"/crew/program/{sessionID}",
-		routeContract{
-			kind: crewInterface, mutatesOnRead: true, browserWarningPage: true,
-		},
+		// The page reads Program control without reconciling, so a GET of
+		// it commits nothing.
+		routeContract{kind: crewInterface, browserWarningPage: true},
 		handlers.view,
 	)
 	mux.HandleFunc(
@@ -98,7 +108,10 @@ type programViewHandlers struct {
 	stream             *displaystream.Hub
 }
 
+// programInvalidation names the Account that the stream is bound to, so
+// the console can close a stream of another Account.
 type programInvalidation struct {
+	AccountID       int    `json:"account_id"`
 	StreamID        string `json:"stream_id"`
 	StreamPosition  uint64 `json:"stream_position"`
 	LiveRevision    int    `json:"live_state_revision"`
@@ -107,6 +120,13 @@ type programInvalidation struct {
 
 func (handlers programViewHandlers) events(response http.ResponseWriter, request *http.Request) {
 	if !requestAllowed(response, request, http.MethodGet, handlers.allowPlaintextCrew) {
+		return
+	}
+	// Opening the stream marks the Control Owner connected, so another
+	// origin must not open it. EventSource reads no body, so the refusal
+	// is plain.
+	if !firstPartyFetch(request) {
+		http.Error(response, "Program stream refused", http.StatusForbidden)
 		return
 	}
 	actor, ok := handlers.authenticate(response, request)
@@ -146,7 +166,7 @@ func (handlers programViewHandlers) events(response http.ResponseWriter, request
 	response.Header().Set("Cache-Control", "no-store")
 	response.Header().Set("Content-Type", "text/event-stream")
 	response.Header().Set("X-Accel-Buffering", "no")
-	if err = writeProgramInvalidation(response, cursor, state); err != nil {
+	if err = writeProgramInvalidation(response, actor.ID, cursor, state); err != nil {
 		return
 	}
 	heartbeats := time.NewTicker(displayHeartbeatInterval)
@@ -159,10 +179,12 @@ func (handlers programViewHandlers) events(response http.ResponseWriter, request
 			if !open {
 				return
 			}
-			state, err = handlers.service.ReconcileAndCurrent(
+			// Only the channel read reconciles, so the stream commits
+			// nothing.
+			state, err = handlers.service.Current(
 				request.Context(), actor, eventID, sessionID,
 			)
-			if err != nil || writeProgramInvalidation(response, notification, state) != nil {
+			if err != nil || writeProgramInvalidation(response, actor.ID, notification, state) != nil {
 				return
 			}
 		case <-heartbeats.C:
@@ -175,11 +197,12 @@ func (handlers programViewHandlers) events(response http.ResponseWriter, request
 
 func writeProgramInvalidation(
 	response http.ResponseWriter,
+	accountID int,
 	cursor displaystream.Cursor,
 	state programcontrol.State,
 ) error {
 	data, err := json.Marshal(programInvalidation{
-		StreamID: cursor.StreamID, StreamPosition: cursor.Position,
+		AccountID: accountID, StreamID: cursor.StreamID, StreamPosition: cursor.Position,
 		LiveRevision: state.Channel.Revision, ControlRevision: state.ControlRevision,
 	})
 	if err != nil {
@@ -210,11 +233,13 @@ func (handlers programViewHandlers) view(response http.ResponseWriter, request *
 		http.Error(response, "invalid Event", http.StatusBadRequest)
 		return
 	}
-	state, err := handlers.service.ReconcileAndCurrent(
+	state, err := handlers.service.Current(
 		request.Context(), actor, eventID, sessionID,
 	)
 	if err != nil {
-		handlers.logger.ErrorContext(request.Context(), "load Program control View", "error", err)
+		handlers.logger.Log(
+			request.Context(), programPageLogLevel(err), "load Program control View", "error", err,
+		)
 		http.Error(response, "Program control unavailable", http.StatusForbidden)
 		return
 	}
@@ -225,6 +250,15 @@ func (handlers programViewHandlers) view(response http.ResponseWriter, request *
 	).Render(request.Context(), response); err != nil {
 		handlers.logger.ErrorContext(request.Context(), "render Program control View", "error", err)
 	}
+}
+
+// programPageLogLevel logs a request for a Program Channel that does not
+// exist below Error: any operator can send one, and it needs no action.
+func programPageLogLevel(err error) slog.Level {
+	if errors.Is(err, programcontrol.ErrProgramItem) {
+		return slog.LevelDebug
+	}
+	return slog.LevelError
 }
 
 func (handlers programViewHandlers) clientJavaScript(

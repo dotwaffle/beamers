@@ -386,6 +386,11 @@ func formPublishPreview(state store.PublishState, requested []int) (PublishPrevi
 	}
 	sort.Strings(preview.AffectedStructure)
 	preview.Fingerprint = command.PayloadHash(fingerprintValues...)
+	failures, err := state.SessionFailures(changeIDs)
+	if err != nil {
+		return PublishPreview{}, err
+	}
+	preview.ValidationFailures = failures
 	return preview, nil
 }
 

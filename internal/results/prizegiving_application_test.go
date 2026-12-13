@@ -3,12 +3,14 @@ package results_test
 import (
 	"bytes"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +24,7 @@ import (
 	"github.com/dotwaffle/beamers/gen/beamers/results/v1/resultsv1connect"
 	"github.com/dotwaffle/beamers/internal/activation"
 	"github.com/dotwaffle/beamers/internal/auth"
+	"github.com/dotwaffle/beamers/internal/command"
 	"github.com/dotwaffle/beamers/internal/connectapi"
 	"github.com/dotwaffle/beamers/internal/displays"
 	"github.com/dotwaffle/beamers/internal/displaystream"
@@ -1490,7 +1493,8 @@ func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 		t.Fatalf("Publication before elapsed Reveal = %+v, %v", beforeElapsed, err)
 	}
 	nowValue = nowValue.Add(3 * time.Second)
-	revealed, err := programService.ReconcileAndCurrent(
+	// The control View of the channel read publishes the elapsed Reveal.
+	revealedView, err := programService.ControlView(
 		t.Context(),
 		actor,
 		eventID,
@@ -1499,6 +1503,7 @@ func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restore elapsed Result Reveal: %v", err)
 	}
+	revealed := revealedView.State
 	if revealed.Channel.Output.Result.Status != "Revealed" ||
 		revealed.Channel.Output.Result.Release != "Ready" ||
 		revealed.Channel.Output.Result.CompetitionResults.ID != draft.ID {
@@ -1566,11 +1571,26 @@ func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Replay Result: %v", err)
 	}
+	// Replay starts a new presentation only: the status and the release stay,
+	// and the Program revision moves so that Displays restart it.
 	if !replayed.Committed ||
 		!replayed.State.Channel.Output.Result.Replay ||
 		replayed.State.Channel.Output.Result.RevealSeed !=
-			revealed.Channel.Output.Result.RevealSeed {
+			revealed.Channel.Output.Result.RevealSeed ||
+		replayed.State.Channel.Output.Result.Status != "Revealed" ||
+		replayed.State.Channel.Output.Result.Release !=
+			revealed.Channel.Output.Result.Release ||
+		replayed.State.Channel.Revision <= revealed.Channel.Revision {
 		t.Fatalf("Replayed Program Result = %+v", replayed)
+	}
+	afterReplay, err := storage.LoadResultsPublication(
+		systemactor.NewContext(t.Context(), systemactor.HostMaintenance),
+		eventID,
+		store.ResultsPublicationPrizegiving,
+		ceremonyID,
+	)
+	if err != nil || afterReplay.Revision != progressive.Revision {
+		t.Fatalf("Progressive Publication after Replay = %+v, %v", afterReplay, err)
 	}
 	secondTaken, err := programService.Take(
 		t.Context(),
@@ -1588,6 +1608,27 @@ func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 		secondTaken.State.Channel.Output.Result.Ref.AwardKey != "jury" {
 		t.Fatalf("Take second Result after resolution = %+v, %v", secondTaken, err)
 	}
+	// A Result action while the Event is not Active is a recorded refusal
+	// of the store check, also on its repeat.
+	control.setActiveEvent(nil)
+	for attempt := range 2 {
+		_, err = programService.ActOnResult(
+			t.Context(),
+			actor,
+			programcontrol.ResultActionInput{
+				EventID: eventID, SessionID: ceremonyID,
+				CommandID:               "reveal-without-active-event",
+				Action:                  programcontrol.ResultReveal,
+				Item:                    secondTaken.State.Channel.Output,
+				ExpectedProgramRevision: secondTaken.State.Channel.Revision,
+				ExpectedControlRevision: secondTaken.State.ControlRevision,
+			},
+		)
+		if !errors.Is(err, programcontrol.ErrEventNotActive) || !command.Recorded(err) {
+			t.Fatalf("Reveal without an Active Event, attempt %d = %v, want a recorded refusal", attempt, err)
+		}
+	}
+	control.setActiveEvent(eventID)
 	secondRevealed, err := programService.ActOnResult(
 		t.Context(),
 		actor,
@@ -1666,6 +1707,30 @@ func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 	)
 	if err != nil || ended.Lifecycle != "Ended" {
 		t.Fatalf("end resolved Prizegiving = %+v, %v", ended, err)
+	}
+	// A Replay sent before the End and delivered after it must not restart
+	// the presentation: the refusal is recorded, also for its repeat.
+	delayedReplay := programcontrol.ResultActionInput{
+		EventID: eventID, SessionID: ceremonyID,
+		CommandID:               "replay-after-prizegiving-end",
+		Action:                  programcontrol.ResultReplayReveal,
+		Item:                    secondRevealed.State.Channel.Output,
+		ExpectedProgramRevision: secondRevealed.State.Channel.Revision,
+		ExpectedControlRevision: secondRevealed.State.ControlRevision,
+	}
+	for attempt := range 2 {
+		_, err = programService.ActOnResult(t.Context(), actor, delayedReplay)
+		if !errors.Is(err, programcontrol.ErrPrizegivingNotLive) ||
+			!command.Recorded(err) || command.Replayed(err) != (attempt == 1) {
+			t.Fatalf("Replay after the Ceremony End, attempt %d = %v, want a recorded refusal", attempt, err)
+		}
+	}
+	afterEnd, err := programService.Current(t.Context(), actor, eventID, ceremonyID)
+	if err != nil ||
+		afterEnd.Channel.Revision != secondRevealed.State.Channel.Revision ||
+		afterEnd.Channel.Output.Result == nil ||
+		afterEnd.Channel.Output.Result.Replay {
+		t.Fatalf("Program Output after the delayed Replay = %+v, %v", afterEnd, err)
 	}
 	finalPublication, err := storage.LoadResultsPublication(
 		systemactor.NewContext(t.Context(), systemactor.HostMaintenance),
@@ -1793,6 +1858,8 @@ type prizegivingApplicationTestControl struct {
 	authentication *auth.Service
 	sessionToken   string
 	restart        func() *store.SQLite
+	// setActiveEvent sets the Active Event in the database file directly.
+	setActiveEvent func(eventID any)
 }
 
 func openPrizegivingApplicationTest(
@@ -1888,8 +1955,29 @@ func openPrizegivingApplicationTest(
 		t.Fatalf("grant Producer: %v", err)
 	}
 	administrator.EventRoles = map[int]viewer.Role{event.ID: viewer.Producer}
+	setActiveEvent := func(eventID any) {
+		t.Helper()
+		database, openErr := sql.Open(
+			"sqlite",
+			"file:"+filepath.Join(dataDir, "beamers.db")+"?mode=rw&_pragma=busy_timeout(5000)",
+		)
+		if openErr != nil {
+			t.Fatalf("open raw SQLite database: %v", openErr)
+		}
+		defer func() {
+			if closeErr := database.Close(); closeErr != nil {
+				t.Errorf("close raw SQLite database: %v", closeErr)
+			}
+		}()
+		if _, execErr := database.ExecContext(
+			t.Context(), `UPDATE installations SET active_event_id = ?`, eventID,
+		); execErr != nil {
+			t.Fatalf("set Active Event: %v", execErr)
+		}
+	}
 	return storage, administrator, event.ID, prizegivingApplicationTestControl{
 		authentication: authentication, sessionToken: sessionToken, restart: restart,
+		setActiveEvent: setActiveEvent,
 	}
 }
 

@@ -46,6 +46,9 @@ var errRestoreInProgress = errors.New("restore already in progress")
 // application keeps probes stable while normal routes are rebuilt after Restore.
 type application struct {
 	config applicationConfig
+	// jsonResponses counts the JSON answers that a step before the route
+	// handler writes.
+	jsonResponses jsonResponseCounter
 
 	mu              sync.Mutex
 	installation    *operations.Installation
@@ -86,9 +89,14 @@ type application struct {
 func newUpgradeApplication(
 	config applicationConfig,
 	upgrade *operations.Upgrade,
-) *application {
+) (*application, error) {
+	jsonResponses, err := newJSONResponseCounter(config.MeterProvider)
+	if err != nil {
+		return nil, err
+	}
 	app := &application{
 		config:          config,
+		jsonResponses:   jsonResponses,
 		maintenance:     true,
 		maintenanceKind: "upgrade",
 		upgrade:         upgrade,
@@ -119,10 +127,18 @@ func newUpgradeApplication(
 		"/display/events":         displayEventsRoute(),
 	} {
 		app.handler.HandleFunc(path, contract, func(response http.ResponseWriter, request *http.Request) {
-			serveMaintenanceFor(response, request, contract, "upgrade")
+			app.serveMaintenanceFor(response, request, contract, "upgrade")
 		})
 	}
-	return app
+	// The Program control page keeps its last state and retries its
+	// channel read while the upgrade runs, so its JSON routes answer
+	// maintenance in the JSON form, not 404 (ADR 0062).
+	for path, contract := range programJSONRouteContracts() {
+		app.handler.HandleFunc(path, contract, func(response http.ResponseWriter, request *http.Request) {
+			app.serveMaintenanceFor(response, request, contract, "upgrade")
+		})
+	}
+	return app, nil
 }
 
 type applicationRequestContextKey struct{}
@@ -147,8 +163,13 @@ func newApplication(ctx context.Context, config applicationConfig) (*application
 			return nil, err
 		}
 	}
+	jsonResponses, err := newJSONResponseCounter(config.MeterProvider)
+	if err != nil {
+		return nil, err
+	}
 	found := &application{
 		config:          config,
+		jsonResponses:   jsonResponses,
 		installation:    config.Installation,
 		accepting:       config.Installation.StartupError() == nil,
 		cancels:         make(map[uint64]context.CancelCauseFunc),
@@ -179,6 +200,11 @@ func (application *application) ServeHTTP(
 	contract, found := handler.contract(request)
 	if !found {
 		application.mu.Unlock()
+		if prefersJSON(request) {
+			application.countJSONRefusal(request, jsonCodeNotFound)
+			writeJSONNotFound(response, request)
+			return
+		}
 		http.NotFound(response, request)
 		return
 	}
@@ -191,7 +217,7 @@ func (application *application) ServeHTTP(
 		// The shutdown state is permanent. No later change of the other
 		// lifecycle flags can admit a request.
 		application.mu.Unlock()
-		serveMaintenanceFor(response, request, contract, "shutdown")
+		application.serveMaintenanceFor(response, request, contract, "shutdown")
 		return
 	}
 	if application.maintenance {
@@ -201,14 +227,14 @@ func (application *application) ServeHTTP(
 			handler.ServeHTTP(response, request)
 			return
 		}
-		serveMaintenanceFor(response, request, contract, kind)
+		application.serveMaintenanceFor(response, request, contract, kind)
 		return
 	}
 	persistent := contract.persistent
 	if (application.rejectMutations && (requestMutates(request, contract) || contract.rejectDuringDrain)) ||
 		(application.rejectStreams && persistent) {
 		application.mu.Unlock()
-		serveMaintenanceFor(response, request, contract, "shutdown")
+		application.serveMaintenanceFor(response, request, contract, "shutdown")
 		return
 	}
 	if application.active == 0 {
@@ -647,9 +673,38 @@ func (application *application) openConfig() operations.OpenConfig {
 	return config
 }
 
-// serveMaintenanceFor answers maintenance in the error form of the route.
-// A JSON route gets the JSON form with the code maintenance. Both forms
-// keep the 503 status and the maintenance header.
+// serveMaintenanceFor counts the JSON answer of a lifecycle refusal, then
+// writes it.
+func (application *application) serveMaintenanceFor(
+	response http.ResponseWriter,
+	request *http.Request,
+	contract routeContract,
+	kind string,
+) {
+	if contract.jsonErrors {
+		application.countJSONRefusal(request, jsonCodeMaintenance)
+	}
+	serveMaintenanceFor(response, request, contract, kind)
+}
+
+// countJSONRefusal counts a JSON answer that the application or
+// protectInterfaces writes before the route handler runs.
+func (application *application) countJSONRefusal(request *http.Request, code string) {
+	application.mu.Lock()
+	handler, responses := application.handler, application.jsonResponses
+	application.mu.Unlock()
+	route := jsonUnmatchedRoute
+	if handler != nil {
+		if pattern := handler.pattern(request); pattern != "" {
+			route = pattern
+		}
+	}
+	responses.add(request.Context(), route, request.Method, code)
+}
+
+// serveMaintenanceFor refuses a request during a shutdown, a maintenance
+// cycle or a drain. A JSON route gets the JSON form with the code
+// maintenance, also for GET; every other route gets serveMaintenance.
 func serveMaintenanceFor(
 	response http.ResponseWriter,
 	request *http.Request,
@@ -665,7 +720,10 @@ func serveMaintenanceFor(
 	}
 	response.Header().Set("Retry-After", "1")
 	response.Header().Set("X-Beamers-Maintenance", kind)
-	writeJSONError(response, http.StatusServiceUnavailable, codeMaintenance, "maintenance in progress")
+	writeJSONError(response, http.StatusServiceUnavailable, jsonError{
+		Code: jsonCodeMaintenance, Message: "maintenance in progress",
+		RequestID: requestIDFrom(request),
+	})
 }
 
 func serveMaintenance(
@@ -824,6 +882,7 @@ func (application *application) buildHandler(
 		installation.Attachments(),
 		installation.RundownCommands(),
 		installation.RundownQueries(),
+		installation.SessionControl(),
 		application.config.Logger,
 	)
 	registerAdministrationRoutes(
@@ -854,6 +913,8 @@ func (application *application) buildHandler(
 		installation.Competition(),
 		installation.Displays(),
 		application.config.DisplayStream,
+		installation.ScheduleBaselineQueries(),
+		installation.ScheduleBaselineCommands(),
 		application.config.Logger,
 	)
 	registerControlRoutes(

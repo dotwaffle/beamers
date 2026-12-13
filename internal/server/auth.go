@@ -311,6 +311,24 @@ func sameOrigin(request *http.Request) bool {
 	return parsed.Scheme == wantScheme && parsed.Host == request.Host
 }
 
+// firstPartyFetch reports whether the browser marks the request as one that
+// a page of this origin made. Sec-Fetch-Site, when present, must be
+// same-origin; Origin, when present, must match; a prefetch is refused. A
+// request without Fetch Metadata and Origin, such as one from a non-browser
+// client, passes.
+func firstPartyFetch(request *http.Request) bool {
+	if site := request.Header.Get("Sec-Fetch-Site"); site != "" &&
+		!strings.EqualFold(site, "same-origin") {
+		return false
+	}
+	for _, header := range []string{"Sec-Purpose", "Purpose"} {
+		if strings.Contains(strings.ToLower(request.Header.Get(header)), "prefetch") {
+			return false
+		}
+	}
+	return sameOrigin(request)
+}
+
 func setSessionCookie(response http.ResponseWriter, request *http.Request, session auth.Session) {
 	name := publicSessionCookieName
 	if session.Purpose == auth.CrewSession {

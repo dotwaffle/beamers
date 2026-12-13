@@ -135,9 +135,9 @@ func TestBackstageNavigationRejectsAttendeeAndSeparatesRouteInterfaces(t *testin
 	if err := registerFrontendRoutes(routes, nil, nil, nil, nil, nil, nil); err != nil {
 		t.Fatalf("register Frontend routes: %v", err)
 	}
-	registerPlanningRoutes(routes, nil, nil, nil, nil, nil, nil)
+	registerPlanningRoutes(routes, nil, nil, nil, nil, nil, nil, nil)
 	registerAdministrationRoutes(routes, nil, nil, nil, nil, nil, nil)
-	registerOperationRoutes(routes, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	registerOperationRoutes(routes, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	registerControlRoutes(routes, nil, nil, nil, nil, nil, "", nil)
 	registerVotingRoutes(routes, nil, nil, nil, nil, nil, nil)
 	for path, want := range map[string]interfaceKind{
@@ -150,6 +150,7 @@ func TestBackstageNavigationRejectsAttendeeAndSeparatesRouteInterfaces(t *testin
 		"/backstage/events/1/settings":                 crewInterface,
 		"/backstage/events/1/planning":                 crewInterface,
 		"/backstage/events/1/operations":               crewInterface,
+		"/backstage/events/1/operations/live-details":  crewInterface,
 		"/backstage/events/1/control":                  crewInterface,
 		"/backstage/events/1/control/emergency-alerts": crewInterface,
 		"/backstage/events/1/voting-keys":              crewInterface,

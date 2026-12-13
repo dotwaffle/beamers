@@ -12,6 +12,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/displayviews"
 	"github.com/dotwaffle/beamers/internal/events"
 	"github.com/dotwaffle/beamers/internal/rundown"
+	"github.com/dotwaffle/beamers/internal/schedulebaseline"
 	"github.com/dotwaffle/beamers/internal/sessioncontrol"
 )
 
@@ -37,6 +38,9 @@ type OperationsPage struct {
 	PreviewRevision       int
 	Adjustment            time.Duration
 	ReinstatePreview      *sessioncontrol.ReinstatePreview
+	PullForwardPreview    *sessioncontrol.PullForwardPreview
+	BaselinePreview       *schedulebaseline.Preview
+	BaselineCaptured      bool
 	ForecastStart         time.Time
 	LaneIDs               []int
 	LocationIDs           []int
@@ -85,6 +89,16 @@ func (page OperationsPage) checked(action string, id int, field, value string, f
 	return fallback
 }
 
+// sessionTitle returns the title of a Session of the Crew Rundown.
+func (page OperationsPage) sessionTitle(sessionID int) string {
+	for _, session := range page.Rundown.Sessions {
+		if session.ID == sessionID {
+			return session.Title
+		}
+	}
+	return "Session #" + strconv.Itoa(sessionID)
+}
+
 // Operations renders authorized Session and Display controls.
 templ Operations(page OperationsPage) {
 	<!doctype html>
@@ -114,6 +128,22 @@ templ Operations(page OperationsPage) {
 									@StateAxes(page.Rundown.PublishedRevision > 0, session.Lifecycle, session.AudienceVisibility)
 								</div>
 								<p>revision <code>{ strconv.Itoa(session.LiveStateRevision) }</code></p>
+								if session.Lifecycle == rundown.SessionScheduled {
+									<p data-forecast>
+										<span>Forecast </span>
+										@EventTime(session.ForecastStart, page.Event.Timezone, page.Event.EventLocale)
+										<span>–</span>
+										@EventTime(session.ForecastEnd, page.Event.Timezone, page.Event.EventLocale)
+									</p>
+								}
+								if session.Lifecycle == rundown.SessionEnded && page.OperableSessionIDs[session.ID] {
+									<form method="post" action={ operationsPath(page.Event.ID) }>
+										<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
+										<input type="hidden" name="action" value="preview-pull-forward"/>
+										<input type="hidden" name="session_id" value={ strconv.Itoa(session.ID) }/>
+										<button type="submit">Preview Pull Forward</button>
+									</form>
+								}
 								if session.Lifecycle == rundown.SessionScheduled && page.OperableSessionIDs[session.ID] {
 									@sessionOperationForm(page, session, "start-session", "Start Session")
 									@cancelSessionForm(page, session)
@@ -125,6 +155,7 @@ templ Operations(page OperationsPage) {
 										@sessionOperationForm(page, session, "end-session", "End Session")
 									}
 									@cancelSessionForm(page, session)
+									@liveDetailsForm(page, session)
 									<form class="stack" method="post" action={ operationsPath(page.Event.ID) }>
 										<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
 										<input type="hidden" name="action" value="preview-adjust-target"/>
@@ -255,6 +286,48 @@ templ Operations(page OperationsPage) {
 							</form>
 						</section>
 					}
+					if page.PullForwardPreview != nil {
+						<section id="pull-forward-preview">
+							<h2>Pull Forward Preview</h2>
+							if len(page.PullForwardPreview.Changes) == 0 {
+								<p role="status">No later Session can move.</p>
+							} else {
+								@timingEffects(page.PullForwardPreview.Effects, page.Event)
+								<ul>
+									for _, change := range page.PullForwardPreview.Changes {
+										<li data-pull-forward-session={ strconv.Itoa(change.SessionID) }>
+											{ page.sessionTitle(change.SessionID) }
+											<span> moves to </span>
+											@EventTime(change.ForecastStart, page.Event.Timezone, page.Event.EventLocale)
+											<span>–</span>
+											@EventTime(change.ForecastEnd, page.Event.Timezone, page.Event.EventLocale)
+										</li>
+									}
+								</ul>
+								<form method="post" action={ operationsPath(page.Event.ID) }>
+									<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
+									<input type="hidden" name="action" value="pull-forward"/>
+									<input type="hidden" name="session_id" value={ strconv.Itoa(page.PreviewSessionID) }/>
+									<input type="hidden" name="expected_live_state_revision" value={ strconv.Itoa(page.PreviewRevision) }/>
+									<input type="hidden" name="preview_fingerprint" value={ page.PullForwardPreview.Fingerprint }/>
+									<input type="hidden" name="command_id" value={ page.CommandIDs["pull-forward:"+strconv.Itoa(page.PreviewSessionID)] }/>
+									<label for={ OperationFieldID("pull-forward", page.PreviewSessionID, "confirmed") }>
+										<input
+											id={ OperationFieldID("pull-forward", page.PreviewSessionID, "confirmed") }
+											type="checkbox"
+											name="confirmed"
+											value="true"
+											required
+											{ page.Errors.Attributes(OperationFieldID("pull-forward", page.PreviewSessionID, "confirmed"))... }
+										/>
+										I reviewed this preview and confirm Pull Forward.
+									</label>
+									@FieldError(page.Errors, OperationFieldID("pull-forward", page.PreviewSessionID, "confirmed"))
+									<button type="submit">Pull Forward</button>
+								</form>
+							}
+						</section>
+					}
 					if page.EndPreflight != nil {
 						<section>
 							<h2>End Competition Preview</h2>
@@ -343,6 +416,9 @@ templ Operations(page OperationsPage) {
 								<button type="submit">Reinstate and reschedule Session</button>
 							</form>
 						</section>
+					}
+					if page.CanProduce {
+						@scheduleBaselineSection(page)
 					}
 					<section>
 						<h2>Displays</h2>
@@ -461,6 +537,15 @@ func operationsPath(eventID int) templ.SafeURL {
 	return templ.SafeURL("/backstage/events/" + strconv.Itoa(eventID) + "/operations")
 }
 
+func liveDetailsPath(eventID int) templ.SafeURL {
+	return templ.SafeURL("/backstage/events/" + strconv.Itoa(eventID) + "/operations/live-details")
+}
+
+// liveDetailFields are the correctable fields of a Live Session.
+var liveDetailFields = []struct{ name, label string }{
+	{"title", "Title"}, {"speaker", "Speaker"}, {"public_details", "Public details"},
+}
+
 templ sessionOperationForm(
 	page OperationsPage,
 	session rundown.CrewSession,
@@ -516,6 +601,147 @@ templ cancelSessionForm(page OperationsPage, session rundown.CrewSession) {
 		</label>
 		@FieldError(page.Errors, OperationFieldID("cancel-session", session.ID, "confirmed"))
 		<button class="btn-destructive" type="submit">Cancel Session</button>
+	</form>
+}
+
+// liveDetailsForm corrects the public details of a Live Session. It never
+// copies a submitted field selection or confirmation into the new form.
+templ liveDetailsForm(page OperationsPage, session rundown.CrewSession) {
+	<details open?={ page.submitted("correct-live-details", session.ID) }>
+		<summary>Correct live details</summary>
+		<form class="stack" method="post" action={ liveDetailsPath(page.Event.ID) }>
+			<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
+			<input type="hidden" name="action" value="correct-live-details"/>
+			<input type="hidden" name="command_id" value={ page.CommandIDs["correct-live-details:"+strconv.Itoa(session.ID)] }/>
+			<input type="hidden" name="session_id" value={ strconv.Itoa(session.ID) }/>
+			<input type="hidden" name="expected_live_state_revision" value={ strconv.Itoa(session.LiveStateRevision) }/>
+			<fieldset
+				id={ OperationFieldID("correct-live-details", session.ID, "update_fields") }
+				{ page.Errors.Attributes(OperationFieldID("correct-live-details", session.ID, "update_fields"))... }
+			>
+				<legend>Fields to correct</legend>
+				for _, field := range liveDetailFields {
+					<label>
+						<input type="checkbox" name="update_fields" value={ field.name }/>
+						{ field.label }
+					</label>
+				}
+			</fieldset>
+			@FieldError(page.Errors, OperationFieldID("correct-live-details", session.ID, "update_fields"))
+			<label for={ OperationFieldID("correct-live-details", session.ID, "title") }>Title</label>
+			<input
+				id={ OperationFieldID("correct-live-details", session.ID, "title") }
+				name="title"
+				value={ page.value("correct-live-details", session.ID, "title", session.Title) }
+			/>
+			<label for={ OperationFieldID("correct-live-details", session.ID, "speaker") }>Speaker</label>
+			<input
+				id={ OperationFieldID("correct-live-details", session.ID, "speaker") }
+				name="speaker"
+				value={ page.value("correct-live-details", session.ID, "speaker", session.Speaker) }
+			/>
+			<label for={ OperationFieldID("correct-live-details", session.ID, "public_details") }>Public details</label>
+			<textarea
+				id={ OperationFieldID("correct-live-details", session.ID, "public_details") }
+				name="public_details"
+			>{ page.value("correct-live-details", session.ID, "public_details", session.PublicDetails) }</textarea>
+			<label for={ OperationFieldID("correct-live-details", session.ID, "confirmed") }>
+				<input
+					id={ OperationFieldID("correct-live-details", session.ID, "confirmed") }
+					type="checkbox"
+					name="confirmed"
+					value="true"
+					required
+					{ page.Errors.Attributes(OperationFieldID("correct-live-details", session.ID, "confirmed"))... }
+				/>
+				Confirm the correction
+			</label>
+			@FieldError(page.Errors, OperationFieldID("correct-live-details", session.ID, "confirmed"))
+			<button type="submit">Correct live details</button>
+		</form>
+	</details>
+}
+
+// scheduleBaselineSection previews and captures the Public Schedule
+// Baseline. A capture is final, so the form needs a confirmation and, for
+// an Event that is not Active, the typed Event name.
+templ scheduleBaselineSection(page OperationsPage) {
+	<section id="schedule-baseline">
+		<h2>Public Schedule Baseline</h2>
+		if page.BaselineCaptured {
+			<p role="status">The Public Schedule Baseline is captured.</p>
+		} else {
+			if page.BaselinePreview != nil {
+				<p>
+					{ page.BaselinePreview.EventName }
+					if page.BaselinePreview.Active {
+						<span> is the Active Event.</span>
+					} else {
+						<span> is not the Active Event.</span>
+					}
+				</p>
+				<ul>
+					for _, session := range page.BaselinePreview.Sessions {
+						<li data-baseline-session={ strconv.Itoa(session.ID) }>
+							{ session.Title }
+							<span> starts </span>
+							@EventTime(session.ForecastStart, page.Event.Timezone, page.Event.EventLocale)
+						</li>
+					}
+				</ul>
+				if len(page.BaselinePreview.ValidationFailures) > 0 {
+					<ul role="alert">
+						for _, finding := range page.BaselinePreview.ValidationFailures {
+							<li data-baseline-failure={ strconv.Itoa(finding.SessionID) }>
+								{ page.sessionTitle(finding.SessionID) }: { finding.Message }
+							</li>
+						}
+					</ul>
+				} else {
+					@scheduleBaselineCaptureForm(page, *page.BaselinePreview)
+				}
+			}
+			<form method="post" action={ operationsPath(page.Event.ID) }>
+				<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
+				<input type="hidden" name="action" value="preview-schedule-baseline"/>
+				<button type="submit">Preview the Public Schedule Baseline</button>
+			</form>
+		}
+	</section>
+}
+
+templ scheduleBaselineCaptureForm(page OperationsPage, preview schedulebaseline.Preview) {
+	<form class="stack" method="post" action={ operationsPath(page.Event.ID) }>
+		<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
+		<input type="hidden" name="action" value="capture-schedule-baseline"/>
+		<input type="hidden" name="command_id" value={ page.CommandIDs["capture-schedule-baseline"] }/>
+		<input type="hidden" name="published_revision" value={ strconv.Itoa(preview.Confirmation.PublishedRevision) }/>
+		<input type="hidden" name="fingerprint" value={ preview.Confirmation.Fingerprint }/>
+		if preview.RequiresNonActiveAcknowledgment {
+			<label for={ OperationFieldID("capture-schedule-baseline", 0, "acknowledged_event_name") }>
+				Type the Event name to capture a baseline for an Event that is not Active
+			</label>
+			<input
+				id={ OperationFieldID("capture-schedule-baseline", 0, "acknowledged_event_name") }
+				name="acknowledged_event_name"
+				required
+				{ page.Errors.Attributes(OperationFieldID("capture-schedule-baseline", 0, "acknowledged_event_name"))... }
+			/>
+			@FieldError(page.Errors, OperationFieldID("capture-schedule-baseline", 0, "acknowledged_event_name"))
+		}
+		<label for={ OperationFieldID("capture-schedule-baseline", 0, "confirmed") }>
+			<input
+				id={ OperationFieldID("capture-schedule-baseline", 0, "confirmed") }
+				type="checkbox"
+				name="confirmed"
+				value="true"
+				required
+				{ page.Errors.Attributes(OperationFieldID("capture-schedule-baseline", 0, "confirmed"))... }
+			/>
+			Capture is final and cannot be repeated.
+		</label>
+		@FieldError(page.Errors, OperationFieldID("capture-schedule-baseline", 0, "confirmed"))
+		<button type="submit">Capture the Public Schedule Baseline</button>
 	</form>
 }
 

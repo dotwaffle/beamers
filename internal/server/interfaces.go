@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"log/slog"
 	"mime"
@@ -150,6 +151,16 @@ func (routes *routeMux) ServeHTTP(response http.ResponseWriter, request *http.Re
 	routes.handler.ServeHTTP(response, request)
 }
 
+// pattern returns the registered pattern that serves the request, or an
+// empty string when no route matches.
+func (routes *routeMux) pattern(request *http.Request) string {
+	_, pattern := routes.mux.Handler(request)
+	if _, ok := routes.contracts[pattern]; !ok {
+		return ""
+	}
+	return pattern
+}
+
 func (routes *routeMux) contract(request *http.Request) (routeContract, bool) {
 	_, pattern := routes.mux.Handler(request)
 	contract, ok := routes.contracts[pattern]
@@ -196,18 +207,32 @@ func protectInterfaces(
 
 		contract, found := next.contract(request)
 		if !found {
-			if unmatchedBrowserRequest(request) {
+			switch {
+			case prefersJSON(request):
+				countJSONRefusal(next, request, jsonCodeNotFound)
+				writeJSONNotFound(response, request)
+			case unmatchedBrowserRequest(request):
 				serveBrowserRecovery(response, request, http.StatusNotFound)
-			} else {
+			default:
 				http.NotFound(response, request)
 			}
 			return
 		}
+		if contract.jsonErrors {
+			// The server mints the ID before the first refusal, so each
+			// error of a JSON route carries it. An inbound ID is ignored.
+			request = withRequestID(request, rand.Text())
+			response.Header().Set(requestIDHeader, requestIDFrom(request))
+		}
 		kind := contract.kind
 		if policy.publicOnly && kind != publicInterface {
-			if contract.browserWarningPage && acceptsHTML(request) {
+			switch {
+			case contract.jsonErrors:
+				countJSONRefusal(next, request, jsonCodeNotFound)
+				writeJSONNotFound(response, request)
+			case contract.browserWarningPage && acceptsHTML(request):
 				serveBrowserRecovery(response, request, http.StatusNotFound)
-			} else {
+			default:
 				http.NotFound(response, request)
 			}
 			return
@@ -219,6 +244,9 @@ func protectInterfaces(
 			kind == crewInterface && policy.allowInsecureCrew ||
 			kind == displayInterface && policy.allowInsecureDisplay
 		if !secure && !allowPlaintext {
+			if contract.jsonErrors {
+				countJSONRefusal(next, request, jsonCodeForStatus(http.StatusForbidden))
+			}
 			serveRouteError(
 				response,
 				request,
@@ -344,7 +372,10 @@ func serveRouteError(
 	message string,
 ) {
 	if contract.jsonErrors {
-		writeJSONError(response, status, jsonErrorCode(message), message)
+		writeJSONError(response, status, jsonError{
+			Code: jsonCodeForStatus(status), Message: message,
+			RequestID: requestIDFrom(request),
+		})
 		return
 	}
 	if contract.browserWarningPage && acceptsHTML(request) && browserRecoveryStatus(status) {
