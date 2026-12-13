@@ -134,9 +134,7 @@ func (commands *Commands) ImportICalendar(
 			}
 			normalized, validationErr := ValidateEditDraft(draftInput)
 			if validationErr != nil {
-				var invalid *ValidationError
-				_ = errors.As(validationErr, &invalid)
-				return rejectICalendarImport(rejection{Code: "validation", Field: invalid.Field, Message: invalid.Message})
+				return rejectICalendarImport(validationRejection(validationErr))
 			}
 			stored, editErr := transaction.EditDraft(actor.Context(ctx), EditDraftParams(actor.ID, normalized, identity.Now))
 			if ruleErr, broken := errors.AsType[*store.SessionRuleError](editErr); broken {

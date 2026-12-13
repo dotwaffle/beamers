@@ -363,3 +363,56 @@ func TestHistoryChecksTheSessionRulesBeforeItWrites(t *testing.T) {
 		})
 	}
 }
+
+// TestEarlyValidationNamesTheSessionAndRule pins that a refusal of
+// ValidateEditDraft keeps the Session, the rule and the facts that it
+// refuses, also on replay: the second Session of a creation, and a
+// single-field update of an existing Session.
+func TestEarlyValidationNamesTheSessionAndRule(t *testing.T) {
+	harness := newSessionTypeHarness(t)
+	existing := harness.draftSession()
+	creation := func(ref, details string) rundown.SessionDraftInput {
+		return rundown.SessionDraftInput{
+			Ref: ref, Title: "Session " + ref, Type: rundown.SessionBreak, AudienceVisibility: rundown.AudiencePublic,
+			PublicDetails: details, PlannedStart: factStart, PlannedEnd: factStart.Add(time.Hour),
+			TimingPolicy: rundown.TimingFixedEnd, StartBoundary: rundown.BoundarySoft, EndBoundary: rundown.BoundarySoft,
+			Lanes:     []rundown.TargetRef{{ID: existing.LaneIDs[0]}},
+			Locations: []rundown.TargetRef{{ID: existing.LocationIDs[0]}},
+		}
+	}
+	for _, test := range []struct {
+		name, field, rule, ref string
+		sessionID              int
+		session                rundown.SessionDraftInput
+		valid                  []rundown.SessionDraftInput
+	}{
+		{
+			name: "second creation", field: "sessions.public_details", rule: "public_details", ref: "b",
+			session: creation("b", strings.Repeat("p", 10001)), valid: []rundown.SessionDraftInput{creation("a", "")},
+		},
+		{
+			name: "title update", field: "sessions.title", rule: "title", sessionID: harness.targetID,
+			session: rundown.SessionDraftInput{ID: harness.targetID, Title: "Opening\nTalk", UpdateFields: []string{"title"}},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			input := rundown.EditDraftInput{
+				EventID: harness.eventID, CommandID: harness.commandID("early"), ExpectedDraftRevision: harness.revision(),
+				Sessions: append(slices.Clone(test.valid), test.session),
+			}
+			for _, step := range []string{"first", "replayed"} {
+				_, err := harness.commands.EditDraft(t.Context(), harness.actor, input)
+				var invalid *rundown.ValidationError
+				if !errors.As(err, &invalid) || invalid.Field != test.field || invalid.Rule != test.rule ||
+					!slices.Equal(invalid.Facts, []string{test.rule}) ||
+					invalid.SessionRef != test.ref || invalid.SessionID != test.sessionID {
+					t.Fatalf("%s refusal = %#v, want field %s, rule %s, Session %d or %q",
+						step, invalid, test.field, test.rule, test.sessionID, test.ref)
+				}
+				if command.Replayed(err) != (step == "replayed") {
+					t.Errorf("%s refusal Replayed = %t", step, command.Replayed(err))
+				}
+			}
+		})
+	}
+}

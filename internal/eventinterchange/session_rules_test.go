@@ -3,6 +3,7 @@ package eventinterchange_test
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,17 +40,23 @@ func TestImportChecksTheSessionRulesBeforeItCreatesTheEvent(t *testing.T) {
 		t.Fatal("exported Session is not an object")
 	}
 	first["public_details"] = strings.Repeat("p", 10001)
+	ref, _ := first["ref"].(string)
 	invalid, err := json.Marshal(document)
 	if err != nil {
 		t.Fatalf("encode invalid document: %v", err)
 	}
-	_, err = service.Import(t.Context(), actor, eventinterchange.ImportInput{
-		Document: invalid, ReviewFingerprint: fingerprintForTest(invalid), CommandID: "import-long-details",
-	})
-	var validation *eventinterchange.ValidationError
-	if !errors.As(err, &validation) || validation.Field != "sessions.public_details" ||
-		!errors.Is(err, eventinterchange.ErrInvalidDocument) {
-		t.Fatalf("Import of a Session over the details limit = %v, want a sessions.public_details refusal", err)
+	// The refusal names the Session and the rule, also on replay.
+	for _, step := range []string{"first", "replayed"} {
+		_, err = service.Import(t.Context(), actor, eventinterchange.ImportInput{
+			Document: invalid, ReviewFingerprint: fingerprintForTest(invalid), CommandID: "import-long-details",
+		})
+		var validation *eventinterchange.ValidationError
+		if !errors.As(err, &validation) || validation.Field != "sessions.public_details" ||
+			!errors.Is(err, eventinterchange.ErrInvalidDocument) || ref == "" || validation.SessionRef != ref ||
+			validation.Rule != "public_details" || !slices.Equal(validation.Facts, []string{"public_details"}) {
+			t.Fatalf("%s Import of a Session over the details limit = %#v, want a sessions.public_details refusal of Session %q",
+				step, validation, ref)
+		}
 	}
 	imported, err := service.Import(t.Context(), actor, eventinterchange.ImportInput{
 		Document: exported.Document, ReviewFingerprint: fingerprintForTest(exported.Document),

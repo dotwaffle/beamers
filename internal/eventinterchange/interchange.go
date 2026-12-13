@@ -51,6 +51,11 @@ var (
 type ValidationError struct {
 	Field   string
 	Message string
+	// SessionRef names the document Session that breaks a Session rule,
+	// and Rule and Facts name the rule.
+	SessionRef string
+	Rule       string
+	Facts      []string
 }
 
 // Error implements error.
@@ -361,9 +366,12 @@ type exportOutcome struct {
 }
 
 type rejection struct {
-	Code    string `json:"code"`
-	Field   string `json:"field,omitempty"`
-	Message string `json:"message"`
+	Code       string   `json:"code"`
+	Field      string   `json:"field,omitempty"`
+	Message    string   `json:"message"`
+	SessionRef string   `json:"session_ref,omitempty"`
+	Rule       string   `json:"rule,omitempty"`
+	Facts      []string `json:"facts,omitempty"`
 }
 
 func encodeState(state store.EventInterchangeState) ([]byte, error) {
@@ -543,7 +551,10 @@ func decodePlan(ctx context.Context, encoded []byte) (importPlan, error) {
 		if err != nil {
 			var validation *rundown.ValidationError
 			if errors.As(err, &validation) {
-				return importPlan{}, invalid(validation.Field, validation.Message)
+				return importPlan{}, &ValidationError{
+					Field: validation.Field, Message: validation.Message,
+					SessionRef: validation.SessionRef, Rule: validation.Rule, Facts: validation.Facts,
+				}
 			}
 			return importPlan{}, err
 		}
@@ -786,6 +797,7 @@ func rejectImport(code string, err error) (command.Execution[ImportResult], erro
 	if errors.As(err, &validation) {
 		rejected.Field = validation.Field
 		rejected.Message = validation.Message
+		rejected.SessionRef, rejected.Rule, rejected.Facts = validation.SessionRef, validation.Rule, validation.Facts
 	}
 	encoded, encodeErr := json.Marshal(importOutcome{Rejection: &rejected})
 	if encodeErr != nil {
@@ -815,6 +827,7 @@ func replayImport(encoded string) (ImportResult, error) {
 	case "invalid_document":
 		return ImportResult{}, &ValidationError{
 			Field: outcome.Rejection.Field, Message: outcome.Rejection.Message,
+			SessionRef: outcome.Rejection.SessionRef, Rule: outcome.Rejection.Rule, Facts: outcome.Rejection.Facts,
 		}
 	default:
 		return ImportResult{}, errors.New("event interchange Import was rejected")

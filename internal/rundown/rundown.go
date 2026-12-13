@@ -312,9 +312,7 @@ func (commands *Commands) EditDraft(
 		Apply: func(transaction *store.CommandTx) (command.Execution[EditDraftResult], error) {
 			normalized, validationErr := ValidateEditDraft(input)
 			if validationErr != nil {
-				var invalid *ValidationError
-				_ = errors.As(validationErr, &invalid)
-				return editDraftRejection(rejection{Code: "validation", Field: invalid.Field, Message: invalid.Message})
+				return editDraftRejection(validationRejection(validationErr))
 			}
 			stored, editErr := transaction.EditDraft(actor.Context(ctx), EditDraftParams(actor.ID, normalized, identity.Now))
 			if ruleErr, broken := errors.AsType[*store.SessionRuleError](editErr); broken {
@@ -368,6 +366,19 @@ func sessionRuleRejection(ruleErr *store.SessionRuleError, advice string) reject
 	}
 	if advice != "" {
 		rejected.Message += "; " + advice
+	}
+	return rejected
+}
+
+// validationRejection is the recorded refusal of an input that
+// ValidateEditDraft refuses. It keeps the Session, the rule and the facts
+// that the error names.
+func validationRejection(err error) rejection {
+	rejected := rejection{Code: "validation", Field: "draft", Message: err.Error()}
+	if invalid, named := errors.AsType[*ValidationError](err); named {
+		rejected.Field, rejected.Message = invalid.Field, invalid.Message
+		rejected.SessionID, rejected.SessionRef = invalid.SessionID, invalid.SessionRef
+		rejected.Rule, rejected.Facts = invalid.Rule, invalid.Facts
 	}
 	return rejected
 }
@@ -480,77 +491,83 @@ func ValidateEditDraft(input EditDraftInput) (EditDraftInput, error) {
 	sessionRefs := make(map[string]struct{}, len(input.Sessions))
 	for index := range input.Sessions {
 		item := &input.Sessions[index]
-		if item.ID < 0 {
-			return EditDraftInput{}, invalid("sessions.id", "must not be negative")
-		}
-		if item.ID == 0 {
-			if err := validateRef("sessions.ref", item.Ref, sessionRefs); err != nil {
-				return EditDraftInput{}, err
-			}
-		} else if item.Ref != "" {
-			return EditDraftInput{}, invalid("sessions.ref", "must be empty for an update")
-		}
-		if err := validateUpdateFields(
-			"sessions", item.ID, item.UpdateFields, store.RundownDraftUpdateFields("Session")...,
-		); err != nil {
-			return EditDraftInput{}, err
-		}
 		item.Title = strings.TrimSpace(item.Title)
 		item.Speaker = strings.TrimSpace(item.Speaker)
-		if item.ID == 0 {
-			if err := validateSessionCreation(*item, input.Lanes); err != nil {
-				return EditDraftInput{}, err
-			}
-		}
-		if err := validateSessionUpdateFields(*item); err != nil {
-			return EditDraftInput{}, err
-		}
-		for _, target := range item.Lanes {
-			if err := validateTarget("sessions.lanes", target, laneRefs); err != nil {
-				return EditDraftInput{}, err
-			}
-		}
-		for _, target := range item.Locations {
-			if err := validateTarget("sessions.locations", target, locationRefs); err != nil {
-				return EditDraftInput{}, err
-			}
-		}
-		for _, target := range item.Tracks {
-			if err := validateTarget("sessions.tracks", target, trackRefs); err != nil {
-				return EditDraftInput{}, err
-			}
-		}
-		for _, targets := range [][]TargetRef{item.AddLanes, item.RemoveLanes} {
-			for _, target := range targets {
-				if err := validateTarget("sessions.lanes", target, laneRefs); err != nil {
-					return EditDraftInput{}, err
-				}
-			}
-		}
-		for _, targets := range [][]TargetRef{item.AddLocations, item.RemoveLocations} {
-			for _, target := range targets {
-				if err := validateTarget("sessions.locations", target, locationRefs); err != nil {
-					return EditDraftInput{}, err
-				}
-			}
-		}
-		for _, targets := range [][]TargetRef{item.AddTracks, item.RemoveTracks} {
-			for _, target := range targets {
-				if err := validateTarget("sessions.tracks", target, trackRefs); err != nil {
-					return EditDraftInput{}, err
-				}
-			}
-		}
-		for _, membership := range []struct {
-			field       string
-			add, remove []TargetRef
-		}{{"lanes", item.AddLanes, item.RemoveLanes}, {"locations", item.AddLocations, item.RemoveLocations}, {"tracks", item.AddTracks, item.RemoveTracks}} {
-			if err := validateMembershipOperations("sessions."+membership.field, membership.add, membership.remove); err != nil {
-				return EditDraftInput{}, err
-			}
+		refs := draftRefs{lanes: laneRefs, locations: locationRefs, tracks: trackRefs, sessions: sessionRefs}
+		if err := validateSessionDraftInput(*item, input.Lanes, refs); err != nil {
+			return EditDraftInput{}, forSession(err, *item)
 		}
 	}
 	return input, nil
+}
+
+// draftRefs holds the batch-local references that one Draft edit
+// creates.
+type draftRefs struct {
+	lanes, locations, tracks, sessions map[string]struct{}
+}
+
+// forSession names the Session of a validation error, so that a refusal
+// says which Session of the edit it refuses.
+func forSession(err error, item SessionDraftInput) error {
+	if invalid, named := errors.AsType[*ValidationError](err); named {
+		invalid.SessionID, invalid.SessionRef = item.ID, item.Ref
+	}
+	return err
+}
+
+// validateSessionDraftInput validates one Session of a Draft edit. It adds
+// the Ref of a creation to the Session references.
+func validateSessionDraftInput(item SessionDraftInput, lanes []LaneDraftInput, refs draftRefs) error {
+	if item.ID < 0 {
+		return invalid("sessions.id", "must not be negative")
+	}
+	if item.ID == 0 {
+		if err := validateRef("sessions.ref", item.Ref, refs.sessions); err != nil {
+			return err
+		}
+	} else if item.Ref != "" {
+		return invalid("sessions.ref", "must be empty for an update")
+	}
+	if err := validateUpdateFields(
+		"sessions", item.ID, item.UpdateFields, store.RundownDraftUpdateFields("Session")...,
+	); err != nil {
+		return err
+	}
+	if item.ID == 0 {
+		if err := validateSessionCreation(item, lanes); err != nil {
+			return err
+		}
+	}
+	if err := validateSessionUpdateFields(item); err != nil {
+		return err
+	}
+	for _, check := range []struct {
+		field   string
+		refs    map[string]struct{}
+		targets [][]TargetRef
+	}{
+		{"sessions.lanes", refs.lanes, [][]TargetRef{item.Lanes, item.AddLanes, item.RemoveLanes}},
+		{"sessions.locations", refs.locations, [][]TargetRef{item.Locations, item.AddLocations, item.RemoveLocations}},
+		{"sessions.tracks", refs.tracks, [][]TargetRef{item.Tracks, item.AddTracks, item.RemoveTracks}},
+	} {
+		for _, targets := range check.targets {
+			for _, target := range targets {
+				if err := validateTarget(check.field, target, check.refs); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	for _, membership := range []struct {
+		field       string
+		add, remove []TargetRef
+	}{{"lanes", item.AddLanes, item.RemoveLanes}, {"locations", item.AddLocations, item.RemoveLocations}, {"tracks", item.AddTracks, item.RemoveTracks}} {
+		if err := validateMembershipOperations("sessions."+membership.field, membership.add, membership.remove); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func validateMembershipOperations(field string, additions, removals []TargetRef) error {
@@ -656,27 +673,28 @@ func validateSessionUpdateFields(item SessionDraftInput) error {
 		return nil
 	}
 	checks := []struct {
-		field, name, message string
-		valid                bool
+		field, name, rule, message string
+		valid                      bool
 	}{
-		{"title", "sessions.title", "must be 1 to 200 characters without control characters", sessionrules.ValidTitle(item.Title)},
-		{"speaker", "sessions.speaker", "must not exceed 200 characters", sessionrules.ValidSpeaker(item.Speaker)},
-		{"public_details", "sessions.public_details", "must not exceed 10000 characters", sessionrules.ValidPublicDetails(item.PublicDetails)},
-		{"crew_notes", "sessions.crew_notes", "must not exceed 10000 characters", sessionrules.ValidCrewNotes(item.CrewNotes)},
-		{"type", "sessions.type", "must be a supported version-one Session type", sessionrules.ValidType(string(item.Type))},
-		{"audience_visibility", "sessions.audience_visibility", "must be Public or CrewOnly", sessionrules.ValidAudienceVisibility(string(item.AudienceVisibility))},
-		{"timing_policy", "sessions.timing_policy", "must be FixedEnd, FixedDuration, or ManualEnd", sessionrules.ValidTimingPolicy(string(item.TimingPolicy))},
-		{"start_boundary", "sessions.start_boundary", "must be Hard or Soft", sessionrules.ValidBoundary(string(item.StartBoundary))},
-		{"end_boundary", "sessions.end_boundary", "must be Hard or Soft", sessionrules.ValidBoundary(string(item.EndBoundary))},
-		{"minimum_duration", "sessions.minimum_duration", "must not be negative", item.MinimumDuration >= 0},
+		{"title", "sessions.title", sessionrules.RuleTitle, "must be 1 to 200 characters without control characters", sessionrules.ValidTitle(item.Title)},
+		{"speaker", "sessions.speaker", sessionrules.RuleSpeaker, "must not exceed 200 characters", sessionrules.ValidSpeaker(item.Speaker)},
+		{"public_details", "sessions.public_details", sessionrules.RulePublicDetails, "must not exceed 10000 characters", sessionrules.ValidPublicDetails(item.PublicDetails)},
+		{"crew_notes", "sessions.crew_notes", sessionrules.RuleCrewNotes, "must not exceed 10000 characters", sessionrules.ValidCrewNotes(item.CrewNotes)},
+		{"type", "sessions.type", sessionrules.RuleType, "must be a supported version-one Session type", sessionrules.ValidType(string(item.Type))},
+		{"audience_visibility", "sessions.audience_visibility", sessionrules.RuleAudienceVisibility, "must be Public or CrewOnly", sessionrules.ValidAudienceVisibility(string(item.AudienceVisibility))},
+		{"timing_policy", "sessions.timing_policy", sessionrules.RuleTimingPolicy, "must be FixedEnd, FixedDuration, or ManualEnd", sessionrules.ValidTimingPolicy(string(item.TimingPolicy))},
+		{"start_boundary", "sessions.start_boundary", sessionrules.RuleBoundary, "must be Hard or Soft", sessionrules.ValidBoundary(string(item.StartBoundary))},
+		{"end_boundary", "sessions.end_boundary", sessionrules.RuleBoundary, "must be Hard or Soft", sessionrules.ValidBoundary(string(item.EndBoundary))},
+		{"minimum_duration", "sessions.minimum_duration", sessionrules.RuleMinimumDuration, "must not be negative", item.MinimumDuration >= 0},
 		{
-			"entry_default_disposition", "sessions.entry_default_disposition", "must be Pending or Included",
+			"entry_default_disposition", "sessions.entry_default_disposition", sessionrules.RuleEntryDefault, "must be Pending or Included",
 			item.EntryDefault == "" || sessionrules.ValidEntryDefault(string(item.EntryDefault)),
 		},
 	}
 	for _, check := range checks {
 		if contains(item.UpdateFields, check.field) && !check.valid {
-			return invalid(check.name, check.message)
+			// Each fact has the name of its update field.
+			return &ValidationError{Field: check.name, Message: check.message, Rule: check.rule, Facts: []string{check.field}}
 		}
 	}
 	return nil
@@ -702,7 +720,10 @@ func ViolationField(violation sessionrules.Violation) string {
 }
 
 func violationError(violation sessionrules.Violation) error {
-	return &ValidationError{Field: ViolationField(violation), Message: violation.Message}
+	return &ValidationError{
+		Field: ViolationField(violation), Message: violation.Message,
+		Rule: violation.Rule, Facts: violation.Facts,
+	}
 }
 
 func validateNamedRefs[T any](
