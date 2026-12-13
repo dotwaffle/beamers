@@ -1383,7 +1383,6 @@ func planningFormErrors(err error, values url.Values) (int, frontend.FormErrors)
 	if field == "" {
 		return status, frontend.FormErrors{{Message: validation.Error()}}
 	}
-	target, id := "draft", 0
 	switch {
 	case strings.HasPrefix(field, "csv_"):
 		return status, frontend.FormErrors{{
@@ -1409,11 +1408,11 @@ func planningFormErrors(err error, values url.Values) (int, frontend.FormErrors)
 			FieldID: importType + "-proposal-ids", Label: label, Message: validation.Message,
 		}}
 	}
-	for _, candidate := range []string{"location", "lane", "track", "session"} {
-		if parsed, parseErr := strconv.Atoi(values.Get(candidate + "_id")); parseErr == nil && parsed > 0 {
-			target, id = candidate, parsed
-			break
-		}
+	// A Session rule refusal names its Session. Discard and Revert post
+	// only change IDs, so the refusal finds the Session form.
+	target, id := postedPlanningTarget(values)
+	if validation.SessionID > 0 {
+		target, id = "session", validation.SessionID
 	}
 	if target == "draft" {
 		switch field {
@@ -1425,6 +1424,18 @@ func planningFormErrors(err error, values url.Values) (int, frontend.FormErrors)
 		FieldID: frontend.PlanningFieldID(target, id, field), Label: label,
 		Message: validation.Message,
 	}}
+}
+
+// postedPlanningTarget returns the form that posted the values: the
+// first Location, Lane, Track or Session ID that they carry, else the
+// Draft creation form.
+func postedPlanningTarget(values url.Values) (string, int) {
+	for _, candidate := range []string{"location", "lane", "track", "session"} {
+		if parsed, parseErr := strconv.Atoi(values.Get(candidate + "_id")); parseErr == nil && parsed > 0 {
+			return candidate, parsed
+		}
+	}
+	return "draft", 0
 }
 
 func planningValidationField(field string) (string, string) {
@@ -1439,6 +1450,7 @@ func planningValidationField(field string) (string, string) {
 		"sessions.audience_visibility":       {"audience_visibility", "Audience visibility"},
 		"sessions.public_details":            {"public_details", "Public details"},
 		"sessions.crew_notes":                {"crew_notes", "Crew notes"},
+		"sessions.planned_start":             {"planned_start", "Planned start"},
 		"sessions.planned_end":               {"planned_end", "Planned end"},
 		"sessions.timing_policy":             {"timing_policy", "Timing policy"},
 		"sessions.minimum_duration":          {"minimum_duration", "Minimum duration"},

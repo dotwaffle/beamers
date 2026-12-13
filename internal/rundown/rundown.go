@@ -363,7 +363,7 @@ func sessionRuleRejection(ruleErr *store.SessionRuleError, advice string) reject
 	}
 	if len(ruleErr.Violations) > 0 {
 		first := ruleErr.Violations[0]
-		rejected.Field, rejected.Message = violationField(first), first.Message
+		rejected.Field, rejected.Message = ViolationField(first), first.Message
 		rejected.Rule, rejected.Facts = first.Rule, first.Facts
 	}
 	if advice != "" {
@@ -689,8 +689,9 @@ var ruleFields = map[string]string{
 	sessionrules.RuleCompetitionFacts: "sessions.submission_deadline",
 }
 
-// violationField returns the input field that a violation names.
-func violationField(violation sessionrules.Violation) string {
+// ViolationField returns the input field that a violation names: the
+// field of the first fact that the rule reads.
+func ViolationField(violation sessionrules.Violation) string {
 	if field, named := ruleFields[violation.Rule]; named {
 		return field
 	}
@@ -701,7 +702,7 @@ func violationField(violation sessionrules.Violation) string {
 }
 
 func violationError(violation sessionrules.Violation) error {
-	return &ValidationError{Field: violationField(violation), Message: violation.Message}
+	return &ValidationError{Field: ViolationField(violation), Message: violation.Message}
 }
 
 func validateNamedRefs[T any](

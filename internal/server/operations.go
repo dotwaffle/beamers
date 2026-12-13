@@ -815,6 +815,15 @@ var operationFormErrorRules = []formErrorRule{
 		"confirmed", "Pull Forward confirmation", "Confirm Pull Forward."),
 	rule(matchAll(matchErr(sessioncontrol.ErrLiveDetailConfirmation), matchAction("correct-live-details")),
 		"confirmed", "Correction confirmation", "Confirm the correction."),
+	ruleValidation(func(refused *sessioncontrol.LiveDetailRuleError) (string, string, string) {
+		fact := refused.Rule
+		if len(refused.Facts) > 0 {
+			fact = refused.Facts[0]
+		}
+		return "update_fields", "Fields to correct",
+			"The Session Draft breaks a Session rule: " + fact + " " + refused.Message +
+				". Fix the Session on the Planning page first."
+	}),
 	rule(matchAll(matchErr(sessioncontrol.ErrLiveDetailFields), matchAction("correct-live-details")),
 		"update_fields", "Fields to correct",
 		"Choose at least one field; a title needs 1 to 200 characters, a speaker at most 200, public details at most 10,000."),

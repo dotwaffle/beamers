@@ -139,6 +139,14 @@ func TestADraftEditRefusalCreatesNoRundown(t *testing.T) {
 	if _, err = queries.DraftRundown(t.Context(), actor, eventID); !errors.Is(err, store.ErrEventNotFound) {
 		t.Fatalf("Draft after the refusal = %v, want no Rundown", err)
 	}
+	// A valid edit then creates the Rundown at its first revision.
+	edited, err := commands.EditDraft(t.Context(), actor, rundown.EditDraftInput{
+		EventID: eventID, CommandID: "create-location",
+		Locations: []rundown.LocationDraftInput{{Ref: "main", Name: "Main Hall"}},
+	})
+	if err != nil || edited.DraftRevision != 1 {
+		t.Fatalf("valid edit without a Rundown = %+v, %v, want Draft revision 1", edited, err)
+	}
 }
 
 // TestImportRefusesASessionThatItCannotMakeValid pins that an import that
