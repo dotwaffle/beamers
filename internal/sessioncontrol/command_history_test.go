@@ -79,6 +79,12 @@ func TestSessionCommandsReplayExactRetriesAndKeepRunHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("preview Adjust Target: %v", err)
 	}
+	// The Event keeps the default presets, and the preview offers them.
+	if want := []time.Duration{-5 * time.Minute, 5 * time.Minute, 10 * time.Minute}; !slices.Equal(
+		targetPreview.ConfiguredPresets, want,
+	) {
+		t.Errorf("Adjust Target preview presets = %v, want the configured %v", targetPreview.ConfiguredPresets, want)
+	}
 	adjustInput := sessioncontrol.AdjustTargetInput{
 		EventID: eventID, SessionID: primary, CommandID: "adjust-primary",
 		ExpectedLiveStateRevision: corrected.State.LiveStateRevision, Adjustment: adjustment,
@@ -366,9 +372,11 @@ func TestStartRefusesAnUnreadyCompetition(t *testing.T) {
 	}
 }
 
-// TestRunHistoryKeepsSubSecondTiming pins that the Run history gives the
-// stored Actual Start and Target adjustment time with their sub-second
-// part, which the capacity soak reads from the Run history panel.
+// TestRunHistoryKeepsSubSecondTiming pins that End returns the clock as
+// the Actual End, and that the Run history gives the stored Actual Start,
+// Target adjustment time and Actual End with their sub-second part, which
+// the capacity soak and the public schedule tests read from the Run
+// history panel.
 func TestRunHistoryKeepsSubSecondTiming(t *testing.T) {
 	storage, producer, eventID := openSessionControlTest(t)
 	sessions := publishSessionControlRundown(t, storage, producer, eventID)
@@ -397,13 +405,26 @@ func TestRunHistoryKeepsSubSecondTiming(t *testing.T) {
 	if err != nil {
 		t.Fatalf("preview Adjust Target: %v", err)
 	}
-	if _, err = service.AdjustTarget(t.Context(), producer, sessioncontrol.AdjustTargetInput{
+	adjusted, err := service.AdjustTarget(t.Context(), producer, sessioncontrol.AdjustTargetInput{
 		EventID: eventID, SessionID: primary, CommandID: "adjust-sub-second",
 		ExpectedLiveStateRevision: started.LiveStateRevision, Adjustment: adjustment,
 		PreviewFingerprint: preview.Fingerprint, Confirmed: true,
 		HardBoundaryConfirmed: preview.RequiresHardBoundaryConfirmation,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("Adjust Target: %v", err)
+	}
+	adjustedAt := now
+	now = now.Add(2250 * time.Millisecond)
+	ended, err := service.End(t.Context(), producer, sessioncontrol.EndInput{
+		EventID: eventID, SessionID: primary, CommandID: "end-sub-second",
+		ExpectedLiveStateRevision: adjusted.State.LiveStateRevision,
+	})
+	if err != nil {
+		t.Fatalf("end the primary Session: %v", err)
+	}
+	if ended.ActualEnd == nil || !ended.ActualEnd.Equal(now) {
+		t.Errorf("End Actual End = %v, want the clock %s", ended.ActualEnd, now)
 	}
 	history, err := service.History(t.Context(), producer, eventID, primary)
 	if err != nil || len(history.Runs) != 1 {
@@ -413,7 +434,10 @@ func TestRunHistoryKeepsSubSecondTiming(t *testing.T) {
 	if want := time.Date(2026, 8, 20, 12, 0, 0, 123456789, time.UTC); !run.ActualStart.Equal(want) {
 		t.Errorf("Run Actual Start = %s, want %s", run.ActualStart, want)
 	}
-	if !run.TargetAdjustedAt.Equal(now) {
-		t.Errorf("Run Target adjusted at = %s, want %s", run.TargetAdjustedAt, now)
+	if !run.TargetAdjustedAt.Equal(adjustedAt) {
+		t.Errorf("Run Target adjusted at = %s, want %s", run.TargetAdjustedAt, adjustedAt)
+	}
+	if run.ActualEnd == nil || !run.ActualEnd.Equal(now) {
+		t.Errorf("Run Actual End = %v, want the clock %s", run.ActualEnd, now)
 	}
 }
