@@ -13,9 +13,12 @@ import (
 
 // TestTwoLanesInOneLocationSavePublishAndRun pins that a Location can
 // hold two active Lanes. The Draft saves them, a Publish makes them
-// authoritative, and each Lane runs its own Session at the same time.
-// Each Session defaults to the Location of its Lane. The Lane scope of
-// live control follows the Lane of the Session, not its Location.
+// authoritative, and the Lanes take turns in the room. Each Session
+// defaults to the Location of its Lane. The Lane scope of live control
+// follows the Lane of the Session, not its Location. The Lanes share the
+// occupancy of the Location, so a target adjustment that runs one Lane's
+// Session past the hand-over reports the overlap with the other Lane's
+// Session, and asks to confirm its Hard start.
 func TestTwoLanesInOneLocationSavePublishAndRun(t *testing.T) {
 	storage, producer, eventID := openSessionControlTest(t)
 	commands, err := rundown.NewCommands(storage, time.Now, nil, nil)
@@ -27,13 +30,13 @@ func TestTwoLanesInOneLocationSavePublishAndRun(t *testing.T) {
 		t.Fatalf("create Rundown queries: %v", err)
 	}
 	start := time.Date(2026, 8, 21, 12, 0, 0, 0, time.UTC)
-	session := func(ref, title, laneRef string) rundown.SessionDraftInput {
+	session := func(ref, title, laneRef string, offset time.Duration, startBoundary rundown.Boundary) rundown.SessionDraftInput {
 		return rundown.SessionDraftInput{
 			Ref: ref, Title: title, Type: rundown.SessionPresentation,
 			AudienceVisibility: rundown.AudiencePublic,
-			PlannedStart:       start, PlannedEnd: start.Add(time.Hour),
+			PlannedStart:       start.Add(offset), PlannedEnd: start.Add(offset + time.Hour),
 			TimingPolicy: rundown.TimingFixedEnd, MinimumDuration: 10 * time.Minute,
-			StartBoundary: rundown.BoundarySoft, EndBoundary: rundown.BoundarySoft,
+			StartBoundary: startBoundary, EndBoundary: rundown.BoundarySoft,
 			Lanes: []rundown.TargetRef{{Ref: laneRef}},
 		}
 	}
@@ -45,8 +48,8 @@ func TestTwoLanesInOneLocationSavePublishAndRun(t *testing.T) {
 			{Ref: "workshops", Name: "Workshops", Location: rundown.TargetRef{Ref: "hall"}},
 		},
 		Sessions: []rundown.SessionDraftInput{
-			session("talk", "Talk", "talks"),
-			session("workshop", "Workshop", "workshops"),
+			session("talk", "Talk", "talks", 0, rundown.BoundarySoft),
+			session("workshop", "Workshop", "workshops", time.Hour, rundown.BoundaryHard),
 		},
 	})
 	if err != nil {
@@ -121,23 +124,60 @@ func TestTwoLanesInOneLocationSavePublishAndRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start the Talk as the Talks Operator: %v", err)
 	}
+
+	adjustment := sessioncontrol.TargetAdjustment{Duration: 10 * time.Minute}
+	target, err := service.PreviewAdjustTarget(t.Context(), talksOperator, sessioncontrol.PreviewAdjustTargetInput{
+		EventID: eventID, SessionID: sessionIDs["Talk"], Adjustment: adjustment,
+	})
+	if err != nil {
+		t.Fatalf("preview the Talk past the hand-over: %v", err)
+	}
+	overlap := time.Duration(0)
+	for _, effect := range target.Effects {
+		if effect.SessionID == sessionIDs["Workshop"] {
+			overlap = effect.ProposedOverlap
+		}
+	}
+	if !target.RequiresHardBoundaryConfirmation || overlap != 10*time.Minute {
+		t.Fatalf("Adjust Target preview = %+v, want a 10 minute overlap with the Workshop that needs confirmation", target)
+	}
+	adjust := sessioncontrol.AdjustTargetInput{
+		EventID: eventID, SessionID: sessionIDs["Talk"], CommandID: "adjust-talk-unconfirmed",
+		ExpectedLiveStateRevision: talk.LiveStateRevision, Adjustment: adjustment,
+		PreviewFingerprint: target.Fingerprint, Confirmed: true,
+	}
+	if _, err = service.AdjustTarget(t.Context(), talksOperator, adjust); !errors.Is(err, sessioncontrol.ErrHardBoundaryConfirmation) {
+		t.Fatalf("Adjust Target without the Hard Boundary confirmation = %v, want %v", err, sessioncontrol.ErrHardBoundaryConfirmation)
+	}
+	adjust.CommandID, adjust.HardBoundaryConfirmed = "adjust-talk", true
+	adjusted, err := service.AdjustTarget(t.Context(), talksOperator, adjust)
+	if err != nil {
+		t.Fatalf("Adjust Target with the Hard Boundary confirmation: %v", err)
+	}
+	for _, change := range adjusted.Changes {
+		if change.SessionID == sessionIDs["Workshop"] {
+			t.Errorf("Adjust Target moved the Workshop: %+v", change)
+		}
+	}
+
+	ended, err := service.End(t.Context(), talksOperator, sessioncontrol.EndInput{
+		EventID: eventID, SessionID: sessionIDs["Talk"], CommandID: "end-talk",
+		ExpectedLiveStateRevision: adjusted.State.LiveStateRevision,
+	})
+	if err != nil || ended.Lifecycle != "Ended" {
+		t.Fatalf("end the Talk = %+v, %v", ended, err)
+	}
 	workshop, err := service.Start(t.Context(), producer, sessioncontrol.StartInput{
 		EventID: eventID, SessionID: sessionIDs["Workshop"], CommandID: "start-workshop",
 	})
 	if err != nil {
-		t.Fatalf("start the Workshop while the Talk is Live: %v", err)
+		t.Fatalf("start the Workshop after the Talk: %v", err)
 	}
-	if talk.Lifecycle != "Live" || workshop.Lifecycle != "Live" {
-		t.Fatalf("Session lifecycles = %q %q, want both Live", talk.Lifecycle, workshop.Lifecycle)
-	}
-	for title, state := range map[string]sessioncontrol.State{"Talk": talk, "Workshop": workshop} {
-		ended, endErr := service.End(t.Context(), producer, sessioncontrol.EndInput{
-			EventID: eventID, SessionID: state.SessionID, CommandID: "end-" + title,
-			ExpectedLiveStateRevision: state.LiveStateRevision,
-		})
-		if endErr != nil || ended.Lifecycle != "Ended" {
-			t.Fatalf("end the %s = %+v, %v", title, ended, endErr)
-		}
+	if ended, err = service.End(t.Context(), producer, sessioncontrol.EndInput{
+		EventID: eventID, SessionID: sessionIDs["Workshop"], CommandID: "end-workshop",
+		ExpectedLiveStateRevision: workshop.LiveStateRevision,
+	}); err != nil || ended.Lifecycle != "Ended" {
+		t.Fatalf("end the Workshop = %+v, %v", ended, err)
 	}
 }
 

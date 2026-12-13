@@ -8,6 +8,8 @@ A Shared Session may be included in selected Lanes as one entity with common tim
 Tracks are thematic groupings only and do not participate in timing.
 Each Lane is bound to exactly one Location, and a Location may hold more than one Lane in a Rundown.
 A later Draft may reassign a Lane to another Location without replacing Lane identity; Publish rejects changes unsafe for current Live Sessions.
-Sessions in Lanes that share a Location share its occupancy, so they take turns in the room, and the planner protects the hand-over between them.
+Sessions in Lanes that share a Location share its occupancy, so they take turns in the room.
+The timing planner protects that occupancy: a timing change that makes the Sessions overlap shows the overlap, and asks for confirmation when it crosses a Hard Boundary.
+Start does not block an overlap.
 Session Locations are explicit and separate from Lane membership, defaulting to the Lane's Location.
 This lets a Shared Session synchronize several Lanes while occurring elsewhere; its explicit Locations drive occupancy and Location Signage directions.

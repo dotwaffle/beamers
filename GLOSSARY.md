@@ -148,6 +148,7 @@ _Avoid_: Schedule, timetable, track
 That binding may change through Publish without replacing the Lane's identity.
 Parallel programs use distinct Lanes in distinct Locations.
 Lanes in one Location share its occupancy, so their Sessions take turns in the room.
+The timing planner protects that occupancy, but Start does not block an overlap.
 _Avoid_: Rundown, track
 
 **Track**: An optional thematic grouping of Sessions that has no effect on live timing or progression.
