@@ -209,7 +209,7 @@ type CompetitionResultsEligibleEntry struct {
 }
 
 // LoadCompetitionResultsDraft returns the current Results revision.
-func (installation *SQLite) LoadCompetitionResultsDraft(
+func (view ResultsReader) LoadCompetitionResultsDraft(
 	ctx context.Context,
 	eventID, sessionID int,
 ) (CompetitionResultsDraft, error) {
@@ -217,7 +217,7 @@ func (installation *SQLite) LoadCompetitionResultsDraft(
 		return CompetitionResultsDraft{}, err
 	}
 
-	found, err := installation.client.CompetitionResultsDraft.Query().
+	found, err := view.s.client.CompetitionResultsDraft.Query().
 		Where(
 			competitionresultsdraft.EventIDEQ(eventID),
 			competitionresultsdraft.CompetitionSessionIDEQ(sessionID),
@@ -242,7 +242,7 @@ func (installation *SQLite) LoadCompetitionResultsDraft(
 }
 
 // LoadEventAwardsDraft returns the current Event Awards revision.
-func (installation *SQLite) LoadEventAwardsDraft(
+func (view ResultsReader) LoadEventAwardsDraft(
 	ctx context.Context,
 	eventID int,
 ) (EventAwardsDraft, error) {
@@ -250,7 +250,7 @@ func (installation *SQLite) LoadEventAwardsDraft(
 		return EventAwardsDraft{}, err
 	}
 
-	found, err := installation.client.EventAwardsDraft.Query().
+	found, err := view.s.client.EventAwardsDraft.Query().
 		Where(eventawardsdraft.EventIDEQ(eventID)).
 		Order(ent.Desc(eventawardsdraft.FieldRevision)).
 		First(ctx)

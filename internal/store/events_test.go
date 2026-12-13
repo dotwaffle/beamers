@@ -216,11 +216,11 @@ func TestEventSlugAliasesShareNamespaceAndPermitWarnedReuse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rename Event Slug: %v", err)
 	}
-	resolved, alias, err := installation.FindPublicEvent(hostMaintenanceContext(t.Context()), "summer-showcase")
+	resolved, alias, err := installation.Events().FindPublicEvent(hostMaintenanceContext(t.Context()), "summer-showcase")
 	if err != nil || !alias || resolved.ID != first.ID || resolved.PublicSlug != "autumn-showcase" {
 		t.Fatalf("resolve retained Event Slug Alias = %+v, alias=%t, err=%v", resolved, alias, err)
 	}
-	aliases, err := installation.ListEventSlugAliases(ctx)
+	aliases, err := installation.Events().ListEventSlugAliases(ctx)
 	if err != nil || len(aliases) != 1 || aliases[0].Slug != "summer-showcase" {
 		t.Fatalf("Event Slug Aliases = %+v, err=%v", aliases, err)
 	}
@@ -241,11 +241,11 @@ func TestEventSlugAliasesShareNamespaceAndPermitWarnedReuse(t *testing.T) {
 	if err != nil || reused.PublicSlug != "summer-showcase" {
 		t.Fatalf("reuse pruned Event Slug Alias = %+v, err=%v", reused, err)
 	}
-	resolved, alias, err = installation.FindPublicEvent(hostMaintenanceContext(t.Context()), "summer-showcase")
+	resolved, alias, err = installation.Events().FindPublicEvent(hostMaintenanceContext(t.Context()), "summer-showcase")
 	if err != nil || alias || resolved.ID != second.ID {
 		t.Fatalf("resolve reused current Event Slug = %+v, alias=%t, err=%v", resolved, alias, err)
 	}
-	if _, alias, err = installation.FindPublicEvent(hostMaintenanceContext(t.Context()), renamed.PublicSlug); err != nil || alias {
+	if _, alias, err = installation.Events().FindPublicEvent(hostMaintenanceContext(t.Context()), renamed.PublicSlug); err != nil || alias {
 		t.Fatalf("resolve renamed current Event Slug alias=%t, err=%v", alias, err)
 	}
 }

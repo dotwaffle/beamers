@@ -62,7 +62,7 @@ type ForecastChange struct {
 }
 
 // PreviewSessionTarget loads current live and shared-resource downstream timing.
-func (installationStore *SQLite) PreviewSessionTarget(
+func (view SessionsReader) PreviewSessionTarget(
 	ctx context.Context,
 	eventID int,
 	sessionID int,
@@ -73,7 +73,7 @@ func (installationStore *SQLite) PreviewSessionTarget(
 		return SessionTargetPreview{}, err
 	}
 
-	return withReadTx(ctx, installationStore.client, "Adjust Target preview", func(transaction *ent.Tx) (SessionTargetPreview, error) {
+	return withReadTx(ctx, view.s.client, "Adjust Target preview", func(transaction *ent.Tx) (SessionTargetPreview, error) {
 		return previewSessionTarget(ctx, transaction.Client(), eventID, sessionID, adjustment, now)
 	})
 }

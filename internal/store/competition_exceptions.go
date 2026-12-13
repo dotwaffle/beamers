@@ -308,7 +308,7 @@ func (view CompetitionTx) SetCompetitionEntryReleaseHold(
 }
 
 // PreflightCompetitionEnd lists the exact deferred Entries requiring confirmation.
-func (installation *SQLite) PreflightCompetitionEnd(
+func (view CompetitionReader) PreflightCompetitionEnd(
 	ctx context.Context,
 	eventID, sessionID int,
 ) (CompetitionEndPreflight, error) {
@@ -317,12 +317,12 @@ func (installation *SQLite) PreflightCompetitionEnd(
 	}
 
 	_, found, err := loadCompetitionConfiguration(
-		ctx, installation.client.Session, installation.client.Event, eventID, sessionID,
+		ctx, view.s.client.Session, view.s.client.Event, eventID, sessionID,
 	)
 	if err != nil {
 		return CompetitionEndPreflight{}, err
 	}
-	entries, err := installation.client.CompetitionEntry.Query().
+	entries, err := view.s.client.CompetitionEntry.Query().
 		Where(
 			competitionentry.EventIDEQ(eventID),
 			competitionentry.CompetitionSessionIDEQ(sessionID),

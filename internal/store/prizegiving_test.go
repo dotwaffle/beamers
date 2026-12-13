@@ -104,7 +104,7 @@ func TestPrizegivingPlanAssignmentIsUniqueAndLockIsImmutable(t *testing.T) {
 			},
 		},
 	})
-	if visible, viewErr := installation.LoadPrizegivingPlan(
+	if visible, viewErr := installation.Results().LoadPrizegivingPlan(
 		viewContext,
 		event.ID,
 		firstCeremony.ID,
@@ -115,7 +115,7 @@ func TestPrizegivingPlanAssignmentIsUniqueAndLockIsImmutable(t *testing.T) {
 		Exist(viewContext); viewErr != nil || !visible {
 		t.Fatalf("View Results Prizegiving assignment = %v, %v", visible, viewErr)
 	}
-	if _, viewErr := installation.LoadPrizegivingPlan(
+	if _, viewErr := installation.Results().LoadPrizegivingPlan(
 		t.Context(),
 		event.ID,
 		firstCeremony.ID,
@@ -416,7 +416,7 @@ func TestPrizegivingDefaultsOrderAndPreviewUsesLockedSources(t *testing.T) {
 		t.Fatalf("commit later Results Draft: %v", err)
 	}
 
-	preview, err := installation.LoadPrizegivingPreview(
+	preview, err := installation.Results().LoadPrizegivingPreview(
 		ctx,
 		event.ID,
 		ceremony.ID,

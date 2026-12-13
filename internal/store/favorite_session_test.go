@@ -18,13 +18,13 @@ func TestSetFavoriteSessionIgnoresOnlyDuplicate(t *testing.T) {
 	event := createSchemaTestEvent(t, client)
 	session := client.Session.Create().SetEventID(event.ID).SaveX(ctx)
 
-	if err := installation.SetFavoriteSession(ctx, owner.ID, session.ID, true); err != nil {
+	if err := installation.Rundown().SetFavoriteSession(ctx, owner.ID, session.ID, true); err != nil {
 		t.Fatalf("add Favorite Session: %v", err)
 	}
-	if err := installation.SetFavoriteSession(ctx, owner.ID, session.ID, true); err != nil {
+	if err := installation.Rundown().SetFavoriteSession(ctx, owner.ID, session.ID, true); err != nil {
 		t.Fatalf("repeat Favorite Session: %v", err)
 	}
-	if err := installation.SetFavoriteSession(ctx, owner.ID+1, session.ID, true); err == nil {
+	if err := installation.Rundown().SetFavoriteSession(ctx, owner.ID+1, session.ID, true); err == nil {
 		t.Fatal("invalid Favorite Session owner unexpectedly succeeded")
 	}
 }
@@ -41,7 +41,7 @@ func TestDisableAccountDetachesFavoriteSessions(t *testing.T) {
 		SaveX(ctx)
 	event := createSchemaTestEvent(t, client)
 	session := client.Session.Create().SetEventID(event.ID).SaveX(ctx)
-	if err := installation.SetFavoriteSession(ctx, owner.ID, session.ID, true); err != nil {
+	if err := installation.Rundown().SetFavoriteSession(ctx, owner.ID, session.ID, true); err != nil {
 		t.Fatalf("add Favorite Session: %v", err)
 	}
 
@@ -56,7 +56,7 @@ func TestDisableAccountDetachesFavoriteSessions(t *testing.T) {
 	if err = transaction.Commit(); err != nil {
 		t.Fatalf("commit disable Account: %v", err)
 	}
-	favorites, err := installation.FavoriteSessionIDs(ctx, owner.ID)
+	favorites, err := installation.Rundown().FavoriteSessionIDs(ctx, owner.ID)
 	if err != nil {
 		t.Fatalf("read disabled Account Favorites: %v", err)
 	}

@@ -29,7 +29,7 @@ func (view SessionsService) SignIn(
 		return Session{}, ErrStorageDegraded
 	}
 	normalizedName, _, nameErr := normalizeAccountName(name)
-	credential, found, err := view.s.storage.FindAccountCredential(ctx, normalizedName)
+	credential, found, err := view.s.storage.Access().FindAccountCredential(ctx, normalizedName)
 	if err != nil {
 		return Session{}, err
 	}
@@ -69,7 +69,7 @@ func (view SessionsService) SignIn(
 	expiresAt := now.Add(view.s.sessionTTL)
 	// Read the revocation count before storage. See cacheIssuedSession.
 	revocations := view.s.sessionRevocationCount()
-	revoked, err := view.s.storage.CreateAccountSession(
+	revoked, err := view.s.storage.Access().CreateAccountSession(
 		ctx,
 		credential.ID,
 		credential.PasswordHash,
@@ -109,7 +109,7 @@ func (service *Service) Reauthenticate(
 	if err != nil {
 		return ErrAuthenticationFailed
 	}
-	credential, found, err := service.storage.FindAccountCredential(ctx, normalizedName)
+	credential, found, err := service.storage.Access().FindAccountCredential(ctx, normalizedName)
 	if err != nil {
 		return err
 	}

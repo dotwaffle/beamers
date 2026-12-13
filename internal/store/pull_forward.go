@@ -42,7 +42,7 @@ type PullForwardAdjustment struct {
 }
 
 // PreviewPullForward loads the exact ended Session and Lane timing component.
-func (installationStore *SQLite) PreviewPullForward(
+func (view SessionsReader) PreviewPullForward(
 	ctx context.Context,
 	eventID int,
 	sessionID int,
@@ -51,7 +51,7 @@ func (installationStore *SQLite) PreviewPullForward(
 		return PullForwardPreview{}, err
 	}
 
-	return withReadTx(ctx, installationStore.client, "Pull Forward preview", func(transaction *ent.Tx) (PullForwardPreview, error) {
+	return withReadTx(ctx, view.s.client, "Pull Forward preview", func(transaction *ent.Tx) (PullForwardPreview, error) {
 		return previewPullForward(ctx, transaction.Client(), eventID, sessionID)
 	})
 }

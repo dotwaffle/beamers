@@ -167,7 +167,7 @@ func (reconciler *timedRevealReconciler) iterate(ctx context.Context) time.Durat
 			deferred[sessionID] = true
 		}
 	}
-	scan, err := service.storage.LoadTimedRevealCandidates(ctx, store.TimedRevealScanParams{
+	scan, err := service.storage.Program().LoadTimedRevealCandidates(ctx, store.TimedRevealScanParams{
 		At: wall, Deferred: deferred,
 	})
 	scanned := reconciler.config.Monotonic()

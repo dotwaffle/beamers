@@ -114,7 +114,7 @@ func (service *Service) ListFederatedIdentities(
 	if actor.ID <= 0 {
 		return nil, ErrInvalidSession
 	}
-	found, err := service.storage.ListFederatedIdentities(actor.Context(ctx), actor.ID)
+	found, err := service.storage.Access().ListFederatedIdentities(actor.Context(ctx), actor.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +158,7 @@ func (view FederationService) FederatedSignIn(
 	expiresAt := now.Add(view.s.sessionTTL)
 	// Read the revocation count before storage. See cacheIssuedSession.
 	revocations := view.s.sessionRevocationCount()
-	found, revoked, created, err := view.s.storage.CreateFederatedSession(
+	found, revoked, created, err := view.s.storage.Access().CreateFederatedSession(
 		systemactor.NewContext(ctx, systemactor.PublicVisitor),
 		store.FederatedSessionParams{
 			Provider: provider, Subject: subject,

@@ -32,12 +32,12 @@ type WebAuthnAccount struct {
 }
 
 // PasswordActive reports whether one enabled Account has an active password Credential.
-func (installation *SQLite) PasswordActive(ctx context.Context, accountID int) (bool, error) {
+func (view AccessReader) PasswordActive(ctx context.Context, accountID int) (bool, error) {
 	if err := requireActor(ctx, "SQLite.PasswordActive"); err != nil {
 		return false, err
 	}
 
-	found, err := installation.client.PasswordCredential.Query().
+	found, err := view.s.client.PasswordCredential.Query().
 		Where(
 			passwordcredential.AccountIDEQ(accountID),
 			passwordcredential.RevokedAtIsNil(),
@@ -51,7 +51,7 @@ func (installation *SQLite) PasswordActive(ctx context.Context, accountID int) (
 }
 
 // ListWebAuthnCredentials returns all Credential metadata for one enabled Account.
-func (installation *SQLite) ListWebAuthnCredentials(
+func (view AccessReader) ListWebAuthnCredentials(
 	ctx context.Context,
 	accountID int,
 ) ([]WebAuthnCredential, error) {
@@ -59,7 +59,7 @@ func (installation *SQLite) ListWebAuthnCredentials(
 		return []WebAuthnCredential(nil), err
 	}
 
-	found, err := installation.client.WebAuthnCredential.Query().
+	found, err := view.s.client.WebAuthnCredential.Query().
 		Where(
 			webauthncredential.AccountIDEQ(accountID),
 			webauthncredential.HasAccountWith(account.DisabledAtIsNil()),
@@ -77,7 +77,7 @@ func (installation *SQLite) ListWebAuthnCredentials(
 }
 
 // WebAuthnAccountByID returns one enabled Account and its active Credentials.
-func (installation *SQLite) WebAuthnAccountByID(
+func (view AccessReader) WebAuthnAccountByID(
 	ctx context.Context,
 	accountID int,
 ) (WebAuthnAccount, error) {
@@ -85,11 +85,11 @@ func (installation *SQLite) WebAuthnAccountByID(
 		return WebAuthnAccount{}, err
 	}
 
-	return installation.webAuthnAccount(ctx, account.IDEQ(accountID))
+	return view.s.webAuthnAccount(ctx, account.IDEQ(accountID))
 }
 
 // WebAuthnAccountByName returns one enabled Account and its active Credentials.
-func (installation *SQLite) WebAuthnAccountByName(
+func (view AccessReader) WebAuthnAccountByName(
 	ctx context.Context,
 	normalizedName string,
 ) (WebAuthnAccount, error) {
@@ -97,7 +97,7 @@ func (installation *SQLite) WebAuthnAccountByName(
 		return WebAuthnAccount{}, err
 	}
 
-	return installation.webAuthnAccount(ctx, account.NormalizedNameEQ(normalizedName))
+	return view.s.webAuthnAccount(ctx, account.NormalizedNameEQ(normalizedName))
 }
 
 func (installation *SQLite) webAuthnAccount(
@@ -168,7 +168,7 @@ func (view AccessTx) AddWebAuthnCredential(
 }
 
 // CreateWebAuthnSession updates a verified Credential and creates an Account session atomically.
-func (installation *SQLite) CreateWebAuthnSession(
+func (view AccessReader) CreateWebAuthnSession(
 	ctx context.Context,
 	accountID int,
 	credentialID []byte,
@@ -186,7 +186,7 @@ func (installation *SQLite) CreateWebAuthnSession(
 		credential AccountCredential
 		revoked    []string
 	}
-	result, err := withTx(ctx, installation.client, "WebAuthn sign-in", func(transaction *ent.Tx) (webAuthnSession, error) {
+	result, err := withTx(ctx, view.s.client, "WebAuthn sign-in", func(transaction *ent.Tx) (webAuthnSession, error) {
 		stored, err := transaction.WebAuthnCredential.Query().Where(
 			webauthncredential.AccountIDEQ(accountID),
 			webauthncredential.CredentialIDEQ(credentialID),
@@ -234,7 +234,7 @@ func (installation *SQLite) CreateWebAuthnSession(
 // VerifyWebAuthnCredential records a verified assertion that creates no
 // session. It refuses unless the Credential is active on an enabled Account,
 // and it stores the new sign counter of the Credential.
-func (installation *SQLite) VerifyWebAuthnCredential(
+func (view AccessReader) VerifyWebAuthnCredential(
 	ctx context.Context,
 	accountID int,
 	credentialID []byte,
@@ -244,7 +244,7 @@ func (installation *SQLite) VerifyWebAuthnCredential(
 	if err := requireActor(ctx, "SQLite.VerifyWebAuthnCredential"); err != nil {
 		return err
 	}
-	_, err := withTx(ctx, installation.client, "WebAuthn proof", func(transaction *ent.Tx) (struct{}, error) {
+	_, err := withTx(ctx, view.s.client, "WebAuthn proof", func(transaction *ent.Tx) (struct{}, error) {
 		stored, err := transaction.WebAuthnCredential.Query().Where(
 			webauthncredential.AccountIDEQ(accountID),
 			webauthncredential.CredentialIDEQ(credentialID),

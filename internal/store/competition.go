@@ -305,7 +305,7 @@ func (installation *SQLite) LoadCompetition(ctx context.Context, eventID, sessio
 }
 
 // LoadAccountCompetitionSubmissions returns public Competitions and only the Account's Entries.
-func (installation *SQLite) LoadAccountCompetitionSubmissions(
+func (view CompetitionReader) LoadAccountCompetitionSubmissions(
 	ctx context.Context,
 	accountID int,
 	now time.Time,
@@ -314,7 +314,7 @@ func (installation *SQLite) LoadAccountCompetitionSubmissions(
 		return []SubmissionCompetition(nil), err
 	}
 
-	enabled, err := installation.client.Account.Query().
+	enabled, err := view.s.client.Account.Query().
 		Where(account.IDEQ(accountID), account.DisabledAtIsNil()).
 		Exist(ctx)
 	if err != nil {
@@ -323,7 +323,7 @@ func (installation *SQLite) LoadAccountCompetitionSubmissions(
 	if !enabled {
 		return nil, ErrCompetitionSubmitterRequired
 	}
-	entries, err := installation.client.CompetitionEntry.Query().
+	entries, err := view.s.client.CompetitionEntry.Query().
 		Where(competitionentry.SubmitterAccountIDEQ(accountID)).
 		Order(ent.Asc(competitionentry.FieldCreatedAt), ent.Asc(competitionentry.FieldID)).
 		All(ctx)
@@ -340,7 +340,7 @@ func (installation *SQLite) LoadAccountCompetitionSubmissions(
 			},
 		)
 	}
-	versions, err := installation.client.SessionPublishedVersion.Query().
+	versions, err := view.s.client.SessionPublishedVersion.Query().
 		Where(sessionpublishedversion.TypeEQ(sessionpublishedversion.TypeCompetition)).
 		WithSession(func(query *ent.SessionQuery) {
 			query.WithEvent()
@@ -377,7 +377,7 @@ func (installation *SQLite) LoadAccountCompetitionSubmissions(
 		eligibility := effectiveSubmissionEligibility(foundEvent, foundSession)
 		eligible, eligibilityErr := accountSubmissionEligible(
 			ctx,
-			installation.client,
+			view.s.client,
 			foundEvent.ID,
 			accountID,
 			eligibility,
@@ -427,7 +427,7 @@ func (installation *SQLite) ListSubmissionAccounts(ctx context.Context) ([]Submi
 }
 
 // PreflightCompetitionStart previews unambiguous readiness automation and reports blockers.
-func (installation *SQLite) PreflightCompetitionStart(
+func (view CompetitionReader) PreflightCompetitionStart(
 	ctx context.Context,
 	eventID, sessionID int,
 ) (CompetitionPreflight, error) {
@@ -435,7 +435,7 @@ func (installation *SQLite) PreflightCompetitionStart(
 		return CompetitionPreflight{}, err
 	}
 
-	return withReadTx(ctx, installation.client, "Competition Preflight", func(transaction *ent.Tx) (CompetitionPreflight, error) {
+	return withReadTx(ctx, view.s.client, "Competition Preflight", func(transaction *ent.Tx) (CompetitionPreflight, error) {
 		return loadCompetitionPreflight(ctx, transaction.Client(), eventID, sessionID, false)
 	})
 }

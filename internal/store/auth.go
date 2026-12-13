@@ -53,12 +53,12 @@ var (
 const MaxActiveSessionsPerAccount = 8
 
 // SetupRequired reports whether the installation has no Account Credential.
-func (installation *SQLite) SetupRequired(ctx context.Context) (bool, error) {
+func (view AccessReader) SetupRequired(ctx context.Context) (bool, error) {
 	if err := requireActor(ctx, "SQLite.SetupRequired"); err != nil {
 		return false, err
 	}
 
-	credentials, err := activeCredentialCount(ctx, installation.client)
+	credentials, err := activeCredentialCount(ctx, view.s.client)
 	if err != nil {
 		return false, err
 	}
@@ -92,12 +92,12 @@ type AccountProfile struct {
 }
 
 // ReleasedProfileEntries lists Entries eligible for Public Profile selection.
-func (installation *SQLite) ReleasedProfileEntries(ctx context.Context) ([]ProfileEntry, error) {
+func (view AccessReader) ReleasedProfileEntries(ctx context.Context) ([]ProfileEntry, error) {
 	if err := requireActor(ctx, "SQLite.ReleasedProfileEntries"); err != nil {
 		return []ProfileEntry(nil), err
 	}
 
-	found, err := installation.client.ReleasedProfileEntry.Query().All(ctx)
+	found, err := view.s.client.ReleasedProfileEntry.Query().All(ctx)
 	if err != nil {
 		return nil, opaqueError("read released Profile Entries", err)
 	}
@@ -121,7 +121,7 @@ type ProfileEntry struct {
 }
 
 // AccountReducedEffects returns one Account's presentation preference.
-func (installation *SQLite) AccountReducedEffects(
+func (view AccessReader) AccountReducedEffects(
 	ctx context.Context,
 	accountID int,
 ) (bool, error) {
@@ -129,7 +129,7 @@ func (installation *SQLite) AccountReducedEffects(
 		return false, err
 	}
 
-	preference, err := installation.client.AccountPreference.Query().
+	preference, err := view.s.client.AccountPreference.Query().
 		Where(accountpreference.AccountIDEQ(accountID)).
 		Only(ctx)
 	if ent.IsNotFound(err) {
@@ -142,7 +142,7 @@ func (installation *SQLite) AccountReducedEffects(
 }
 
 // SetAccountReducedEffects updates one Account preference.
-func (installation *SQLite) SetAccountReducedEffects(
+func (view AccessReader) SetAccountReducedEffects(
 	ctx context.Context,
 	accountID int,
 	enabled bool,
@@ -151,11 +151,11 @@ func (installation *SQLite) SetAccountReducedEffects(
 		return err
 	}
 
-	preference, err := installation.client.AccountPreference.Query().
+	preference, err := view.s.client.AccountPreference.Query().
 		Where(accountpreference.AccountIDEQ(accountID)).
 		Only(ctx)
 	if ent.IsNotFound(err) {
-		_, err = installation.client.AccountPreference.Create().
+		_, err = view.s.client.AccountPreference.Create().
 			SetAccountID(accountID).
 			SetReducedEffects(enabled).
 			Save(ctx)
@@ -223,12 +223,12 @@ type RecoveryTokenParams struct {
 
 // RegistrationOpen reports whether visitors may create Accounts. Visitors have
 // no viewer identity, so the read states its decision explicitly.
-func (installation *SQLite) RegistrationOpen(ctx context.Context) (bool, error) {
+func (view AccessReader) RegistrationOpen(ctx context.Context) (bool, error) {
 	if err := requireActor(ctx, "SQLite.RegistrationOpen"); err != nil {
 		return false, err
 	}
 
-	found, err := installation.client.RegistrationPolicy.Query().Only(ctx)
+	found, err := view.s.client.RegistrationPolicy.Query().Only(ctx)
 	if ent.IsNotFound(err) {
 		return true, nil
 	}
@@ -239,14 +239,14 @@ func (installation *SQLite) RegistrationOpen(ctx context.Context) (bool, error) 
 }
 
 // SetRegistrationOpen updates the installation Registration Policy.
-func (installation *SQLite) SetRegistrationOpen(ctx context.Context, open bool) error {
+func (view AccessReader) SetRegistrationOpen(ctx context.Context, open bool) error {
 	if err := requireActor(ctx, "SQLite.SetRegistrationOpen"); err != nil {
 		return err
 	}
 
-	found, err := installation.client.RegistrationPolicy.Query().Only(ctx)
+	found, err := view.s.client.RegistrationPolicy.Query().Only(ctx)
 	if ent.IsNotFound(err) {
-		_, err = installation.client.RegistrationPolicy.Create().
+		_, err = view.s.client.RegistrationPolicy.Create().
 			SetRegistrationOpen(open).
 			Save(ctx)
 	} else if err == nil {
@@ -259,7 +259,7 @@ func (installation *SQLite) SetRegistrationOpen(ctx context.Context, open bool) 
 }
 
 // RegisterAccount creates one visitor Account while registration remains open.
-func (installation *SQLite) RegisterAccount(
+func (view AccessReader) RegisterAccount(
 	ctx context.Context,
 	params CreateAccountParams,
 ) (AccountCredential, error) {
@@ -267,7 +267,7 @@ func (installation *SQLite) RegisterAccount(
 		return AccountCredential{}, err
 	}
 
-	return withTx(ctx, installation.client, "Account registration", func(transaction *ent.Tx) (AccountCredential, error) {
+	return withTx(ctx, view.s.client, "Account registration", func(transaction *ent.Tx) (AccountCredential, error) {
 		return registerAccount(ctx, transaction, params)
 	})
 }
@@ -312,7 +312,7 @@ func registerAccount(
 }
 
 // AccountProfile returns one enabled Account's private profile settings.
-func (installation *SQLite) AccountProfile(
+func (view AccessReader) AccountProfile(
 	ctx context.Context,
 	accountID int,
 ) (AccountProfile, bool, error) {
@@ -320,7 +320,7 @@ func (installation *SQLite) AccountProfile(
 		return AccountProfile{}, false, err
 	}
 
-	found, err := installation.client.AccountProfile.Query().
+	found, err := view.s.client.AccountProfile.Query().
 		Where(accountprofile.AccountIDEQ(accountID)).
 		Only(ctx)
 	if ent.IsNotFound(err) {
@@ -335,7 +335,7 @@ func (installation *SQLite) AccountProfile(
 // PublicProfile returns the published profile matching a case-insensitive
 // Handle. Visitors have no viewer identity, so the read states its decision
 // explicitly and confines itself to published profiles.
-func (installation *SQLite) PublicProfile(
+func (view AccessReader) PublicProfile(
 	ctx context.Context,
 	normalizedHandle string,
 ) (AccountProfile, bool, error) {
@@ -343,7 +343,7 @@ func (installation *SQLite) PublicProfile(
 		return AccountProfile{}, false, err
 	}
 
-	found, err := installation.client.AccountProfile.Query().
+	found, err := view.s.client.AccountProfile.Query().
 		Where(
 			accountprofile.NormalizedHandleEQ(normalizedHandle),
 			accountprofile.PublishedEQ(true),
@@ -773,7 +773,7 @@ func bootstrapAdministrator(
 }
 
 // FindAccountCredential returns the enabled Account matching a normalized name.
-func (installation *SQLite) FindAccountCredential(
+func (view AccessReader) FindAccountCredential(
 	ctx context.Context,
 	normalizedName string,
 ) (AccountCredential, bool, error) {
@@ -781,7 +781,7 @@ func (installation *SQLite) FindAccountCredential(
 		return AccountCredential{}, false, err
 	}
 
-	found, err := installation.client.PasswordCredential.Query().
+	found, err := view.s.client.PasswordCredential.Query().
 		Where(
 			passwordcredential.RevokedAtIsNil(),
 			passwordcredential.HasAccountWith(
@@ -805,12 +805,12 @@ func (installation *SQLite) FindAccountCredential(
 }
 
 // ListAccounts returns enabled Accounts in stable creation order.
-func (installation *SQLite) ListAccounts(ctx context.Context) ([]AccountCredential, error) {
+func (view AccessReader) ListAccounts(ctx context.Context) ([]AccountCredential, error) {
 	if err := requireActor(ctx, "SQLite.ListAccounts"); err != nil {
 		return []AccountCredential(nil), err
 	}
 
-	found, err := installation.client.Account.Query().
+	found, err := view.s.client.Account.Query().
 		Where(account.DisabledAtIsNil()).
 		Order(ent.Asc(account.FieldID)).
 		All(ctx)
@@ -907,7 +907,7 @@ func (view AccessTx) IssueRecoveryToken(
 
 // FindRecoveryTarget identifies an enabled Account before its proof is
 // validated inside the recovery command transaction.
-func (installation *SQLite) FindRecoveryTarget(
+func (view AccessReader) FindRecoveryTarget(
 	ctx context.Context,
 	normalizedName string,
 ) (AccountCredential, error) {
@@ -915,7 +915,7 @@ func (installation *SQLite) FindRecoveryTarget(
 		return AccountCredential{}, err
 	}
 
-	found, err := findEnabledRecoveryAccount(ctx, installation.client, normalizedName)
+	found, err := findEnabledRecoveryAccount(ctx, view.s.client, normalizedName)
 	if err != nil {
 		return AccountCredential{}, err
 	}
@@ -1076,7 +1076,7 @@ func findEnabledRecoveryAccount(
 // the password and revoke each session in between, so the transaction checks
 // that the Account is enabled and that the same hash is still its active
 // password. It returns ErrInvalidSession when it is not.
-func (installation *SQLite) CreateAccountSession(
+func (view AccessReader) CreateAccountSession(
 	ctx context.Context,
 	accountID int,
 	passwordHash string,
@@ -1089,7 +1089,7 @@ func (installation *SQLite) CreateAccountSession(
 		return []string(nil), err
 	}
 
-	return withTx(ctx, installation.client, "Account session creation", func(transaction *ent.Tx) ([]string, error) {
+	return withTx(ctx, view.s.client, "Account session creation", func(transaction *ent.Tx) ([]string, error) {
 		current, err := transaction.PasswordCredential.Query().Where(
 			passwordcredential.AccountIDEQ(accountID),
 			passwordcredential.PasswordHashEQ(passwordHash),
@@ -1166,7 +1166,7 @@ func createBoundedAccountSession(
 }
 
 // CountAccountSessions returns token-free durable session counts.
-func (installation *SQLite) CountAccountSessions(
+func (view AccessReader) CountAccountSessions(
 	ctx context.Context,
 	now time.Time,
 ) (AccountSessionCounts, error) {
@@ -1174,11 +1174,11 @@ func (installation *SQLite) CountAccountSessions(
 		return AccountSessionCounts{}, err
 	}
 
-	stored, err := installation.client.AccountSession.Query().Count(ctx)
+	stored, err := view.s.client.AccountSession.Query().Count(ctx)
 	if err != nil {
 		return AccountSessionCounts{}, opaqueError("count stored Account sessions", err)
 	}
-	active, err := installation.client.AccountSession.Query().
+	active, err := view.s.client.AccountSession.Query().
 		Where(
 			accountsession.RevokedAtIsNil(),
 			accountsession.ExpiresAtGT(now),
@@ -1192,7 +1192,7 @@ func (installation *SQLite) CountAccountSessions(
 }
 
 // FindAccountSession returns the enabled Account for an active session.
-func (installation *SQLite) FindAccountSession(
+func (view AccessReader) FindAccountSession(
 	ctx context.Context,
 	tokenHash string,
 	now time.Time,
@@ -1201,7 +1201,7 @@ func (installation *SQLite) FindAccountSession(
 		return AccountCredential{}, err
 	}
 
-	session, err := installation.client.AccountSession.Query().
+	session, err := view.s.client.AccountSession.Query().
 		Where(
 			accountsession.TokenHashEQ(tokenHash),
 			accountsession.RevokedAtIsNil(),
@@ -1222,7 +1222,7 @@ func (installation *SQLite) FindAccountSession(
 	}
 	credential := accountCredential(found, "")
 	credential.EventRoles, credential.EventNames, credential.EventScopes, err =
-		installation.findEventAccess(ctx, found.ID)
+		view.s.findEventAccess(ctx, found.ID)
 	if err != nil {
 		return AccountCredential{}, err
 	}
@@ -1274,7 +1274,7 @@ func (installation *SQLite) findEventAccess(
 // RevokeAccountSession makes a session durably unusable. Unknown and already
 // revoked session tokens have the same successful result. It reports whether
 // this call revoked a session.
-func (installation *SQLite) RevokeAccountSession(
+func (view AccessReader) RevokeAccountSession(
 	ctx context.Context,
 	tokenHash string,
 	now time.Time,
@@ -1283,7 +1283,7 @@ func (installation *SQLite) RevokeAccountSession(
 		return false, err
 	}
 
-	revoked, err := installation.client.AccountSession.Update().
+	revoked, err := view.s.client.AccountSession.Update().
 		Where(
 			accountsession.TokenHashEQ(tokenHash),
 			accountsession.RevokedAtIsNil(),

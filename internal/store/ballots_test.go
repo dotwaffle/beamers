@@ -91,7 +91,7 @@ func TestCompetitionBallotPresentationPrivacyEditsAndFreeze(t *testing.T) {
 	if window.Method != "Range1To5" || window.SelfVotePolicy != "Allowed" {
 		t.Fatalf("frozen Voting configuration = %+v", window)
 	}
-	if ballot, loadErr := storage.LoadBallot(
+	if ballot, loadErr := storage.Voting().LoadBallot(
 		ctx, foundEvent.ID, competition.ID, alice.ID,
 	); loadErr != nil || len(ballot.Entries) != 0 {
 		t.Fatalf("pre-presentation Ballot = %+v, %v", ballot, loadErr)
@@ -99,11 +99,11 @@ func TestCompetitionBallotPresentationPrivacyEditsAndFreeze(t *testing.T) {
 
 	first.Update().SetFirstPresentedAt(now).SaveX(ctx)
 	competition.Update().AddVotingRevision(1).SaveX(ctx)
-	aliceBallot, err := storage.LoadBallot(ctx, foundEvent.ID, competition.ID, alice.ID)
+	aliceBallot, err := storage.Voting().LoadBallot(ctx, foundEvent.ID, competition.ID, alice.ID)
 	if err != nil || len(aliceBallot.Entries) != 1 || aliceBallot.Entries[0].ID != first.ID {
 		t.Fatalf("first presentation Ballot = %+v, %v", aliceBallot, err)
 	}
-	bobBallot, err := storage.LoadBallot(ctx, foundEvent.ID, competition.ID, bob.ID)
+	bobBallot, err := storage.Voting().LoadBallot(ctx, foundEvent.ID, competition.ID, bob.ID)
 	if err != nil {
 		t.Fatalf("load Bob Ballot: %v", err)
 	}
@@ -126,7 +126,7 @@ func TestCompetitionBallotPresentationPrivacyEditsAndFreeze(t *testing.T) {
 	if aliceBallot.Entries[0].Value != 5 {
 		t.Fatalf("Alice Vote = %+v", aliceBallot.Entries)
 	}
-	bobBallot, err = storage.LoadBallot(ctx, foundEvent.ID, competition.ID, bob.ID)
+	bobBallot, err = storage.Voting().LoadBallot(ctx, foundEvent.ID, competition.ID, bob.ID)
 	if err != nil || bobBallot.Entries[0].Value != 0 {
 		t.Fatalf("Bob saw another Account Vote = %+v, %v", bobBallot, err)
 	}
@@ -147,7 +147,7 @@ func TestCompetitionBallotPresentationPrivacyEditsAndFreeze(t *testing.T) {
 
 	second.Update().SetFirstPresentedAt(now.Add(2 * time.Minute)).SaveX(ctx)
 	competition.Update().AddVotingRevision(1).SaveX(ctx)
-	aliceBallot, err = storage.LoadBallot(ctx, foundEvent.ID, competition.ID, alice.ID)
+	aliceBallot, err = storage.Voting().LoadBallot(ctx, foundEvent.ID, competition.ID, alice.ID)
 	if err != nil || len(aliceBallot.Entries) != 2 {
 		t.Fatalf("live-added Entry Ballot = %+v, %v", aliceBallot, err)
 	}
@@ -166,7 +166,7 @@ func TestCompetitionBallotPresentationPrivacyEditsAndFreeze(t *testing.T) {
 	if err = edit.Commit(); err != nil {
 		t.Fatalf("commit Vote edit: %v", err)
 	}
-	participation, err := storage.LoadVotingParticipation(
+	participation, err := storage.Voting().LoadVotingParticipation(
 		ctx, foundEvent.ID, competition.ID,
 	)
 	if err != nil || participation.Eligible != 2 ||
@@ -175,7 +175,7 @@ func TestCompetitionBallotPresentationPrivacyEditsAndFreeze(t *testing.T) {
 	}
 
 	foundEvent.Update().SetSelfVotePolicy(event.SelfVotePolicyNeutral).SaveX(ctx)
-	frozen, err := storage.LoadVotingWindow(ctx, foundEvent.ID, competition.ID)
+	frozen, err := storage.Voting().LoadVotingWindow(ctx, foundEvent.ID, competition.ID)
 	if err != nil || frozen.SelfVotePolicy != "Allowed" {
 		t.Fatalf("policy changed after open = %+v, %v", frozen, err)
 	}
@@ -380,7 +380,7 @@ func TestCloseVotingWindowCreatesAggregateTallyAndResultsDraft(t *testing.T) {
 	if closed.State != "Closed" {
 		t.Fatalf("closed Voting Window = %+v", closed)
 	}
-	tally, err := storage.LoadVotingTally(ctx, foundEvent.ID, competition.ID)
+	tally, err := storage.Results().LoadVotingTally(ctx, foundEvent.ID, competition.ID)
 	if err != nil {
 		t.Fatalf("load Voting Tally: %v", err)
 	}
@@ -401,7 +401,7 @@ func TestCloseVotingWindowCreatesAggregateTallyAndResultsDraft(t *testing.T) {
 		tally.Entries[2].Count != 2 {
 		t.Fatalf("Voting Tally Entries = %+v", tally.Entries)
 	}
-	draft, err := storage.LoadCompetitionResultsDraft(ctx, foundEvent.ID, competition.ID)
+	draft, err := storage.Results().LoadCompetitionResultsDraft(ctx, foundEvent.ID, competition.ID)
 	if err != nil {
 		t.Fatalf("load seeded Results Draft: %v", err)
 	}

@@ -76,7 +76,7 @@ type TimedRevealPublication struct {
 // Event with its Result Item states derived at params.At. It reads in one
 // read transaction. A failure in one Ceremony goes into the entry of that
 // Ceremony, and the scan continues with the next Ceremony.
-func (installationStore *SQLite) LoadTimedRevealCandidates(
+func (view ProgramReader) LoadTimedRevealCandidates(
 	ctx context.Context,
 	params TimedRevealScanParams,
 ) (TimedRevealScan, error) {
@@ -84,7 +84,7 @@ func (installationStore *SQLite) LoadTimedRevealCandidates(
 		return TimedRevealScan{}, err
 	}
 	return withReadTx(
-		ctx, installationStore.readClient(), "load timed Reveal candidates",
+		ctx, view.s.readClient(), "load timed Reveal candidates",
 		func(transaction *ent.Tx) (TimedRevealScan, error) {
 			return loadTimedRevealCandidates(ctx, transaction.Client(), params)
 		},

@@ -104,7 +104,7 @@ func (service *Service) Preflight(
 	if !authz.Holds(actor.Identity(), 0, authz.AdministerActiveEvent) {
 		return Preflight{}, ErrAdministratorRequired
 	}
-	state, err := service.storage.LoadActivationPreflight(actor.Context(ctx), eventID)
+	state, err := service.storage.Events().LoadActivationPreflight(actor.Context(ctx), eventID)
 	if err != nil {
 		return Preflight{}, err
 	}
@@ -193,7 +193,7 @@ func (service *Service) ActiveEvent(ctx context.Context, actor auth.Account) (Ac
 	if !authz.Holds(actor.Identity(), 0, authz.AdministerActiveEvent) {
 		return ActiveEvent{}, ErrAdministratorRequired
 	}
-	found, err := service.storage.LoadActiveEvent(actor.Context(ctx))
+	found, err := service.storage.Events().LoadActiveEvent(actor.Context(ctx))
 	if err != nil {
 		return ActiveEvent{}, err
 	}

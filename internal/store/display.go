@@ -93,7 +93,7 @@ type DisplayStatus struct {
 }
 
 // IssueDisplayEnrollment stores one short-lived, single-use enrollment offer.
-func (installation *SQLite) IssueDisplayEnrollment(
+func (view DisplaysReader) IssueDisplayEnrollment(
 	ctx context.Context,
 	params DisplayEnrollmentParams,
 ) error {
@@ -101,7 +101,7 @@ func (installation *SQLite) IssueDisplayEnrollment(
 		return err
 	}
 
-	_, err := installation.client.DisplayEnrollment.Create().
+	_, err := view.s.client.DisplayEnrollment.Create().
 		SetCodeHash(params.CodeHash).
 		SetCredentialHash(params.CredentialHash).
 		SetCreatedAt(params.CreatedAt).
@@ -189,7 +189,7 @@ func (view DisplaysTx) ClaimDisplayEnrollment(
 }
 
 // FindDisplayByCredential authenticates one persistent Display token hash.
-func (installation *SQLite) FindDisplayByCredential(
+func (view DisplaysReader) FindDisplayByCredential(
 	ctx context.Context,
 	tokenHash string,
 ) (Display, error) {
@@ -197,7 +197,7 @@ func (installation *SQLite) FindDisplayByCredential(
 		return Display{}, err
 	}
 
-	credential, err := installation.reader.DisplayCredential.Query().Where(
+	credential, err := view.s.reader.DisplayCredential.Query().Where(
 		displaycredential.TokenHashEQ(tokenHash),
 		displaycredential.RevokedAtIsNil(),
 	).WithDisplay().Only(ctx)
@@ -295,23 +295,23 @@ func (view DisplaysTx) AssignDisplay(
 }
 
 // LoadDisplayStatus returns one Display's Assignment for only the Active Event.
-func (installation *SQLite) LoadDisplayStatus(
+func (view DisplaysReader) LoadDisplayStatus(
 	ctx context.Context,
 	displayID int,
 ) (DisplayStatus, error) {
-	found, err := installation.readClient().Display.Get(ctx, displayID)
+	found, err := view.s.readClient().Display.Get(ctx, displayID)
 	if ent.IsNotFound(err) {
 		return DisplayStatus{}, ErrDisplayNotFound
 	}
 	if err != nil {
 		return DisplayStatus{}, opaqueError("load Display status", err)
 	}
-	routing, err := loadDisplayRouting(ctx, installation.readClient())
+	routing, err := loadDisplayRouting(ctx, view.s.readClient())
 	if err != nil {
 		return DisplayStatus{}, err
 	}
 	inputs, err := loadDisplayStatusInputs(
-		ctx, installation.readClient(), routing, []*ent.Display{found},
+		ctx, view.s.readClient(), routing, []*ent.Display{found},
 	)
 	if err != nil {
 		return DisplayStatus{}, err
@@ -320,7 +320,7 @@ func (installation *SQLite) LoadDisplayStatus(
 }
 
 // ListDisplayStatuses returns one snapshot's Active Event and crew-visible Assignment summaries.
-func (installation *SQLite) ListDisplayStatuses(ctx context.Context) (int, []DisplayStatus, error) {
+func (view DisplaysReader) ListDisplayStatuses(ctx context.Context) (int, []DisplayStatus, error) {
 	if err := requireActor(ctx, "SQLite.ListDisplayStatuses"); err != nil {
 		return 0, []DisplayStatus(nil), err
 	}
@@ -329,7 +329,7 @@ func (installation *SQLite) ListDisplayStatuses(ctx context.Context) (int, []Dis
 		activeEventID int
 		statuses      []DisplayStatus
 	}
-	found, err := withReadTx(ctx, installation.readClient(), "Display status snapshot", func(transaction *ent.Tx) (snapshot, error) {
+	found, err := withReadTx(ctx, view.s.readClient(), "Display status snapshot", func(transaction *ent.Tx) (snapshot, error) {
 		client := transaction.Client()
 		routing, err := loadDisplayRouting(ctx, client)
 		if err != nil {
@@ -550,7 +550,7 @@ func displayStatus(
 func DisplayTargetID(displayID int) string { return strconv.Itoa(displayID) }
 
 // PendingDisplayEnrollment reports whether exact enrollment material remains usable.
-func (installation *SQLite) PendingDisplayEnrollment(
+func (view DisplaysReader) PendingDisplayEnrollment(
 	ctx context.Context,
 	codeHash string,
 	credentialHash string,
@@ -560,7 +560,7 @@ func (installation *SQLite) PendingDisplayEnrollment(
 		return time.Time{}, false, err
 	}
 
-	found, err := installation.client.DisplayEnrollment.Query().Where(
+	found, err := view.s.client.DisplayEnrollment.Query().Where(
 		displayenrollment.CodeHashEQ(codeHash),
 		displayenrollment.CredentialHashEQ(credentialHash),
 		displayenrollment.UsedAtIsNil(),

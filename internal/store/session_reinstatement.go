@@ -63,7 +63,7 @@ type ReinstateSessionResult struct {
 }
 
 // PreviewReinstateSession computes placement effects without mutation.
-func (installationStore *SQLite) PreviewReinstateSession(
+func (view SessionsReader) PreviewReinstateSession(
 	ctx context.Context,
 	eventID int,
 	sessionID int,
@@ -75,7 +75,7 @@ func (installationStore *SQLite) PreviewReinstateSession(
 		return ReinstatePreview{}, err
 	}
 
-	return withReadTx(ctx, installationStore.client, "Reinstate Session preview", func(transaction *ent.Tx) (ReinstatePreview, error) {
+	return withReadTx(ctx, view.s.client, "Reinstate Session preview", func(transaction *ent.Tx) (ReinstatePreview, error) {
 		return previewReinstateSession(
 			ctx, transaction.Client(), eventID, sessionID,
 			forecastStart, laneIDs, locationIDs,

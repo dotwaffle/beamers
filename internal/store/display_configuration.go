@@ -53,7 +53,7 @@ func (view EventsTx) UpdateDisplayConfiguration(
 }
 
 // FindDisplayConfiguration returns presentation only to Event crew.
-func (installation *SQLite) FindDisplayConfiguration(
+func (view EventsReader) FindDisplayConfiguration(
 	ctx context.Context,
 	accountID int,
 	eventID int,
@@ -62,7 +62,7 @@ func (installation *SQLite) FindDisplayConfiguration(
 		return DisplayConfigurationState{}, err
 	}
 
-	found, err := installation.client.Event.Query().Where(
+	found, err := view.s.client.Event.Query().Where(
 		event.IDEQ(eventID),
 		event.HasGrantsWith(eventgrant.AccountIDEQ(accountID)),
 	).Only(ctx)

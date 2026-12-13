@@ -32,7 +32,7 @@ func countDisplayStatusStatements(t *testing.T, scale int) int64 {
 	fixture := buildPublicScheduleFixture(t, client, scale)
 	buildDisplayStatusFixture(t, client, fixture, scale)
 	before := driver.statements.Load()
-	activeEventID, statuses, err := installationStore.ListDisplayStatuses(hostMaintenanceContext(t.Context()))
+	activeEventID, statuses, err := installationStore.Displays().ListDisplayStatuses(hostMaintenanceContext(t.Context()))
 	if err != nil {
 		t.Fatalf("list Display statuses at scale %d: %v", scale, err)
 	}

@@ -308,7 +308,7 @@ func TestAccountCompetitionSubmissionsHonorPolicyOwnershipAndReopenWindows(t *te
 	}
 	rollbackSubmissionTestCommand(t, privateCreate)
 
-	firstView, err := installation.LoadAccountCompetitionSubmissions(
+	firstView, err := installation.Competition().LoadAccountCompetitionSubmissions(
 		hostMaintenanceContext(t.Context()),
 		firstAccount.ID,
 		deadline.Add(time.Minute),
@@ -317,7 +317,7 @@ func TestAccountCompetitionSubmissionsHonorPolicyOwnershipAndReopenWindows(t *te
 		firstView[0].Entries[0].ID != entry.ID || firstView[0].CanCreate {
 		t.Fatalf("first Account submissions = %+v, %v", firstView, err)
 	}
-	secondView, err := installation.LoadAccountCompetitionSubmissions(
+	secondView, err := installation.Competition().LoadAccountCompetitionSubmissions(
 		hostMaintenanceContext(t.Context()),
 		secondAccount.ID,
 		deadline.Add(time.Minute),

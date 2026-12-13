@@ -45,7 +45,7 @@ func (view AccountsService) SetupRequired(ctx context.Context) (bool, error) {
 	if view.s.storageDegraded() {
 		return false, ErrStorageDegraded
 	}
-	return view.s.storage.SetupRequired(ctx)
+	return view.s.storage.Access().SetupRequired(ctx)
 }
 
 // BootstrapAdministrator consumes a bootstrap credential and creates the first
@@ -126,7 +126,7 @@ func (view AccountsService) RegistrationOpen(ctx context.Context) (bool, error) 
 	if view.s.storageDegraded() {
 		return false, ErrStorageDegraded
 	}
-	return view.s.storage.RegistrationOpen(ctx)
+	return view.s.storage.Access().RegistrationOpen(ctx)
 }
 
 // SetRegistrationOpen updates the installation Registration Policy.
@@ -141,7 +141,7 @@ func (view AccountsService) SetRegistrationOpen(
 	if !actor.Administrator {
 		return ErrAdministratorRequired
 	}
-	return view.s.storage.SetRegistrationOpen(actor.Context(ctx), open)
+	return view.s.storage.Access().SetRegistrationOpen(actor.Context(ctx), open)
 }
 
 // Register creates one visitor Account without requiring email.
@@ -167,7 +167,7 @@ func (view AccountsService) Register(
 	if err != nil {
 		return Account{}, err
 	}
-	created, err := view.s.storage.RegisterAccount(
+	created, err := view.s.storage.Access().RegisterAccount(
 		systemactor.NewContext(ctx, systemactor.PublicVisitor),
 		store.CreateAccountParams{
 			Name:               displayName,
@@ -184,7 +184,7 @@ func (view AccountsService) Register(
 
 // Profile returns the authenticated Account's private Profile settings.
 func (view ProfilesService) Profile(ctx context.Context, actor Account) (Profile, error) {
-	found, exists, err := view.s.storage.AccountProfile(actor.Context(ctx), actor.ID)
+	found, exists, err := view.s.storage.Access().AccountProfile(actor.Context(ctx), actor.ID)
 	if err != nil {
 		return Profile{}, err
 	}
@@ -192,7 +192,7 @@ func (view ProfilesService) Profile(ctx context.Context, actor Account) (Profile
 	if exists {
 		result = profile(found)
 	}
-	available, err := view.s.storage.ReleasedProfileEntries(actor.Context(ctx))
+	available, err := view.s.storage.Access().ReleasedProfileEntries(actor.Context(ctx))
 	if err != nil {
 		return Profile{}, err
 	}
@@ -221,7 +221,7 @@ func (view ProfilesService) PublicProfile(
 		return Profile{}, false, nil
 	}
 	ctx = systemactor.NewContext(ctx, systemactor.PublicVisitor)
-	found, ok, err := view.s.storage.PublicProfile(ctx, normalizedHandle)
+	found, ok, err := view.s.storage.Access().PublicProfile(ctx, normalizedHandle)
 	if err != nil || !ok {
 		return Profile{}, ok, err
 	}
@@ -591,7 +591,7 @@ func (view AccountsService) ListAccounts(
 	if !actor.Administrator {
 		return nil, ErrAdministratorRequired
 	}
-	found, err := view.s.storage.ListAccounts(actor.Context(ctx))
+	found, err := view.s.storage.Access().ListAccounts(actor.Context(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -641,7 +641,7 @@ func (view ProfilesService) SetReducedEffects(
 	if err != nil {
 		return err
 	}
-	return view.s.storage.SetAccountReducedEffects(
+	return view.s.storage.Access().SetAccountReducedEffects(
 		authenticated.Context(ctx), authenticated.ID, enabled,
 	)
 }
@@ -655,7 +655,7 @@ func (view ProfilesService) ReducedEffects(
 	if err != nil {
 		return false, err
 	}
-	return view.s.storage.AccountReducedEffects(authenticated.Context(ctx), authenticated.ID)
+	return view.s.storage.Access().AccountReducedEffects(authenticated.Context(ctx), authenticated.ID)
 }
 
 func (service *Service) newWebAuthnUserHandle() ([]byte, error) {

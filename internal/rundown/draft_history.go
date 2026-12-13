@@ -42,7 +42,7 @@ func (queries *Queries) DraftHistory(
 	if !canReadEvent(actor, eventID) {
 		return DraftHistory{}, ErrEventAccessDenied
 	}
-	state, err := queries.storage.LoadDraftHistoryState(actor.Context(ctx), eventID)
+	state, err := queries.storage.Rundown().LoadDraftHistoryState(actor.Context(ctx), eventID)
 	if err != nil {
 		return DraftHistory{}, err
 	}

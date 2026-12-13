@@ -618,7 +618,7 @@ func (service *Service) ControlView(
 	defer service.releaseControl(sessionID, owned)
 	owned.mu.Lock()
 	defer owned.mu.Unlock()
-	snapshot, err := service.storage.LoadProgramControlSnapshot(
+	snapshot, err := service.storage.Program().LoadProgramControlSnapshot(
 		actor.Context(ctx), eventID, sessionID, now,
 	)
 	if err != nil {

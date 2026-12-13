@@ -95,7 +95,7 @@ type SaveAttachmentVersionParams struct {
 }
 
 // AccountOwnsUploadTarget reports exact Account ownership without exposing the target.
-func (installation *SQLite) AccountOwnsUploadTarget(
+func (view CompetitionReader) AccountOwnsUploadTarget(
 	ctx context.Context,
 	eventID int,
 	targetType UploadTargetKind,
@@ -107,7 +107,7 @@ func (installation *SQLite) AccountOwnsUploadTarget(
 
 	return accountOwnsUploadTarget(
 		ctx,
-		installation.client,
+		view.s.client,
 		eventID,
 		targetType,
 		targetID,
@@ -498,7 +498,7 @@ func (transaction *CommandTx) requireAccountAttachmentQuota(
 }
 
 // LoadAttachmentVersion returns one exact immutable version for its Event.
-func (installation *SQLite) LoadAttachmentVersion(
+func (view CompetitionReader) LoadAttachmentVersion(
 	ctx context.Context,
 	eventID, versionID int,
 ) (AttachmentVersion, error) {
@@ -506,7 +506,7 @@ func (installation *SQLite) LoadAttachmentVersion(
 		return AttachmentVersion{}, err
 	}
 
-	version, err := installation.client.AttachmentVersion.Query().
+	version, err := view.s.client.AttachmentVersion.Query().
 		Where(attachmentversion.IDEQ(versionID)).
 		WithAttachment().
 		Only(ctx)
@@ -524,7 +524,7 @@ func (installation *SQLite) LoadAttachmentVersion(
 }
 
 // LoadCompetitionAttachmentCrewState returns private file state without file bytes.
-func (installation *SQLite) LoadCompetitionAttachmentCrewState(
+func (view CompetitionReader) LoadCompetitionAttachmentCrewState(
 	ctx context.Context,
 	eventID, sessionID int,
 ) (CompetitionAttachmentCrewState, error) {
@@ -532,7 +532,7 @@ func (installation *SQLite) LoadCompetitionAttachmentCrewState(
 		return CompetitionAttachmentCrewState{}, err
 	}
 
-	foundEvent, err := installation.client.Event.Query().
+	foundEvent, err := view.s.client.Event.Query().
 		Where(event.IDEQ(eventID)).
 		Only(ctx)
 	if ent.IsNotFound(err) {
@@ -542,7 +542,7 @@ func (installation *SQLite) LoadCompetitionAttachmentCrewState(
 		return CompetitionAttachmentCrewState{},
 			opaqueError("load Event Attachment crew state", err)
 	}
-	foundSession, err := installation.client.Session.Query().
+	foundSession, err := view.s.client.Session.Query().
 		Where(session.IDEQ(sessionID), session.EventIDEQ(eventID)).
 		Only(ctx)
 	if ent.IsNotFound(err) {
@@ -552,7 +552,7 @@ func (installation *SQLite) LoadCompetitionAttachmentCrewState(
 		return CompetitionAttachmentCrewState{},
 			opaqueError("load Competition Attachment crew state", err)
 	}
-	entries, err := installation.client.CompetitionEntry.Query().
+	entries, err := view.s.client.CompetitionEntry.Query().
 		Where(
 			competitionentry.EventIDEQ(eventID),
 			competitionentry.CompetitionSessionIDEQ(sessionID),
@@ -573,7 +573,7 @@ func (installation *SQLite) LoadCompetitionAttachmentCrewState(
 	if len(entryIDs) == 0 {
 		return result, nil
 	}
-	versions, err := installation.client.AttachmentVersion.Query().
+	versions, err := view.s.client.AttachmentVersion.Query().
 		Where(attachmentversion.HasAttachmentWith(
 			attachment.EventIDEQ(eventID),
 			attachment.OwnerTypeEQ(attachment.OwnerTypeEntry),
@@ -595,7 +595,7 @@ func (installation *SQLite) LoadCompetitionAttachmentCrewState(
 		}
 		result.Versions = append(result.Versions, attachmentVersion(logical, version))
 	}
-	windows, err := installation.client.ReopenWindow.Query().
+	windows, err := view.s.client.ReopenWindow.Query().
 		Where(
 			reopenwindow.EventIDEQ(eventID),
 			reopenwindow.TargetTypeEQ(reopenwindow.TargetTypeEntry),
@@ -615,7 +615,7 @@ func (installation *SQLite) LoadCompetitionAttachmentCrewState(
 }
 
 // LoadReopenWindows returns retained windows for one exact Attachment owner.
-func (installation *SQLite) LoadReopenWindows(
+func (view CompetitionReader) LoadReopenWindows(
 	ctx context.Context,
 	eventID int,
 	targetType UploadTargetKind,
@@ -625,7 +625,7 @@ func (installation *SQLite) LoadReopenWindows(
 		return []ReopenWindow(nil), err
 	}
 
-	windows, err := installation.client.ReopenWindow.Query().
+	windows, err := view.s.client.ReopenWindow.Query().
 		Where(
 			reopenwindow.EventIDEQ(eventID),
 			reopenwindow.TargetTypeEQ(reopenwindow.TargetType(targetType)),
@@ -644,7 +644,7 @@ func (installation *SQLite) LoadReopenWindows(
 }
 
 // LoadAccountAttachmentState returns file metadata for only one Account's submitted content.
-func (installation *SQLite) LoadAccountAttachmentState(
+func (view CompetitionReader) LoadAccountAttachmentState(
 	ctx context.Context,
 	accountID int,
 ) (AccountAttachmentState, error) {
@@ -652,7 +652,7 @@ func (installation *SQLite) LoadAccountAttachmentState(
 		return AccountAttachmentState{}, err
 	}
 
-	entries, err := installation.client.CompetitionEntry.Query().
+	entries, err := view.s.client.CompetitionEntry.Query().
 		Where(competitionentry.SubmitterAccountIDEQ(accountID)).
 		Order(ent.Asc(competitionentry.FieldID)).
 		All(ctx)
@@ -666,7 +666,7 @@ func (installation *SQLite) LoadAccountAttachmentState(
 	for _, entry := range entries {
 		entryIDs = append(entryIDs, entry.ID)
 	}
-	presentations, err := installation.LoadAccountPresentationSubmissions(
+	presentations, err := view.s.Presentation().LoadAccountPresentationSubmissions(
 		ctx,
 		accountID,
 	)
@@ -693,7 +693,7 @@ func (installation *SQLite) LoadAccountAttachmentState(
 			attachment.OwnerIDIn(presentationIDs...),
 		))
 	}
-	versions, err := installation.client.AttachmentVersion.Query().
+	versions, err := view.s.client.AttachmentVersion.Query().
 		Where(attachmentversion.HasAttachmentWith(
 			attachment.Or(attachmentOwners...),
 		)).
@@ -737,7 +737,7 @@ func (installation *SQLite) LoadAccountAttachmentState(
 			reopenwindow.TargetIDIn(presentationIDs...),
 		))
 	}
-	windows, err := installation.client.ReopenWindow.Query().
+	windows, err := view.s.client.ReopenWindow.Query().
 		Where(reopenwindow.Or(windowOwners...)).
 		Order(ent.Asc(reopenwindow.FieldID)).
 		All(ctx)
@@ -758,7 +758,7 @@ func (installation *SQLite) LoadAccountAttachmentState(
 }
 
 // ReferencedAttachmentStorageKeys lists every committed immutable file key.
-func (installation *SQLite) ReferencedAttachmentStorageKeys(
+func (view CompetitionReader) ReferencedAttachmentStorageKeys(
 	ctx context.Context,
 ) ([]string, error) {
 	if err := requireActor(ctx, "SQLite.ReferencedAttachmentStorageKeys"); err != nil {
@@ -766,7 +766,7 @@ func (installation *SQLite) ReferencedAttachmentStorageKeys(
 	}
 
 	var keys []string
-	if err := installation.client.AttachmentVersion.Query().
+	if err := view.s.client.AttachmentVersion.Query().
 		Unique(true).
 		Select(attachmentversion.FieldStorageKey).
 		Scan(ctx, &keys); err != nil {

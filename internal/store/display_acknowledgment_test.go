@@ -32,7 +32,7 @@ func TestFrameAcknowledgmentAcceptsAReplacementAtOnePosition(t *testing.T) {
 		PublishedRevision: 3, UrgentNoticeID: 7, UrgentNoticeRevision: 1,
 		AppliedAt: start, ClockOffsetMilliseconds: 4, ClockUncertaintyMilliseconds: 9,
 	}
-	if err := installationStore.RecordDisplayFrameAcknowledgment(ctx, credentialHash, applied, true); err != nil {
+	if err := installationStore.Displays().RecordDisplayFrameAcknowledgment(ctx, credentialHash, applied, true); err != nil {
 		t.Fatalf("record first frame: %v", err)
 	}
 	stored := func() DisplayAcknowledgment {
@@ -47,7 +47,7 @@ func TestFrameAcknowledgmentAcceptsAReplacementAtOnePosition(t *testing.T) {
 	replaced := applied
 	replaced.UrgentNoticeID, replaced.UrgentNoticeRevision = 8, 1
 	replaced.AppliedAt = start.Add(time.Second)
-	if err := installationStore.RecordDisplayFrameAcknowledgment(ctx, credentialHash, replaced, true); err != nil {
+	if err := installationStore.Displays().RecordDisplayFrameAcknowledgment(ctx, credentialHash, replaced, true); err != nil {
 		t.Fatalf("record replaced Override at one position: %v", err)
 	}
 	if got := stored(); got.UrgentNoticeID != 8 || !got.AppliedAt.Equal(replaced.AppliedAt) {
@@ -56,7 +56,7 @@ func TestFrameAcknowledgmentAcceptsAReplacementAtOnePosition(t *testing.T) {
 	// A fresh frame with an identical state and health renews AppliedAt.
 	renewed := replaced
 	renewed.AppliedAt = start.Add(2 * time.Second)
-	if err := installationStore.RecordDisplayFrameAcknowledgment(ctx, credentialHash, renewed, true); err != nil {
+	if err := installationStore.Displays().RecordDisplayFrameAcknowledgment(ctx, credentialHash, renewed, true); err != nil {
 		t.Fatalf("record identical fresh frame: %v", err)
 	}
 	if got := stored(); !got.AppliedAt.Equal(renewed.AppliedAt) {
@@ -69,7 +69,7 @@ func TestFrameAcknowledgmentAcceptsAReplacementAtOnePosition(t *testing.T) {
 	retry.StreamPosition = 6
 	retry.AppliedAt = start.Add(time.Hour)
 	retry.ClockOffsetMilliseconds, retry.RendererUnstable = -12, true
-	if err := installationStore.RecordDisplayFrameAcknowledgment(ctx, credentialHash, retry, false); err != nil {
+	if err := installationStore.Displays().RecordDisplayFrameAcknowledgment(ctx, credentialHash, retry, false); err != nil {
 		t.Fatalf("record retry: %v", err)
 	}
 	got := stored()
@@ -84,12 +84,12 @@ func TestFrameAcknowledgmentAcceptsAReplacementAtOnePosition(t *testing.T) {
 	// stream it is not.
 	lower := renewed
 	lower.StreamPosition = 4
-	if err := installationStore.RecordDisplayFrameAcknowledgment(ctx, credentialHash, lower, true); !errors.Is(err, ErrDisplayAcknowledgmentRegression) {
+	if err := installationStore.Displays().RecordDisplayFrameAcknowledgment(ctx, credentialHash, lower, true); !errors.Is(err, ErrDisplayAcknowledgmentRegression) {
 		t.Fatalf("lower position error = %v, want a regression", err)
 	}
 	restarted := lower
 	restarted.StreamID = "restarted"
-	if err := installationStore.RecordDisplayFrameAcknowledgment(ctx, credentialHash, restarted, true); err != nil {
+	if err := installationStore.Displays().RecordDisplayFrameAcknowledgment(ctx, credentialHash, restarted, true); err != nil {
 		t.Fatalf("record frame of a restarted process: %v", err)
 	}
 
@@ -97,10 +97,10 @@ func TestFrameAcknowledgmentAcceptsAReplacementAtOnePosition(t *testing.T) {
 	// unknown credential.
 	other := renewed
 	other.DisplayID = display.ID + 1
-	if err := installationStore.RecordDisplayFrameAcknowledgment(ctx, credentialHash, other, true); !errors.Is(err, ErrDisplayCredential) {
+	if err := installationStore.Displays().RecordDisplayFrameAcknowledgment(ctx, credentialHash, other, true); !errors.Is(err, ErrDisplayCredential) {
 		t.Fatalf("other Display ID error = %v, want ErrDisplayCredential", err)
 	}
-	if err := installationStore.RecordDisplayFrameAcknowledgment(ctx, strings.Repeat("e", 64), renewed, true); !errors.Is(err, ErrDisplayCredential) {
+	if err := installationStore.Displays().RecordDisplayFrameAcknowledgment(ctx, strings.Repeat("e", 64), renewed, true); !errors.Is(err, ErrDisplayCredential) {
 		t.Fatalf("unknown credential error = %v, want ErrDisplayCredential", err)
 	}
 }

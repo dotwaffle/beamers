@@ -355,7 +355,7 @@ func TestAuthenticationCredentialsExpire(t *testing.T) {
 	if created.Name != "Ada Admin" || !created.Administrator {
 		t.Errorf("created Account = %+v, want Ada Admin Administrator", created)
 	}
-	_, err = installation.FindAccountSession(
+	_, err = installation.Access().FindAccountSession(
 		hostMaintenanceContext(t.Context()),
 		sessionHash,
 		bootstrapTime.Add(2*time.Minute),

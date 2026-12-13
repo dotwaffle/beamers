@@ -182,9 +182,9 @@ func New(config Config) (*Service, error) {
 // build already made at this Schedule stream cursor.
 func (service *Service) publicSchedule(ctx context.Context) (store.PublicScheduleState, error) {
 	if service.streamPosition == nil {
-		return service.storage.LoadPublicSchedule(ctx)
+		return service.storage.Rundown().LoadPublicSchedule(ctx)
 	}
-	return service.cache.Load(ctx, service.streamPosition(), service.storage.LoadPublicSchedule)
+	return service.cache.Load(ctx, service.streamPosition(), service.storage.Rundown().LoadPublicSchedule)
 }
 
 // Current returns the Active Event's cacheable public Schedule snapshot.
@@ -217,7 +217,7 @@ func (service *Service) personalize(
 	accountID int,
 	favoritesOnly bool,
 ) (Snapshot, error) {
-	favoriteIDs, err := service.storage.FavoriteSessionIDs(ctx, accountID)
+	favoriteIDs, err := service.storage.Rundown().FavoriteSessionIDs(ctx, accountID)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -652,7 +652,7 @@ func (service *Service) SetFavorite(
 	if !found {
 		return ErrSessionUnavailable
 	}
-	return service.storage.SetFavoriteSession(ctx, accountID, sessionID, favorite)
+	return service.storage.Rundown().SetFavoriteSession(ctx, accountID, sessionID, favorite)
 }
 
 // Path returns the stable public deep link for a Session identity.

@@ -40,7 +40,7 @@ type ActiveEventState struct {
 }
 
 // LoadActivationPreflight returns all current durable inputs to Activation Preflight.
-func (installationStore *SQLite) LoadActivationPreflight(
+func (view EventsReader) LoadActivationPreflight(
 	ctx context.Context,
 	eventID int,
 ) (ActivationPreflightState, error) {
@@ -48,7 +48,7 @@ func (installationStore *SQLite) LoadActivationPreflight(
 		return ActivationPreflightState{}, err
 	}
 
-	return loadActivationPreflight(ctx, installationStore.client, eventID)
+	return loadActivationPreflight(ctx, view.s.client, eventID)
 }
 
 // LoadActivationPreflight returns current durable inputs inside this command transaction.
@@ -191,12 +191,12 @@ func (view EventsTx) ActivateEvent(
 }
 
 // LoadActiveEvent returns the current installation-wide live routing designation.
-func (installationStore *SQLite) LoadActiveEvent(ctx context.Context) (ActiveEventState, error) {
+func (view EventsReader) LoadActiveEvent(ctx context.Context) (ActiveEventState, error) {
 	if err := requireActor(ctx, "SQLite.LoadActiveEvent"); err != nil {
 		return ActiveEventState{}, err
 	}
 
-	found, err := installationStore.client.Installation.Query().
+	found, err := view.s.client.Installation.Query().
 		Where(installation.ActiveEventIDNotNil()).
 		Only(ctx)
 	if ent.IsNotFound(err) {

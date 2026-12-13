@@ -155,7 +155,7 @@ func TestAttachmentReleasePolicyEligibilityHoldAndCue(t *testing.T) {
 		t.Fatalf("cue-governed files released early = %v", released)
 	}
 
-	preview, err := installationStore.PreviewEventAttachmentReleaseCue(
+	preview, err := installationStore.Competition().PreviewEventAttachmentReleaseCue(
 		producerContext, event.ID,
 	)
 	if err != nil {
@@ -184,7 +184,7 @@ func TestAttachmentReleasePolicyEligibilityHoldAndCue(t *testing.T) {
 	if err = stale.Rollback(); err != nil {
 		t.Fatalf("roll back changed Event Release Cue preview: %v", err)
 	}
-	preview, err = installationStore.PreviewEventAttachmentReleaseCue(
+	preview, err = installationStore.Competition().PreviewEventAttachmentReleaseCue(
 		producerContext, event.ID,
 	)
 	if err != nil || preview.BlockedByUnresolvedEntries {
@@ -203,7 +203,7 @@ func TestAttachmentReleasePolicyEligibilityHoldAndCue(t *testing.T) {
 	if fired.CueAt.IsZero() || fired.Revision != 1 {
 		t.Fatalf("Event Release Cue = %+v", fired)
 	}
-	repeatedPreview, err := installationStore.PreviewEventAttachmentReleaseCue(
+	repeatedPreview, err := installationStore.Competition().PreviewEventAttachmentReleaseCue(
 		producerContext, event.ID,
 	)
 	if err != nil {

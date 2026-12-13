@@ -141,7 +141,7 @@ func votingWindow(found *ent.Session, foundEvent *ent.Event, title string) Votin
 }
 
 // LoadVotingWindow returns value-free Competition configuration to Crew.
-func (installation *SQLite) LoadVotingWindow(
+func (view VotingReader) LoadVotingWindow(
 	ctx context.Context,
 	eventID, sessionID int,
 ) (VotingWindow, error) {
@@ -150,7 +150,7 @@ func (installation *SQLite) LoadVotingWindow(
 	}
 
 	found, foundEvent, version, err := votingCompetition(
-		ctx, installation.client.Session.Query(), eventID, sessionID,
+		ctx, view.s.client.Session.Query(), eventID, sessionID,
 	)
 	if err != nil {
 		return VotingWindow{}, err
@@ -383,7 +383,7 @@ func (transaction *CommandTx) createVotingTally(
 }
 
 // LoadVotingTally returns aggregate evidence without Account-level Votes.
-func (installation *SQLite) LoadVotingTally(
+func (view ResultsReader) LoadVotingTally(
 	ctx context.Context,
 	eventID, sessionID int,
 ) (VotingTally, error) {
@@ -391,7 +391,7 @@ func (installation *SQLite) LoadVotingTally(
 		return VotingTally{}, err
 	}
 
-	found, err := installation.client.VotingTally.Query().Where(
+	found, err := view.s.client.VotingTally.Query().Where(
 		votingtally.EventIDEQ(eventID),
 		votingtally.CompetitionSessionIDEQ(sessionID),
 	).Only(ctx)
@@ -572,7 +572,7 @@ func (transaction *CommandTx) loadBallot(
 }
 
 // LoadBallot returns one complete private Account snapshot.
-func (installation *SQLite) LoadBallot(
+func (view VotingReader) LoadBallot(
 	ctx context.Context,
 	eventID, sessionID, accountID int,
 ) (Ballot, error) {
@@ -581,7 +581,7 @@ func (installation *SQLite) LoadBallot(
 	}
 
 	found, foundEvent, version, err := votingCompetition(
-		ctx, installation.client.Session.Query(), eventID, sessionID,
+		ctx, view.s.client.Session.Query(), eventID, sessionID,
 	)
 	if err != nil {
 		return Ballot{}, err
@@ -590,14 +590,14 @@ func (installation *SQLite) LoadBallot(
 		found.VotingWindowState != session.VotingWindowStateClosed {
 		return Ballot{}, ErrVotingWindowState
 	}
-	eligible, err := votingEligible(ctx, installation.client, eventID, accountID)
+	eligible, err := votingEligible(ctx, view.s.client, eventID, accountID)
 	if err != nil {
 		return Ballot{}, err
 	}
 	if !eligible {
 		return Ballot{}, ErrVotingIneligible
 	}
-	entries, err := ballotEntries(ctx, installation.client, found, accountID)
+	entries, err := ballotEntries(ctx, view.s.client, found, accountID)
 	if err != nil {
 		return Ballot{}, err
 	}
@@ -605,7 +605,7 @@ func (installation *SQLite) LoadBallot(
 }
 
 // ListOpenBallots returns only eligible, currently open Competition links.
-func (installation *SQLite) ListOpenBallots(
+func (view VotingReader) ListOpenBallots(
 	ctx context.Context,
 	accountID int,
 ) ([]VotingWindow, error) {
@@ -613,7 +613,7 @@ func (installation *SQLite) ListOpenBallots(
 		return []VotingWindow(nil), err
 	}
 
-	eligibilities, err := installation.client.VotingEligibility.Query().
+	eligibilities, err := view.s.client.VotingEligibility.Query().
 		Where(votingeligibility.AccountIDEQ(accountID)).
 		All(ctx)
 	if err != nil {
@@ -626,7 +626,7 @@ func (installation *SQLite) ListOpenBallots(
 	if len(eventIDs) == 0 {
 		return nil, nil
 	}
-	sessions, err := installation.client.Session.Query().Where(
+	sessions, err := view.s.client.Session.Query().Where(
 		session.EventIDIn(eventIDs...),
 		session.VotingWindowStateEQ(session.VotingWindowStateOpen),
 	).WithEvent().WithPublishedVersions(func(versions *ent.SessionPublishedVersionQuery) {
@@ -649,7 +649,7 @@ func (installation *SQLite) ListOpenBallots(
 }
 
 // LoadVotingParticipation returns aggregate counts without Vote values.
-func (installation *SQLite) LoadVotingParticipation(
+func (view VotingReader) LoadVotingParticipation(
 	ctx context.Context,
 	eventID, sessionID int,
 ) (VotingParticipation, error) {
@@ -658,18 +658,18 @@ func (installation *SQLite) LoadVotingParticipation(
 	}
 
 	found, _, _, err := votingCompetition(
-		ctx, installation.client.Session.Query(), eventID, sessionID,
+		ctx, view.s.client.Session.Query(), eventID, sessionID,
 	)
 	if err != nil {
 		return VotingParticipation{}, err
 	}
-	eligible, err := installation.client.VotingEligibility.Query().
+	eligible, err := view.s.client.VotingEligibility.Query().
 		Where(votingeligibility.EventIDEQ(eventID)).
 		Count(ctx)
 	if err != nil {
 		return VotingParticipation{}, opaqueError("count Voting Eligibility", err)
 	}
-	entries, err := installation.client.CompetitionEntry.Query().Where(
+	entries, err := view.s.client.CompetitionEntry.Query().Where(
 		competitionentry.EventIDEQ(eventID),
 		competitionentry.CompetitionSessionIDEQ(sessionID),
 		competitionentry.DispositionEQ(competitionentry.DispositionIncluded),
@@ -678,7 +678,7 @@ func (installation *SQLite) LoadVotingParticipation(
 	if err != nil {
 		return VotingParticipation{}, opaqueError("count votable Entries", err)
 	}
-	votes, err := installation.client.Vote.Query().
+	votes, err := view.s.client.Vote.Query().
 		Where(vote.CompetitionSessionIDEQ(sessionID)).
 		All(ctx)
 	if err != nil {

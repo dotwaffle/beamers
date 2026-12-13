@@ -22,7 +22,7 @@ func TestReadOnlyLoadsDoNotQueueBehindTheWriter(t *testing.T) {
 		{
 			name: "public Schedule",
 			load: func(ctx context.Context, installationStore *SQLite, _ int) error {
-				_, err := installationStore.LoadPublicSchedule(ctx)
+				_, err := installationStore.Rundown().LoadPublicSchedule(ctx)
 				return err
 			},
 		},
@@ -36,14 +36,14 @@ func TestReadOnlyLoadsDoNotQueueBehindTheWriter(t *testing.T) {
 		{
 			name: "Display Locations",
 			load: func(ctx context.Context, installationStore *SQLite, eventID int) error {
-				_, err := installationStore.LoadDisplayLocations(ctx, eventID)
+				_, err := installationStore.Rundown().LoadDisplayLocations(ctx, eventID)
 				return err
 			},
 		},
 		{
 			name: "Display statuses",
 			load: func(ctx context.Context, installationStore *SQLite, _ int) error {
-				_, _, err := installationStore.ListDisplayStatuses(ctx)
+				_, _, err := installationStore.Displays().ListDisplayStatuses(ctx)
 				return err
 			},
 		},

@@ -375,7 +375,7 @@ func (service *Service) Authenticate(ctx context.Context, credential string) err
 		return ErrDisplayAuthentication
 	}
 	ctx = systemactor.NewContext(ctx, systemactor.Display)
-	if _, err := service.storage.FindDisplayByCredential(ctx, digest(credential)); err != nil {
+	if _, err := service.storage.Displays().FindDisplayByCredential(ctx, digest(credential)); err != nil {
 		if errors.Is(err, store.ErrDisplayCredential) {
 			return ErrDisplayAuthentication
 		}
@@ -432,7 +432,7 @@ func (service *Service) capture(
 	credentialHash string,
 	at time.Time,
 ) (capturedState, error) {
-	found, err := service.storage.LoadDisplaySnapshot(ctx, credentialHash, at)
+	found, err := service.storage.Displays().LoadDisplaySnapshot(ctx, credentialHash, at)
 	loadErr := err
 	if service.emergency != nil {
 		found, err = service.emergency.ProjectDisplaySnapshot(credentialHash, found, err, at)
@@ -754,7 +754,7 @@ func (service *Service) List(
 	actor auth.Account,
 	ledger DeliveryLedger,
 ) ([]Status, error) {
-	activeEventID, stored, err := service.storage.ListDisplayStatuses(actor.Context(ctx))
+	activeEventID, stored, err := service.storage.Displays().ListDisplayStatuses(actor.Context(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -901,7 +901,7 @@ func (service *Service) EnrollmentForBrowser(
 	ctx = systemactor.NewContext(ctx, systemactor.Display)
 	now := service.now().UTC()
 	if validEnrollmentCode(code) && validDisplayToken(credential) {
-		expiresAt, pending, err := service.storage.PendingDisplayEnrollment(
+		expiresAt, pending, err := service.storage.Displays().PendingDisplayEnrollment(
 			ctx, digest(code), digest(credential), now,
 		)
 		if err != nil {
@@ -937,7 +937,7 @@ func (service *Service) newEnrollment(ctx context.Context, now time.Time) (Enrol
 	}
 	credential := base64.RawURLEncoding.EncodeToString(tokenBytes)
 	expiresAt := now.Add(service.enrollmentTTL)
-	if err := service.storage.IssueDisplayEnrollment(ctx, store.DisplayEnrollmentParams{
+	if err := service.storage.Displays().IssueDisplayEnrollment(ctx, store.DisplayEnrollmentParams{
 		CodeHash: digest(code), CredentialHash: digest(credential), CreatedAt: now, ExpiresAt: expiresAt,
 	}); err != nil {
 		return Enrollment{}, err

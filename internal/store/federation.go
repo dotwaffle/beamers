@@ -76,7 +76,7 @@ func (view AccessTx) LinkFederatedIdentity(
 }
 
 // ListFederatedIdentities returns provider Credential metadata for one Account.
-func (installation *SQLite) ListFederatedIdentities(
+func (view AccessReader) ListFederatedIdentities(
 	ctx context.Context,
 	accountID int,
 ) ([]FederatedIdentity, error) {
@@ -84,7 +84,7 @@ func (installation *SQLite) ListFederatedIdentities(
 		return []FederatedIdentity(nil), err
 	}
 
-	found, err := installation.client.FederatedIdentity.Query().
+	found, err := view.s.client.FederatedIdentity.Query().
 		Where(
 			federatedidentity.AccountIDEQ(accountID),
 			federatedidentity.HasAccountWith(account.DisabledAtIsNil()),
@@ -105,7 +105,7 @@ func (installation *SQLite) ListFederatedIdentities(
 }
 
 // CreateFederatedSession signs in an existing identity or atomically creates its Account.
-func (installation *SQLite) CreateFederatedSession(
+func (view AccessReader) CreateFederatedSession(
 	ctx context.Context,
 	params FederatedSessionParams,
 ) (AccountCredential, []string, bool, error) {
@@ -113,7 +113,7 @@ func (installation *SQLite) CreateFederatedSession(
 		return AccountCredential{}, []string(nil), false, err
 	}
 
-	result, err := withTx(ctx, installation.client, "federated sign-in", func(transaction *ent.Tx) (federatedSessionResult, error) {
+	result, err := withTx(ctx, view.s.client, "federated sign-in", func(transaction *ent.Tx) (federatedSessionResult, error) {
 		return createFederatedSession(ctx, transaction, params)
 	})
 	if err != nil {

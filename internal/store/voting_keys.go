@@ -36,7 +36,7 @@ type VotingKey struct {
 }
 
 // ListVotingKeys returns token-free Event inventory in issuance order.
-func (installation *SQLite) ListVotingKeys(
+func (view VotingReader) ListVotingKeys(
 	ctx context.Context,
 	eventID int,
 ) ([]VotingKey, error) {
@@ -44,7 +44,7 @@ func (installation *SQLite) ListVotingKeys(
 		return []VotingKey(nil), err
 	}
 
-	found, err := installation.reader.VotingKey.Query().
+	found, err := view.s.reader.VotingKey.Query().
 		Where(votingkey.EventIDEQ(eventID)).
 		Order(ent.Asc(votingkey.FieldID)).
 		All(ctx)

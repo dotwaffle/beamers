@@ -67,7 +67,7 @@ func TestCrewOverviewLoadsCrewOnlySessionDetails(t *testing.T) {
 		return DisplaySessionState{}
 	}
 
-	crew, err := installationStore.LoadDisplaySnapshot(ctx, credentialHash, now)
+	crew, err := installationStore.Displays().LoadDisplaySnapshot(ctx, credentialHash, now)
 	if err != nil {
 		t.Fatalf("load Crew Overview Snapshot: %v", err)
 	}
@@ -84,7 +84,7 @@ func TestCrewOverviewLoadsCrewOnlySessionDetails(t *testing.T) {
 		Where(displayassignment.ViewKeyEQ("location-signage")).CountX(ctx) != 1 {
 		t.Fatal("reassign test Display to Location Signage")
 	}
-	public, err := installationStore.LoadDisplaySnapshot(ctx, credentialHash, now)
+	public, err := installationStore.Displays().LoadDisplaySnapshot(ctx, credentialHash, now)
 	if err != nil {
 		t.Fatalf("load Location Signage Snapshot: %v", err)
 	}

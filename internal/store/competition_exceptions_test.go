@@ -109,7 +109,7 @@ func TestCompetitionEntryReplayDeferAndResolution(t *testing.T) {
 		EventID: event.ID, SessionID: competition.ID, EntryID: third.ID,
 		ExpectedEntryRevision: third.Revision, ExpectedProgramRevision: 5, Now: now,
 	})
-	channel, err := installation.LoadProgramChannel(producerContext, event.ID, competition.ID)
+	channel, err := installation.Program().LoadProgramChannel(producerContext, event.ID, competition.ID)
 	if err != nil {
 		t.Fatalf("load retry queue: %v", err)
 	}
@@ -166,7 +166,7 @@ func TestCompetitionEntryReplayDeferAndResolution(t *testing.T) {
 		t.Fatalf("commit Ready Results fixture: %v", err)
 	}
 
-	preflight, err := installation.PreflightCompetitionEnd(
+	preflight, err := installation.Competition().PreflightCompetitionEnd(
 		producerContext, event.ID, competition.ID,
 	)
 	if err != nil {
@@ -193,7 +193,7 @@ func TestCompetitionEntryReplayDeferAndResolution(t *testing.T) {
 	if err = ending.Commit(); err != nil {
 		t.Fatalf("commit confirmed End: %v", err)
 	}
-	superseded, err := installation.LoadCompetitionResultsDraft(
+	superseded, err := installation.Results().LoadCompetitionResultsDraft(
 		producerContext, event.ID, competition.ID,
 	)
 	if err != nil || superseded.Revision != 2 || superseded.Ready {
@@ -238,7 +238,7 @@ func TestCompetitionEntryReplayDeferAndResolution(t *testing.T) {
 	if !resolved.ResultsReady || !resolved.ReleaseReady {
 		t.Fatalf("resolved readiness = results %v, release %v", resolved.ResultsReady, resolved.ReleaseReady)
 	}
-	public, err := installation.LoadPublicSchedule(hostMaintenanceContext(t.Context()))
+	public, err := installation.Rundown().LoadPublicSchedule(hostMaintenanceContext(t.Context()))
 	if err != nil {
 		t.Fatalf("load public Competition resolution: %v", err)
 	}

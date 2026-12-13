@@ -656,7 +656,7 @@ func (transaction *CommandTx) rebaseDraftAfterLiveCorrection(
 // LoadSessionHistory returns Run Snapshots and amendments for authorized crew.
 // Published facts are immutable from Start; Competition Entry order is populated
 // once by the first Entry Slide Take and is immutable thereafter.
-func (installationStore *SQLite) LoadSessionHistory(
+func (view SessionsReader) LoadSessionHistory(
 	ctx context.Context,
 	eventID int,
 	sessionID int,
@@ -665,7 +665,7 @@ func (installationStore *SQLite) LoadSessionHistory(
 		return SessionHistory{}, err
 	}
 
-	identity, err := installationStore.client.Session.Query().Where(
+	identity, err := view.s.client.Session.Query().Where(
 		session.IDEQ(sessionID), session.EventIDEQ(eventID),
 	).Only(ctx)
 	if ent.IsNotFound(err) || errors.Is(err, privacy.Deny) {
@@ -693,7 +693,7 @@ func (installationStore *SQLite) LoadSessionHistory(
 			actualEnd := run.ActualEnd
 			found.ActualEnd = &actualEnd
 		}
-		amendments, queryErr := installationStore.client.SessionRunAmendment.Query().Where(
+		amendments, queryErr := view.s.client.SessionRunAmendment.Query().Where(
 			sessionrunamendment.SessionRunIDEQ(run.ID),
 		).Order(ent.Asc(sessionrunamendment.FieldID)).All(ctx)
 		if queryErr != nil {
@@ -710,7 +710,7 @@ func (installationStore *SQLite) LoadSessionHistory(
 		}
 		result.Runs = append(result.Runs, found)
 	}
-	cancellations, err := installationStore.client.SessionCancellation.Query().
+	cancellations, err := view.s.client.SessionCancellation.Query().
 		Where(sessioncancellation.SessionIDEQ(sessionID)).
 		Order(ent.Asc(sessioncancellation.FieldID)).
 		All(ctx)

@@ -101,7 +101,7 @@ func (view ThemesTx) ActivateEventThemeRevision(
 }
 
 // LoadEventThemeRevision returns one immutable Draft.
-func (installationStore *SQLite) LoadEventThemeRevision(
+func (view ThemesReader) LoadEventThemeRevision(
 	ctx context.Context,
 	eventID int,
 	revisionID int,
@@ -110,7 +110,7 @@ func (installationStore *SQLite) LoadEventThemeRevision(
 		return EventThemeRevision{}, err
 	}
 
-	return loadEventThemeRevision(ctx, installationStore.client, eventID, revisionID)
+	return loadEventThemeRevision(ctx, view.s.client, eventID, revisionID)
 }
 
 // LoadEventThemeRevision returns one immutable Draft inside a command.
@@ -151,7 +151,7 @@ func loadEventThemeRevision(
 }
 
 // ListEventThemeRevisions returns newest immutable Drafts first.
-func (installationStore *SQLite) ListEventThemeRevisions(
+func (view ThemesReader) ListEventThemeRevisions(
 	ctx context.Context,
 	eventID int,
 ) ([]EventThemeRevision, error) {
@@ -159,7 +159,7 @@ func (installationStore *SQLite) ListEventThemeRevisions(
 		return []EventThemeRevision(nil), err
 	}
 
-	found, err := installationStore.client.EventThemeRevision.Query().
+	found, err := view.s.client.EventThemeRevision.Query().
 		Where(eventthemerevision.EventIDEQ(eventID)).
 		Order(ent.Desc(eventthemerevision.FieldID)).
 		All(ctx)
@@ -203,7 +203,7 @@ func (view ThemesTx) ListActiveEventThemeConfigs(
 }
 
 // LoadActiveEventThemeRevision returns the selected Revision or ID zero.
-func (installationStore *SQLite) LoadActiveEventThemeRevision(
+func (view ThemesReader) LoadActiveEventThemeRevision(
 	ctx context.Context,
 	eventID int,
 ) (EventThemeRevision, error) {
@@ -211,7 +211,7 @@ func (installationStore *SQLite) LoadActiveEventThemeRevision(
 		return EventThemeRevision{}, err
 	}
 
-	found, err := installationStore.client.Event.Get(ctx, eventID)
+	found, err := view.s.client.Event.Get(ctx, eventID)
 	if ent.IsNotFound(err) {
 		return EventThemeRevision{}, ErrEventNotFound
 	}
@@ -221,7 +221,7 @@ func (installationStore *SQLite) LoadActiveEventThemeRevision(
 	if found.ActiveThemeRevisionID == nil {
 		return EventThemeRevision{EventID: eventID}, nil
 	}
-	return installationStore.LoadEventThemeRevision(ctx, eventID, *found.ActiveThemeRevisionID)
+	return view.LoadEventThemeRevision(ctx, eventID, *found.ActiveThemeRevisionID)
 }
 
 func eventThemeRevision(found *ent.EventThemeRevision) EventThemeRevision {

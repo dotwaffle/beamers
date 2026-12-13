@@ -68,7 +68,7 @@ func (queries *Queries) PreviewICalendarImport(
 	if !canReadEvent(actor, input.EventID) {
 		return ICalendarImportPreview{}, ErrEventAccessDenied
 	}
-	state, err := queries.storage.LoadICalendarImportState(actor.Context(ctx), input.EventID)
+	state, err := queries.storage.Rundown().LoadICalendarImportState(actor.Context(ctx), input.EventID)
 	if err != nil {
 		return ICalendarImportPreview{}, err
 	}

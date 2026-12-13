@@ -283,7 +283,7 @@ func (view RecoveryService) RedeemHostSetupToken(
 	ctx = systemactor.NewContext(ctx, systemactor.PublicVisitor)
 	// A known token names its Account even when it is used or expired, so the
 	// command can record the refusal. An unknown token names no Account.
-	target, err := view.s.storage.FindHostSetupTarget(ctx, tokenHash)
+	target, err := view.s.storage.Access().FindHostSetupTarget(ctx, tokenHash)
 	if err != nil {
 		return Session{}, err
 	}

@@ -57,7 +57,7 @@ type PublicScheduleBaselineCaptureResult struct {
 }
 
 // LoadPublicScheduleBaselineState returns current capture inputs for one Event.
-func (installationStore *SQLite) LoadPublicScheduleBaselineState(
+func (view RundownReader) LoadPublicScheduleBaselineState(
 	ctx context.Context,
 	eventID int,
 ) (PublicScheduleBaselineState, error) {
@@ -65,7 +65,7 @@ func (installationStore *SQLite) LoadPublicScheduleBaselineState(
 		return PublicScheduleBaselineState{}, err
 	}
 
-	return loadPublicScheduleBaselineState(ctx, installationStore.client, eventID)
+	return loadPublicScheduleBaselineState(ctx, view.s.client, eventID)
 }
 
 // LoadPublicScheduleBaselineState returns transaction-consistent capture inputs.

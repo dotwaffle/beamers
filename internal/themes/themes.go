@@ -82,7 +82,7 @@ func New(
 // Active returns the public active Theme or the built-in base Revision.
 func (service *Service) Active(ctx context.Context) (Revision, error) {
 	ctx = systemactor.NewContext(ctx, systemactor.PublicVisitor)
-	found, err := service.storage.LoadActiveInstallationThemeRevision(ctx)
+	found, err := service.storage.Themes().LoadActiveInstallationThemeRevision(ctx)
 	if err != nil {
 		return Revision{}, err
 	}
@@ -94,7 +94,7 @@ func (service *Service) List(ctx context.Context, actor auth.Account) ([]Revisio
 	if !authz.Holds(actor.Identity(), 0, authz.AdministerInstallationThemes) {
 		return nil, ErrAdministratorRequired
 	}
-	found, err := service.storage.ListInstallationThemeRevisions(actor.Context(ctx))
+	found, err := service.storage.Themes().ListInstallationThemeRevisions(actor.Context(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +269,7 @@ func (service *Service) loadRevision(ctx context.Context, revisionID int) (Revis
 	if revisionID == 0 {
 		return builtInRevision(), nil
 	}
-	found, err := service.storage.LoadInstallationThemeRevision(ctx, revisionID)
+	found, err := service.storage.Themes().LoadInstallationThemeRevision(ctx, revisionID)
 	if err != nil {
 		return Revision{}, err
 	}

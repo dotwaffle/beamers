@@ -131,7 +131,7 @@ func (view RecoveryService) Recover(
 	expiresAt := now.Add(view.s.sessionTTL)
 	secretHash := tokenDigest(secret)
 	ctx = systemactor.NewContext(ctx, systemactor.PublicVisitor)
-	recoverable, err := view.s.storage.FindRecoveryTarget(ctx, normalizedName)
+	recoverable, err := view.s.storage.Access().FindRecoveryTarget(ctx, normalizedName)
 	if errors.Is(err, store.ErrInvalidRecovery) {
 		return Session{}, ErrAuthenticationFailed
 	}

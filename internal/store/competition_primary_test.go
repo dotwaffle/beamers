@@ -83,7 +83,7 @@ func TestCompetitionPreflightProjectsTheSoleFinalVersionAsPrimary(t *testing.T) 
 	producerContext := viewer.NewContext(fixtureContext, viewer.Identity{
 		AccountID: 1, EventRoles: map[int]viewer.Role{event.ID: viewer.Producer},
 	})
-	preflight, err := installation.PreflightCompetitionStart(producerContext, event.ID, competition.ID)
+	preflight, err := installation.Competition().PreflightCompetitionStart(producerContext, event.ID, competition.ID)
 	if err != nil {
 		t.Fatalf("Competition Preflight: %v", err)
 	}

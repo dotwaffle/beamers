@@ -403,7 +403,7 @@ func (service *Service) Submissions(
 	if actor.ID <= 0 {
 		return nil, ErrSubmitterRequired
 	}
-	stored, err := service.storage.LoadAccountCompetitionSubmissions(
+	stored, err := service.storage.Competition().LoadAccountCompetitionSubmissions(
 		actor.Context(ctx),
 		actor.ID,
 		service.now().UTC(),
@@ -459,7 +459,7 @@ func (service *Service) PreflightStart(
 	if !actor.Administrator && actor.EventRoles[eventID] == "" {
 		return Preflight{}, ErrProducerRequired
 	}
-	stored, err := service.storage.PreflightCompetitionStart(actor.Context(ctx), eventID, sessionID)
+	stored, err := service.storage.Competition().PreflightCompetitionStart(actor.Context(ctx), eventID, sessionID)
 	if err != nil {
 		return Preflight{}, err
 	}
@@ -493,7 +493,7 @@ func (service *Service) PreflightEnd(
 	if !authz.Holds(actor.Identity(), eventID, authz.OperateCompetitionEntry) {
 		return EndPreflight{}, ErrOperatorRequired
 	}
-	stored, err := service.storage.PreflightCompetitionEnd(actor.Context(ctx), eventID, sessionID)
+	stored, err := service.storage.Competition().PreflightCompetitionEnd(actor.Context(ctx), eventID, sessionID)
 	if err != nil {
 		return EndPreflight{}, err
 	}

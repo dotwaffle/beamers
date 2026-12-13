@@ -64,7 +64,7 @@ func TestStageMessageTargetsCrewAndReplacesCurrentMessage(t *testing.T) {
 	if err := configure.Commit(); err != nil {
 		t.Fatalf("commit Stage Message preset: %v", err)
 	}
-	preview, err := installationStore.PreviewStageMessage(
+	preview, err := installationStore.Displays().PreviewStageMessage(
 		producerContext,
 		ActivateStageMessageParams{
 			EventID: event.ID, PresetKey: "wrap", UntilCleared: true, Now: now,
@@ -433,7 +433,7 @@ func TestPriorityOverridesResolveTargetsAndRequireEmergencyConfirmation(t *testi
 		{DisplayOverrideTarget{Type: DisplayOverrideTargetDisplayGroup, Key: "venue"}, 2},
 		{DisplayOverrideTarget{Type: DisplayOverrideTargetDisplay, ID: crewDisplay.ID}, 1},
 	} {
-		preview, err := installationStore.PreviewPriorityOverride(
+		preview, err := installationStore.Displays().PreviewPriorityOverride(
 			producerContext,
 			ActivatePriorityOverrideParams{
 				EventID: event.ID, Target: test.target, Kind: DisplayOverrideUrgentNotice,
@@ -465,7 +465,7 @@ func TestPriorityOverridesResolveTargetsAndRequireEmergencyConfirmation(t *testi
 		Kind: DisplayOverrideEmergencyAlert, Presentation: DisplayOverrideReplace,
 		Text: "Evacuate", UntilCleared: true, Now: now.Add(time.Second),
 	}
-	emergencyPreview, err := installationStore.PreviewPriorityOverride(
+	emergencyPreview, err := installationStore.Displays().PreviewPriorityOverride(
 		producerContext, emergencyParams,
 	)
 	if err != nil {
@@ -489,7 +489,7 @@ func TestPriorityOverridesResolveTargetsAndRequireEmergencyConfirmation(t *testi
 		t.Fatalf("stale Emergency target confirmation error = %v", err)
 	}
 	_ = staleTx.Rollback()
-	emergencyPreview, err = installationStore.PreviewPriorityOverride(
+	emergencyPreview, err = installationStore.Displays().PreviewPriorityOverride(
 		producerContext, emergencyParams,
 	)
 	if err != nil {

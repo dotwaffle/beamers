@@ -82,7 +82,7 @@ func (service *Service) Get(
 	if !authz.Holds(actor.Identity(), eventID, authz.ViewResults) {
 		return Draft{}, ErrViewRequired
 	}
-	found, err := service.storage.LoadCompetitionResultsDraft(
+	found, err := service.storage.Results().LoadCompetitionResultsDraft(
 		actor.Context(ctx), eventID, sessionID,
 	)
 	if err != nil {
@@ -90,7 +90,7 @@ func (service *Service) Get(
 	}
 	result := draft(found)
 	if found.VotingTallyID > 0 {
-		tally, loadErr := service.storage.LoadVotingTally(
+		tally, loadErr := service.storage.Results().LoadVotingTally(
 			actor.Context(ctx), eventID, sessionID,
 		)
 		if loadErr != nil {

@@ -132,9 +132,18 @@ func exportedEntrypoints(t *testing.T) []string {
 
 	var keys []string
 	for method := range reflect.TypeFor[*SQLite]().Methods() {
-		if method.IsExported() {
-			keys = append(keys, "SQLite."+method.Name)
+		if !method.IsExported() {
+			continue
 		}
+		if view, ok := readerViewType(method); ok {
+			for viewMethod := range view.Methods() {
+				if viewMethod.IsExported() {
+					keys = append(keys, "SQLite."+viewMethod.Name)
+				}
+			}
+			continue
+		}
+		keys = append(keys, "SQLite."+method.Name)
 	}
 	for method := range reflect.TypeFor[*CommandTx]().Methods() {
 		if !method.IsExported() {
@@ -164,6 +173,22 @@ func commandViewType(method reflect.Method) (reflect.Type, bool) {
 	result := signature.Out(0)
 	if result.Kind() != reflect.Struct || result.PkgPath() != reflect.TypeFor[CommandTx]().PkgPath() ||
 		!strings.HasSuffix(result.Name(), "Tx") {
+		return nil, false
+	}
+	return result, true
+}
+
+// readerViewType reports the view type that a *SQLite accessor method
+// returns. An accessor takes no argument and returns one struct type from
+// this package whose name ends in "Reader".
+func readerViewType(method reflect.Method) (reflect.Type, bool) {
+	signature := method.Type
+	if signature.NumIn() != 1 || signature.NumOut() != 1 {
+		return nil, false
+	}
+	result := signature.Out(0)
+	if result.Kind() != reflect.Struct || result.PkgPath() != reflect.TypeFor[SQLite]().PkgPath() ||
+		!strings.HasSuffix(result.Name(), "Reader") {
 		return nil, false
 	}
 	return result, true

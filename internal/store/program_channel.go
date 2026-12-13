@@ -163,12 +163,12 @@ type SkipPrizegivingResultFromStageParams struct {
 }
 
 // LoadProgramChannel returns one authorized Competition Program Channel.
-func (installation *SQLite) LoadProgramChannel(
+func (view ProgramReader) LoadProgramChannel(
 	ctx context.Context,
 	eventID, sessionID int,
 ) (ProgramChannelState, error) {
 	return loadProgramChannel(
-		ctx, installation.client, eventID, sessionID, time.Time{},
+		ctx, view.s.client, eventID, sessionID, time.Time{},
 	)
 }
 
@@ -193,7 +193,7 @@ type ProgramEntryOrder struct {
 // revision and fingerprint, and the Entry revisions from one read
 // transaction. Titles, revisions and the fingerprint therefore describe the
 // same Entry rows.
-func (installation *SQLite) LoadProgramControlSnapshot(
+func (view ProgramReader) LoadProgramControlSnapshot(
 	ctx context.Context,
 	eventID, sessionID int,
 	observedAt time.Time,
@@ -203,7 +203,7 @@ func (installation *SQLite) LoadProgramControlSnapshot(
 	}
 
 	return withReadTx(
-		ctx, installation.readClient(), "load Program control snapshot",
+		ctx, view.s.readClient(), "load Program control snapshot",
 		func(transaction *ent.Tx) (ProgramControlSnapshot, error) {
 			return loadProgramSnapshot(
 				ctx, transaction.Client(), eventID, sessionID, observedAt,

@@ -103,7 +103,7 @@ func (view CredentialsService) BeginWebAuthnRegistration(
 	if err != nil {
 		return WebAuthnRegistration{}, ErrInvalidAccountDetails
 	}
-	found, err := view.s.storage.WebAuthnAccountByID(actor.Context(ctx), actor.ID)
+	found, err := view.s.storage.Access().WebAuthnAccountByID(actor.Context(ctx), actor.ID)
 	if errors.Is(err, store.ErrInvalidSession) {
 		return WebAuthnRegistration{}, ErrInvalidSession
 	}
@@ -248,7 +248,7 @@ func (view CredentialsService) BeginWebAuthnSignIn(
 		return WebAuthnSignIn{}, ErrAuthenticationFailed
 	}
 	ctx = systemactor.NewContext(ctx, systemactor.PublicVisitor)
-	found, err := view.s.storage.WebAuthnAccountByName(ctx, normalizedName)
+	found, err := view.s.storage.Access().WebAuthnAccountByName(ctx, normalizedName)
 	if errors.Is(err, store.ErrInvalidSession) {
 		return WebAuthnSignIn{}, ErrAuthenticationFailed
 	}
@@ -317,7 +317,7 @@ func (view CredentialsService) FinishWebAuthnSignIn(
 	expiresAt := now.Add(view.s.sessionTTL)
 	// Read the revocation count before storage. See cacheIssuedSession.
 	revocations := view.s.sessionRevocationCount()
-	found, revoked, err := view.s.storage.CreateWebAuthnSession(
+	found, revoked, err := view.s.storage.Access().CreateWebAuthnSession(
 		systemactor.NewContext(ctx, systemactor.PublicVisitor),
 		ceremony.account.Account.ID,
 		credential.ID,
@@ -366,7 +366,7 @@ func (view CredentialsService) BeginWebAuthnProof(
 		return WebAuthnSignIn{}, ErrAuthenticationFailed
 	}
 	ctx = actor.Context(ctx)
-	found, err := view.s.storage.WebAuthnAccountByName(ctx, normalizedName)
+	found, err := view.s.storage.Access().WebAuthnAccountByName(ctx, normalizedName)
 	if errors.Is(err, store.ErrInvalidSession) {
 		return WebAuthnSignIn{}, ErrAuthenticationFailed
 	}
@@ -436,7 +436,7 @@ func (view CredentialsService) FinishWebAuthnProof(
 	if err != nil {
 		return errors.New("encode verified WebAuthn Credential")
 	}
-	err = view.s.storage.VerifyWebAuthnCredential(
+	err = view.s.storage.Access().VerifyWebAuthnCredential(
 		actor.Context(ctx), actor.ID, credential.ID, encoded, view.s.now().UTC(),
 	)
 	if errors.Is(err, store.ErrInvalidSession) {
@@ -454,7 +454,7 @@ func (view CredentialsService) WebAuthnCredentials(
 	ctx context.Context,
 	actor Account,
 ) ([]WebAuthnCredential, error) {
-	found, err := view.s.storage.ListWebAuthnCredentials(actor.Context(ctx), actor.ID)
+	found, err := view.s.storage.Access().ListWebAuthnCredentials(actor.Context(ctx), actor.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -467,7 +467,7 @@ func (view CredentialsService) WebAuthnCredentials(
 
 // PasswordActive reports whether an Account has an active password Credential.
 func (view CredentialsService) PasswordActive(ctx context.Context, actor Account) (bool, error) {
-	return view.s.storage.PasswordActive(actor.Context(ctx), actor.ID)
+	return view.s.storage.Access().PasswordActive(actor.Context(ctx), actor.ID)
 }
 
 // RemovePassword removes an Account password only when another Credential remains.
