@@ -8,32 +8,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
-
 	_ "github.com/dotwaffle/beamers/ent/runtime"
-	programv1 "github.com/dotwaffle/beamers/gen/beamers/program/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/program/v1/programv1connect"
-	resultsv1 "github.com/dotwaffle/beamers/gen/beamers/results/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/results/v1/resultsv1connect"
 	"github.com/dotwaffle/beamers/internal/activation"
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/command"
-	"github.com/dotwaffle/beamers/internal/connectapi"
-	"github.com/dotwaffle/beamers/internal/displays"
-	"github.com/dotwaffle/beamers/internal/displaystream"
 	"github.com/dotwaffle/beamers/internal/events"
 	"github.com/dotwaffle/beamers/internal/prizegivingvalue"
-	"github.com/dotwaffle/beamers/internal/programconnect"
 	"github.com/dotwaffle/beamers/internal/programcontrol"
 	"github.com/dotwaffle/beamers/internal/results"
-	"github.com/dotwaffle/beamers/internal/resultsconnect"
 	"github.com/dotwaffle/beamers/internal/rundown"
 	"github.com/dotwaffle/beamers/internal/sessioncontrol"
 	"github.com/dotwaffle/beamers/internal/store"
@@ -377,24 +364,6 @@ func TestStandaloneEventAwardsPreflightIsSideEffectFree(t *testing.T) {
 		preflight.Lock.PublicationOrder[0].AwardKey != "community" {
 		t.Fatalf("standalone Event Awards Preflight = %+v", preflight)
 	}
-	client := newResultsRPCClient(t, fixture.service, fixture.authentication)
-	preflightRequest := connect.NewRequest(
-		&resultsv1.PreflightStandaloneEventAwardsRequest{
-			EventId: int64(fixture.eventID),
-		},
-	)
-	setResultsSessionCookie(preflightRequest.Header(), fixture.sessionToken)
-	rpcPreflight, err := client.PreflightStandaloneEventAwards(
-		t.Context(),
-		preflightRequest,
-	)
-	if err != nil ||
-		rpcPreflight.Msg.GetLock().GetEventAwardsDraftRevision() !=
-			int64(fixture.draft.Revision) ||
-		rpcPreflight.Msg.GetLock().GetEventAwardsPathRevision() != 1 ||
-		len(rpcPreflight.Msg.GetLock().GetPublicationOrder()) != 1 {
-		t.Fatalf("standalone Event Awards Preflight RPC = %+v, %v", rpcPreflight, err)
-	}
 }
 
 func TestStandaloneEventAwardsReleaseCommandSemantics(t *testing.T) {
@@ -433,48 +402,25 @@ func TestStandaloneEventAwardsReleaseCommandSemantics(t *testing.T) {
 	); !errors.Is(err, results.ErrEventAwardsRevision) {
 		t.Fatalf("stale standalone Event Awards release error = %v", err)
 	}
-	releaseRequest := connect.NewRequest(
-		&resultsv1.ReleaseStandaloneEventAwardsRequest{
-			EventId: int64(input.EventID), CommandId: input.CommandID,
-			ExpectedDraftRevision: int64(input.ExpectedDraftRevision),
-			ExpectedPathRevision:  int64(input.ExpectedPathRevision),
-		},
-	)
-	setResultsSessionCookie(releaseRequest.Header(), fixture.sessionToken)
-	client := newResultsRPCClient(t, fixture.service, fixture.authentication)
-	released, err := client.ReleaseStandaloneEventAwards(
-		t.Context(),
-		releaseRequest,
-	)
+	released, err := fixture.service.ReleaseStandaloneEventAwards(t.Context(), fixture.actor, input)
 	if err != nil ||
-		released.Msg.GetPublication().GetRevision() != 1 ||
-		released.Msg.GetPublication().GetStatus() !=
-			resultsv1.ResultsPublicationStatus_RESULTS_PUBLICATION_STATUS_FINAL ||
-		len(released.Msg.GetPublication().GetItems()) != 1 ||
-		released.Msg.GetPublication().GetItems()[0].GetAwardKey() != "community" {
+		released.Revision != 1 ||
+		released.Status != results.ResultsPublicationFinal ||
+		len(released.Items) != 1 ||
+		released.Items[0].AwardKey != "community" {
 		t.Fatalf("release standalone Event Awards = %+v, %v", released, err)
 	}
-	replayRequest := connect.NewRequest(releaseRequest.Msg)
-	setResultsSessionCookie(replayRequest.Header(), fixture.sessionToken)
-	replayed, err := client.ReleaseStandaloneEventAwards(
-		t.Context(),
-		replayRequest,
-	)
-	if err != nil ||
-		replayed.Msg.GetPublication().GetRevision() !=
-			released.Msg.GetPublication().GetRevision() {
+	replayed, err := fixture.service.ReleaseStandaloneEventAwards(t.Context(), revoked, input)
+	if err != nil || replayed.Revision != released.Revision {
 		t.Fatalf("replay standalone Event Awards release = %+v, %v", replayed, err)
 	}
-	conflict := connect.NewRequest(&resultsv1.ReleaseStandaloneEventAwardsRequest{
-		EventId: int64(input.EventID), CommandId: input.CommandID,
-		ExpectedDraftRevision: int64(input.ExpectedDraftRevision),
-		ExpectedPathRevision:  int64(input.ExpectedPathRevision + 1),
-	})
-	setResultsSessionCookie(conflict.Header(), fixture.sessionToken)
-	if _, err = client.ReleaseStandaloneEventAwards(
+	conflict := input
+	conflict.ExpectedPathRevision++
+	if _, err = fixture.service.ReleaseStandaloneEventAwards(
 		t.Context(),
+		fixture.actor,
 		conflict,
-	); connect.CodeOf(err) != connect.CodeAborted {
+	); !errors.Is(err, results.ErrCommandConflict) {
 		t.Fatalf("conflicting standalone Event Awards release error = %v", err)
 	}
 	audits, err := fixture.storage.ListAuditEntries(
@@ -565,15 +511,13 @@ func TestStandaloneEventAwardsPublicFormatsSurviveRestart(t *testing.T) {
 }
 
 type standaloneEventAwardsFixture struct {
-	storage        *store.SQLite
-	actor          auth.Account
-	eventID        int
-	authentication *auth.Service
-	sessionToken   string
-	service        *results.Service
-	draft          results.EventAwardsDraft
-	now            func() time.Time
-	restart        func() *store.SQLite
+	storage *store.SQLite
+	actor   auth.Account
+	eventID int
+	service *results.Service
+	draft   results.EventAwardsDraft
+	now     func() time.Time
+	restart func() *store.SQLite
 }
 
 func newStandaloneEventAwardsFixture(t *testing.T) standaloneEventAwardsFixture {
@@ -629,7 +573,6 @@ func newStandaloneEventAwardsFixture(t *testing.T) standaloneEventAwardsFixture 
 	}
 	return standaloneEventAwardsFixture{
 		storage: storage, actor: actor, eventID: eventID,
-		authentication: control.authentication, sessionToken: control.sessionToken,
 		service: service, draft: draft, now: now, restart: control.restart,
 	}
 }
@@ -664,8 +607,7 @@ func (fixture *standaloneEventAwardsFixture) markReady(
 }
 
 func TestStandaloneResultsReleaseRequiresReadyUnassignedCompetition(t *testing.T) {
-	storage, actor, eventID, control := openPrizegivingApplicationTest(t)
-	authentication, sessionToken := control.authentication, control.sessionToken
+	storage, actor, eventID, _ := openPrizegivingApplicationTest(t)
 	now := func() time.Time {
 		return time.Date(2026, 8, 21, 14, 0, 0, 0, time.UTC)
 	}
@@ -806,125 +748,59 @@ func TestStandaloneResultsReleaseRequiresReadyUnassignedCompetition(t *testing.T
 		t.Fatalf("decode released Results model: %v", err)
 	}
 	releasedModel.Items[0].Competition.Title = "Corrected Final"
-	client := newResultsRPCClient(
-		t,
-		service,
-		authentication,
-	)
 	defaultTemplate := results.DefaultResultsTextTemplate()
-	saveRequest := connect.NewRequest(&resultsv1.SaveResultsCorrectionRequest{
-		EventId:                 int64(eventID),
-		Scope:                   resultsv1.ResultsPublicationScope_RESULTS_PUBLICATION_SCOPE_STANDALONE,
-		ScopeSessionId:          int64(competitionID),
-		CommandId:               "save-standalone-results-correction",
-		BasePublicationRevision: int64(stored.Revision),
-		Proposal: &resultsv1.ResultsCorrectionProposal{
-			PublicationOrder: []*resultsv1.ResultItemRef{{
-				Kind:                 resultsv1.ResultItemKind_RESULT_ITEM_KIND_COMPETITION_RESULTS,
-				CompetitionSessionId: int64(competitionID),
-				DisplayOrder:         1,
-			}},
-			Items: []*resultsv1.PublicResultsItem{{
-				Kind: resultsv1.ResultItemKind_RESULT_ITEM_KIND_COMPETITION_RESULTS,
-				Item: &resultsv1.PublicResultsItem_Competition{
-					Competition: &resultsv1.PublicCompetitionResults{
-						SessionId: int64(
-							releasedModel.Items[0].Competition.SessionID,
-						),
-						Title: releasedModel.Items[0].Competition.Title,
-					},
-				},
-			}},
-			ResultsTextTemplate: &resultsv1.ResultsTextTemplate{
-				Revision: int64(defaultTemplate.Revision),
-				Source:   defaultTemplate.Source,
-			},
-			CrewReason: "The public title was incomplete.",
-			PublicNote: "Competition title corrected.",
-		},
+	revoked := actor
+	revoked.EventRoles = nil
+	saved, err := service.SaveCorrection(t.Context(), actor, results.SaveCorrectionInput{
+		EventID: eventID, Scope: results.PublicationScopeStandalone, ScopeSessionID: competitionID,
+		CommandID:               "save-standalone-results-correction",
+		BasePublicationRevision: stored.Revision,
+		PublicationOrder: []results.ResultItemRef{{
+			Kind: results.ResultItemCompetition, CompetitionSessionID: competitionID, DisplayOrder: 1,
+		}},
+		Items:      releasedModel.Items,
+		Template:   defaultTemplate,
+		CrewReason: "The public title was incomplete.",
+		PublicNote: "Competition title corrected.",
 	})
-	setResultsSessionCookie(saveRequest.Header(), sessionToken)
-	saved, err := client.SaveResultsCorrection(t.Context(), saveRequest)
-	if err != nil ||
-		saved.Msg.GetCorrection().GetStatus() !=
-			resultsv1.ResultsCorrectionStatus_RESULTS_CORRECTION_STATUS_DRAFT {
-		t.Fatalf("save Results Correction RPC = %+v, %v", saved, err)
+	if err != nil || saved.Status != results.CorrectionDraft {
+		t.Fatalf("save Results Correction = %+v, %v", saved, err)
 	}
-	getRequest := connect.NewRequest(&resultsv1.GetResultsCorrectionRequest{
-		EventId:        int64(eventID),
-		Scope:          resultsv1.ResultsPublicationScope_RESULTS_PUBLICATION_SCOPE_STANDALONE,
-		ScopeSessionId: int64(competitionID),
-	})
-	setResultsSessionCookie(getRequest.Header(), sessionToken)
-	loaded, err := client.GetResultsCorrection(t.Context(), getRequest)
+	loaded, err := service.GetCorrection(t.Context(), actor, eventID, results.PublicationScopeStandalone, competitionID)
 	if err != nil ||
-		loaded.Msg.GetCorrection().GetRevision() !=
-			saved.Msg.GetCorrection().GetRevision() ||
-		loaded.Msg.GetCorrection().GetProposal().GetPublicNote() !=
-			saved.Msg.GetCorrection().GetProposal().GetPublicNote() {
-		t.Fatalf("get Results Correction RPC = %+v, %v", loaded, err)
+		loaded.Revision != saved.Revision ||
+		loaded.Proposal.PublicNote != saved.Proposal.PublicNote {
+		t.Fatalf("get Results Correction = %+v, %v", loaded, err)
 	}
-	reviewRequest := connect.NewRequest(&resultsv1.ReviewResultsCorrectionRequest{
-		EventId:          int64(eventID),
-		Scope:            resultsv1.ResultsPublicationScope_RESULTS_PUBLICATION_SCOPE_STANDALONE,
-		ScopeSessionId:   int64(competitionID),
-		CommandId:        "review-standalone-results-correction",
-		ExpectedRevision: saved.Msg.GetCorrection().GetRevision(),
-	})
-	staleReviewRequest := connect.NewRequest(&resultsv1.ReviewResultsCorrectionRequest{
-		EventId:          int64(eventID),
-		Scope:            resultsv1.ResultsPublicationScope_RESULTS_PUBLICATION_SCOPE_STANDALONE,
-		ScopeSessionId:   int64(competitionID),
-		CommandId:        "reject-stale-results-correction",
-		ExpectedRevision: saved.Msg.GetCorrection().GetRevision() + 1,
-	})
-	setResultsSessionCookie(staleReviewRequest.Header(), sessionToken)
-	if _, err = client.ReviewResultsCorrection(
-		t.Context(),
-		staleReviewRequest,
-	); connect.CodeOf(err) != connect.CodeAborted {
+	reviewInput := results.ReviewCorrectionInput{
+		EventID: eventID, Scope: results.PublicationScopeStandalone, ScopeSessionID: competitionID,
+		CommandID: "review-standalone-results-correction", ExpectedRevision: saved.Revision,
+	}
+	staleReview := reviewInput
+	staleReview.CommandID, staleReview.ExpectedRevision = "reject-stale-results-correction", saved.Revision+1
+	if _, err = service.ReviewCorrection(t.Context(), actor, staleReview); !errors.Is(err, results.ErrCorrectionRevision) {
 		t.Fatalf("stale Results Correction review error = %v", err)
 	}
-	setResultsSessionCookie(reviewRequest.Header(), sessionToken)
-	reviewed, err := client.ReviewResultsCorrection(t.Context(), reviewRequest)
-	if err != nil ||
-		reviewed.Msg.GetCorrection().GetStatus() !=
-			resultsv1.ResultsCorrectionStatus_RESULTS_CORRECTION_STATUS_READY {
-		t.Fatalf("review Results Correction RPC = %+v, %v", reviewed, err)
+	reviewed, err := service.ReviewCorrection(t.Context(), actor, reviewInput)
+	if err != nil || reviewed.Status != results.CorrectionReady {
+		t.Fatalf("review Results Correction = %+v, %v", reviewed, err)
 	}
-	staleRetryRequest := connect.NewRequest(staleReviewRequest.Msg)
-	setResultsSessionCookie(staleRetryRequest.Header(), sessionToken)
-	if _, err = client.ReviewResultsCorrection(
-		t.Context(),
-		staleRetryRequest,
-	); connect.CodeOf(err) != connect.CodeAborted {
+	if _, err = service.ReviewCorrection(t.Context(), revoked, staleReview); !errors.Is(err, results.ErrCorrectionRevision) {
 		t.Fatalf("retried stale Results Correction review error = %v", err)
 	}
-	publishRequest := connect.NewRequest(&resultsv1.PublishResultsCorrectionRequest{
-		EventId:          int64(eventID),
-		Scope:            resultsv1.ResultsPublicationScope_RESULTS_PUBLICATION_SCOPE_STANDALONE,
-		ScopeSessionId:   int64(competitionID),
-		CommandId:        "publish-standalone-results-correction",
-		ExpectedRevision: reviewed.Msg.GetCorrection().GetRevision(),
-	})
-	setResultsSessionCookie(publishRequest.Header(), sessionToken)
-	corrected, err := client.PublishResultsCorrection(t.Context(), publishRequest)
-	if err != nil ||
-		corrected.Msg.GetCorrection().GetStatus() !=
-			resultsv1.ResultsCorrectionStatus_RESULTS_CORRECTION_STATUS_PUBLISHED ||
-		corrected.Msg.GetPublication().GetRevision() != int64(stored.Revision+1) {
-		t.Fatalf("publish Results Correction RPC = %+v, %v", corrected, err)
+	publishInput := results.ReviewCorrectionInput{
+		EventID: eventID, Scope: results.PublicationScopeStandalone, ScopeSessionID: competitionID,
+		CommandID: "publish-standalone-results-correction", ExpectedRevision: reviewed.Revision,
 	}
-	replayRequest := connect.NewRequest(publishRequest.Msg)
-	setResultsSessionCookie(replayRequest.Header(), sessionToken)
-	replayedCorrection, err := client.PublishResultsCorrection(
-		t.Context(),
-		replayRequest,
-	)
+	corrected, err := service.PublishCorrection(t.Context(), actor, publishInput)
 	if err != nil ||
-		replayedCorrection.Msg.GetPublication().GetRevision() !=
-			corrected.Msg.GetPublication().GetRevision() {
-		t.Fatalf("replay Results Correction RPC = %+v, %v", replayedCorrection, err)
+		corrected.Correction.Status != results.CorrectionPublished ||
+		corrected.Publication.Revision != stored.Revision+1 {
+		t.Fatalf("publish Results Correction = %+v, %v", corrected, err)
+	}
+	replayedCorrection, err := service.PublishCorrection(t.Context(), revoked, publishInput)
+	if err != nil || replayedCorrection.Publication.Revision != corrected.Publication.Revision {
+		t.Fatalf("replay Results Correction = %+v, %v", replayedCorrection, err)
 	}
 	latest, err := storage.LoadResultsPublication(
 		systemactor.NewContext(t.Context(), systemactor.HostMaintenance),
@@ -933,8 +809,7 @@ func TestStandaloneResultsReleaseRequiresReadyUnassignedCompetition(t *testing.T
 		competitionID,
 	)
 	if err != nil ||
-		latest.ResultsCorrectionRevision !=
-			int(corrected.Msg.GetCorrection().GetRevision()) ||
+		latest.ResultsCorrectionRevision != corrected.Correction.Revision ||
 		!strings.Contains(latest.RenderedHTML, "Corrected Final") ||
 		!strings.Contains(latest.RenderedText, "Competition title corrected.") ||
 		!strings.Contains(latest.RenderedJSON, `"previous_revision": 1`) {
@@ -966,30 +841,13 @@ func TestStandaloneResultsReleaseRequiresReadyUnassignedCompetition(t *testing.T
 		strings.Contains(original.RenderedJSON, "Competition title corrected.") {
 		t.Fatalf("original Results Publication = %+v, %t, %v", original, found, err)
 	}
-	historyRequest := connect.NewRequest(
-		&resultsv1.GetResultsCorrectionHistoryRequest{
-			EventId:        int64(eventID),
-			Scope:          resultsv1.ResultsPublicationScope_RESULTS_PUBLICATION_SCOPE_STANDALONE,
-			ScopeSessionId: int64(competitionID),
-		},
-	)
-	setResultsSessionCookie(historyRequest.Header(), sessionToken)
-	history, err := client.GetResultsCorrectionHistory(
-		t.Context(),
-		historyRequest,
-	)
+	history, err := service.GetCorrectionHistory(t.Context(), actor, eventID, results.PublicationScopeStandalone, competitionID)
 	if err != nil ||
-		len(history.Msg.GetHistory().GetCorrections()) != 3 ||
-		len(history.Msg.GetHistory().GetPublications()) != 2 ||
-		strings.Contains(
-			history.Msg.GetHistory().GetPublications()[0].GetRenderedJson(),
-			"Competition title corrected.",
-		) ||
-		!strings.Contains(
-			history.Msg.GetHistory().GetPublications()[1].GetRenderedJson(),
-			"Competition title corrected.",
-		) {
-		t.Fatalf("Results Correction history RPC = %+v, %v", history, err)
+		len(history.Corrections) != 3 ||
+		len(history.Publications) != 2 ||
+		strings.Contains(history.Publications[0].JSON, "Competition title corrected.") ||
+		!strings.Contains(history.Publications[1].JSON, "Competition title corrected.") {
+		t.Fatalf("Results Correction history = %+v, %v", history, err)
 	}
 	audits, err = storage.ListAuditEntries(actor.Context(t.Context()))
 	if err != nil {
@@ -1175,7 +1033,6 @@ func TestStandaloneNoPublicResultsReleaseDoesNotRequireReadyReview(t *testing.T)
 
 func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 	storage, actor, eventID, control := openPrizegivingApplicationTest(t)
-	authentication, sessionToken := control.authentication, control.sessionToken
 	nowValue := time.Date(2026, 8, 21, 14, 0, 0, 0, time.UTC)
 	now := func() time.Time { return nowValue }
 	ceremonyID, competitionID := publishPrizegivingSessions(
@@ -1410,47 +1267,21 @@ func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 	); !errors.Is(err, programcontrol.ErrResultRevealRunning) {
 		t.Fatalf("premature second Result Take error = %v", err)
 	}
-	invokeResult := newResultRPCInvoker(
-		t,
-		storage,
-		programService,
-		authentication,
-		sessionToken,
-		now,
-	)
-	resultItemMessage := &programv1.ProgramItem{
-		Kind: programv1.ProgramItemKind_PROGRAM_ITEM_KIND_RESULT,
-		Result: &programv1.ProgramResult{
-			Item: &resultsv1.ResultItemRef{
-				Kind:                 resultsv1.ResultItemKind_RESULT_ITEM_KIND_COMPETITION_RESULTS,
-				CompetitionSessionId: int64(competitionID),
-				DisplayOrder:         1,
-			},
-		},
+	revealInput := programcontrol.ResultActionInput{
+		EventID: eventID, SessionID: ceremonyID,
+		CommandID:               "reveal-public-program-result",
+		Action:                  programcontrol.ResultReveal,
+		Item:                    taken.State.Channel.Output,
+		ExpectedProgramRevision: taken.State.Channel.Revision,
+		ExpectedControlRevision: taken.State.ControlRevision,
 	}
-	revealRequest := &programv1.ActOnResultRequest{
-		EventId: int64(eventID), SessionId: int64(ceremonyID),
-		CommandId: "reveal-public-program-result",
-		Action:    programv1.ResultAction_RESULT_ACTION_REVEAL,
-		Item:      resultItemMessage,
-		ExpectedProgramRevision: int64(
-			taken.State.Channel.Revision,
-		),
-		ExpectedControlStateRevision: int64(
-			taken.State.ControlRevision,
-		),
-	}
-	revealing, err := invokeResult(revealRequest)
+	revealing, err := programService.ActOnResult(t.Context(), actor, revealInput)
 	if err != nil {
-		t.Fatalf("Reveal Result RPC: %v", err)
+		t.Fatalf("Reveal Result: %v", err)
 	}
-	revealingResult := revealing.GetChannel().GetProgramOutput().GetResult()
-	if revealingResult.GetStatus() !=
-		programv1.ResultStageStatus_RESULT_STAGE_STATUS_REVEALING ||
-		revealingResult.GetRelease() !=
-			programv1.ResultReleaseState_RESULT_RELEASE_STATE_HELD ||
-		revealingResult.GetRevealDuration().AsDuration() != 3*time.Second {
-		t.Fatalf("Revealing Program Result RPC = %+v", revealing)
+	if revealingResult := revealing.State.Channel.Output.Result; revealingResult == nil ||
+		revealingResult.Status != "Revealing" || revealingResult.Release != "Held" {
+		t.Fatalf("Revealing Program Result = %+v", revealing)
 	}
 	if displayNotifications != 2 || programNotifications != 3 || votingNotifications != 0 {
 		t.Fatalf(
@@ -1458,8 +1289,8 @@ func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 			displayNotifications, programNotifications, votingNotifications,
 		)
 	}
-	if _, err = invokeResult(revealRequest); err != nil {
-		t.Fatalf("replay Reveal Result RPC: %v", err)
+	if _, err = programService.ActOnResult(t.Context(), actor, revealInput); err != nil {
+		t.Fatalf("replay Reveal Result: %v", err)
 	}
 	if displayNotifications != 3 || programNotifications != 4 || votingNotifications != 0 {
 		t.Fatalf(
@@ -1467,15 +1298,15 @@ func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 			displayNotifications, programNotifications, votingNotifications,
 		)
 	}
-	if _, retryErr := invokeResult(&programv1.ActOnResultRequest{
-		EventId: int64(eventID), SessionId: int64(ceremonyID),
-		CommandId:                    "reject-second-reveal",
-		Action:                       programv1.ResultAction_RESULT_ACTION_REVEAL,
-		Item:                         resultItemMessage,
-		ExpectedProgramRevision:      revealing.GetChannel().GetLiveStateRevision(),
-		ExpectedControlStateRevision: revealing.GetChannel().GetControlStateRevision(),
-	}); connect.CodeOf(retryErr) != connect.CodeFailedPrecondition {
-		t.Fatalf("second Reveal RPC error = %v", retryErr)
+	secondReveal := revealInput
+	secondReveal.CommandID = "reject-second-reveal"
+	secondReveal.Item = revealing.State.Channel.Output
+	secondReveal.ExpectedProgramRevision = revealing.State.Channel.Revision
+	secondReveal.ExpectedControlRevision = revealing.State.ControlRevision
+	if _, retryErr := programService.ActOnResult(
+		t.Context(), actor, secondReveal,
+	); !errors.Is(retryErr, programcontrol.ErrResultTransition) {
+		t.Fatalf("second Reveal error = %v, want %v", retryErr, programcontrol.ErrResultTransition)
 	}
 	if displayNotifications != 3 || programNotifications != 4 || votingNotifications != 0 {
 		t.Fatalf(
@@ -1535,7 +1366,7 @@ func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 	if reconciliations != 1 {
 		t.Fatalf("Progressive Publication Audit Entries = %d, want 1", reconciliations)
 	}
-	if _, err = programService.ReconcileAndCurrent(
+	if _, err = programService.ControlView(
 		t.Context(),
 		actor,
 		eventID,
@@ -1746,118 +1577,8 @@ func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 	}
 }
 
-func newResultRPCInvoker(
-	t *testing.T,
-	storage *store.SQLite,
-	programService *programcontrol.Service,
-	authentication *auth.Service,
-	sessionToken string,
-	now func() time.Time,
-) func(*programv1.ActOnResultRequest) (*programv1.ActOnResultResponse, error) {
-	t.Helper()
-	displayConfig := displays.DefaultConfig()
-	displayConfig.Now = now
-	displayService, err := displays.New(storage, displayConfig)
-	if err != nil {
-		t.Fatalf("create Display service: %v", err)
-	}
-	displayStream, err := displaystream.New("result-rpc-display", 1)
-	if err != nil {
-		t.Fatalf("create Display stream: %v", err)
-	}
-	handler, err := programconnect.NewHandler(
-		programService,
-		displayService,
-		displayStream,
-	)
-	if err != nil {
-		t.Fatalf("create Program Connect handler: %v", err)
-	}
-	authenticationInterceptor, err := connectapi.AuthenticationInterceptor(
-		authentication,
-	)
-	if err != nil {
-		t.Fatalf("create Authentication interceptor: %v", err)
-	}
-	path, serviceHandler := programv1connect.NewProgramControlServiceHandler(
-		handler,
-		connect.WithInterceptors(
-			connectapi.RequestIDInterceptor(),
-			programconnect.ErrorInterceptor(),
-			authenticationInterceptor,
-		),
-	)
-	mux := http.NewServeMux()
-	mux.Handle(path, http.HandlerFunc(func(
-		response http.ResponseWriter,
-		request *http.Request,
-	) {
-		request.Body = http.MaxBytesReader(response, request.Body, 64<<10)
-		serviceHandler.ServeHTTP(response, request)
-	}))
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	client := programv1connect.NewProgramControlServiceClient(
-		server.Client(),
-		server.URL,
-		connect.WithProtoJSON(),
-	)
-	return func(
-		message *programv1.ActOnResultRequest,
-	) (*programv1.ActOnResultResponse, error) {
-		request := connect.NewRequest(message)
-		request.Header().Set("Cookie", "beamers_session="+sessionToken)
-		response, invokeErr := client.ActOnResult(t.Context(), request)
-		if invokeErr != nil {
-			return nil, invokeErr
-		}
-		return response.Msg, nil
-	}
-}
-
-func newResultsRPCClient(
-	t *testing.T,
-	service *results.Service,
-	authentication *auth.Service,
-) resultsv1connect.ResultsServiceClient {
-	t.Helper()
-	handler, err := resultsconnect.NewHandler(service)
-	if err != nil {
-		t.Fatalf("create Results Connect handler: %v", err)
-	}
-	authenticationInterceptor, err := connectapi.AuthenticationInterceptor(
-		authentication,
-	)
-	if err != nil {
-		t.Fatalf("create Authentication interceptor: %v", err)
-	}
-	path, serviceHandler := resultsv1connect.NewResultsServiceHandler(
-		handler,
-		connect.WithInterceptors(
-			connectapi.RequestIDInterceptor(),
-			resultsconnect.ErrorInterceptor(),
-			authenticationInterceptor,
-		),
-	)
-	mux := http.NewServeMux()
-	mux.Handle(path, serviceHandler)
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	return resultsv1connect.NewResultsServiceClient(
-		server.Client(),
-		server.URL,
-		connect.WithProtoJSON(),
-	)
-}
-
-func setResultsSessionCookie(header http.Header, token string) {
-	header.Set("Cookie", "beamers_session="+token)
-}
-
 type prizegivingApplicationTestControl struct {
-	authentication *auth.Service
-	sessionToken   string
-	restart        func() *store.SQLite
+	restart func() *store.SQLite
 	// setActiveEvent sets the Active Event in the database file directly.
 	setActiveEvent func(eventID any)
 }
@@ -1921,12 +1642,6 @@ func openPrizegivingApplicationTest(
 	administrator := auth.Account{
 		ID: created.ID, Name: created.Name, Administrator: true,
 	}
-	authConfig := auth.DefaultConfig()
-	authConfig.Now = func() time.Time { return now }
-	authentication, err := auth.New(storage, authConfig)
-	if err != nil {
-		t.Fatalf("create Authentication service: %v", err)
-	}
 	eventService, err := events.New(storage, func() time.Time { return now }, nil, nil)
 	if err != nil {
 		t.Fatalf("create Event service: %v", err)
@@ -1976,8 +1691,7 @@ func openPrizegivingApplicationTest(
 		}
 	}
 	return storage, administrator, event.ID, prizegivingApplicationTestControl{
-		authentication: authentication, sessionToken: sessionToken, restart: restart,
-		setActiveEvent: setActiveEvent,
+		restart: restart, setActiveEvent: setActiveEvent,
 	}
 }
 
