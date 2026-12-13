@@ -40,6 +40,8 @@ Percentiles use the nearest-rank method.
 Each command first produces p50, p95, p99, and maximum Display fanout latency; those per-command results are then summarized across commands rather than pooling every command-Display observation.
 Certification compares the p50 of command p50s, p95 of command p95s, p99 of command p99s, and maximum of command maxima with the objectives below.
 The commit-to boundary uses the server's command decision timestamp immediately before the durable transaction, conservatively including commit time rather than understating delivery latency.
+The workload sends each live command through the Operations page form, as crew do, and ends the acknowledgment measurement at the form's redirect.
+It then reads the decision timestamp at full precision from the Run history: the Actual Start of a Start, and the Target adjustment time of an Adjust Target.
 
 The rated objectives are:
 
@@ -99,10 +101,14 @@ go test ./internal/server -run '^$' \
   -bench 'BenchmarkCapacityRealistic' -benchtime=1x -benchmem -count=8
 ```
 
-Three benchmarks exercise this fixture:
+These benchmarks exercise this fixture:
 
 - `BenchmarkCapacityRealisticPublicScheduleDirect` fetches the public Schedule route directly from the origin, bypassing the load generator's `capacityScheduleCache` front, so batching work in the Schedule build itself is what gets measured.
-- `BenchmarkCapacityRealisticCrewRundownLoad` calls the same `RundownService.GetCrewRundown` RPC the Planning, Control, and Entries pages load, through the Connect wire path.
+- `BenchmarkCapacityRealisticSessionsPageLoad` loads the crew Sessions page over HTTP, as the soak's crew consoles do: authentication, a cold Crew Rundown build, and the HTML render.
+- `BenchmarkCapacityRealisticCrewRundownBuild` calls the cold Crew Rundown build in process.
+  The Planning, Sessions, Control, and Entries pages share this build.
 - `BenchmarkCapacityRealisticDisplaySnapshotFanoutAfterPublish` re-Publishes one incremental change each iteration and fans a Display Snapshot fetch out to every connected Display, measuring the batched Session Run lookups the rebuilt Snapshot depends on.
 
 `internal/server/testdata/capacity_realistic_baseline.txt` records a `benchstat`-comparable baseline from before any of these paths were optimized; a later optimization ticket re-runs the same command and compares with `benchstat` rather than reasoning about the change from memory.
+`internal/server/testdata/capacity_realistic_crew_baseline.txt` is the baseline of the two Crew Rundown benchmarks.
+They replace `BenchmarkCapacityRealisticCrewRundownLoad`, which called the Crew Rundown RPC that issue #261 removes, so its rows in the earlier files have no successor.

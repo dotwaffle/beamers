@@ -1260,16 +1260,22 @@ templ SessionHistory(page BackstageSessionsPage) {
 					<dd>{ runOutcome(run.Outcome) }</dd>
 					<dt>Actual Start</dt>
 					<dd>
-						@EventTime(run.ActualStart, page.Event.Timezone, page.Event.EventLocale)
+						@PreciseEventTime(run.ActualStart, page.Event.Timezone, page.Event.EventLocale)
 					</dd>
 					<dt>Actual End</dt>
 					<dd>
 						if run.ActualEnd != nil {
-							@EventTime(*run.ActualEnd, page.Event.Timezone, page.Event.EventLocale)
+							@PreciseEventTime(*run.ActualEnd, page.Event.Timezone, page.Event.EventLocale)
 						} else {
 							Not ended
 						}
 					</dd>
+					if !run.TargetAdjustedAt.IsZero() {
+						<dt>Target adjusted at</dt>
+						<dd data-target-adjusted-at>
+							@PreciseEventTime(run.TargetAdjustedAt, page.Event.Timezone, page.Event.EventLocale)
+						</dd>
+					}
 					<dt>Speaker</dt>
 					<dd>{ run.Snapshot.Speaker }</dd>
 					<dt>Planned Start</dt>

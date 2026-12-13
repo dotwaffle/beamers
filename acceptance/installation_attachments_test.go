@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,21 +16,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"connectrpc.com/connect"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/durationpb"
-	"google.golang.org/protobuf/types/known/fieldmaskpb"
-	"google.golang.org/protobuf/types/known/timestamppb"
-
-	activationv1 "github.com/dotwaffle/beamers/gen/beamers/activation/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/activation/v1/activationv1connect"
-	competitionv1 "github.com/dotwaffle/beamers/gen/beamers/competition/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/competition/v1/competitionv1connect"
-	rundownv1 "github.com/dotwaffle/beamers/gen/beamers/rundown/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/rundown/v1/rundownv1connect"
-	sessionv1 "github.com/dotwaffle/beamers/gen/beamers/session/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/session/v1/sessionv1connect"
 )
 
 func TestAnonymousUploadLinkRoutesAreRemoved(t *testing.T) {
@@ -71,9 +57,7 @@ func TestFinalAttachmentsReleaseByPolicyAndSurviveRestart(t *testing.T) {
 	fixture := prepareReleasedEntryAttachments(t)
 	administrator, server := fixture.administrator, fixture.server
 	competitionID, entryID := fixture.competitionID, fixture.entryID
-	competitionClient := fixture.competitionClient
 	publicVersion := fixture.publicVersion
-	sessionClient := connectClient(sessionv1connect.NewSessionControlServiceClient, administrator, server.address)
 
 	override := requestJSONMethod(
 		t.Context(), http.MethodPatch, administrator, server.address,
@@ -113,21 +97,12 @@ func TestFinalAttachmentsReleaseByPolicyAndSurviveRestart(t *testing.T) {
 			staleOverrideRetry.body,
 		)
 	}
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, administrator, server.address)
-	rundown, err := rundownClient.GetCrewRundown(t.Context(), connect.NewRequest(
-		&rundownv1.GetCrewRundownRequest{EventId: 1},
-	))
-	if err != nil {
-		t.Fatalf("load ceremony Session for Attachment Release Cue: %v", err)
-	}
 	var cueSessionID, presentationID int64
-	for _, candidate := range rundown.Msg.GetSessions() {
-		if candidate.GetType() == rundownv1.SessionType_SESSION_TYPE_CEREMONY {
-			cueSessionID = candidate.GetId()
-		}
-		if candidate.GetType() == rundownv1.SessionType_SESSION_TYPE_PRESENTATION {
-			presentationID = candidate.GetId()
-		}
+	if ceremonies := planningSessionsOfType(t, administrator, server.address, "Ceremony"); len(ceremonies) != 0 {
+		cueSessionID = ceremonies[len(ceremonies)-1]
+	}
+	if presentations := planningSessionsOfType(t, administrator, server.address, "Presentation"); len(presentations) != 0 {
+		presentationID = presentations[len(presentations)-1]
 	}
 	if cueSessionID == 0 || presentationID == 0 {
 		t.Fatal("published Ceremony or Presentation missing for bound Attachment Release Cue")
@@ -154,12 +129,7 @@ func TestFinalAttachmentsReleaseByPolicyAndSurviveRestart(t *testing.T) {
 	if bound.status != http.StatusOK {
 		t.Fatalf("bind Attachment Release Cue = %d: %s", bound.status, bound.body)
 	}
-	if _, err = sessionClient.StartSession(t.Context(), connect.NewRequest(&sessionv1.StartSessionRequest{
-		EventId: 1, SessionId: cueSessionID, CommandId: "start-attachment-release-cue",
-		ExpectedLiveStateRevision: proto.Int64(0),
-	})); err != nil {
-		t.Fatalf("start bound Attachment Release Cue Session: %v", err)
-	}
+	startSessionThroughOperations(t, administrator, server.address, cueSessionID, "start-attachment-release-cue")
 	assertReleasedAttachmentsOnListeners(t, server, publicVersion.ID)
 	cuePreview := requestJSONMethod(
 		t.Context(), http.MethodGet, administrator, server.address,
@@ -168,7 +138,7 @@ func TestFinalAttachmentsReleaseByPolicyAndSurviveRestart(t *testing.T) {
 	var releaseImpact struct {
 		Fingerprint string `json:"fingerprint"`
 	}
-	if err = json.Unmarshal([]byte(cuePreview.body), &releaseImpact); err != nil ||
+	if err := json.Unmarshal([]byte(cuePreview.body), &releaseImpact); err != nil ||
 		cuePreview.status != http.StatusOK || releaseImpact.Fingerprint == "" {
 		t.Fatalf("preview Attachment Release Cue = %d: %s (%v)", cuePreview.status, cuePreview.body, err)
 	}
@@ -184,40 +154,28 @@ func TestFinalAttachmentsReleaseByPolicyAndSurviveRestart(t *testing.T) {
 	}
 	assertReleasedAttachmentsOnListeners(t, server, publicVersion.ID)
 
-	current, err := competitionClient.GetCompetition(t.Context(), connect.NewRequest(
-		&competitionv1.GetCompetitionRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil || len(current.Msg.GetEntries()) != 1 {
-		t.Fatalf("load Entry for Release Hold = %+v, %v", current, err)
+	setEntryReleaseHold := func(commandID, reason string, hold bool) {
+		t.Helper()
+		values := entriesForm(t, administrator, server.address, competitionID, entryID, operationAction("entry-release-hold"))
+		values.Set("command_id", commandID)
+		values.Set("crew_reason", reason)
+		values.Del("hold")
+		if hold {
+			values.Set("hold", "true")
+		}
+		entriesCommand(t, administrator, server.address, competitionID, "Entry Release Hold "+commandID, values)
+		page := competitionEntriesPage(t, administrator, server.address, competitionID)
+		if held := entryReleaseHeld(t, frontendEntryArticle(t, page.body, int(entryID))); held != hold {
+			t.Fatalf("%s: Entry Release Hold = %t, want %t", commandID, held, hold)
+		}
 	}
-	entryHeld, err := competitionClient.SetEntryReleaseHold(t.Context(), connect.NewRequest(
-		&competitionv1.SetEntryReleaseHoldRequest{
-			EventId: 1, SessionId: competitionID, EntryId: entryID,
-			CommandId:        "hold-entry-attachments",
-			ExpectedRevision: current.Msg.GetEntries()[0].GetRevision(),
-			Hold:             true,
-			CrewReason:       "review public package",
-		},
-	))
-	if err != nil || !entryHeld.Msg.GetEntry().GetReleaseHold() {
-		t.Fatalf("apply Entry Release Hold = %+v, %v", entryHeld, err)
-	}
+	setEntryReleaseHold("hold-entry-attachments", "review public package", true)
 	assertReleasedAttachmentsOnListeners(t, server)
 	assertPublicAttachmentOnListeners(
 		t, server, publicVersion.ID,
 		http.StatusNotFound, "Attachment Version not found\n",
 	)
-	entryLifted, err := competitionClient.SetEntryReleaseHold(t.Context(), connect.NewRequest(
-		&competitionv1.SetEntryReleaseHoldRequest{
-			EventId: 1, SessionId: competitionID, EntryId: entryID,
-			CommandId:        "lift-entry-attachment-hold",
-			ExpectedRevision: entryHeld.Msg.GetEntry().GetRevision(),
-			CrewReason:       "public package reviewed",
-		},
-	))
-	if err != nil || entryLifted.Msg.GetEntry().GetReleaseHold() {
-		t.Fatalf("lift Entry Release Hold = %+v, %v", entryLifted, err)
-	}
+	setEntryReleaseHold("lift-entry-attachment-hold", "public package reviewed", false)
 	assertReleasedAttachmentsOnListeners(t, server, publicVersion.ID)
 
 	held := requestJSONMethod(
@@ -481,13 +439,12 @@ func TestFinalFilesExportDownloadAndDestination(t *testing.T) {
 }
 
 type releasedEntryAttachments struct {
-	administrator     *http.Client
-	server            *runningServer
-	competitionClient competitionv1connect.CompetitionServiceClient
-	competitionID     int64
-	entryID           int64
-	publicVersion     attachmentVersionResponse
-	crewVersion       attachmentVersionResponse
+	administrator *http.Client
+	server        *runningServer
+	competitionID int64
+	entryID       int64
+	publicVersion attachmentVersionResponse
+	crewVersion   attachmentVersionResponse
 }
 
 func prepareReleasedEntryAttachments(t *testing.T) releasedEntryAttachments {
@@ -495,17 +452,7 @@ func prepareReleasedEntryAttachments(t *testing.T) releasedEntryAttachments {
 	administrator, server := startAuthenticatedAdministratorWithPublicListener(t)
 	prepareActiveSchedule(t, administrator, server)
 	competitionID, _ := addCompetitionSession(t, administrator, server)
-	competitionClient := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
-	created, err := competitionClient.CreateEntry(t.Context(), connect.NewRequest(
-		&competitionv1.CreateEntryRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "create-release-entry",
-			Name: "Release Project",
-		},
-	))
-	if err != nil {
-		t.Fatalf("create Entry for Attachment release: %v", err)
-	}
-	entryID := created.Msg.GetEntry().GetId()
+	entryID := createEntryThroughEntries(t, administrator, server.address, competitionID, "create-release-entry", "Release Project")
 	publicVersion := decodeAttachmentVersion(t, requestMultipart(
 		t.Context(), administrator, server.address, "/crew/events/1/attachments",
 		map[string]string{
@@ -539,19 +486,8 @@ func prepareReleasedEntryAttachments(t *testing.T) releasedEntryAttachments {
 		http.StatusNotFound, "Attachment Version not found\n",
 	)
 	for _, version := range []attachmentVersionResponse{publicVersion, crewVersion} {
-		_, err = competitionClient.SetEntryAttachmentReadiness(t.Context(), connect.NewRequest(
-			&competitionv1.SetEntryAttachmentReadinessRequest{
-				EventId: 1, SessionId: competitionID, EntryId: entryID,
-				AttachmentVersionId: int64(version.ID),
-				CommandId:           fmt.Sprintf("finalize-release-%d", version.ID),
-				ExpectedRevision:    int64(version.ReadinessRevision),
-				Final:               true,
-				Primary:             version.ID == publicVersion.ID,
-			},
-		))
-		if err != nil {
-			t.Fatalf("finalize Attachment Version %d: %v", version.ID, err)
-		}
+		setAttachmentReadiness(t, administrator, server.address, competitionID, entryID, int64(version.ID),
+			fmt.Sprintf("finalize-release-%d", version.ID), true, version.ID == publicVersion.ID)
 	}
 	configured := requestJSONMethod(
 		t.Context(), http.MethodPatch, administrator, server.address,
@@ -565,13 +501,7 @@ func prepareReleasedEntryAttachments(t *testing.T) releasedEntryAttachments {
 		t.Fatalf("configure Attachment Release Policy = %d: %s", configured.status, configured.body)
 	}
 	assertReleasedAttachmentsOnListeners(t, server)
-	sessionClient := connectClient(sessionv1connect.NewSessionControlServiceClient, administrator, server.address)
-	if _, err = sessionClient.StartSession(t.Context(), connect.NewRequest(&sessionv1.StartSessionRequest{
-		EventId: 1, SessionId: competitionID, CommandId: "start-release-competition",
-		ExpectedLiveStateRevision: proto.Int64(0),
-	})); err != nil {
-		t.Fatalf("start Competition for Attachment release: %v", err)
-	}
+	startSessionThroughOperations(t, administrator, server.address, competitionID, "start-release-competition")
 	assertReleasedAttachmentsOnListeners(t, server, publicVersion.ID)
 	assertPublicAttachmentOnListeners(
 		t, server, publicVersion.ID, http.StatusOK, "public release",
@@ -586,31 +516,22 @@ func prepareReleasedEntryAttachments(t *testing.T) releasedEntryAttachments {
 	)
 	return releasedEntryAttachments{
 		administrator: administrator, server: server,
-		competitionClient: competitionClient,
-		competitionID:     competitionID, entryID: entryID,
+		competitionID: competitionID, entryID: entryID,
 		publicVersion: publicVersion, crewVersion: crewVersion,
 	}
 }
 
 func setPresentationUploadDeadline(
 	t *testing.T,
-	client rundownv1connect.RundownServiceClient,
-	draftRevision, presentationID int64,
+	client *http.Client,
+	server *runningServer,
+	presentationID int64,
 	deadline time.Time,
 ) {
 	t.Helper()
-	edited, err := client.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "set-presentation-upload-deadline",
-		ExpectedDraftRevision: draftRevision,
-		Sessions: []*rundownv1.SessionDraft{{
-			Id: presentationID, UploadDeadline: timestamppb.New(deadline),
-			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"upload_deadline"}},
-		}},
-	}))
-	if err != nil {
-		t.Fatalf("set Presentation Upload Deadline: %v", err)
-	}
-	publishEditedDraft(t, client, edited.Msg, "publish-presentation-upload-deadline")
+	changes := planningEditSession(t, client, server.address, presentationID, "set-presentation-upload-deadline",
+		url.Values{"upload_deadline": {eventLocalMinute(t, deadline, "Europe/Berlin")}})
+	planningPublish(t, client, server.address, 1, "publish-presentation-upload-deadline", changes)
 }
 
 type attachmentVersionResponse struct {
@@ -717,50 +638,20 @@ func addCompetitionSession(
 	server *runningServer,
 ) (int64, time.Time) {
 	t.Helper()
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, client, server.address)
-	current, err := rundownClient.GetCrewRundown(
-		t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("load Rundown before adding Competition: %v", err)
-	}
 	deadline := time.Date(2099, 8, 21, 11, 30, 0, 0, time.UTC)
 	plannedStart := time.Date(2099, 8, 21, 12, 0, 0, 0, time.UTC)
-	edited, err := rundownClient.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "add-competition-session",
-		ExpectedDraftRevision: current.Msg.GetDraftRevision(),
-		Sessions: []*rundownv1.SessionDraft{{
-			Ref: "competition", Title: "Demo Competition",
-			Type:               rundownv1.SessionType_SESSION_TYPE_COMPETITION,
-			AudienceVisibility: rundownv1.AudienceVisibility_AUDIENCE_VISIBILITY_PUBLIC,
-			PublicDetails:      "Projects presented by attendees",
-			PlannedStart:       timestamppb.New(plannedStart),
-			PlannedEnd:         timestamppb.New(plannedStart.Add(time.Hour)),
-			TimingPolicy:       rundownv1.TimingPolicy_TIMING_POLICY_FIXED_END,
-			MinimumDuration:    durationpb.New(30 * time.Minute),
-			StartBoundary:      rundownv1.Boundary_BOUNDARY_HARD,
-			EndBoundary:        rundownv1.Boundary_BOUNDARY_HARD,
-			Lanes: []*rundownv1.TargetRef{{
-				Target: &rundownv1.TargetRef_Id{Id: current.Msg.GetLanes()[0].GetId()},
-			}},
-			Locations: []*rundownv1.TargetRef{{
-				Target: &rundownv1.TargetRef_Id{Id: current.Msg.GetLocations()[0].GetId()},
-			}},
-			SubmissionDeadline:      timestamppb.New(deadline),
-			EntryDefaultDisposition: rundownv1.EntryDisposition_ENTRY_DISPOSITION_INCLUDED,
-		}},
-	}))
-	if err != nil {
-		t.Fatalf("add Competition Session: %v", err)
-	}
-	var competitionID int64
-	for _, change := range edited.Msg.GetChanges() {
-		if change.GetKind() == "CreateSession" {
-			competitionID = change.GetTargetId()
-		}
-	}
-	publishEditedDraft(t, rundownClient, edited.Msg, "publish-competition-session")
-	return competitionID, deadline
+	changes := planningDraft(t, client, server.address, 1, "add-competition-session", planningSession{
+		Title: "Demo Competition", Type: "Competition", Visibility: "Public",
+		PublicDetails: "Projects presented by attendees",
+		Start:         plannedStart, End: plannedStart.Add(time.Hour),
+		TimingPolicy: "FixedEnd", MinimumDuration: 30 * time.Minute,
+		StartBoundary: "Hard", EndBoundary: "Hard",
+		LaneID:             planningFirstStructureID(t, client, server.address, "session_lane_id"),
+		LocationID:         planningFirstStructureID(t, client, server.address, "session_location_id"),
+		SubmissionDeadline: deadline, EntryDefault: "Included", Timezone: "Europe/Berlin",
+	}.values(t))
+	planningPublish(t, client, server.address, 1, "publish-competition-session", changes)
+	return planningSessionID(t, client, server.address, "Demo Competition"), deadline
 }
 
 func setCompetitionSubmissionDeadline(
@@ -771,25 +662,9 @@ func setCompetitionSubmissionDeadline(
 	deadline time.Time,
 ) {
 	t.Helper()
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, client, server.address)
-	current, err := rundownClient.GetCrewRundown(
-		t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("load Rundown before closing Competition uploads: %v", err)
-	}
-	edited, err := rundownClient.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "close-competition-uploads",
-		ExpectedDraftRevision: current.Msg.GetDraftRevision(),
-		Sessions: []*rundownv1.SessionDraft{{
-			Id: competitionID, SubmissionDeadline: timestamppb.New(deadline),
-			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"submission_deadline"}},
-		}},
-	}))
-	if err != nil {
-		t.Fatalf("set Competition Submission Deadline: %v", err)
-	}
-	publishEditedDraft(t, rundownClient, edited.Msg, "publish-closed-competition-uploads")
+	changes := planningEditSession(t, client, server.address, competitionID, "close-competition-uploads",
+		url.Values{"submission_deadline": {eventLocalMinute(t, deadline, "Europe/Berlin")}})
+	planningPublish(t, client, server.address, 1, "publish-closed-competition-uploads", changes)
 }
 
 func prepareCommunicatedTimeSchedule(
@@ -829,71 +704,18 @@ func prepareCommunicatedTimeSchedule(
 		"UTC",
 		"00:00",
 	)
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, client, server.address)
-	edited, err := rundownClient.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "edit-communicated-time", ExpectedDraftRevision: 0,
-		Locations: []*rundownv1.LocationDraft{{Ref: "room", Name: "Room"}},
-		Lanes: []*rundownv1.LaneDraft{{
-			Ref: "lane", Name: "Lane",
-			Location: &rundownv1.TargetRef{Target: &rundownv1.TargetRef_Ref{Ref: "room"}},
-		}},
-		Sessions: []*rundownv1.SessionDraft{{
-			Ref: "session", Title: "Communicated Session",
-			Type:               rundownv1.SessionType_SESSION_TYPE_PRESENTATION,
-			AudienceVisibility: rundownv1.AudienceVisibility_AUDIENCE_VISIBILITY_PUBLIC,
-			PlannedStart:       timestamppb.New(plannedStart),
-			PlannedEnd:         timestamppb.New(plannedStart.Add(30 * time.Minute)),
-			TimingPolicy:       rundownv1.TimingPolicy_TIMING_POLICY_FIXED_END,
-			MinimumDuration:    durationpb.New(15 * time.Minute),
-			StartBoundary:      rundownv1.Boundary_BOUNDARY_HARD,
-			EndBoundary:        rundownv1.Boundary_BOUNDARY_HARD,
-			Locations: []*rundownv1.TargetRef{{
-				Target: &rundownv1.TargetRef_Ref{Ref: "room"},
-			}},
-			Lanes: []*rundownv1.TargetRef{{
-				Target: &rundownv1.TargetRef_Ref{Ref: "lane"},
-			}},
-		}},
-	}))
-	if err != nil {
-		t.Fatalf("edit communicated-time Rundown: %v", err)
-	}
-	var sessionID int64
-	changeIDs := make([]int64, 0, len(edited.Msg.GetChanges()))
-	for _, change := range edited.Msg.GetChanges() {
-		changeIDs = append(changeIDs, change.GetId())
-		if change.GetKind() == "CreateSession" {
-			sessionID = change.GetTargetId()
-		}
-	}
-	preview, err := rundownClient.PublishPreview(t.Context(), connect.NewRequest(
-		&rundownv1.PublishPreviewRequest{EventId: 1, ChangeIds: changeIDs},
-	))
-	if err != nil {
-		t.Fatalf("preview communicated-time Publish: %v", err)
-	}
-	if _, publishErr := rundownClient.Publish(t.Context(), connect.NewRequest(&rundownv1.PublishRequest{
-		EventId: 1, CommandId: "publish-communicated-time",
-		Confirmation: &rundownv1.PublishConfirmation{
-			DraftRevision: preview.Msg.GetDraftRevision(), PublishedRevision: preview.Msg.GetPublishedRevision(),
-			ChangeIds: preview.Msg.GetChangeIds(), Fingerprint: preview.Msg.GetFingerprint(),
-		},
-	})); publishErr != nil {
-		t.Fatalf("publish communicated-time Rundown: %v", publishErr)
-	}
-	activationClient := connectClient(activationv1connect.NewActivationServiceClient, client, server.address)
-	preflight, err := activationClient.Preflight(
-		t.Context(), connect.NewRequest(&activationv1.PreflightRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("preflight communicated-time Event: %v", err)
-	}
-	if _, err := activationClient.Activate(t.Context(), connect.NewRequest(&activationv1.ActivateRequest{
-		EventId: 1, CommandId: "activate-communicated-time", Confirmation: preflight.Msg.GetConfirmation(),
-	})); err != nil {
-		t.Fatalf("activate communicated-time Event: %v", err)
-	}
-	return sessionID
+	fields := planningSession{
+		Title: "Communicated Session", Type: "Presentation", Visibility: "Public",
+		Start: plannedStart, End: plannedStart.Add(30 * time.Minute),
+		TimingPolicy: "FixedEnd", MinimumDuration: 15 * time.Minute,
+		StartBoundary: "Hard", EndBoundary: "Hard", Timezone: "UTC",
+	}.values(t)
+	fields.Set("location_name", "Room")
+	fields.Set("lane_name", "Lane")
+	planningDraft(t, client, server.address, 1, "edit-communicated-time", fields)
+	planningPublishAll(t, client, server.address, 1, "publish-communicated-time")
+	activateEvent(t, client, server.address, 1, "activate-communicated-time")
+	return planningSessionID(t, client, server.address, "Communicated Session")
 }
 
 func prepareActiveSchedule(t *testing.T, client *http.Client, server *runningServer) int64 {
@@ -926,178 +748,71 @@ func prepareActiveSchedule(t *testing.T, client *http.Client, server *runningSer
 		"06:00",
 	)
 
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, client, server.address)
 	plannedStart := time.Date(2099, 8, 21, 8, 0, 0, 0, time.UTC)
-	edited, err := rundownClient.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "edit-schedule", ExpectedDraftRevision: 0,
-		Locations: []*rundownv1.LocationDraft{{Ref: "main", Name: "Main Hall"}},
-		Lanes: []*rundownv1.LaneDraft{{
-			Ref: "main-lane", Name: "Main Lane",
-			Location: &rundownv1.TargetRef{Target: &rundownv1.TargetRef_Ref{Ref: "main"}},
+	keynote := planningSession{
+		Title: "Opening Keynote", Speaker: "Original Speaker",
+		Type: "Presentation", Visibility: "Public",
+		PublicDetails: "Welcome to BeamConf 2099",
+		CrewNotes:     "Call Pat on +44 20 7946 0958; /srv/beamers/private/keynote.pdf",
+		Start:         plannedStart, End: plannedStart.Add(time.Hour),
+		TimingPolicy: "FixedEnd", MinimumDuration: 30 * time.Minute,
+		StartBoundary: "Hard", EndBoundary: "Hard", Timezone: "Europe/Berlin",
+	}
+	// The form creates one Location, Lane and Track per edit, so the
+	// structure comes with the keynote and each later Session is one more
+	// edit. The Sessions keep the IDs and order of a single edit.
+	first := keynote.values(t)
+	first.Set("location_name", "Main Hall")
+	first.Set("lane_name", "Main Lane")
+	first.Set("track_name", "General")
+	planningDraft(t, client, server.address, 1, "edit-schedule", first)
+	page := getFrontendPage(t, client, server.address, planningPagePath(1))
+	laneID := planningStructureID(t, page.body, "session_lane_id", "Main Lane")
+	locationID := planningStructureID(t, page.body, "session_location_id", "Main Hall")
+	for _, later := range []struct {
+		commandID string
+		session   planningSession
+	}{
+		{"edit-schedule-soundcheck", planningSession{
+			Title: "Private Soundcheck", Type: "Activity", Visibility: "CrewOnly",
+			PublicDetails: "must remain undiscoverable", CrewNotes: "radio channel 4",
+			Start: plannedStart.Add(-time.Hour), End: plannedStart,
 		}},
-		Tracks: []*rundownv1.TrackDraft{{Ref: "general", Name: "General"}},
-		Sessions: []*rundownv1.SessionDraft{
-			{
-				Ref: "keynote", Title: "Opening Keynote",
-				Speaker:            "Original Speaker",
-				Type:               rundownv1.SessionType_SESSION_TYPE_PRESENTATION,
-				AudienceVisibility: rundownv1.AudienceVisibility_AUDIENCE_VISIBILITY_PUBLIC,
-				PublicDetails:      "Welcome to BeamConf 2099",
-				CrewNotes:          "Call Pat on +44 20 7946 0958; /srv/beamers/private/keynote.pdf",
-				PlannedStart:       timestamppb.New(plannedStart), PlannedEnd: timestamppb.New(plannedStart.Add(time.Hour)),
-				TimingPolicy:    rundownv1.TimingPolicy_TIMING_POLICY_FIXED_END,
-				MinimumDuration: durationpb.New(30 * time.Minute),
-				StartBoundary:   rundownv1.Boundary_BOUNDARY_HARD,
-				EndBoundary:     rundownv1.Boundary_BOUNDARY_HARD,
-				Locations:       []*rundownv1.TargetRef{{Target: &rundownv1.TargetRef_Ref{Ref: "main"}}},
-				Lanes:           []*rundownv1.TargetRef{{Target: &rundownv1.TargetRef_Ref{Ref: "main-lane"}}},
-				Tracks:          []*rundownv1.TargetRef{{Target: &rundownv1.TargetRef_Ref{Ref: "general"}}},
-			},
-			{
-				Ref: "soundcheck", Title: "Private Soundcheck",
-				Type:               rundownv1.SessionType_SESSION_TYPE_ACTIVITY,
-				AudienceVisibility: rundownv1.AudienceVisibility_AUDIENCE_VISIBILITY_CREW_ONLY,
-				PublicDetails:      "must remain undiscoverable", CrewNotes: "radio channel 4",
-				PlannedStart: timestamppb.New(plannedStart.Add(-time.Hour)), PlannedEnd: timestamppb.New(plannedStart),
-				TimingPolicy:    rundownv1.TimingPolicy_TIMING_POLICY_FIXED_END,
-				MinimumDuration: durationpb.New(30 * time.Minute),
-				StartBoundary:   rundownv1.Boundary_BOUNDARY_HARD,
-				EndBoundary:     rundownv1.Boundary_BOUNDARY_SOFT,
-				Locations:       []*rundownv1.TargetRef{{Target: &rundownv1.TargetRef_Ref{Ref: "main"}}},
-				Lanes:           []*rundownv1.TargetRef{{Target: &rundownv1.TargetRef_Ref{Ref: "main-lane"}}},
-			},
-			{
-				Ref: "old-announcement", Title: "Old Announcement",
-				Type:               rundownv1.SessionType_SESSION_TYPE_PRESENTATION,
-				AudienceVisibility: rundownv1.AudienceVisibility_AUDIENCE_VISIBILITY_PUBLIC,
-				PublicDetails:      "This historical Session is no longer upcoming",
-				PlannedStart:       timestamppb.New(time.Date(2000, 1, 1, 8, 0, 0, 0, time.UTC)),
-				PlannedEnd:         timestamppb.New(time.Date(2000, 1, 1, 9, 0, 0, 0, time.UTC)),
-				TimingPolicy:       rundownv1.TimingPolicy_TIMING_POLICY_FIXED_END,
-				MinimumDuration:    durationpb.New(30 * time.Minute),
-				StartBoundary:      rundownv1.Boundary_BOUNDARY_HARD,
-				EndBoundary:        rundownv1.Boundary_BOUNDARY_SOFT,
-				Locations:          []*rundownv1.TargetRef{{Target: &rundownv1.TargetRef_Ref{Ref: "main"}}},
-				Lanes:              []*rundownv1.TargetRef{{Target: &rundownv1.TargetRef_Ref{Ref: "main-lane"}}},
-			},
-			{
-				Ref: "closing", Title: "Closing Session",
-				Type:               rundownv1.SessionType_SESSION_TYPE_CEREMONY,
-				AudienceVisibility: rundownv1.AudienceVisibility_AUDIENCE_VISIBILITY_PUBLIC,
-				PublicDetails:      "The unchanged later Session",
-				PlannedStart:       timestamppb.New(plannedStart.Add(2 * time.Hour)),
-				PlannedEnd:         timestamppb.New(plannedStart.Add(3 * time.Hour)),
-				TimingPolicy:       rundownv1.TimingPolicy_TIMING_POLICY_FIXED_END,
-				MinimumDuration:    durationpb.New(30 * time.Minute),
-				StartBoundary:      rundownv1.Boundary_BOUNDARY_HARD,
-				EndBoundary:        rundownv1.Boundary_BOUNDARY_SOFT,
-				Locations:          []*rundownv1.TargetRef{{Target: &rundownv1.TargetRef_Ref{Ref: "main"}}},
-				Lanes:              []*rundownv1.TargetRef{{Target: &rundownv1.TargetRef_Ref{Ref: "main-lane"}}},
-			},
-		},
-	}))
-	if err != nil {
-		t.Fatalf("Edit public Schedule Draft: %v", err)
+		{"edit-schedule-old-announcement", planningSession{
+			Title: "Old Announcement", Type: "Presentation", Visibility: "Public",
+			PublicDetails: "This historical Session is no longer upcoming",
+			Start:         time.Date(2000, 1, 1, 8, 0, 0, 0, time.UTC),
+			End:           time.Date(2000, 1, 1, 9, 0, 0, 0, time.UTC),
+		}},
+		{"edit-schedule-closing", planningSession{
+			Title: "Closing Session", Type: "Ceremony", Visibility: "Public",
+			PublicDetails: "The unchanged later Session",
+			Start:         plannedStart.Add(2 * time.Hour), End: plannedStart.Add(3 * time.Hour),
+		}},
+	} {
+		session := later.session
+		session.TimingPolicy, session.MinimumDuration = "FixedEnd", 30*time.Minute
+		session.StartBoundary, session.EndBoundary = "Hard", "Soft"
+		session.LaneID, session.LocationID, session.Timezone = laneID, locationID, "Europe/Berlin"
+		planningDraft(t, client, server.address, 1, later.commandID, session.values(t))
 	}
-	var publicSessionID int64
-	changeIDs := make([]int64, 0, len(edited.Msg.GetChanges()))
-	for _, change := range edited.Msg.GetChanges() {
-		changeIDs = append(changeIDs, change.GetId())
-		if change.GetKind() == "CreateSession" && publicSessionID == 0 {
-			publicSessionID = change.GetTargetId()
-		}
-	}
-	preview, err := rundownClient.PublishPreview(t.Context(), connect.NewRequest(&rundownv1.PublishPreviewRequest{
-		EventId: 1, ChangeIds: changeIDs,
-	}))
-	if err != nil {
-		t.Fatalf("Preview public Schedule Publish: %v", err)
-	}
-	if _, publishErr := rundownClient.Publish(t.Context(), connect.NewRequest(&rundownv1.PublishRequest{
-		EventId: 1, CommandId: "publish-schedule",
-		Confirmation: &rundownv1.PublishConfirmation{
-			DraftRevision: preview.Msg.GetDraftRevision(), PublishedRevision: preview.Msg.GetPublishedRevision(),
-			ChangeIds: preview.Msg.GetChangeIds(), Fingerprint: preview.Msg.GetFingerprint(),
-		},
-	})); publishErr != nil {
-		t.Fatalf("Publish public Schedule: %v", publishErr)
-	}
-
-	activationClient := connectClient(activationv1connect.NewActivationServiceClient, client, server.address)
-	preflight, err := activationClient.Preflight(t.Context(), connect.NewRequest(&activationv1.PreflightRequest{EventId: 1}))
-	if err != nil {
-		t.Fatalf("Preflight public Schedule Event: %v", err)
-	}
-	if _, err := activationClient.Activate(t.Context(), connect.NewRequest(&activationv1.ActivateRequest{
-		EventId: 1, CommandId: "activate-schedule", Confirmation: preflight.Msg.GetConfirmation(),
-	})); err != nil {
-		t.Fatalf("Activate public Schedule Event: %v", err)
-	}
-	return publicSessionID
+	planningPublishAll(t, client, server.address, 1, "publish-schedule")
+	activateEvent(t, client, server.address, 1, "activate-schedule")
+	return planningSessionID(t, client, server.address, "Opening Keynote")
 }
 
 func addSoftRippleSession(t *testing.T, client *http.Client, server *runningServer) int64 {
 	t.Helper()
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, client, server.address)
-	current, err := rundownClient.GetCrewRundown(
-		t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("load Rundown before adding ripple Session: %v", err)
-	}
 	plannedStart := time.Date(2099, 8, 21, 9, 0, 0, 0, time.UTC)
-	edited, err := rundownClient.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "add-soft-ripple-session",
-		ExpectedDraftRevision: current.Msg.GetDraftRevision(),
-		Sessions: []*rundownv1.SessionDraft{{
-			Ref: "soft-ripple", Title: "Soft Ripple Session",
-			Type:               rundownv1.SessionType_SESSION_TYPE_PRESENTATION,
-			AudienceVisibility: rundownv1.AudienceVisibility_AUDIENCE_VISIBILITY_PUBLIC,
-			PlannedStart:       timestamppb.New(plannedStart),
-			PlannedEnd:         timestamppb.New(plannedStart.Add(time.Hour)),
-			TimingPolicy:       rundownv1.TimingPolicy_TIMING_POLICY_FIXED_DURATION,
-			MinimumDuration:    durationpb.New(55 * time.Minute),
-			StartBoundary:      rundownv1.Boundary_BOUNDARY_SOFT,
-			EndBoundary:        rundownv1.Boundary_BOUNDARY_SOFT,
-			Locations: []*rundownv1.TargetRef{{
-				Target: &rundownv1.TargetRef_Id{Id: 1},
-			}},
-			Lanes: []*rundownv1.TargetRef{{
-				Target: &rundownv1.TargetRef_Id{Id: 1},
-			}},
-		}},
-	}))
-	if err != nil {
-		t.Fatalf("add soft ripple Session: %v", err)
-	}
-	var sessionID int64
-	changeIDs := make([]int64, 0, len(edited.Msg.GetChanges()))
-	for _, change := range edited.Msg.GetChanges() {
-		changeIDs = append(changeIDs, change.GetId())
-		if change.GetKind() == "CreateSession" {
-			sessionID = change.GetTargetId()
-		}
-	}
-	preview, err := rundownClient.PublishPreview(t.Context(), connect.NewRequest(
-		&rundownv1.PublishPreviewRequest{EventId: 1, ChangeIds: changeIDs},
-	))
-	if err != nil {
-		t.Fatalf("preview soft ripple Session Publish: %v", err)
-	}
-	if _, err := rundownClient.Publish(t.Context(), connect.NewRequest(&rundownv1.PublishRequest{
-		EventId: 1, CommandId: "publish-soft-ripple-session",
-		Confirmation: &rundownv1.PublishConfirmation{
-			DraftRevision:     preview.Msg.GetDraftRevision(),
-			PublishedRevision: preview.Msg.GetPublishedRevision(),
-			ChangeIds:         preview.Msg.GetChangeIds(), Fingerprint: preview.Msg.GetFingerprint(),
-		},
-	})); err != nil {
-		t.Fatalf("publish soft ripple Session: %v", err)
-	}
-	if sessionID <= 0 {
-		t.Fatal("soft ripple Session ID is missing")
-	}
-	return sessionID
+	changes := planningDraft(t, client, server.address, 1, "add-soft-ripple-session", planningSession{
+		Title: "Soft Ripple Session", Type: "Presentation", Visibility: "Public",
+		Start: plannedStart, End: plannedStart.Add(time.Hour),
+		TimingPolicy: "FixedDuration", MinimumDuration: 55 * time.Minute,
+		StartBoundary: "Soft", EndBoundary: "Soft",
+		LaneID: 1, LocationID: 1, Timezone: "Europe/Berlin",
+	}.values(t))
+	planningPublish(t, client, server.address, 1, "publish-soft-ripple-session", changes)
+	return planningSessionID(t, client, server.address, "Soft Ripple Session")
 }
 
 func publishEventListing(
@@ -1132,65 +847,13 @@ func addPlacementLane(
 	server *runningServer,
 ) (int64, int64) {
 	t.Helper()
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, client, server.address)
-	current, err := rundownClient.GetCrewRundown(
-		t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("load Rundown before adding placement Lane: %v", err)
-	}
-	edited, err := rundownClient.EditDraft(t.Context(), connect.NewRequest(
-		&rundownv1.EditDraftRequest{
-			EventId: 1, CommandId: "add-placement-lane",
-			ExpectedDraftRevision: current.Msg.GetDraftRevision(),
-			Locations: []*rundownv1.LocationDraft{{
-				Ref: "side-hall", Name: "Side Hall",
-			}},
-			Lanes: []*rundownv1.LaneDraft{{
-				Ref: "side-lane", Name: "Side Lane",
-				Location: &rundownv1.TargetRef{
-					Target: &rundownv1.TargetRef_Ref{Ref: "side-hall"},
-				},
-			}},
-		},
-	))
-	if err != nil {
-		t.Fatalf("add placement Lane: %v", err)
-	}
-	var locationID, laneID int64
-	changeIDs := make([]int64, 0, len(edited.Msg.GetChanges()))
-	for _, change := range edited.Msg.GetChanges() {
-		changeIDs = append(changeIDs, change.GetId())
-		switch change.GetKind() {
-		case "CreateLocation":
-			locationID = change.GetTargetId()
-		case "CreateLane":
-			laneID = change.GetTargetId()
-		}
-	}
-	preview, err := rundownClient.PublishPreview(t.Context(), connect.NewRequest(
-		&rundownv1.PublishPreviewRequest{EventId: 1, ChangeIds: changeIDs},
-	))
-	if err != nil {
-		t.Fatalf("preview placement Lane Publish: %v", err)
-	}
-	if _, err := rundownClient.Publish(t.Context(), connect.NewRequest(
-		&rundownv1.PublishRequest{
-			EventId: 1, CommandId: "publish-placement-lane",
-			Confirmation: &rundownv1.PublishConfirmation{
-				DraftRevision:     preview.Msg.GetDraftRevision(),
-				PublishedRevision: preview.Msg.GetPublishedRevision(),
-				ChangeIds:         preview.Msg.GetChangeIds(),
-				Fingerprint:       preview.Msg.GetFingerprint(),
-			},
-		},
-	)); err != nil {
-		t.Fatalf("publish placement Lane: %v", err)
-	}
-	if locationID <= 0 || laneID <= 0 {
-		t.Fatalf("placement identity IDs = Location %d, Lane %d", locationID, laneID)
-	}
-	return locationID, laneID
+	changes := planningDraft(t, client, server.address, 1, "add-placement-lane", url.Values{
+		"location_name": {"Side Hall"}, "lane_name": {"Side Lane"},
+	})
+	planningPublish(t, client, server.address, 1, "publish-placement-lane", changes)
+	page := getFrontendPage(t, client, server.address, planningPagePath(1))
+	return planningStructureID(t, page.body, "session_location_id", "Side Hall"),
+		planningStructureID(t, page.body, "session_lane_id", "Side Lane")
 }
 
 func prepareAndActivateSecondEvent(t *testing.T, client *http.Client, server *runningServer) {
@@ -1211,57 +874,16 @@ func prepareAndActivateSecondEvent(t *testing.T, client *http.Client, server *ru
 		map[string]any{"account_id": 1, "role": "Producer", "command_id": "grant-second-display-event"},
 		http.StatusCreated, "{\"event_id\":2,\"account_id\":1,\"role\":\"Producer\"}\n",
 	)
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, client, server.address)
 	start := time.Date(2100, 9, 1, 8, 0, 0, 0, time.UTC)
-	edited, err := rundownClient.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 2, CommandId: "edit-second-display-event", ExpectedDraftRevision: 0,
-		Locations: []*rundownv1.LocationDraft{{Ref: "annex", Name: "Annex"}},
-		Lanes: []*rundownv1.LaneDraft{{
-			Ref: "annex-lane", Name: "Annex Lane",
-			Location: &rundownv1.TargetRef{Target: &rundownv1.TargetRef_Ref{Ref: "annex"}},
-		}},
-		Sessions: []*rundownv1.SessionDraft{{
-			Ref: "annex-opening", Title: "Annex Opening",
-			Type:               rundownv1.SessionType_SESSION_TYPE_PRESENTATION,
-			AudienceVisibility: rundownv1.AudienceVisibility_AUDIENCE_VISIBILITY_PUBLIC,
-			PlannedStart:       timestamppb.New(start), PlannedEnd: timestamppb.New(start.Add(time.Hour)),
-			TimingPolicy:    rundownv1.TimingPolicy_TIMING_POLICY_FIXED_END,
-			MinimumDuration: durationpb.New(30 * time.Minute),
-			StartBoundary:   rundownv1.Boundary_BOUNDARY_SOFT, EndBoundary: rundownv1.Boundary_BOUNDARY_SOFT,
-			Locations: []*rundownv1.TargetRef{{Target: &rundownv1.TargetRef_Ref{Ref: "annex"}}},
-			Lanes:     []*rundownv1.TargetRef{{Target: &rundownv1.TargetRef_Ref{Ref: "annex-lane"}}},
-		}},
-	}))
-	if err != nil {
-		t.Fatalf("Edit second Event Draft: %v", err)
-	}
-	changeIDs := make([]int64, 0, len(edited.Msg.GetChanges()))
-	for _, change := range edited.Msg.GetChanges() {
-		changeIDs = append(changeIDs, change.GetId())
-	}
-	preview, err := rundownClient.PublishPreview(t.Context(), connect.NewRequest(&rundownv1.PublishPreviewRequest{
-		EventId: 2, ChangeIds: changeIDs,
-	}))
-	if err != nil {
-		t.Fatalf("Preview second Event Publish: %v", err)
-	}
-	if _, publishErr := rundownClient.Publish(t.Context(), connect.NewRequest(&rundownv1.PublishRequest{
-		EventId: 2, CommandId: "publish-second-display-event",
-		Confirmation: &rundownv1.PublishConfirmation{
-			DraftRevision: preview.Msg.GetDraftRevision(), PublishedRevision: preview.Msg.GetPublishedRevision(),
-			ChangeIds: preview.Msg.GetChangeIds(), Fingerprint: preview.Msg.GetFingerprint(),
-		},
-	})); publishErr != nil {
-		t.Fatalf("Publish second Event: %v", publishErr)
-	}
-	activationClient := connectClient(activationv1connect.NewActivationServiceClient, client, server.address)
-	preflight, err := activationClient.Preflight(t.Context(), connect.NewRequest(&activationv1.PreflightRequest{EventId: 2}))
-	if err != nil {
-		t.Fatalf("Preflight second Event: %v", err)
-	}
-	if _, err := activationClient.Activate(t.Context(), connect.NewRequest(&activationv1.ActivateRequest{
-		EventId: 2, CommandId: "activate-second-display-event", Confirmation: preflight.Msg.GetConfirmation(),
-	})); err != nil {
-		t.Fatalf("Activate second Event: %v", err)
-	}
+	fields := planningSession{
+		Title: "Annex Opening", Type: "Presentation", Visibility: "Public",
+		Start: start, End: start.Add(time.Hour),
+		TimingPolicy: "FixedEnd", MinimumDuration: 30 * time.Minute,
+		StartBoundary: "Soft", EndBoundary: "Soft", Timezone: "Europe/Berlin",
+	}.values(t)
+	fields.Set("location_name", "Annex")
+	fields.Set("lane_name", "Annex Lane")
+	planningDraft(t, client, server.address, 2, "edit-second-display-event", fields)
+	planningPublishAll(t, client, server.address, 2, "publish-second-display-event")
+	activateEvent(t, client, server.address, 2, "activate-second-display-event")
 }

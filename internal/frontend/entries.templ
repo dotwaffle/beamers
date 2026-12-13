@@ -165,6 +165,18 @@ func entriesTime(value time.Time, timezone string) string {
 	return value.In(location).Format("2006-01-02 15:04 MST")
 }
 
+// PreciseEventTime is EventTime with the stored instant at full precision
+// in its datetime attribute, for timing that a client reads by machine.
+// EventTime keeps whole seconds.
+templ PreciseEventTime(value time.Time, timezone, locale string) {
+	<time
+		data-event-time
+		datetime={ value.UTC().Format(time.RFC3339Nano) }
+		data-timezone={ timezone }
+		data-locale={ locale }
+	>{ entriesTime(value, timezone) }</time>
+}
+
 templ EventTime(value time.Time, timezone, locale string) {
 	<time
 		data-event-time

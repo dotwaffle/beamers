@@ -12,15 +12,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"connectrpc.com/connect"
-
-	competitionv1 "github.com/dotwaffle/beamers/gen/beamers/competition/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/competition/v1/competitionv1connect"
-	programv1 "github.com/dotwaffle/beamers/gen/beamers/program/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/program/v1/programv1connect"
-	rundownv1 "github.com/dotwaffle/beamers/gen/beamers/rundown/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/rundown/v1/rundownv1connect"
 )
 
 func TestBrowserManagesCompetitionEntries(t *testing.T) {
@@ -738,7 +729,7 @@ func TestBrowserManagesCompetitionEntries(t *testing.T) {
 		administrator,
 		server,
 		competitionID,
-		time.Now().UTC().Add(-time.Minute),
+		time.Now().UTC().Add(-time.Minute).Truncate(time.Minute),
 	)
 	page = getFrontendPage(t, administrator, server.address, path)
 	closed := postFrontendForm(t, administrator, server.address, path, url.Values{
@@ -1020,20 +1011,12 @@ func exercisePresentationSubmissionFlow(
 		}
 	}
 
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, administrator, server.address)
-	current, err := rundownClient.GetCrewRundown(
-		t.Context(),
-		connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("load Rundown before Presentation deadline: %v", err)
-	}
 	setPresentationUploadDeadline(
 		t,
-		rundownClient,
-		current.Msg.GetDraftRevision(),
+		administrator,
+		server,
 		presentationID,
-		time.Now().UTC().Add(-time.Minute),
+		time.Now().UTC().Add(-time.Minute).Truncate(time.Minute),
 	)
 	blairPage = getFrontendPage(t, blair, server.address, submissionsPath)
 	closed := postFrontendForm(t, blair, server.address, submissionsPath, url.Values{
@@ -1532,7 +1515,7 @@ func TestAccountSubmissionsHonorPolicyOwnershipAndReopenWindows(t *testing.T) {
 		administrator,
 		server,
 		competitionID,
-		time.Now().UTC().Add(-time.Minute),
+		time.Now().UTC().Add(-time.Minute).Truncate(time.Minute),
 	)
 	alexPage = getFrontendPage(t, alex, server.address, submissionsPath)
 	closed := postFrontendForm(t, alex, server.address, submissionsPath, url.Values{
@@ -1844,31 +1827,11 @@ func TestBrowserDefersAndResolvesCompetitionEntries(t *testing.T) {
 		t.Fatalf("claim browser Program Control = %d %q", claimed.status, claimed.body)
 	}
 
-	programClient := connectClient(programv1connect.NewProgramControlServiceClient, operator, server.address)
-	competitionClient := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
-	current, err := programClient.GetProgramChannel(t.Context(), connect.NewRequest(
-		&programv1.GetProgramChannelRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil {
-		t.Fatalf("read claimed Program Channel: %v", err)
-	}
-	channel := current.Msg.GetChannel()
-	for _, commandID := range []string{"take-browser-upcoming", "take-browser-starting"} {
-		taken, takeErr := programClient.Take(t.Context(), connect.NewRequest(
-			&programv1.TakeRequest{
-				EventId: 1, SessionId: competitionID, CommandId: commandID,
-				ExpectedLiveStateRevision:    channel.GetLiveStateRevision(),
-				ExpectedControlStateRevision: channel.GetControlStateRevision(),
-				Preview:                      channel.GetPreview(),
-			},
-		))
-		if takeErr != nil {
-			t.Fatalf("advance browser Competition: %v", takeErr)
-		}
-		channel = taken.Msg.GetChannel()
-	}
+	programClient := newProgramJSONClient(t, operator, server.address, competitionID)
+	programClient.takePreview("take-browser-upcoming")
+	channel := programClient.takePreview("take-browser-starting")
 
-	firstDeferredID := channel.GetNext().GetEntryId()
+	firstDeferredID := int64(channel.Next.Ref.EntryID)
 	page = getFrontendPage(t, operator, server.address, path)
 	if deferGeneration, deferAccountID := frontendProgramBinding(t, page); deferGeneration != generation ||
 		deferAccountID != accountID {
@@ -1880,8 +1843,8 @@ func TestBrowserDefersAndResolvesCompetitionEntries(t *testing.T) {
 		"command_id":                {"browser-defer-stale-generation"},
 		"entry_id":                  {strconv.FormatInt(firstDeferredID, 10)},
 		"expected_revision":         {frontendEntryRevision(t, page.body, int(firstDeferredID))},
-		"expected_program_revision": {strconv.FormatInt(channel.GetLiveStateRevision(), 10)},
-		"expected_control_revision": {strconv.FormatInt(channel.GetControlStateRevision(), 10)},
+		"expected_program_revision": {strconv.Itoa(channel.LiveStateRevision)},
+		"expected_control_revision": {strconv.Itoa(channel.ControlStateRevision)},
 		"control_generation":        {"earlier-" + generation},
 		"expected_account_id":       {accountID},
 	})
@@ -1894,8 +1857,8 @@ func TestBrowserDefersAndResolvesCompetitionEntries(t *testing.T) {
 		"command_id":                {"browser-defer-other-account"},
 		"entry_id":                  {strconv.FormatInt(firstDeferredID, 10)},
 		"expected_revision":         {frontendEntryRevision(t, page.body, int(firstDeferredID))},
-		"expected_program_revision": {strconv.FormatInt(channel.GetLiveStateRevision(), 10)},
-		"expected_control_revision": {strconv.FormatInt(channel.GetControlStateRevision(), 10)},
+		"expected_program_revision": {strconv.Itoa(channel.LiveStateRevision)},
+		"expected_control_revision": {strconv.Itoa(channel.ControlStateRevision)},
 		"control_generation":        {generation},
 		"expected_account_id":       {accountID + "0"},
 	})
@@ -1909,43 +1872,17 @@ func TestBrowserDefersAndResolvesCompetitionEntries(t *testing.T) {
 		"command_id":                {"browser-defer-first"},
 		"entry_id":                  {strconv.FormatInt(firstDeferredID, 10)},
 		"expected_revision":         {frontendEntryRevision(t, page.body, int(firstDeferredID))},
-		"expected_program_revision": {strconv.FormatInt(channel.GetLiveStateRevision(), 10)},
-		"expected_control_revision": {strconv.FormatInt(channel.GetControlStateRevision(), 10)},
+		"expected_program_revision": {strconv.Itoa(channel.LiveStateRevision)},
+		"expected_control_revision": {strconv.Itoa(channel.ControlStateRevision)},
 		"control_generation":        {generation},
 		"expected_account_id":       {accountID},
 	})
 	if deferred.status != http.StatusSeeOther {
 		t.Fatalf("defer first browser Entry = %d %q", deferred.status, deferred.body)
 	}
-	current, err = programClient.GetProgramChannel(t.Context(), connect.NewRequest(
-		&programv1.GetProgramChannelRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil {
-		t.Fatalf("read deferred Program Channel: %v", err)
-	}
-	channel = current.Msg.GetChannel()
-	presentedID := channel.GetNext().GetEntryId()
-	order, err := competitionClient.PreviewEntryOrder(t.Context(), connect.NewRequest(
-		&competitionv1.PreviewEntryOrderRequest{EventId: 1, SessionId: competitionID},
-	))
-	if err != nil {
-		t.Fatalf("preview browser Entry Order: %v", err)
-	}
-	taken, err := programClient.Take(t.Context(), connect.NewRequest(
-		&programv1.TakeRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "take-browser-presented",
-			ExpectedLiveStateRevision:    channel.GetLiveStateRevision(),
-			ExpectedControlStateRevision: channel.GetControlStateRevision(),
-			Preview:                      channel.GetPreview(),
-			ExpectedEntryOrderRevision:   order.Msg.GetEntryOrder().GetRevision(),
-			EntryOrderFingerprint:        order.Msg.GetFingerprint(),
-		},
-	))
-	if err != nil {
-		t.Fatalf("present browser Entry: %v", err)
-	}
-	channel = taken.Msg.GetChannel()
-	secondDeferredID := channel.GetNext().GetEntryId()
+	presentedID := int64(programClient.channel().Next.Ref.EntryID)
+	channel = programClient.takePreview("take-browser-presented")
+	secondDeferredID := int64(channel.Next.Ref.EntryID)
 	page = getFrontendPage(t, operator, server.address, path)
 	failed := postFrontendForm(t, operator, server.address, path, url.Values{
 		"csrf_token":        {requireFrontendCSRF(t, page)},
@@ -1965,8 +1902,8 @@ func TestBrowserDefersAndResolvesCompetitionEntries(t *testing.T) {
 		"command_id":                {"browser-defer-second"},
 		"entry_id":                  {strconv.FormatInt(secondDeferredID, 10)},
 		"expected_revision":         {frontendEntryRevision(t, page.body, int(secondDeferredID))},
-		"expected_program_revision": {strconv.FormatInt(channel.GetLiveStateRevision(), 10)},
-		"expected_control_revision": {strconv.FormatInt(channel.GetControlStateRevision(), 10)},
+		"expected_program_revision": {strconv.Itoa(channel.LiveStateRevision)},
+		"expected_control_revision": {strconv.Itoa(channel.ControlStateRevision)},
 		"control_generation":        {generation},
 		"expected_account_id":       {accountID},
 	})

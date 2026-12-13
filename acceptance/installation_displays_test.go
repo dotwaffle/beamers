@@ -17,17 +17,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"connectrpc.com/connect"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/fieldmaskpb"
-
-	activationv1 "github.com/dotwaffle/beamers/gen/beamers/activation/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/activation/v1/activationv1connect"
-	rundownv1 "github.com/dotwaffle/beamers/gen/beamers/rundown/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/rundown/v1/rundownv1connect"
-	sessionv1 "github.com/dotwaffle/beamers/gen/beamers/session/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/session/v1/sessionv1connect"
 )
 
 func TestUnenrolledDisplayPresentsEnrollmentCodeAndQR(t *testing.T) {
@@ -231,15 +220,9 @@ func TestDisplayAssignmentIsDurableAndNeverInheritedAcrossActiveEvents(t *testin
 		t, operator, server.address, "/admin/displays", http.StatusOK,
 		"[{\"id\":1,\"name\":\"Lobby Display\",\"active_event_id\":1,\"standby\":true,\"event_name\":\"BeamConf 2099\",\"delivery_state\":\"offline\",\"applied_active_event_id\":0,\"applied_activation_generation\":0,\"applied_published_revision\":0,\"applied_standby\":true,\"clock_offset_milliseconds\":0,\"clock_uncertainty_milliseconds\":0}]\n",
 	)
-	activationClient := connectClient(activationv1connect.NewActivationServiceClient, administrator, server.address)
-	preflight, err := activationClient.Preflight(t.Context(), connect.NewRequest(&activationv1.PreflightRequest{EventId: 1}))
-	if err != nil {
-		t.Fatalf("Preflight Event with unassigned Display: %v", err)
-	}
-	if !slices.ContainsFunc(preflight.Msg.GetWarnings(), func(finding *activationv1.Finding) bool {
-		return finding.GetCode() == "unassigned_display" && strings.Contains(finding.GetMessage(), "Lobby Display")
-	}) {
-		t.Errorf("Activation Preflight warnings = %+v, want unassigned Display", preflight.Msg.GetWarnings())
+	preflight := activationPreflight(t, administrator, server.address, 1)
+	if !regexp.MustCompile(`<li><code>unassigned_display</code>: [^<]*Lobby Display`).MatchString(preflight.body) {
+		t.Errorf("Activation Preflight warnings do not name the unassigned Lobby Display: %q", preflight.body)
 	}
 	assignmentRequest := map[string]any{
 		"event_id": 1, "location_id": 1, "view_key": "event-overview",
@@ -256,12 +239,9 @@ func TestDisplayAssignmentIsDurableAndNeverInheritedAcrossActiveEvents(t *testin
 		http.StatusOK,
 		"{\"display_id\":1,\"event_id\":1,\"location_id\":1,\"view_key\":\"event-overview\"}\n",
 	)
-	assignedPreflight, err := activationClient.Preflight(
-		t.Context(), connect.NewRequest(&activationv1.PreflightRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("Preflight Event with assigned Display: %v", err)
-	}
+	assignedPreflight := activationPreflight(t, administrator, server.address, 1)
+	staleActivation := frontendFormFields(frontendForm(t, assignedPreflight.body, `name="action" value="activate"`))
+	staleActivation.Set("command_id", "reject-stale-display-routing")
 	assertJSONRequest(
 		t, administrator, server.address, "/admin/displays/1/assign",
 		map[string]any{
@@ -271,11 +251,11 @@ func TestDisplayAssignmentIsDurableAndNeverInheritedAcrossActiveEvents(t *testin
 		http.StatusOK,
 		"{\"display_id\":1,\"event_id\":1,\"location_id\":1,\"view_key\":\"location-signage\"}\n",
 	)
-	if _, activationErr := activationClient.Activate(t.Context(), connect.NewRequest(&activationv1.ActivateRequest{
-		EventId: 1, CommandId: "reject-stale-display-routing",
-		Confirmation: assignedPreflight.Msg.GetConfirmation(),
-	})); connect.CodeOf(activationErr) != connect.CodeAborted {
-		t.Errorf("activation after Display reassignment error = %v, want Aborted", activationErr)
+	if answer := postFrontendForm(
+		t, withoutRedirects(administrator), server.address, "/backstage/administration", staleActivation,
+	); answer.status != http.StatusConflict ||
+		!strings.Contains(strings.Join(frontendAlerts(answer.body), " "), "Activation Preflight is stale") {
+		t.Errorf("activation after Display reassignment = %d %q, want 409 stale Preflight", answer.status, frontendAlerts(answer.body))
 	}
 	assignmentRequest["command_id"] = "restore-lobby-display-assignment"
 	assertJSONRequest(
@@ -283,23 +263,12 @@ func TestDisplayAssignmentIsDurableAndNeverInheritedAcrossActiveEvents(t *testin
 		http.StatusOK,
 		"{\"display_id\":1,\"event_id\":1,\"location_id\":1,\"view_key\":\"event-overview\"}\n",
 	)
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, administrator, server.address)
-	currentRundown, err := rundownClient.GetCrewRundown(
-		t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("Get Rundown before Draft Location rename: %v", err)
-	}
-	if _, err := rundownClient.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "rename-display-location-draft-only",
-		ExpectedDraftRevision: currentRundown.Msg.GetDraftRevision(),
-		Locations: []*rundownv1.LocationDraft{{
-			Id: 1, Name: "Unpublished Hall",
-			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"name"}},
-		}, {Ref: "unpublished-location", Name: "Unpublished Location"}},
-	})); err != nil {
-		t.Fatalf("rename assigned Location in Draft: %v", err)
-	}
+	// The form changes one Location per edit, so the rename and the new
+	// Location are two Draft edits.
+	planningSubmitDraft(t, administrator, server.address, 1, "rename-display-location-draft-only",
+		[]string{`name="action" value="draft"`, `name="location_id" value="1"`}, url.Values{"location_name": {"Unpublished Hall"}})
+	planningDraft(t, administrator, server.address, 1, "create-unpublished-location",
+		url.Values{"location_name": {"Unpublished Location"}})
 	assertJSONRequest(
 		t, administrator, server.address, "/admin/displays/1/assign",
 		map[string]any{
@@ -506,13 +475,7 @@ func TestDisplaySSEStreamsRevisionedInvalidationsAfterSnapshot(t *testing.T) {
 		}
 	}
 
-	sessionClient := connectClient(sessionv1connect.NewSessionControlServiceClient, administrator, server.address)
-	if _, err := sessionClient.StartSession(t.Context(), connect.NewRequest(&sessionv1.StartSessionRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "start-streaming-session",
-		ExpectedLiveStateRevision: proto.Int64(0),
-	})); err != nil {
-		t.Fatalf("Start Session while Display subscribed: %v", err)
-	}
+	startSessionThroughOperations(t, administrator, server.address, sessionID, "start-streaming-session")
 	var liveEvent strings.Builder
 	for {
 		line, readErr := reader.ReadString('\n')

@@ -11,14 +11,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"connectrpc.com/connect"
-	"google.golang.org/protobuf/types/known/durationpb"
-	"google.golang.org/protobuf/types/known/fieldmaskpb"
-	"google.golang.org/protobuf/types/known/timestamppb"
-
-	rundownv1 "github.com/dotwaffle/beamers/gen/beamers/rundown/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/rundown/v1/rundownv1connect"
 )
 
 const planningPath = "/backstage/events/1/planning"
@@ -27,38 +19,21 @@ const planningPath = "/backstage/events/1/planning"
 // its ID from the Planning page.
 func addDraftSession(t *testing.T, client *http.Client, server *runningServer, title string) int {
 	t.Helper()
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, client, server.address)
-	current, err := rundownClient.GetCrewRundown(
-		t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("load Rundown before the Draft Session: %v", err)
-	}
-	plannedStart := time.Date(2099, 8, 21, 11, 0, 0, 0, time.UTC)
-	if _, err = rundownClient.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "add-draft-session-" + strings.ToLower(strings.ReplaceAll(title, " ", "-")),
-		ExpectedDraftRevision: current.Msg.GetDraftRevision(),
-		Sessions: []*rundownv1.SessionDraft{{
-			Ref: "draft-only", Title: title,
-			Type:               rundownv1.SessionType_SESSION_TYPE_PRESENTATION,
-			AudienceVisibility: rundownv1.AudienceVisibility_AUDIENCE_VISIBILITY_PUBLIC,
-			PlannedStart:       timestamppb.New(plannedStart),
-			PlannedEnd:         timestamppb.New(plannedStart.Add(time.Hour)),
-			TimingPolicy:       rundownv1.TimingPolicy_TIMING_POLICY_FIXED_END,
-			MinimumDuration:    durationpb.New(30 * time.Minute),
-			StartBoundary:      rundownv1.Boundary_BOUNDARY_SOFT,
-			EndBoundary:        rundownv1.Boundary_BOUNDARY_SOFT,
-			Lanes: []*rundownv1.TargetRef{{
-				Target: &rundownv1.TargetRef_Id{Id: current.Msg.GetLanes()[0].GetId()},
-			}},
-			Locations: []*rundownv1.TargetRef{{
-				Target: &rundownv1.TargetRef_Id{Id: current.Msg.GetLocations()[0].GetId()},
-			}},
-		}},
-	})); err != nil {
-		t.Fatalf("add the Draft Session: %v", err)
-	}
 	page := getFrontendPage(t, client, server.address, planningPath)
+	plannedStart := time.Date(2099, 8, 21, 11, 0, 0, 0, time.UTC)
+	planningDraft(t, client, server.address, 1,
+		"add-draft-session-"+strings.ToLower(strings.ReplaceAll(title, " ", "-")),
+		planningSession{
+			Title: title, Type: "Presentation", Visibility: "Public",
+			Start: plannedStart, End: plannedStart.Add(time.Hour),
+			TimingPolicy: "FixedEnd", MinimumDuration: 30 * time.Minute,
+			StartBoundary: "Soft", EndBoundary: "Soft",
+			LaneID:     planningStructureID(t, page.body, "session_lane_id", "Main Lane"),
+			LocationID: planningStructureID(t, page.body, "session_location_id", "Main Hall"),
+			Timezone:   "Europe/Berlin",
+		}.values(t),
+	)
+	page = getFrontendPage(t, client, server.address, planningPath)
 	match := regexp.MustCompile(`Session #(\d+): ` + regexp.QuoteMeta(title)).FindStringSubmatch(page.body)
 	if len(match) != 2 {
 		t.Fatalf("Planning page does not list the Draft Session")
@@ -224,22 +199,8 @@ func TestPlanningDiscardsSelectedDraftChanges(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
 	keynoteID := prepareActiveSchedule(t, administrator, server)
 	draftID := addDraftSession(t, administrator, server, "Unpublished Workshop")
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, administrator, server.address)
-	current, err := rundownClient.GetCrewRundown(
-		t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("load Rundown before the rename: %v", err)
-	}
-	if _, err = rundownClient.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "rename-keynote-in-draft", ExpectedDraftRevision: current.Msg.GetDraftRevision(),
-		Sessions: []*rundownv1.SessionDraft{{
-			Id: keynoteID, Title: "Draft Keynote Title",
-			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"title"}},
-		}},
-	})); err != nil {
-		t.Fatalf("rename the keynote in the Draft: %v", err)
-	}
+	editDraftSession(t, administrator, server, "rename-keynote-in-draft", keynoteID,
+		url.Values{"session_title": {"Draft Keynote Title"}})
 	administrator.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
@@ -332,26 +293,17 @@ func TestPlanningDiscardsSelectedDraftChanges(t *testing.T) {
 	server.stop(t)
 }
 
-// editDraftSession applies one Draft edit to a Session and returns the
-// change ID and the new Draft revision.
+// editDraftSession applies one Draft edit to a Session through its
+// Planning editor and returns the change ID.
 func editDraftSession(
-	t *testing.T, client rundownv1connect.RundownServiceClient, commandID string, session *rundownv1.SessionDraft,
-) (int64, int64) {
+	t *testing.T, client *http.Client, server *runningServer, commandID string, sessionID int64, overrides url.Values,
+) int64 {
 	t.Helper()
-	current, err := client.GetCrewRundown(
-		t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("load Rundown before %s: %v", commandID, err)
+	changes := planningEditSession(t, client, server.address, sessionID, commandID, overrides)
+	if len(changes) != 1 {
+		t.Fatalf("Draft edit %s added changes %v, want one", commandID, changes)
 	}
-	edited, err := client.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: commandID, ExpectedDraftRevision: current.Msg.GetDraftRevision(),
-		Sessions: []*rundownv1.SessionDraft{session},
-	}))
-	if err != nil || len(edited.Msg.GetChanges()) != 1 {
-		t.Fatalf("Draft edit %s: %v", commandID, err)
-	}
-	return edited.Msg.GetChanges()[0].GetId(), edited.Msg.GetDraftRevision()
+	return changes[0]
 }
 
 // historyEntry returns the Draft change history entry of one change.
@@ -392,12 +344,8 @@ func revertForm(t *testing.T, body string, changeID int64) url.Values {
 func TestPlanningRevertsDraftChangesFromTheirHistory(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
 	keynoteID := prepareActiveSchedule(t, administrator, server)
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, administrator, server.address)
 	rename := func(commandID, title string) int64 {
-		changeID, _ := editDraftSession(t, rundownClient, commandID, &rundownv1.SessionDraft{
-			Id: keynoteID, Title: title, UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"title"}},
-		})
-		return changeID
+		return editDraftSession(t, administrator, server, commandID, keynoteID, url.Values{"session_title": {title}})
 	}
 	changeB := rename("rename-keynote-b", "Draft B")
 	changeC := rename("rename-keynote-c", "Draft C")
@@ -405,14 +353,13 @@ func TestPlanningRevertsDraftChangesFromTheirHistory(t *testing.T) {
 	// A Draft-only Session that is deleted leaves history without current
 	// evidence.
 	workshopID := addDraftSession(t, administrator, server, "Unpublished Workshop")
-	workshopRename, revision := editDraftSession(t, rundownClient, "rename-workshop", &rundownv1.SessionDraft{
-		Id: int64(workshopID), Title: "Renamed Workshop", UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"title"}},
-	})
-	if _, err := rundownClient.DiscardDraftChanges(t.Context(), connect.NewRequest(&rundownv1.DiscardDraftChangesRequest{
-		EventId: 1, CommandId: "discard-workshop-rename", ExpectedDraftRevision: revision, ChangeIds: []int64{workshopRename},
-	})); err != nil {
-		t.Fatalf("discard the workshop rename: %v", err)
-	}
+	workshopRename := editDraftSession(t, administrator, server, "rename-workshop", int64(workshopID),
+		url.Values{"session_title": {"Renamed Workshop"}})
+	discard := frontendFormFields(discardForm(t, getFrontendPage(t, administrator, server.address, planningPath).body))
+	discard.Set("command_id", "discard-workshop-rename")
+	discard.Set("change_id", strconv.FormatInt(workshopRename, 10))
+	discard.Set("confirmed", "true")
+	postFrontendCommand(t, administrator, server.address, planningPath, "discard the workshop rename", discard)
 	administrator.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
@@ -527,10 +474,8 @@ func TestPlanningControlsPostToTheirOwnPath(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
 	keynoteID := prepareActiveSchedule(t, administrator, server)
 	addDraftSession(t, administrator, server, "Draft-only Workshop")
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, administrator, server.address)
-	editDraftSession(t, rundownClient, "rename-keynote-for-action", &rundownv1.SessionDraft{
-		Id: keynoteID, Title: "Draft Keynote Title", UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"title"}},
-	})
+	editDraftSession(t, administrator, server, "rename-keynote-for-action", keynoteID,
+		url.Values{"session_title": {"Draft Keynote Title"}})
 	administrator.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}

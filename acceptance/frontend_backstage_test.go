@@ -17,9 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
-
-	competitionv1 "github.com/dotwaffle/beamers/gen/beamers/competition/v1"
 	"github.com/dotwaffle/beamers/internal/backup"
 )
 
@@ -435,18 +432,8 @@ func TestBackstageExportsFinalFiles(t *testing.T) {
 		t.Fatalf("Final Files Export manifest = %q, %v", content, err)
 	}
 
-	_, err = fixture.competitionClient.SetEntryAttachmentReadiness(
-		t.Context(),
-		connect.NewRequest(&competitionv1.SetEntryAttachmentReadinessRequest{
-			EventId: 1, SessionId: fixture.competitionID, EntryId: fixture.entryID,
-			AttachmentVersionId: int64(fixture.publicVersion.ID),
-			CommandId:           "change-final-files-preview",
-			ExpectedRevision:    int64(fixture.publicVersion.ReadinessRevision + 1),
-		}),
-	)
-	if err != nil {
-		t.Fatalf("change Final Files Export canonical state: %v", err)
-	}
+	setAttachmentReadiness(t, administrator, server.address, fixture.competitionID, fixture.entryID,
+		int64(fixture.publicVersion.ID), "change-final-files-preview", false, false)
 	conflict := postFrontendForm(t, administrator, server.address, path, url.Values{
 		"csrf_token":     {requireFrontendCSRF(t, preview)},
 		"preview_digest": {digest},

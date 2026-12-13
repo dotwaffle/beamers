@@ -17,6 +17,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -32,17 +33,11 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
-	"google.golang.org/protobuf/types/known/durationpb"
 	_ "modernc.org/sqlite"
 
-	rundownv1 "github.com/dotwaffle/beamers/gen/beamers/rundown/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/rundown/v1/rundownv1connect"
-	sessionv1 "github.com/dotwaffle/beamers/gen/beamers/session/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/session/v1/sessionv1connect"
 	"github.com/dotwaffle/beamers/internal/activation"
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/competition"
@@ -497,10 +492,7 @@ func newCapacityApplication(
 	backupLoad *capacityBackupLoad,
 ) (*application, *displaystream.Hub) {
 	t.Helper()
-	displayStream, err := displaystream.NewProcess(displaySubscriberQueueCapacity)
-	if err != nil {
-		t.Fatalf("create Display stream: %v", err)
-	}
+	displayStream := fixture.displayStream
 	programStream, err := displaystream.NewProcess(displaySubscriberQueueCapacity)
 	if err != nil {
 		t.Fatalf("create Program Output stream: %v", err)
@@ -517,8 +509,9 @@ func newCapacityApplication(
 		ListenerAddress: &net.TCPAddr{
 			IP: net.ParseIP("127.0.0.1"), Port: 8080,
 		},
-		DisplayStream: displayStream,
-		ProgramStream: programStream,
+		DisplayStream:  displayStream,
+		ProgramStream:  programStream,
+		ScheduleStream: fixture.scheduleStream,
 	}
 	backupLoad.configure(t, &config)
 	application, err := newApplication(t.Context(), config)
@@ -634,10 +627,19 @@ func runCapacityLoad(
 		t.Fatal("capacity public readers did not become ready")
 	}
 
-	sessionClient := sessionv1connect.NewSessionControlServiceClient(
-		authenticatedClient,
-		target.Origin,
-	)
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("create capacity Operations cookie jar: %v", err)
+	}
+	operationsClient := *authenticatedClient
+	operationsClient.Jar = jar
+	operationsClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	driver, err := newCapacityOperations(ctx, &operationsClient, target.Origin, target.EventID, target.LiveSessionID)
+	if err != nil {
+		t.Fatalf("open capacity Operations page: %v", err)
+	}
 	commandInterval := capacityCommandInterval
 	fanoutTimeout := 3 * time.Second
 	if !profile.Certified {
@@ -647,12 +649,8 @@ func runCapacityLoad(
 	metrics := runCapacityCommands(
 		ctx,
 		t,
-		sessionClient,
+		driver,
 		cache,
-		capacityFixture{
-			eventID:       target.EventID,
-			liveSessionID: target.LiveSessionID,
-		},
 		envelope.Displays,
 		duration,
 		commandInterval,
@@ -1332,7 +1330,26 @@ func prepareCapacityFixture(tb testing.TB, envelope capacityEnvelope) capacityFi
 		locationID,
 		envelope,
 	)
-	installation, err = operations.OpenInstallation(t.Context(), dataDir)
+	// The commands notify the Displays and the public Schedule through
+	// the installation, so the reopened installation owns the streams that
+	// the capacity application serves.
+	scheduleStream, err := displaystream.NewProcess(displaySubscriberQueueCapacity)
+	if err != nil {
+		t.Fatalf("create capacity Schedule stream: %v", err)
+	}
+	displayStream, err := displaystream.NewProcess(displaySubscriberQueueCapacity)
+	if err != nil {
+		t.Fatalf("create capacity Display stream: %v", err)
+	}
+	installation, err = operations.OpenInstallationWithConfig(t.Context(), operations.OpenConfig{
+		DataDir:          dataDir,
+		NotifyDisplays:   displayStream.Notify,
+		NotifySchedule:   scheduleStream.Notify,
+		SchedulePosition: func() uint64 { return scheduleStream.Cursor().Position },
+		RundownPosition: func() uint64 {
+			return displayStream.Cursor().Position + scheduleStream.Cursor().Position
+		},
+	})
 	if err != nil {
 		t.Fatalf("reopen capacity installation: %v", err)
 	}
@@ -1377,6 +1394,8 @@ func prepareCapacityFixture(tb testing.TB, envelope capacityEnvelope) capacityFi
 	}
 	return capacityFixture{
 		dataDir:            dataDir,
+		scheduleStream:     scheduleStream,
+		displayStream:      displayStream,
 		installation:       installation,
 		actor:              actor,
 		sessionToken:       session.Token,
@@ -1972,7 +1991,7 @@ func runCapacityCrewLoad(
 	backgroundErr chan<- error,
 	requests *atomic.Int64,
 ) {
-	rundownClient := rundownv1connect.NewRundownServiceClient(client, baseURL)
+	sessionsPage := fmt.Sprintf("%s/backstage/events/%d/sessions", baseURL, eventID)
 	started := time.Now()
 	var group sync.WaitGroup
 	for arrival := 0; ; arrival++ {
@@ -1985,12 +2004,7 @@ func runCapacityCrewLoad(
 			break
 		}
 		group.Go(func() {
-			_, err := rundownClient.GetCrewRundown(
-				ctx,
-				connect.NewRequest(&rundownv1.GetCrewRundownRequest{
-					EventId: int64(eventID),
-				}),
-			)
+			err := capacityCrewPageGET(ctx, client, sessionsPage)
 			if err != nil && ctx.Err() == nil {
 				sendCapacityError(ctx, backgroundErr, fmt.Errorf("Crew console: %w", err))
 				return
@@ -2001,6 +2015,28 @@ func runCapacityCrewLoad(
 		})
 	}
 	group.Wait()
+}
+
+// capacityCrewPageGET loads the Sessions page, the crew view of the Crew
+// Rundown.
+func capacityCrewPageGET(ctx context.Context, client *http.Client, page string) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, page, http.NoBody)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Accept", "text/html")
+	response, err := client.Do(request)
+	if err != nil {
+		return err
+	}
+	_, readErr := io.Copy(io.Discard, response.Body)
+	if err := errors.Join(readErr, response.Body.Close()); err != nil {
+		return err
+	}
+	if response.StatusCode != http.StatusOK || response.Request.URL.String() != page {
+		return fmt.Errorf("GET Sessions page = %d at %s", response.StatusCode, response.Request.URL)
+	}
+	return nil
 }
 
 func runCapacityPublicLoad(
@@ -2166,9 +2202,8 @@ type capacityMetrics struct {
 func runCapacityCommands(
 	ctx context.Context,
 	t *testing.T,
-	client sessionv1connect.SessionControlServiceClient,
+	driver *capacityOperations,
 	cache *capacityScheduleCache,
-	fixture capacityFixture,
 	displays int,
 	duration time.Duration,
 	commandInterval time.Duration,
@@ -2190,20 +2225,11 @@ func runCapacityCommands(
 		}
 		fingerprint := ""
 		if commandIndex > 0 {
-			preview, err := client.PreviewAdjustTarget(
-				ctx,
-				connect.NewRequest(&sessionv1.PreviewAdjustTargetRequest{
-					EventId:   int64(fixture.eventID),
-					SessionId: int64(fixture.liveSessionID),
-					Adjustment: &sessionv1.PreviewAdjustTargetRequest_Custom{
-						Custom: durationpb.New(time.Second),
-					},
-				}),
-			)
+			var err error
+			fingerprint, err = driver.previewAdjustTarget(ctx, revision, time.Second)
 			if err != nil {
 				t.Fatalf("preview capacity target adjustment: %v", err)
 			}
-			fingerprint = preview.Msg.GetPreviewFingerprint()
 		}
 		select {
 		case <-ctx.Done():
@@ -2215,23 +2241,21 @@ func runCapacityCommands(
 		}
 		previousETag := cache.etag()
 		commandStarted := time.Now()
-		command, err := executeCapacityCommand(
-			ctx,
-			client,
-			fixture,
-			commandIndex,
-			revision,
-			fingerprint,
-		)
-		if err != nil {
+		if err := executeCapacityCommand(ctx, driver, commandIndex, revision, fingerprint); err != nil {
 			t.Fatalf("execute capacity command %d: %v", commandIndex, err)
 		}
-		revision = command.revision
+		// The command ends with its 303. The timing reads that follow are
+		// not part of the command latency.
 		commandCompleted := time.Now()
 		metrics.liveCommands = append(
 			metrics.liveCommands,
 			commandCompleted.Sub(commandStarted),
 		)
+		command, err := readCapacityCommandTiming(ctx, driver, commandIndex)
+		if err != nil {
+			t.Fatalf("read capacity command %d timing: %v", commandIndex, err)
+		}
+		revision = command.revision
 		operatorFanout := make([]time.Duration, 0, displays)
 		commitFanout := make([]time.Duration, 0, displays)
 		clockOffsets := make([]time.Duration, 0, displays)
@@ -2309,65 +2333,52 @@ type capacityCommandResult struct {
 	timerAnchor time.Time
 }
 
+// executeCapacityCommand posts the Start form for the first command and
+// the confirmed Adjust Target form for each later one.
 func executeCapacityCommand(
 	ctx context.Context,
-	client sessionv1connect.SessionControlServiceClient,
-	fixture capacityFixture,
+	driver *capacityOperations,
 	index int,
 	revision int64,
 	fingerprint string,
-) (capacityCommandResult, error) {
+) error {
 	if index == 0 {
-		response, err := client.StartSession(
-			ctx,
-			connect.NewRequest(&sessionv1.StartSessionRequest{
-				EventId:                   int64(fixture.eventID),
-				SessionId:                 int64(fixture.liveSessionID),
-				CommandId:                 "capacity-start-session",
-				ExpectedLiveStateRevision: new(int64),
-			}),
-		)
-		if err != nil {
-			return capacityCommandResult{}, err
-		}
-		actualStart := response.Msg.GetState().GetActualStart()
-		if actualStart == nil || actualStart.CheckValid() != nil {
-			return capacityCommandResult{}, errors.New("started Session has no valid Actual Start")
-		}
-		return capacityCommandResult{
-			revision:    response.Msg.GetState().GetLiveStateRevision(),
-			serverAt:    actualStart.AsTime(),
-			timerAnchor: actualStart.AsTime().Add(capacityStageDuration),
-		}, nil
+		return driver.start(ctx, "capacity-start-session")
 	}
-	response, err := client.AdjustTarget(
-		ctx,
-		connect.NewRequest(&sessionv1.AdjustTargetRequest{
-			EventId:                   int64(fixture.eventID),
-			SessionId:                 int64(fixture.liveSessionID),
-			CommandId:                 fmt.Sprintf("capacity-adjust-target-%04d", index),
-			ExpectedLiveStateRevision: new(revision),
-			Adjustment: &sessionv1.AdjustTargetRequest_Custom{
-				Custom: durationpb.New(time.Second),
-			},
-			PreviewFingerprint:    fingerprint,
-			Confirmed:             true,
-			HardBoundaryConfirmed: true,
-		}),
+	return driver.adjustTarget(
+		ctx, fmt.Sprintf("capacity-adjust-target-%04d", index), revision, time.Second, fingerprint,
 	)
+}
+
+// readCapacityCommandTiming reads the committed timing of a command from
+// the pages: the Actual Start of a Start, and the adjustment time and the
+// new Forecast End of an Adjust Target.
+func readCapacityCommandTiming(
+	ctx context.Context,
+	driver *capacityOperations,
+	index int,
+) (capacityCommandResult, error) {
+	timing, err := driver.readTiming(ctx)
 	if err != nil {
 		return capacityCommandResult{}, err
 	}
-	forecastEnd := response.Msg.GetForecastEnd()
-	adjustedAt := response.Msg.GetAdjustedAt()
-	if forecastEnd == nil || forecastEnd.CheckValid() != nil ||
-		adjustedAt == nil || adjustedAt.CheckValid() != nil {
+	if timing.actualStart.IsZero() {
+		return capacityCommandResult{}, errors.New("started Session has no valid Actual Start")
+	}
+	if index == 0 {
+		return capacityCommandResult{
+			revision:    timing.revision,
+			serverAt:    timing.actualStart,
+			timerAnchor: timing.actualStart.Add(capacityStageDuration),
+		}, nil
+	}
+	if timing.adjustedAt.IsZero() || timing.forecastEnd.IsZero() {
 		return capacityCommandResult{}, errors.New("adjusted Session has invalid timing evidence")
 	}
 	return capacityCommandResult{
-		revision:    response.Msg.GetState().GetLiveStateRevision(),
-		serverAt:    adjustedAt.AsTime(),
-		timerAnchor: forecastEnd.AsTime(),
+		revision:    timing.revision,
+		serverAt:    timing.adjustedAt,
+		timerAnchor: timing.forecastEnd,
 	}, nil
 }
 
@@ -2399,11 +2410,14 @@ func observeCapacityFreshness(
 ) {
 	deadline := committed.Add(publicFreshnessBound + time.Second)
 	for time.Now().Before(deadline) {
-		if etag := cache.etag(); etag != "" && etag != previousETag {
+		// The latency ends when the cache took the new ETag, not when this
+		// poll saw it: the poll starts only after the Display fanout and the
+		// timing reads of the command.
+		if etag, changedAt := cache.etagChange(); etag != "" && etag != previousETag {
 			sendCapacityFreshnessResult(
 				ctx,
 				target,
-				capacityFreshnessResult{latency: time.Since(committed)},
+				capacityFreshnessResult{latency: max(changedAt.Sub(committed), 0)},
 			)
 			return
 		}
@@ -2430,11 +2444,13 @@ func sendCapacityFreshnessResult(
 }
 
 type capacityScheduleCache struct {
-	mu          sync.RWMutex
-	origin      string
-	client      *http.Client
-	body        []byte
-	etagValue   string
+	mu        sync.RWMutex
+	origin    string
+	client    *http.Client
+	body      []byte
+	etagValue string
+	// etagChanged is the time at which refresh took the current ETag.
+	etagChanged time.Time
 	expires     time.Time
 	revalidated string
 }
@@ -2531,10 +2547,13 @@ func (cache *capacityScheduleCache) refresh(ctx context.Context) error {
 	if joinedErr := errors.Join(err, closeErr); joinedErr != nil {
 		return joinedErr
 	}
-	cache.body = body
-	cache.etagValue = response.Header.Get("ETag")
-	if cache.etagValue == "" {
+	etag := response.Header.Get("ETag")
+	if etag == "" {
 		return errors.New("origin Schedule has no ETag")
+	}
+	cache.body = body
+	if etag != cache.etagValue {
+		cache.etagValue, cache.etagChanged = etag, time.Now()
 	}
 	cache.expires = time.Now().Add(publicPollingInterval)
 	return nil
@@ -2544,6 +2563,14 @@ func (cache *capacityScheduleCache) etag() string {
 	cache.mu.RLock()
 	defer cache.mu.RUnlock()
 	return cache.etagValue
+}
+
+// etagChange returns the current ETag and the time at which the cache took
+// it.
+func (cache *capacityScheduleCache) etagChange() (string, time.Time) {
+	cache.mu.RLock()
+	defer cache.mu.RUnlock()
+	return cache.etagValue, cache.etagChanged
 }
 
 func primeCapacitySchedule(t *testing.T, client *http.Client, baseURL string) {

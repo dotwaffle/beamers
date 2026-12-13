@@ -189,3 +189,42 @@ func TestHistoryRefusesAnInvalidSessionConfiguration(t *testing.T) {
 		}
 	})
 }
+
+// TestRevertRecordsAKindPerTargetType pins the kind of the change that a
+// Revert records: "Revert" and the target type of the reverted change. The
+// Draft history and its consumers read the kind to describe the change.
+func TestRevertRecordsAKindPerTargetType(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		harness func(*testing.T) *discardHarness
+		value   string
+		kind    string
+	}{
+		{"Session", func(t *testing.T) *discardHarness {
+			t.Helper()
+			return newSessionFactHarness(t, rundown.SessionBreak, "title",
+				func(session *rundown.SessionDraftInput, label string) { session.Title = label },
+				func(session rundown.CrewSession) string { return session.Title },
+				strconv.Quote)
+		}, "Renamed", "RevertSession"},
+		{"Location", newLocationNameHarness, "B", "RevertLocation"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			harness := test.harness(t)
+			reverted := harness.set(test.value)
+			result, err := harness.history("revert", reverted)
+			if err != nil {
+				t.Fatalf("revert change %d: %v", reverted, err)
+			}
+			if len(result.Changes) != 1 {
+				t.Fatalf("Revert recorded %d changes, want one", len(result.Changes))
+			}
+			change := result.Changes[0]
+			if change.Kind != test.kind || change.TargetType != test.name ||
+				change.TargetID != harness.targetID || change.FactKey != harness.factKey {
+				t.Errorf("Revert change = %+v, want kind %q on %s %d fact %q",
+					change, test.kind, test.name, harness.targetID, harness.factKey)
+			}
+		})
+	}
+}

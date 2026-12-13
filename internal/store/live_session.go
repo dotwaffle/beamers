@@ -111,9 +111,12 @@ type SessionRunHistory struct {
 	ID          int
 	ActualStart time.Time
 	ActualEnd   *time.Time
-	Snapshot    SessionRunSnapshot
-	Outcome     string
-	Amendments  []RunAmendment
+	// TargetAdjustedAt is the time of the latest Target adjustment of the
+	// Run. It is zero when no adjustment is recorded.
+	TargetAdjustedAt time.Time
+	Snapshot         SessionRunSnapshot
+	Outcome          string
+	Amendments       []RunAmendment
 }
 
 // SessionCancellationHistory preserves one cancellation command.
@@ -683,8 +686,8 @@ func (installationStore *SQLite) LoadSessionHistory(
 		}
 		snapshot.LockedEntryOrderIDs = slices.Clone(run.LockedEntryOrderIds)
 		found := SessionRunHistory{
-			ID: run.ID, ActualStart: run.ActualStart, Snapshot: snapshot,
-			Outcome: run.Outcome.String(),
+			ID: run.ID, ActualStart: run.ActualStart, TargetAdjustedAt: run.TargetAdjustedAt,
+			Snapshot: snapshot, Outcome: run.Outcome.String(),
 		}
 		if !run.ActualEnd.IsZero() {
 			actualEnd := run.ActualEnd

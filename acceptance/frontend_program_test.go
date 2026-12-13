@@ -19,26 +19,28 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"connectrpc.com/connect"
-	"google.golang.org/protobuf/proto"
-
-	competitionv1 "github.com/dotwaffle/beamers/gen/beamers/competition/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/competition/v1/competitionv1connect"
-	sessionv1 "github.com/dotwaffle/beamers/gen/beamers/session/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/session/v1/sessionv1connect"
 )
 
 type programJSONRef struct {
 	Kind    string `json:"kind"`
 	EntryID int    `json:"entry_id,omitempty"`
 	Retry   bool   `json:"retry,omitempty"`
+	// Result names a Prizegiving Result Item. The client echoes it.
+	Result json.RawMessage `json:"result,omitempty"`
 }
 
 type programJSONItem struct {
 	Ref           programJSONRef `json:"ref"`
 	Title         string         `json:"title"`
 	EntryRevision *int           `json:"entry_revision"`
+	Result        *struct {
+		Status string `json:"status"`
+	} `json:"result"`
+}
+
+type programJSONOwner struct {
+	AccountID int  `json:"account_id"`
+	Connected bool `json:"connected"`
 }
 
 type programJSONChannel struct {
@@ -46,13 +48,17 @@ type programJSONChannel struct {
 	ControlGeneration    string            `json:"control_generation"`
 	LiveStateRevision    int               `json:"live_state_revision"`
 	ControlStateRevision int               `json:"control_state_revision"`
+	Previous             *programJSONItem  `json:"previous"`
+	Current              *programJSONItem  `json:"current"`
 	Next                 *programJSONItem  `json:"next"`
 	Preview              *programJSONItem  `json:"preview"`
 	ProgramOutput        *programJSONItem  `json:"program_output"`
 	Items                []programJSONItem `json:"items"`
-	ControlOwner         *struct {
-		AccountID int `json:"account_id"`
-	} `json:"control_owner"`
+	ControlOwner         *programJSONOwner `json:"control_owner"`
+	HandoverRequester    *programJSONOwner `json:"handover_requester"`
+	ConsumingDisplays    []struct {
+		DeliveryState string `json:"delivery_state"`
+	} `json:"consuming_displays"`
 	EntryOrder *struct {
 		Revision    int    `json:"revision"`
 		Fingerprint string `json:"fingerprint"`
@@ -110,6 +116,66 @@ func (program programJSONClient) send(method, path, build, body string) programJ
 		program.t.Fatalf("read %s %s: %v", method, path, err)
 	}
 	return programJSONAnswer{status: response.StatusCode, header: response.Header, body: read}
+}
+
+// newProgramJSONClient returns a Program JSON client of the Session for
+// the signed-in client. It learns the server build from a refused read,
+// as a console learns it from the page.
+func newProgramJSONClient(t *testing.T, client *http.Client, address string, sessionID int64) programJSONClient {
+	t.Helper()
+	program := programJSONClient{t: t, client: client, address: address, sessionID: sessionID}
+	program.build = program.send(
+		http.MethodGet, fmt.Sprintf("/crew/program/%d/channel?event_id=1", sessionID), "", "",
+	).header.Get("X-Beamers-Build")
+	if program.build == "" {
+		t.Fatal("Program JSON answer without X-Beamers-Build")
+	}
+	return program
+}
+
+// body returns a command body built from the channel that the command
+// follows, with the command's own members.
+func (program programJSONClient) body(
+	commandID string, current programJSONChannel, members map[string]any,
+) map[string]any {
+	body := map[string]any{
+		"event_id": 1, "command_id": commandID,
+		"expected_account_id":             current.ViewerAccountID,
+		"expected_control_state_revision": current.ControlStateRevision,
+		"control_generation":              current.ControlGeneration,
+	}
+	maps.Copy(body, members)
+	return body
+}
+
+// takeBody returns a Take of the Preview of the channel.
+func (program programJSONClient) takeBody(commandID string, current programJSONChannel) map[string]any {
+	program.t.Helper()
+	members := map[string]any{
+		"preview": current.Preview.Ref, "expected_live_state_revision": current.LiveStateRevision,
+		"expected_entry_order_revision": 0,
+	}
+	if current.EntryOrder != nil {
+		members["expected_entry_order_revision"] = current.EntryOrder.Revision
+		members["entry_order_fingerprint"] = current.EntryOrder.Fingerprint
+	}
+	return program.body(commandID, current, members)
+}
+
+// takePreview reads the channel, takes its Preview, and returns the
+// channel after the Take.
+func (program programJSONClient) takePreview(commandID string) programJSONChannel {
+	program.t.Helper()
+	program.mustApply("take", program.takeBody(commandID, program.channel()))
+	return program.channel()
+}
+
+// claim claims control of the Program Channel and returns the channel
+// after the claim.
+func (program programJSONClient) claim(commandID string) programJSONChannel {
+	program.t.Helper()
+	program.mustApply("control", program.body(commandID, program.channel(), map[string]any{"action": "Claim"}))
+	return program.channel()
 }
 
 func (program programJSONClient) channel() programJSONChannel {
@@ -184,34 +250,11 @@ func TestCrewControlsProgramThroughJSON(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
 	prepareActiveSchedule(t, administrator, server)
 	competitionID, _ := addCompetitionSession(t, administrator, server)
-	competitionClient := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
 	for index, name := range []string{"Aurora", "Beacon"} {
-		if _, err := competitionClient.CreateEntry(t.Context(), connect.NewRequest(
-			&competitionv1.CreateEntryRequest{
-				EventId: 1, SessionId: competitionID,
-				CommandId: fmt.Sprintf("create-json-entry-%d", index), Name: name,
-			},
-		)); err != nil {
-			t.Fatalf("create JSON Entry: %v", err)
-		}
+		createEntryThroughEntries(t, administrator, server.address, competitionID, fmt.Sprintf("create-json-entry-%d", index), name)
 	}
-	if _, err := competitionClient.ConfigureReadiness(t.Context(), connect.NewRequest(
-		&competitionv1.ConfigureReadinessRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "disable-json-file-delivery",
-			ExpectedReadinessRevision: 0,
-		},
-	)); err != nil {
-		t.Fatalf("disable JSON Competition file delivery: %v", err)
-	}
-	sessionClient := connectClient(sessionv1connect.NewSessionControlServiceClient, administrator, server.address)
-	if _, err := sessionClient.StartSession(t.Context(), connect.NewRequest(
-		&sessionv1.StartSessionRequest{
-			EventId: 1, SessionId: competitionID, CommandId: "start-json-competition",
-			ExpectedLiveStateRevision: proto.Int64(0),
-		},
-	)); err != nil {
-		t.Fatalf("start JSON Competition: %v", err)
-	}
+	configureReadinessThroughEntries(t, administrator, server.address, competitionID, "disable-json-file-delivery", false, false)
+	startSessionThroughOperations(t, administrator, server.address, competitionID, "start-json-competition")
 
 	program := programJSONClient{t: t, client: administrator, address: server.address, sessionID: competitionID}
 	// A read without the build header is refused before it reconciles,

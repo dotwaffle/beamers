@@ -162,7 +162,13 @@ templ Operations(page OperationsPage) {
 										<span>Forecast </span>
 										@EventTime(session.ForecastStart, page.Event.Timezone, page.Event.EventLocale)
 										<span>–</span>
-										@EventTime(session.ForecastEnd, page.Event.Timezone, page.Event.EventLocale)
+										@PreciseEventTime(session.ForecastEnd, page.Event.Timezone, page.Event.EventLocale)
+									</p>
+								}
+								if session.Lifecycle == rundown.SessionLive {
+									<p data-forecast-end>
+										<span>Forecast end </span>
+										@PreciseEventTime(session.ForecastEnd, page.Event.Timezone, page.Event.EventLocale)
 									</p>
 								}
 								if session.Lifecycle == rundown.SessionEnded && page.OperableSessionIDs[session.ID] {

@@ -3,279 +3,217 @@ package acceptance_test
 import (
 	"errors"
 	"fmt"
+	"html"
 	"io"
+	"maps"
 	"net/http"
+	"net/url"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/durationpb"
-	"google.golang.org/protobuf/types/known/fieldmaskpb"
-	"google.golang.org/protobuf/types/known/timestamppb"
-
-	rundownv1 "github.com/dotwaffle/beamers/gen/beamers/rundown/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/rundown/v1/rundownv1connect"
-	sessionv1 "github.com/dotwaffle/beamers/gen/beamers/session/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/session/v1/sessionv1connect"
 	"github.com/dotwaffle/beamers/internal/publictime"
 	"github.com/dotwaffle/beamers/internal/store/storetest"
 )
 
+// sessionEditorForm returns the fields of the Planning editor form of one
+// Draft Session as the page shows them.
+func sessionEditorForm(t *testing.T, body string, sessionID int64) url.Values {
+	t.Helper()
+	return frontendFormFields(frontendForm(t, body,
+		`name="action" value="draft"`, `name="session_id" value="`+strconv.FormatInt(sessionID, 10)+`"`))
+}
+
+// postViewedDraftForm posts a Draft form as it was viewed, with the
+// overrides and the command ID, so a form of an older page is stale.
+func postViewedDraftForm(
+	t *testing.T, client *http.Client, server *runningServer, viewed url.Values, commandID string, overrides url.Values,
+) frontendResponse {
+	t.Helper()
+	values := maps.Clone(viewed)
+	maps.Copy(values, overrides)
+	values.Set("command_id", commandID)
+	return postFrontendForm(t, withoutRedirects(client), server.address, planningPath, values)
+}
+
+// newDraftChanges returns the Draft change IDs of the Planning page that
+// are not known yet, and adds them to the known IDs.
+func newDraftChanges(t *testing.T, client *http.Client, server *runningServer, known *[]int64) ([]int64, frontendResponse) {
+	t.Helper()
+	page := getFrontendPage(t, client, server.address, planningPath)
+	var added []int64
+	for _, id := range planningChangeIDs(page.body) {
+		if !slices.Contains(*known, id) {
+			added = append(added, id)
+			*known = append(*known, id)
+		}
+	}
+	slices.Sort(added)
+	return added, page
+}
+
+// TestConcurrentDraftEditsConflictOnlyOnChangedFacts posts Session edits
+// from the same viewed Planning page. A stale edit of a different fact
+// applies, and a stale edit of the same fact is refused. The service test
+// TestAStaleDraftEditConflictsOnlyOnTheSameFact holds the conflict detail
+// (current revision, overlapping fact and its current value) and the
+// Published crew notes, which no page shows.
 func TestConcurrentDraftEditsConflictOnlyOnChangedFacts(t *testing.T) {
 	producer, server := startAuthenticatedAdministrator(t)
 	sessionID := prepareActiveSchedule(t, producer, server)
-	client := connectClient(rundownv1connect.NewRundownServiceClient, producer, server.address)
-	current, err := client.GetCrewRundown(t.Context(), connect.NewRequest(
-		&rundownv1.GetCrewRundownRequest{EventId: 1},
-	))
-	if err != nil {
-		t.Fatalf("read current Rundown revision: %v", err)
-	}
-	baseRevision := current.Msg.GetDraftRevision()
+	base := getFrontendPage(t, producer, server.address, planningPath)
+	baseRevision := planningDraftRevision(t, base.body)
+	viewed := sessionEditorForm(t, base.body, sessionID)
+	known := planningChangeIDs(base.body)
 
-	titleEdit, err := client.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "concurrent-title", ExpectedDraftRevision: baseRevision,
-		Sessions: []*rundownv1.SessionDraft{{
-			Id: sessionID, Title: "Opening Keynote Updated",
-			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"title"}},
-		}},
-	}))
-	if err != nil {
-		t.Fatalf("edit Session title: %v", err)
+	if answer := postViewedDraftForm(t, producer, server, viewed, "concurrent-title",
+		url.Values{"session_title": {"Opening Keynote Updated"}}); answer.status != http.StatusSeeOther {
+		t.Fatalf("edit Session title = %d %q", answer.status, frontendAlerts(answer.body))
 	}
-	notesEdit, err := client.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "concurrent-notes", ExpectedDraftRevision: baseRevision,
-		Sessions: []*rundownv1.SessionDraft{{
-			Id: sessionID, CrewNotes: "updated cue notes",
-			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"crew_notes"}},
-		}},
-	}))
-	if err != nil {
-		t.Fatalf("independent stale Session edit: %v", err)
+	titleChanges, page := newDraftChanges(t, producer, server, &known)
+	titleRevision := planningDraftRevision(t, page.body)
+	if len(titleChanges) != 1 || titleRevision != baseRevision+1 {
+		t.Fatalf("title edit changes %v at revision %d, want one at %d", titleChanges, titleRevision, baseRevision+1)
 	}
-	if notesEdit.Msg.GetDraftRevision() != titleEdit.Msg.GetDraftRevision()+1 {
-		t.Errorf("independent Draft revisions = %d then %d, want consecutive", titleEdit.Msg.GetDraftRevision(), notesEdit.Msg.GetDraftRevision())
+	if answer := postViewedDraftForm(t, producer, server, viewed, "concurrent-notes",
+		url.Values{"crew_notes": {"updated cue notes"}}); answer.status != http.StatusSeeOther {
+		t.Fatalf("independent stale Session edit = %d %q", answer.status, frontendAlerts(answer.body))
+	}
+	notesChanges, page := newDraftChanges(t, producer, server, &known)
+	if notesRevision := planningDraftRevision(t, page.body); len(notesChanges) != 1 || notesRevision != titleRevision+1 {
+		t.Errorf("independent Draft edit changes %v at revision %d, want one at %d", notesChanges, notesRevision, titleRevision+1)
 	}
 
-	_, err = client.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "conflicting-title", ExpectedDraftRevision: baseRevision,
-		Sessions: []*rundownv1.SessionDraft{{
-			Id: sessionID, Title: "Last write must not win",
-			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"title"}},
-		}},
-	}))
-	if connect.CodeOf(err) != connect.CodeAborted {
-		t.Errorf("overlapping stale Edit error = %v, want Aborted", err)
+	conflict := postViewedDraftForm(t, producer, server, viewed, "conflicting-title",
+		url.Values{"session_title": {"Last write must not win"}})
+	if conflict.status != http.StatusConflict || !strings.Contains(strings.Join(frontendAlerts(conflict.body), " "), "Draft changed.") {
+		t.Errorf("overlapping stale edit = %d %q, want 409 Draft changed", conflict.status, frontendAlerts(conflict.body))
 	}
-	var conflictErr *connect.Error
-	if !errors.As(err, &conflictErr) || len(conflictErr.Details()) != 1 {
-		t.Fatalf("overlapping stale Edit detail = %v, want one current-state detail", err)
-	}
-	conflictValue, detailErr := conflictErr.Details()[0].Value()
-	if detailErr != nil {
-		t.Fatalf("decode Draft conflict detail: %v", detailErr)
-	}
-	conflict, ok := conflictValue.(*rundownv1.DraftRevisionConflict)
-	if !ok || conflict.GetCurrentDraftRevision() != notesEdit.Msg.GetDraftRevision() ||
-		len(conflict.GetOverlappingChanges()) != 1 || conflict.GetOverlappingChanges()[0].GetFactKey() != "title" ||
-		conflict.GetOverlappingChanges()[0].GetCurrentValueJson() != `"Opening Keynote Updated"` {
-		t.Errorf("Draft conflict detail = %+v", conflictValue)
+	if added, _ := newDraftChanges(t, producer, server, &known); len(added) != 0 {
+		t.Errorf("refused stale edit added changes %v", added)
 	}
 
-	preview, err := client.PublishPreview(t.Context(), connect.NewRequest(&rundownv1.PublishPreviewRequest{
-		EventId: 1, ChangeIds: []int64{titleEdit.Msg.GetChanges()[0].GetId()},
-	}))
-	if err != nil {
-		t.Fatalf("preview selected title fact: %v", err)
+	planningPublish(t, producer, server.address, 1, "publish-selected-title", titleChanges)
+	page = getFrontendPage(t, producer, server.address, planningPath)
+	if title := planningPublishedSessions(t, page.body)[sessionID]; title != "Opening Keynote Updated" {
+		t.Errorf("partially Published Session title = %q, want the selected title", title)
 	}
-	if _, err = client.Publish(t.Context(), connect.NewRequest(&rundownv1.PublishRequest{
-		EventId: 1, CommandId: "publish-selected-title",
-		Confirmation: &rundownv1.PublishConfirmation{
-			DraftRevision: preview.Msg.GetDraftRevision(), PublishedRevision: preview.Msg.GetPublishedRevision(),
-			ChangeIds: preview.Msg.GetChangeIds(), Fingerprint: preview.Msg.GetFingerprint(),
-		},
-	})); err != nil {
-		t.Fatalf("publish selected title fact: %v", err)
+	if entry := historyEntry(t, page.body, notesChanges[0]); !strings.Contains(entry, `data-status="Effective"`) {
+		t.Errorf("unselected notes change after Publish = %q, want Effective in the Draft", entry)
 	}
-	published, err := client.GetCrewRundown(t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}))
-	if err != nil {
-		t.Fatalf("read partially Published Rundown: %v", err)
+	staleAfterPublish := postViewedDraftForm(t, producer, server, viewed, "stale-title-after-publish",
+		url.Values{"session_title": {"Stale after Publish"}})
+	if staleAfterPublish.status != http.StatusConflict ||
+		!strings.Contains(strings.Join(frontendAlerts(staleAfterPublish.body), " "), "Draft changed.") {
+		t.Errorf("stale title after Publish = %d %q, want 409 Draft changed", staleAfterPublish.status, frontendAlerts(staleAfterPublish.body))
 	}
-	var publishedSession *rundownv1.CrewSession
-	for _, candidate := range published.Msg.GetSessions() {
-		if candidate.GetId() == sessionID {
-			publishedSession = candidate
-		}
+	if section := planningPreview(t, producer, server.address, 1, notesChanges); len(frontendAlerts(section)) != 0 ||
+		!strings.Contains(section, `name="action" value="publish"`) {
+		t.Errorf("unselected notes Preview = %q, want a confirmation", frontendAlerts(section))
 	}
-	if publishedSession == nil || publishedSession.GetTitle() != "Opening Keynote Updated" || publishedSession.GetCrewNotes() == "updated cue notes" {
-		t.Errorf("partially Published Session = %+v, want selected title without unselected notes", publishedSession)
+
+	discard := frontendFormFields(discardForm(t, page.body))
+	discard.Set("command_id", "discard-unselected-notes")
+	discard.Set("change_id", strconv.FormatInt(notesChanges[0], 10))
+	discard.Set("confirmed", "true")
+	postFrontendCommand(t, producer, server.address, planningPath, "discard unselected notes", discard)
+	page = getFrontendPage(t, producer, server.address, planningPath)
+	if entry := historyEntry(t, page.body, notesChanges[0]); !strings.Contains(entry, `data-status="Discarded"`) {
+		t.Errorf("discarded notes change = %q", entry)
 	}
-	_, staleAfterPublishErr := client.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "stale-title-after-publish", ExpectedDraftRevision: baseRevision,
-		Sessions: []*rundownv1.SessionDraft{{Id: sessionID, Title: "Stale after Publish",
-			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"title"}}}},
-	}))
-	if connect.CodeOf(staleAfterPublishErr) != connect.CodeAborted {
-		t.Errorf("stale title after Publish = %v, want Aborted", staleAfterPublishErr)
+	if section := planningPreview(t, producer, server.address, 1, notesChanges); len(frontendAlerts(section)) == 0 ||
+		strings.Contains(section, `name="action" value="publish"`) {
+		t.Errorf("discarded notes Preview has no validation failure: %q", section)
 	}
-	var staleAfterPublishConnectErr *connect.Error
-	if !errors.As(staleAfterPublishErr, &staleAfterPublishConnectErr) || len(staleAfterPublishConnectErr.Details()) != 1 {
-		t.Fatalf("stale title after Publish detail = %v", staleAfterPublishErr)
+
+	revert := revertForm(t, page.body, titleChanges[0])
+	revert.Set("command_id", "revert-published-title")
+	postFrontendCommand(t, producer, server.address, planningPath, "revert Published title", revert)
+	revertChanges, page := newDraftChanges(t, producer, server, &known)
+	if len(revertChanges) != 1 {
+		t.Fatalf("Revert changes = %v, want one", revertChanges)
 	}
-	staleAfterPublishValue, detailErr := staleAfterPublishConnectErr.Details()[0].Value()
-	staleAfterPublishConflict, ok := staleAfterPublishValue.(*rundownv1.DraftRevisionConflict)
-	if detailErr != nil || !ok || len(staleAfterPublishConflict.GetOverlappingChanges()) != 1 ||
-		staleAfterPublishConflict.GetOverlappingChanges()[0].GetCurrentValueJson() != `"Opening Keynote Updated"` {
-		t.Errorf("stale title after Publish current state = %+v, %v", staleAfterPublishValue, detailErr)
+	if entry := historyEntry(t, page.body, revertChanges[0]); !strings.Contains(entry, `data-status="Effective"`) ||
+		!strings.Contains(entry, "title &#34;Opening Keynote Updated&#34; → &#34;Opening Keynote&#34;") {
+		t.Errorf("Revert change = %q, want the Published title restored in the Draft", entry)
 	}
-	if _, err = client.PublishPreview(t.Context(), connect.NewRequest(&rundownv1.PublishPreviewRequest{
-		EventId: 1, ChangeIds: []int64{notesEdit.Msg.GetChanges()[0].GetId()},
-	})); err != nil {
-		t.Errorf("unselected notes no longer effective: %v", err)
-	}
-	discarded, err := client.DiscardDraftChanges(t.Context(), connect.NewRequest(&rundownv1.DiscardDraftChangesRequest{
-		EventId: 1, CommandId: "discard-unselected-notes", ExpectedDraftRevision: published.Msg.GetDraftRevision(),
-		ChangeIds: []int64{notesEdit.Msg.GetChanges()[0].GetId()},
-	}))
-	if err != nil {
-		t.Fatalf("discard unselected notes: %v", err)
-	}
-	if len(discarded.Msg.GetChanges()) != 1 || discarded.Msg.GetChanges()[0].GetStatus() != "Discarded" {
-		t.Errorf("Discard response = %+v", discarded.Msg)
-	}
-	discardPreview, err := client.PublishPreview(t.Context(), connect.NewRequest(&rundownv1.PublishPreviewRequest{
-		EventId: 1, ChangeIds: []int64{notesEdit.Msg.GetChanges()[0].GetId()},
-	}))
-	if err != nil || len(discardPreview.Msg.GetValidationFailures()) == 0 {
-		t.Errorf("discarded notes Preview = %+v, %v; want validation failure", discardPreview, err)
-	}
-	reverted, err := client.RevertDraftChange(t.Context(), connect.NewRequest(&rundownv1.RevertDraftChangeRequest{
-		EventId: 1, CommandId: "revert-published-title", ExpectedDraftRevision: discarded.Msg.GetDraftRevision(),
-		ChangeId: titleEdit.Msg.GetChanges()[0].GetId(),
-	}))
-	if err != nil {
-		t.Fatalf("revert Published title: %v", err)
-	}
-	if len(reverted.Msg.GetChanges()) != 1 || reverted.Msg.GetChanges()[0].GetKind() != "RevertSession" {
-		t.Fatalf("Revert response = %+v", reverted.Msg)
-	}
-	revertPreview, err := client.PublishPreview(t.Context(), connect.NewRequest(&rundownv1.PublishPreviewRequest{
-		EventId: 1, ChangeIds: []int64{reverted.Msg.GetChanges()[0].GetId()},
-	}))
-	if err != nil {
-		t.Fatalf("preview Draft Revert: %v", err)
-	}
-	if _, err = client.Publish(t.Context(), connect.NewRequest(&rundownv1.PublishRequest{
-		EventId: 1, CommandId: "publish-reverted-title", Confirmation: &rundownv1.PublishConfirmation{
-			DraftRevision: revertPreview.Msg.GetDraftRevision(), PublishedRevision: revertPreview.Msg.GetPublishedRevision(),
-			ChangeIds: revertPreview.Msg.GetChangeIds(), Fingerprint: revertPreview.Msg.GetFingerprint(),
-		},
-	})); err != nil {
-		t.Fatalf("publish Draft Revert: %v", err)
-	}
-	revertedRundown, err := client.GetCrewRundown(t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}))
-	if err != nil {
-		t.Fatalf("read Reverted Rundown: %v", err)
-	}
-	for _, candidate := range revertedRundown.Msg.GetSessions() {
-		if candidate.GetId() == sessionID && candidate.GetTitle() != "Opening Keynote" {
-			t.Errorf("Reverted Published title = %q", candidate.GetTitle())
-		}
+	planningPublish(t, producer, server.address, 1, "publish-reverted-title", revertChanges)
+	page = getFrontendPage(t, producer, server.address, planningPath)
+	if title := planningPublishedSessions(t, page.body)[sessionID]; title != "Opening Keynote" {
+		t.Errorf("Reverted Published title = %q", title)
 	}
 	server.stop(t)
 }
 
+// TestConcurrentSessionMembershipEditsUsePerMemberFacts removes Lane
+// memberships from the same viewed Planning page. Each membership is its
+// own fact, and a Revert of a removal brings the Draft Lane creation into
+// the Publish closure. TestStaleMembershipEditsConflictPerLane holds the
+// conflict detail.
 func TestConcurrentSessionMembershipEditsUsePerMemberFacts(t *testing.T) {
 	producer, server := startAuthenticatedAdministrator(t)
 	sessionID := prepareActiveSchedule(t, producer, server)
-	client := connectClient(rundownv1connect.NewRundownServiceClient, producer, server.address)
-	current, err := client.GetCrewRundown(t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}))
-	if err != nil {
-		t.Fatalf("read current Rundown: %v", err)
-	}
-	created, err := client.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "create-membership-lanes", ExpectedDraftRevision: current.Msg.GetDraftRevision(),
-		Locations: []*rundownv1.LocationDraft{{Ref: "membership-location-two", Name: "Membership Hall Two"}, {Ref: "membership-location-three", Name: "Membership Hall Three"}},
-		Lanes: []*rundownv1.LaneDraft{
-			{Ref: "membership-two", Name: "Membership Two", Location: &rundownv1.TargetRef{Target: &rundownv1.TargetRef_Ref{Ref: "membership-location-two"}}},
-			{Ref: "membership-three", Name: "Membership Three", Location: &rundownv1.TargetRef{Target: &rundownv1.TargetRef_Ref{Ref: "membership-location-three"}}},
-		},
-		Sessions: []*rundownv1.SessionDraft{{
-			Id: sessionID,
-			AddLanes: []*rundownv1.TargetRef{
-				{Target: &rundownv1.TargetRef_Ref{Ref: "membership-two"}},
-				{Target: &rundownv1.TargetRef_Ref{Ref: "membership-three"}},
-			},
-			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"add_lanes"}},
-		}},
-	}))
-	if err != nil {
-		t.Fatalf("create Session membership facts: %v", err)
-	}
-	var laneIDs []int64
-	var firstLaneCreationID int64
-	for _, change := range created.Msg.GetChanges() {
-		if change.GetKind() == "CreateLane" {
-			laneIDs = append(laneIDs, change.GetTargetId())
-			if firstLaneCreationID == 0 {
-				firstLaneCreationID = change.GetId()
-			}
+	// The form creates one Location and one Lane per edit.
+	two := planningDraft(t, producer, server.address, 1, "create-membership-two", url.Values{
+		"location_name": {"Membership Hall Two"}, "lane_name": {"Membership Two"},
+	})
+	planningDraft(t, producer, server.address, 1, "create-membership-three", url.Values{
+		"location_name": {"Membership Hall Three"}, "lane_name": {"Membership Three"},
+	})
+	page := getFrontendPage(t, producer, server.address, planningPath)
+	var laneCreationID int64
+	for _, id := range two {
+		if strings.Contains(historyEntry(t, page.body, id), "New Lane #") {
+			laneCreationID = id
 		}
 	}
-	if len(laneIDs) != 2 {
-		t.Fatalf("created Lane IDs = %v", laneIDs)
+	laneTwo := strconv.FormatInt(planningStructureID(t, page.body, "session_lane_id", "Membership Two"), 10)
+	laneThree := strconv.FormatInt(planningStructureID(t, page.body, "session_lane_id", "Membership Three"), 10)
+	lanes := sessionEditorForm(t, page.body, sessionID)["session_lane_ids"]
+	if laneCreationID == 0 || len(lanes) != 1 {
+		t.Fatalf("Lane creation %d, Session Lanes %v", laneCreationID, lanes)
 	}
-	baseRevision := created.Msg.GetDraftRevision()
-	first, err := client.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "remove-membership-two", ExpectedDraftRevision: baseRevision,
-		Sessions: []*rundownv1.SessionDraft{{Id: sessionID,
-			RemoveLanes: []*rundownv1.TargetRef{{Target: &rundownv1.TargetRef_Id{Id: laneIDs[0]}}},
-			UpdateMask:  &fieldmaskpb.FieldMask{Paths: []string{"remove_lanes"}},
-		}},
-	}))
-	if err != nil {
-		t.Fatalf("remove first independent membership: %v", err)
+	planningEditSession(t, producer, server.address, sessionID, "add-membership-lanes",
+		url.Values{"session_lane_ids": {lanes[0], laneTwo, laneThree}})
+
+	base := getFrontendPage(t, producer, server.address, planningPath)
+	baseRevision := planningDraftRevision(t, base.body)
+	viewed := sessionEditorForm(t, base.body, sessionID)
+	known := planningChangeIDs(base.body)
+	if answer := postViewedDraftForm(t, producer, server, viewed, "remove-membership-two",
+		url.Values{"session_lane_ids": {lanes[0], laneThree}}); answer.status != http.StatusSeeOther {
+		t.Fatalf("remove first independent membership = %d %q", answer.status, frontendAlerts(answer.body))
 	}
-	second, err := client.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "remove-membership-three", ExpectedDraftRevision: baseRevision,
-		Sessions: []*rundownv1.SessionDraft{{Id: sessionID,
-			RemoveLanes: []*rundownv1.TargetRef{{Target: &rundownv1.TargetRef_Id{Id: laneIDs[1]}}},
-			UpdateMask:  &fieldmaskpb.FieldMask{Paths: []string{"remove_lanes"}},
-		}},
-	}))
-	if err != nil || second.Msg.GetDraftRevision() != first.Msg.GetDraftRevision()+1 {
-		t.Fatalf("independent stale membership edit = %+v, %v", second, err)
+	first, _ := newDraftChanges(t, producer, server, &known)
+	if answer := postViewedDraftForm(t, producer, server, viewed, "remove-membership-three",
+		url.Values{"session_lane_ids": {lanes[0], laneTwo}}); answer.status != http.StatusSeeOther {
+		t.Fatalf("independent stale membership edit = %d %q", answer.status, frontendAlerts(answer.body))
 	}
-	_, err = client.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "repeat-membership-two", ExpectedDraftRevision: baseRevision,
-		Sessions: []*rundownv1.SessionDraft{{Id: sessionID,
-			RemoveLanes: []*rundownv1.TargetRef{{Target: &rundownv1.TargetRef_Id{Id: laneIDs[0]}}},
-			UpdateMask:  &fieldmaskpb.FieldMask{Paths: []string{"remove_lanes"}},
-		}},
-	}))
-	if connect.CodeOf(err) != connect.CodeAborted {
-		t.Errorf("same-membership stale edit = %v, want Aborted", err)
+	second, page := newDraftChanges(t, producer, server, &known)
+	if revision := planningDraftRevision(t, page.body); len(first) != 1 || len(second) != 1 || revision != baseRevision+2 {
+		t.Fatalf("membership removals %v then %v at revision %d, want one each at %d", first, second, revision, baseRevision+2)
 	}
-	reverted, err := client.RevertDraftChange(t.Context(), connect.NewRequest(&rundownv1.RevertDraftChangeRequest{
-		EventId: 1, CommandId: "revert-membership-two-removal", ExpectedDraftRevision: second.Msg.GetDraftRevision(),
-		ChangeId: first.Msg.GetChanges()[0].GetId(),
-	}))
-	if err != nil {
-		t.Fatalf("Revert membership removal: %v", err)
+	repeat := postViewedDraftForm(t, producer, server, viewed, "repeat-membership-two",
+		url.Values{"session_lane_ids": {lanes[0], laneThree}})
+	if repeat.status != http.StatusConflict || !strings.Contains(strings.Join(frontendAlerts(repeat.body), " "), "Draft changed.") {
+		t.Errorf("same-membership stale edit = %d %q, want 409 Draft changed", repeat.status, frontendAlerts(repeat.body))
 	}
-	preview, err := client.PublishPreview(t.Context(), connect.NewRequest(&rundownv1.PublishPreviewRequest{
-		EventId: 1, ChangeIds: []int64{reverted.Msg.GetChanges()[0].GetId()},
-	}))
-	if err != nil {
-		t.Fatalf("Preview membership Revert: %v", err)
+	revert := revertForm(t, page.body, first[0])
+	revert.Set("command_id", "revert-membership-two-removal")
+	postFrontendCommand(t, producer, server.address, planningPath, "Revert membership removal", revert)
+	reverted, _ := newDraftChanges(t, producer, server, &known)
+	if len(reverted) != 1 {
+		t.Fatalf("membership Revert changes = %v, want one", reverted)
 	}
-	if !slices.Contains(preview.Msg.GetAutoIncludedChangeIds(), firstLaneCreationID) {
-		t.Errorf("membership Revert auto-included changes = %v, want Lane creation %d", preview.Msg.GetAutoIncludedChangeIds(), firstLaneCreationID)
+	section := planningPreview(t, producer, server.address, 1, reverted)
+	confirmation := frontendFormFields(frontendForm(t, section, `name="action" value="publish"`))
+	if !slices.Contains(confirmation["change_id"], strconv.FormatInt(laneCreationID, 10)) ||
+		!strings.Contains(section, "Automatically included dependency") {
+		t.Errorf("membership Revert Publish closure = %v, want Lane creation %d", confirmation["change_id"], laneCreationID)
 	}
 	server.stop(t)
 }
@@ -284,20 +222,18 @@ func TestOperatorStartsPublishedSessionDurably(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
 	sessionID := prepareActiveSchedule(t, administrator, server)
 	operator := provisionOperator(t, administrator, server)
-	client := connectClient(sessionv1connect.NewSessionControlServiceClient, operator, server.address)
 
-	started, err := client.StartSession(t.Context(), connect.NewRequest(&sessionv1.StartSessionRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "start-keynote",
-		ExpectedLiveStateRevision: proto.Int64(0),
-	}))
-	if err != nil {
-		t.Fatalf("Start Session RPC: %v", err)
+	startSessionThroughOperations(t, operator, server.address, sessionID, "start-keynote")
+	page := getFrontendPage(t, operator, server.address, sessionOperationsPath)
+	if article := frontendSessionArticle(t, page.body, sessionID); !strings.Contains(article, `data-tone="live">Live</span>`) ||
+		sessionLiveRevision(t, operator, server.address, sessionID) != 1 {
+		t.Errorf("started Session row = %q", article)
 	}
-	state := started.Msg.GetState()
-	if state.GetSessionId() != sessionID || state.GetSessionRunId() <= 0 ||
-		state.GetLifecycle() != sessionv1.SessionLifecycle_SESSION_LIFECYCLE_LIVE ||
-		state.GetLiveStateRevision() != 1 || state.GetActualStart() == nil || state.GetActualEnd() != nil {
-		t.Errorf("started Session state = %+v", state)
+	history := sessionRunHistory(t, operator, server.address, sessionID)
+	actualStart, started := runHistoryTime(t, history, "Actual Start")
+	_, ended := runHistoryTime(t, history, "Actual End")
+	if runs := runHistoryIDs(t, history); len(runs) != 1 || runs[0] <= 0 || !started || ended {
+		t.Errorf("started Session Run history = %q", history)
 	}
 	// Actual Start comes from the wall clock, so the Event timezone offset
 	// depends on the date of the test run.
@@ -305,7 +241,7 @@ func TestOperatorStartsPublishedSessionDurably(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load Event timezone: %v", err)
 	}
-	wantActualStart := state.GetActualStart().AsTime().In(eventLocation).Format(time.RFC3339)
+	wantActualStart := actualStart.In(eventLocation).Format(time.RFC3339)
 	public := get(t, authenticatedClient(t), server.address, "/events/beamconf-2099/schedule")
 	publicBody, readErr := io.ReadAll(public.Body)
 	closeErr := public.Body.Close()
@@ -339,77 +275,54 @@ func TestOperatorCancelsScheduledSessionWithPublicMessage(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
 	sessionID := prepareActiveSchedule(t, administrator, server)
 	operator := provisionOperator(t, administrator, server)
-	client := connectClient(sessionv1connect.NewSessionControlServiceClient, operator, server.address)
 	crewNotes := strings.Repeat("n", 1001)
-	request := &sessionv1.CancelSessionRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "cancel-keynote",
-		ExpectedLiveStateRevision: proto.Int64(0),
-		Confirmed:                 true,
-		PublicCancellationMessage: "Speaker travel was disrupted.",
-		CrewNotes:                 crewNotes,
-	}
-
-	unconfirmedMessage := proto.Clone(request)
-	unconfirmed, ok := unconfirmedMessage.(*sessionv1.CancelSessionRequest)
-	if !ok {
-		t.Fatalf("cloned Cancel Session request type = %T", unconfirmedMessage)
-	}
-	unconfirmed.CommandId = "reject-unconfirmed-cancel"
-	unconfirmed.Confirmed = false
-	for range 2 {
-		_, unconfirmedErr := client.CancelSession(
-			t.Context(), connect.NewRequest(unconfirmed),
-		)
-		if connect.CodeOf(unconfirmedErr) != connect.CodeFailedPrecondition {
-			t.Fatalf("unconfirmed Cancel Session = %v", unconfirmedErr)
+	refuse := func(commandID, message, field string, confirmed bool) {
+		t.Helper()
+		values := sessionOperationForm(t, operator, server.address, sessionID, operationAction("cancel-session"))
+		values.Set("command_id", commandID)
+		values.Set("public_cancellation_message", message)
+		values.Set("crew_notes", crewNotes)
+		if confirmed {
+			values.Set("confirmed", "true")
+		}
+		// A refused command replays its refusal, so the second post
+		// records nothing more.
+		for range 2 {
+			refused := postSessionOperation(t, operator, server.address, sessionOperationsPath, values)
+			if refused.status != http.StatusUnprocessableEntity {
+				t.Fatalf("Cancel Session %s = %d %q", commandID, refused.status, frontendAlerts(refused.body))
+			}
+			assertAccessibleFormErrors(t, refused, map[string]string{
+				"cancel-session-" + strconv.FormatInt(sessionID, 10) + "-" + field: "",
+			})
 		}
 	}
-	invalidTextMessage := proto.Clone(request)
-	invalidText, ok := invalidTextMessage.(*sessionv1.CancelSessionRequest)
-	if !ok {
-		t.Fatalf("cloned Cancel Session text request type = %T", invalidTextMessage)
+	refuse("reject-unconfirmed-cancel", "Speaker travel was disrupted.", "confirmed", false)
+	refuse("reject-cancellation-text", strings.Repeat("x", 10001), "public-cancellation-message", true)
+	if audits := sessionAudits(t, administrator, server.address, "CancelSession", sessionID); !maps.Equal(audits, map[string]int{
+		"Rejected:cancel_confirmation_required": 1,
+		"Rejected:cancellation_text_invalid":    1,
+	}) {
+		t.Fatalf("Cancel Session refusal Audit Entries = %v", audits)
 	}
-	invalidText.CommandId = "reject-cancellation-text"
-	invalidText.PublicCancellationMessage = strings.Repeat("x", 10001)
-	for range 2 {
-		_, invalidTextErr := client.CancelSession(
-			t.Context(), connect.NewRequest(invalidText),
-		)
-		if connect.CodeOf(invalidTextErr) != connect.CodeInvalidArgument {
-			t.Fatalf("invalid Cancel Session text = %v", invalidTextErr)
-		}
+	canceled := cancelSessionThroughOperations(t, operator, server.address, sessionID, "cancel-keynote",
+		"Speaker travel was disrupted.", crewNotes)
+	if canceled.Get("expected_live_state_revision") != "0" {
+		t.Fatalf("Cancel form of a Scheduled Session posts revision %q, want 0", canceled.Get("expected_live_state_revision"))
 	}
-	audits, _ := readAuditHistory(t, administrator, server.address)
-	rejections := map[string]int{
-		"cancel_confirmation_required": 1,
-		"cancellation_text_invalid":    1,
+	page := getFrontendPage(t, operator, server.address, sessionOperationsPath)
+	if article := frontendSessionArticle(t, page.body, sessionID); !strings.Contains(article, `">Canceled</span>`) ||
+		sessionLiveRevision(t, operator, server.address, sessionID) != 1 {
+		t.Fatalf("canceled Session row = %q", article)
 	}
-	for _, entry := range audits {
-		if entry.Action == "CancelSession" &&
-			entry.TargetType == "Session" &&
-			entry.TargetID == strconv.FormatInt(sessionID, 10) &&
-			entry.Outcome == "Rejected" {
-			rejections[entry.Reason]--
-		}
+	// An exact retry replays the Cancellation: it answers like the first
+	// post and records nothing more.
+	postFrontendCommand(t, operator, server.address, sessionOperationsPath, "exact Cancel Session retry", canceled)
+	if revision := sessionLiveRevision(t, operator, server.address, sessionID); revision != 1 {
+		t.Fatalf("exact Cancel Session retry moved the Session to revision %d", revision)
 	}
-	for reason, remaining := range rejections {
-		if remaining != 0 {
-			t.Fatalf("Cancel Session rejection %q remaining = %d", reason, remaining)
-		}
-	}
-	canceled, err := client.CancelSession(t.Context(), connect.NewRequest(request))
-	if err != nil {
-		t.Fatalf("Cancel Session RPC: %v", err)
-	}
-	if canceled.Msg.GetState().GetLifecycle() !=
-		sessionv1.SessionLifecycle_SESSION_LIFECYCLE_CANCELED ||
-		canceled.Msg.GetState().GetLiveStateRevision() != 1 ||
-		canceled.Msg.GetState().GetSessionRunId() != 0 {
-		t.Fatalf("canceled Session state = %+v", canceled.Msg.GetState())
-	}
-	retried, err := client.CancelSession(t.Context(), connect.NewRequest(request))
-	if err != nil || !proto.Equal(retried.Msg, canceled.Msg) {
-		t.Fatalf("exact Cancel Session retry = %+v, %v", retried, err)
+	if audits := sessionAudits(t, administrator, server.address, "CancelSession", sessionID); audits["Succeeded"] != 1 {
+		t.Fatalf("Cancel Session Audit Entries after an exact retry = %v, want one success", audits)
 	}
 	public := get(
 		t, authenticatedClient(t), server.address, "/events/beamconf-2099/schedule",
@@ -425,15 +338,14 @@ func TestOperatorCancelsScheduledSessionWithPublicMessage(t *testing.T) {
 		strings.Contains(string(body), crewNotes) {
 		t.Fatalf("canceled public Session = %d %q", public.StatusCode, body)
 	}
-	history, err := client.GetSessionHistory(t.Context(), connect.NewRequest(
-		&sessionv1.GetSessionHistoryRequest{EventId: 1, SessionId: sessionID},
-	))
-	if err != nil || len(history.Msg.GetCancellations()) != 1 ||
-		history.Msg.GetCancellations()[0].SessionRunId != nil ||
-		history.Msg.GetCancellations()[0].GetPublicCancellationMessage() !=
-			"Speaker travel was disrupted." ||
-		history.Msg.GetCancellations()[0].GetCrewNotes() != crewNotes {
-		t.Fatalf("cancellation history = %+v, %v", history, err)
+	// A Scheduled Session has no Run, so its Cancellation links to none.
+	// The panel does not show the link; the Session service test of a
+	// Scheduled Cancellation holds it.
+	history := sessionRunHistory(t, operator, server.address, sessionID)
+	if strings.Count(history, "data-cancellation-id=") != 1 || len(runHistoryIDs(t, history)) != 0 ||
+		!strings.Contains(history, "<dd>Speaker travel was disrupted.</dd>") ||
+		!strings.Contains(history, "<dd>"+crewNotes+"</dd>") {
+		t.Fatalf("cancellation history = %q", history)
 	}
 	server.stop(t)
 }
@@ -443,28 +355,11 @@ func TestProducerReinstatesCanceledLiveSessionFromPlacementPreview(t *testing.T)
 	sessionID := prepareActiveSchedule(t, producer, server)
 	locationID, laneID := addPlacementLane(t, producer, server)
 	operator := provisionOperator(t, producer, server)
-	operatorClient := connectClient(sessionv1connect.NewSessionControlServiceClient, operator, server.address)
-	started, err := operatorClient.StartSession(t.Context(), connect.NewRequest(
-		&sessionv1.StartSessionRequest{
-			EventId: 1, SessionId: sessionID, CommandId: "start-before-cancel",
-			ExpectedLiveStateRevision: proto.Int64(0),
-		},
-	))
-	if err != nil {
-		t.Fatalf("Start Session before cancellation: %v", err)
-	}
-	canceled, err := operatorClient.CancelSession(t.Context(), connect.NewRequest(
-		&sessionv1.CancelSessionRequest{
-			EventId: 1, SessionId: sessionID, CommandId: "cancel-live-keynote",
-			ExpectedLiveStateRevision: new(started.Msg.GetState().GetLiveStateRevision()),
-			Confirmed:                 true,
-		},
-	))
-	if err != nil {
-		t.Fatalf("Cancel Live Session: %v", err)
-	}
-	if canceled.Msg.GetState().GetActualEnd() == nil {
-		t.Fatalf("canceled Live Session has no Actual End: %+v", canceled.Msg.GetState())
+	startSessionThroughOperations(t, operator, server.address, sessionID, "start-before-cancel")
+	cancelSessionThroughOperations(t, operator, server.address, sessionID, "cancel-live-keynote", "", "")
+	history := sessionRunHistory(t, operator, server.address, sessionID)
+	if actualEnd, ended := runHistoryTime(t, history, "Actual End"); !ended || actualEnd.IsZero() {
+		t.Fatalf("canceled Live Session has no Actual End: %q", history)
 	}
 	canceledPublic := get(
 		t, authenticatedClient(t), server.address,
@@ -484,124 +379,80 @@ func TestProducerReinstatesCanceledLiveSessionFromPlacementPreview(t *testing.T)
 		)
 	}
 
-	producerClient := connectClient(sessionv1connect.NewSessionControlServiceClient, producer, server.address)
 	proposedStart := time.Date(2099, 8, 21, 9, 30, 0, 0, time.UTC)
-	hardPreview, err := producerClient.PreviewReinstateSession(
-		t.Context(), connect.NewRequest(&sessionv1.PreviewReinstateSessionRequest{
-			EventId: 1, SessionId: sessionID, ForecastStart: timestamppb.New(proposedStart),
-			LaneIds: []int64{1}, LocationIds: []int64{1},
-		}),
-	)
-	if err != nil || !hardPreview.Msg.GetRequiresHardBoundaryConfirmation() ||
-		len(hardPreview.Msg.GetEffects()) < 2 {
-		t.Fatalf("Hard placement preview = %+v, %v", hardPreview, err)
+	hardPreview := previewReinstateThroughOperations(t, producer, server.address, sessionID, proposedStart, []int64{1}, []int64{1})
+	if hardPreview.status != http.StatusOK ||
+		!strings.Contains(hardPreview.body, "Hard Boundary movement requires explicit confirmation.") ||
+		len(timingEffects(t, hardPreview.body)) < 2 {
+		t.Fatalf("Hard placement preview = %d %q", hardPreview.status, frontendAlerts(hardPreview.body))
 	}
-	_, missingHardErr := producerClient.ReinstateSession(
-		t.Context(), connect.NewRequest(&sessionv1.ReinstateSessionRequest{
-			EventId: 1, SessionId: sessionID, CommandId: "reject-hard-reinstatement",
-			ExpectedLiveStateRevision: new(canceled.Msg.GetState().GetLiveStateRevision()),
-			ForecastStart:             timestamppb.New(proposedStart),
-			LaneIds:                   []int64{1},
-			LocationIds:               []int64{1},
-			PreviewFingerprint:        hardPreview.Msg.GetPreviewFingerprint(),
-			Confirmed:                 true,
-		}),
-	)
-	if connect.CodeOf(missingHardErr) != connect.CodeFailedPrecondition {
-		t.Fatalf("Reinstate without Hard confirmation = %v", missingHardErr)
+	missingHard := timingConfirmation(t, hardPreview, "reinstate-session", "reject-hard-reinstatement")
+	missingHard.Set("confirmed", "true")
+	refused := postSessionOperation(t, producer, server.address, sessionOperationsPath, missingHard)
+	if refused.status != http.StatusConflict ||
+		!frontendAlertsContain(refused.body, "Confirm Hard Boundary movement.") {
+		t.Fatalf("Reinstate without Hard confirmation = %d %q", refused.status, frontendAlerts(refused.body))
 	}
-	previewRequest := &sessionv1.PreviewReinstateSessionRequest{
-		EventId: 1, SessionId: sessionID, ForecastStart: timestamppb.New(proposedStart),
-		LaneIds: []int64{laneID}, LocationIds: []int64{locationID},
+	// The page does not show the current and proposed placement or the
+	// changes of the preview; the Session service test of Reinstate holds
+	// them.
+	preview := previewReinstateThroughOperations(t, producer, server.address, sessionID, proposedStart,
+		[]int64{laneID}, []int64{locationID})
+	request := timingConfirmation(t, preview, "reinstate-session", "reinstate-keynote")
+	effects := timingEffects(t, preview.body)
+	if request.Get("preview_fingerprint") == "" ||
+		strings.Contains(preview.body, "Hard Boundary movement requires explicit confirmation.") ||
+		!slices.Equal(request["lane_ids"], []string{strconv.FormatInt(laneID, 10)}) ||
+		!slices.Equal(request["location_ids"], []string{strconv.FormatInt(locationID, 10)}) ||
+		len(effects) != 1 || effects[0].sessionID != sessionID {
+		t.Fatalf("Reinstate Session preview = %v, effects %v", request, effects)
 	}
-	preview, err := producerClient.PreviewReinstateSession(
-		t.Context(), connect.NewRequest(previewRequest),
-	)
-	if err != nil {
-		t.Fatalf("Preview Reinstate Session: %v", err)
+	unconfirmed := postSessionOperation(t, producer, server.address, sessionOperationsPath, request)
+	if unconfirmed.status != http.StatusConflict ||
+		!frontendAlertsContain(unconfirmed.body, "Confirm Reinstate.") {
+		t.Fatalf("unconfirmed Reinstate Session = %d %q", unconfirmed.status, frontendAlerts(unconfirmed.body))
 	}
-	if preview.Msg.GetPreviewFingerprint() == "" ||
-		preview.Msg.GetRequiresHardBoundaryConfirmation() ||
-		!slices.Equal(preview.Msg.GetCurrentLaneIds(), []int64{1}) ||
-		!slices.Equal(preview.Msg.GetProposedLaneIds(), []int64{laneID}) ||
-		!slices.Equal(preview.Msg.GetCurrentLocationIds(), []int64{1}) ||
-		!slices.Equal(preview.Msg.GetProposedLocationIds(), []int64{locationID}) ||
-		len(preview.Msg.GetEffects()) != 1 ||
-		len(preview.Msg.GetChanges()) != 1 ||
-		preview.Msg.GetChanges()[0].GetSessionId() != sessionID {
-		t.Fatalf("Reinstate Session preview = %+v", preview.Msg)
-	}
-	request := &sessionv1.ReinstateSessionRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "reinstate-keynote",
-		ExpectedLiveStateRevision: new(canceled.Msg.GetState().GetLiveStateRevision()),
-		ForecastStart:             timestamppb.New(proposedStart),
-		LaneIds:                   []int64{laneID},
-		LocationIds:               []int64{locationID},
-		PreviewFingerprint:        preview.Msg.GetPreviewFingerprint(),
-	}
-	_, unconfirmedErr := producerClient.ReinstateSession(
-		t.Context(), connect.NewRequest(request),
-	)
-	if connect.CodeOf(unconfirmedErr) != connect.CodeFailedPrecondition {
-		t.Fatalf("unconfirmed Reinstate Session = %v", unconfirmedErr)
-	}
-	request.Confirmed = true
-	request.CommandId = "reinstate-keynote-confirmed"
+	request.Set("confirmed", "true")
+	request.Set("command_id", "reinstate-keynote-confirmed")
 	databasePath := filepath.Join(server.dataDir, "beamers.db")
 	if fixtureErr := storetest.FailSessionForecastUpdate(
 		t.Context(), databasePath, sessionID,
 	); fixtureErr != nil {
 		t.Fatalf("install Reinstate Session rollback fixture: %v", fixtureErr)
 	}
-	_, rollbackErr := producerClient.ReinstateSession(
-		t.Context(), connect.NewRequest(request),
-	)
-	if connect.CodeOf(rollbackErr) != connect.CodeInternal {
-		t.Fatalf("forced Reinstate Session rollback = %v", rollbackErr)
-	}
+	rollback := postSessionOperation(t, producer, server.address, sessionOperationsPath, request)
+	assertFrontendRecovery(t, rollback, http.StatusInternalServerError, "Something went wrong")
 	if fixtureErr := storetest.AllowSessionForecastUpdates(
 		t.Context(), databasePath,
 	); fixtureErr != nil {
 		t.Fatalf("remove Reinstate Session rollback fixture: %v", fixtureErr)
 	}
-	afterRollback, err := producerClient.PreviewReinstateSession(
-		t.Context(), connect.NewRequest(previewRequest),
-	)
-	if err != nil ||
-		afterRollback.Msg.GetPreviewFingerprint() != preview.Msg.GetPreviewFingerprint() {
-		t.Fatalf("Reinstate Session rollback changed placement = %+v, %v", afterRollback, err)
+	afterRollback := previewReinstateThroughOperations(t, producer, server.address, sessionID, proposedStart,
+		[]int64{laneID}, []int64{locationID})
+	if fingerprint := timingConfirmation(t, afterRollback, "reinstate-session", "").Get("preview_fingerprint"); fingerprint !=
+		request.Get("preview_fingerprint") {
+		t.Fatalf("Reinstate Session rollback changed placement: fingerprint %q, want %q",
+			fingerprint, request.Get("preview_fingerprint"))
 	}
-	reinstated, err := producerClient.ReinstateSession(
-		t.Context(), connect.NewRequest(request),
-	)
-	if err != nil {
-		t.Fatalf("Reinstate Session: %v", err)
+	postFrontendCommand(t, producer, server.address, sessionOperationsPath, "Reinstate Session", request)
+	// The page does not show the previous Forecast Start; the Session
+	// service test of Reinstate holds it.
+	page := getFrontendPage(t, producer, server.address, sessionOperationsPath)
+	if article := frontendSessionArticle(t, page.body, sessionID); !strings.Contains(article, `">Scheduled</span>`) ||
+		sessionLiveRevision(t, producer, server.address, sessionID) != 3 {
+		t.Fatalf("reinstated Session row = %q", article)
 	}
-	if reinstated.Msg.GetState().GetLifecycle() !=
-		sessionv1.SessionLifecycle_SESSION_LIFECYCLE_SCHEDULED ||
-		reinstated.Msg.GetState().GetLiveStateRevision() != 3 ||
-		!reinstated.Msg.GetPreviousForecastStart().AsTime().Equal(
-			started.Msg.GetState().GetActualStart().AsTime(),
-		) {
-		t.Fatalf("reinstated Session = %+v", reinstated.Msg)
+	postFrontendCommand(t, producer, server.address, sessionOperationsPath, "exact Reinstate Session retry", request)
+	if revision := sessionLiveRevision(t, producer, server.address, sessionID); revision != 3 {
+		t.Fatalf("exact Reinstate Session retry moved the Session to revision %d", revision)
 	}
-	retried, err := producerClient.ReinstateSession(
-		t.Context(), connect.NewRequest(request),
-	)
-	if err != nil || !proto.Equal(retried.Msg, reinstated.Msg) {
-		t.Fatalf("exact Reinstate Session retry = %+v, %v", retried, err)
-	}
-	history, err := producerClient.GetSessionHistory(t.Context(), connect.NewRequest(
-		&sessionv1.GetSessionHistoryRequest{EventId: 1, SessionId: sessionID},
-	))
-	if err != nil || len(history.Msg.GetRuns()) != 1 ||
-		history.Msg.GetRuns()[0].GetActualEnd() == nil ||
-		history.Msg.GetRuns()[0].GetOutcome() !=
-			sessionv1.SessionRunOutcome_SESSION_RUN_OUTCOME_CANCELED ||
-		len(history.Msg.GetCancellations()) != 1 ||
-		history.Msg.GetCancellations()[0].GetSessionRunId() !=
-			history.Msg.GetRuns()[0].GetId() {
-		t.Fatalf("reinstated Session history = %+v, %v", history, err)
+	// The panel does not link the Cancellation to the Run; the Session
+	// service test of Run history holds the link.
+	history = sessionRunHistory(t, producer, server.address, sessionID)
+	if _, ended := runHistoryTime(t, history, "Actual End"); len(runHistoryIDs(t, history)) != 1 || !ended ||
+		!strings.Contains(history, "<dd>Canceled</dd>") ||
+		strings.Count(history, "data-cancellation-id=") != 1 {
+		t.Fatalf("reinstated Session history = %q", history)
 	}
 	public := get(
 		t, authenticatedClient(t), server.address,
@@ -627,14 +478,19 @@ func TestProducerReinstatesCanceledLiveSessionFromPlacementPreview(t *testing.T)
 		) {
 		t.Fatalf("reinstated public Session = %d %q", public.StatusCode, body)
 	}
-	_, oldLaneScopeErr := operatorClient.StartSession(
-		t.Context(), connect.NewRequest(&sessionv1.StartSessionRequest{
-			EventId: 1, SessionId: sessionID, CommandId: "reject-old-lane-scope",
-			ExpectedLiveStateRevision: new(reinstated.Msg.GetState().GetLiveStateRevision()),
-		}),
-	)
-	if connect.CodeOf(oldLaneScopeErr) != connect.CodePermissionDenied {
-		t.Fatalf("old Lane scope after reinstatement = %v", oldLaneScopeErr)
+	// The Operator is scoped to the old Lane. The page offers it no Start
+	// form for the Session, so the test posts the Producer's form with the
+	// Operator's CSRF token. The Session service refuses it and records the
+	// refusal.
+	operatorPage := getFrontendPage(t, operator, server.address, sessionOperationsPath)
+	oldLaneScope := sessionOperationForm(t, producer, server.address, sessionID, operationAction("start-session"))
+	oldLaneScope.Set("csrf_token", requireFrontendCSRF(t, operatorPage))
+	oldLaneScope.Set("command_id", "reject-old-lane-scope")
+	if refused := postSessionOperation(t, operator, server.address, sessionOperationsPath, oldLaneScope); refused.status != http.StatusForbidden {
+		t.Fatalf("old Lane scope after reinstatement = %d %q", refused.status, refused.body)
+	}
+	if audits := sessionAudits(t, producer, server.address, "StartSession", sessionID); audits["Rejected:session_scope_required"] != 1 {
+		t.Fatalf("old Lane scope Start Audit Entries = %v, want one session_scope_required refusal", audits)
 	}
 	server.stop(t)
 }
@@ -644,157 +500,103 @@ func TestOperatorPreviewsAndAdjustsLiveSessionTarget(t *testing.T) {
 	sessionID := prepareActiveSchedule(t, administrator, server)
 	rippleSessionID := addSoftRippleSession(t, administrator, server)
 	operator := provisionOperator(t, administrator, server)
-	client := connectClient(sessionv1connect.NewSessionControlServiceClient, operator, server.address)
-	started, err := client.StartSession(t.Context(), connect.NewRequest(&sessionv1.StartSessionRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "start-before-target-adjustment",
-		ExpectedLiveStateRevision: proto.Int64(0),
-	}))
-	if err != nil {
-		t.Fatalf("Start Session before Adjust Target: %v", err)
+	startSessionThroughOperations(t, operator, server.address, sessionID, "start-before-target-adjustment")
+	customPreview := previewAdjustTargetThroughOperations(t, operator, server.address, sessionID, "-2m", false)
+	current, proposed := targetPreviewTimes(t, customPreview)
+	if customPreview.status != http.StatusOK || !strings.Contains(customPreview.body, "Custom adjustment -2m0s.") ||
+		!proposed.Equal(current.Add(-2*time.Minute)) {
+		t.Fatalf("custom Adjust Target preview = %d, current %v, proposed %v", customPreview.status, current, proposed)
 	}
-	customPreview, err := client.PreviewAdjustTarget(t.Context(), connect.NewRequest(
-		&sessionv1.PreviewAdjustTargetRequest{
-			EventId: 1, SessionId: sessionID,
-			Adjustment: &sessionv1.PreviewAdjustTargetRequest_Custom{
-				Custom: durationpb.New(-2 * time.Minute),
-			},
-		},
-	))
-	if err != nil || !customPreview.Msg.GetProposedTarget().AsTime().Equal(
-		customPreview.Msg.GetCurrentTarget().AsTime().Add(-2*time.Minute),
-	) {
-		t.Fatalf("custom Adjust Target preview = %+v, %v", customPreview, err)
+	// The page offers no button for an unconfigured preset, so the test
+	// posts the form of a configured one with another duration.
+	unknownPreset := sessionOperationForm(t, operator, server.address, sessionID,
+		operationAction("preview-adjust-target"), `name="adjustment" value="5m0s"`, `name="preset" value="true"`)
+	unknownPreset.Set("adjustment", "7m0s")
+	unknown := postSessionOperation(t, operator, server.address, sessionOperationsPath, unknownPreset)
+	if unknown.status != http.StatusUnprocessableEntity ||
+		!frontendAlertsContain(unknown.body, "Check the Session operation details and try again.") {
+		t.Fatalf("unknown Adjust Target preset = %d %q", unknown.status, frontendAlerts(unknown.body))
 	}
-	_, unknownPresetErr := client.PreviewAdjustTarget(t.Context(), connect.NewRequest(
-		&sessionv1.PreviewAdjustTargetRequest{
-			EventId: 1, SessionId: sessionID,
-			Adjustment: &sessionv1.PreviewAdjustTargetRequest_Preset{
-				Preset: durationpb.New(7 * time.Minute),
-			},
-		},
-	))
-	if connect.CodeOf(unknownPresetErr) != connect.CodeInvalidArgument {
-		t.Fatalf("unknown Adjust Target preset error = %v, want InvalidArgument", unknownPresetErr)
+	preview := previewAdjustTargetThroughOperations(t, operator, server.address, sessionID, "5m0s", true)
+	current, proposed = targetPreviewTimes(t, preview)
+	effects := timingEffects(t, preview.body)
+	first := timingConfirmation(t, preview, "adjust-target", "reject-unconfirmed-target")
+	// The page shows the configured presets as buttons, not as part of
+	// the preview.
+	if !strings.Contains(preview.body, "Configured preset +5m0s.") ||
+		first.Get("preview_fingerprint") == "" || first.Get("preset") != "true" ||
+		!proposed.Equal(current.Add(5*time.Minute)) ||
+		strings.Count(preview.body, "Preview preset ") != 3 ||
+		!strings.Contains(preview.body, "Hard Boundary movement requires explicit confirmation.") ||
+		len(effects) != 1 || effects[0].sessionID != rippleSessionID ||
+		effects[0].times[2] != "2099-08-21T09:05:00Z" || effects[0].times[3] != "2099-08-21T10:00:00Z" {
+		t.Fatalf("Adjust Target preview = %v, effects %v, current %v, proposed %v", first, effects, current, proposed)
 	}
-	previewRequest := &sessionv1.PreviewAdjustTargetRequest{
-		EventId: 1, SessionId: sessionID,
-		Adjustment: &sessionv1.PreviewAdjustTargetRequest_Preset{
-			Preset: durationpb.New(5 * time.Minute),
-		},
+	confirmation := func(commandID, revision string) url.Values {
+		values := maps.Clone(first)
+		values.Set("command_id", commandID)
+		values.Set("expected_live_state_revision", revision)
+		values.Set("confirmed", "true")
+		values.Set("hard_boundary_confirmed", "true")
+		return values
 	}
-	preview, err := client.PreviewAdjustTarget(t.Context(), connect.NewRequest(previewRequest))
-	if err != nil {
-		t.Fatalf("Preview Adjust Target: %v", err)
-	}
-	if preview.Msg.GetPreviewFingerprint() == "" ||
-		!preview.Msg.GetProposedTarget().AsTime().Equal(preview.Msg.GetCurrentTarget().AsTime().Add(5*time.Minute)) ||
-		len(preview.Msg.GetConfiguredPresets()) != 3 ||
-		!preview.Msg.GetRequiresHardBoundaryConfirmation() ||
-		len(preview.Msg.GetEffects()) != 1 ||
-		preview.Msg.GetEffects()[0].GetSessionId() != rippleSessionID ||
-		!preview.Msg.GetEffects()[0].GetProposedForecastStart().AsTime().Equal(
-			time.Date(2099, 8, 21, 9, 5, 0, 0, time.UTC),
-		) ||
-		!preview.Msg.GetEffects()[0].GetProposedForecastEnd().AsTime().Equal(
-			time.Date(2099, 8, 21, 10, 0, 0, 0, time.UTC),
-		) {
-		t.Fatalf("Adjust Target preview = %+v", preview.Msg)
-	}
-	targetRequest := func(
-		commandID string,
-		expectedRevision int64,
-		fingerprint string,
-		confirmed bool,
-		hardBoundaryConfirmed bool,
-	) *sessionv1.AdjustTargetRequest {
-		return &sessionv1.AdjustTargetRequest{
-			EventId: 1, SessionId: sessionID, CommandId: commandID,
-			ExpectedLiveStateRevision: new(expectedRevision),
-			Adjustment: &sessionv1.AdjustTargetRequest_Preset{
-				Preset: durationpb.New(5 * time.Minute),
-			},
-			PreviewFingerprint: fingerprint, Confirmed: confirmed,
-			HardBoundaryConfirmed: hardBoundaryConfirmed,
+	refuse := func(label string, values url.Values, field, message string) {
+		t.Helper()
+		refused := postSessionOperation(t, operator, server.address, sessionOperationsPath, values)
+		if refused.status != http.StatusConflict {
+			t.Fatalf("%s = %d %q", label, refused.status, frontendAlerts(refused.body))
 		}
+		assertAccessibleFormErrors(t, refused, map[string]string{
+			"adjust-target-" + strconv.FormatInt(sessionID, 10) + "-" + field: message,
+		})
 	}
-	unconfirmed := targetRequest(
-		"reject-unconfirmed-target", started.Msg.GetState().GetLiveStateRevision(),
-		preview.Msg.GetPreviewFingerprint(), false, false,
-	)
-	_, unconfirmedErr := client.AdjustTarget(t.Context(), connect.NewRequest(unconfirmed))
-	if connect.CodeOf(unconfirmedErr) != connect.CodeFailedPrecondition {
-		t.Fatalf("unconfirmed Adjust Target error = %v, want FailedPrecondition", unconfirmedErr)
+	refuse("unconfirmed Adjust Target", first, "confirmed", "Confirm Adjust Target.")
+	missingHardConfirmation := confirmation("reject-unconfirmed-hard-boundary", first.Get("expected_live_state_revision"))
+	missingHardConfirmation.Del("hard_boundary_confirmed")
+	refuse("unconfirmed Hard Boundary", missingHardConfirmation, "hard-boundary-confirmed", "Confirm Hard Boundary movement.")
+	correctLiveDetailsThroughOperations(t, operator, server.address, sessionID, "correct-before-stale-target",
+		url.Values{"title": {"Target-adjusted Keynote"}})
+	if revision := sessionLiveRevision(t, operator, server.address, sessionID); revision != 2 {
+		t.Fatalf("Live correction before stale Adjust Target moved the Session to revision %d, want 2", revision)
 	}
-	missingHardConfirmation := targetRequest(
-		"reject-unconfirmed-hard-boundary", started.Msg.GetState().GetLiveStateRevision(),
-		preview.Msg.GetPreviewFingerprint(), true, false,
-	)
-	_, missingHardErr := client.AdjustTarget(t.Context(), connect.NewRequest(missingHardConfirmation))
-	if connect.CodeOf(missingHardErr) != connect.CodeFailedPrecondition {
-		t.Fatalf("unconfirmed Hard Boundary error = %v, want FailedPrecondition", missingHardErr)
+	// The page names a stale preview and a stale revision alike.
+	const changed = "The timing preview changed; review and confirm Adjust Target again."
+	refuse("stale Adjust Target preview", confirmation("reject-stale-target-preview", first.Get("expected_live_state_revision")),
+		"confirmed", changed)
+	freshPreview := previewAdjustTargetThroughOperations(t, operator, server.address, sessionID, "5m0s", true)
+	_, freshProposed := targetPreviewTimes(t, freshPreview)
+	fresh := timingConfirmation(t, freshPreview, "adjust-target", "")
+	if fresh.Get("expected_live_state_revision") != "2" || fresh.Get("preview_fingerprint") == first.Get("preview_fingerprint") {
+		t.Fatalf("refreshed Adjust Target preview = %v", fresh)
 	}
-	corrected, err := client.CorrectLiveDetails(t.Context(), connect.NewRequest(
-		&sessionv1.CorrectLiveDetailsRequest{
-			EventId: 1, SessionId: sessionID, CommandId: "correct-before-stale-target",
-			ExpectedLiveStateRevision: new(started.Msg.GetState().GetLiveStateRevision()),
-			Confirmed:                 true, Title: "Target-adjusted Keynote",
-			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"title"}},
-		},
-	))
-	if err != nil || corrected.Msg.GetState().GetLiveStateRevision() != 2 {
-		t.Fatalf("Live correction before stale Adjust Target = %+v, %v", corrected, err)
-	}
-	staleRequest := targetRequest(
-		"reject-stale-target-preview", started.Msg.GetState().GetLiveStateRevision(),
-		preview.Msg.GetPreviewFingerprint(), true, true,
-	)
-	_, staleErr := client.AdjustTarget(t.Context(), connect.NewRequest(staleRequest))
-	if connect.CodeOf(staleErr) != connect.CodeAborted {
-		t.Fatalf("stale Adjust Target preview error = %v, want Aborted", staleErr)
-	}
-	freshPreview, err := client.PreviewAdjustTarget(t.Context(), connect.NewRequest(previewRequest))
-	if err != nil {
-		t.Fatalf("refresh Adjust Target preview: %v", err)
-	}
-	revisionConflict := targetRequest(
-		"reject-target-revision-conflict", started.Msg.GetState().GetLiveStateRevision(),
-		freshPreview.Msg.GetPreviewFingerprint(), true, true,
-	)
-	_, revisionErr := client.AdjustTarget(t.Context(), connect.NewRequest(revisionConflict))
-	if connect.CodeOf(revisionErr) != connect.CodeAborted {
-		t.Fatalf("Adjust Target revision error = %v, want Aborted", revisionErr)
-	}
+	first = fresh
+	refuse("Adjust Target revision conflict", confirmation("reject-target-revision-conflict", "1"), "confirmed", changed)
 	databasePath := filepath.Join(server.dataDir, "beamers.db")
 	if fixtureErr := storetest.FailSessionRunUpdates(t.Context(), databasePath); fixtureErr != nil {
 		t.Fatalf("install Adjust Target rollback fixture: %v", fixtureErr)
 	}
-	rollbackRequest := targetRequest(
-		"force-target-rollback", corrected.Msg.GetState().GetLiveStateRevision(),
-		freshPreview.Msg.GetPreviewFingerprint(), true, true,
-	)
-	_, rollbackErr := client.AdjustTarget(t.Context(), connect.NewRequest(rollbackRequest))
-	if connect.CodeOf(rollbackErr) != connect.CodeInternal {
-		t.Fatalf("forced Adjust Target rollback error = %v, want Internal", rollbackErr)
-	}
+	rollback := postSessionOperation(t, operator, server.address, sessionOperationsPath, confirmation("force-target-rollback", "2"))
+	assertFrontendRecovery(t, rollback, http.StatusInternalServerError, "Something went wrong")
 	if fixtureErr := storetest.AllowSessionRunUpdates(t.Context(), databasePath); fixtureErr != nil {
 		t.Fatalf("remove Adjust Target rollback fixture: %v", fixtureErr)
 	}
-	request := targetRequest(
-		"adjust-keynote-target", corrected.Msg.GetState().GetLiveStateRevision(),
-		freshPreview.Msg.GetPreviewFingerprint(), true, true,
-	)
-	adjusted, err := client.AdjustTarget(t.Context(), connect.NewRequest(request))
-	if err != nil {
-		t.Fatalf("Adjust Target: %v", err)
+	if revision := sessionLiveRevision(t, operator, server.address, sessionID); revision != 2 {
+		t.Fatalf("forced Adjust Target rollback moved the Session to revision %d, want 2", revision)
 	}
-	if adjusted.Msg.GetState().GetLiveStateRevision() != 3 ||
-		!adjusted.Msg.GetForecastEnd().AsTime().Equal(freshPreview.Msg.GetProposedTarget().AsTime()) ||
-		len(adjusted.Msg.GetChanges()) != 2 {
-		t.Errorf("adjusted target = %+v", adjusted.Msg)
+	request := confirmation("adjust-keynote-target", "2")
+	postFrontendCommand(t, operator, server.address, sessionOperationsPath, "Adjust Target", request)
+	// The page does not show the Forecast End or the changes of the
+	// adjustment; the public Schedule shows the Forecast End, the row of
+	// the later Session shows its change, and the Session service test of
+	// Adjust Target holds both.
+	page := getFrontendPage(t, operator, server.address, sessionOperationsPath)
+	if revision := sessionLiveRevision(t, operator, server.address, sessionID); revision != 3 ||
+		!strings.Contains(frontendSessionArticle(t, page.body, rippleSessionID), `datetime="2099-08-21T09:05:00Z"`) {
+		t.Errorf("adjusted target = revision %d, later Session %q", revision, frontendSessionArticle(t, page.body, rippleSessionID))
 	}
-	retried, err := client.AdjustTarget(t.Context(), connect.NewRequest(request))
-	if err != nil || !retried.Msg.GetForecastEnd().AsTime().Equal(adjusted.Msg.GetForecastEnd().AsTime()) {
-		t.Fatalf("exact Adjust Target retry = %+v, %v", retried, err)
+	postFrontendCommand(t, operator, server.address, sessionOperationsPath, "exact Adjust Target retry", request)
+	if revision := sessionLiveRevision(t, operator, server.address, sessionID); revision != 3 {
+		t.Fatalf("exact Adjust Target retry moved the Session to revision %d", revision)
 	}
 	listing := get(t, authenticatedClient(t), server.address, "/events/beamconf-2099/schedule")
 	body, readErr := io.ReadAll(listing.Body)
@@ -802,7 +604,7 @@ func TestOperatorPreviewsAndAdjustsLiveSessionTarget(t *testing.T) {
 	if err := errors.Join(readErr, closeErr); err != nil {
 		t.Fatalf("read adjusted public Schedule: %v", err)
 	}
-	if !strings.Contains(string(body), freshPreview.Msg.GetProposedTarget().AsTime().
+	if !strings.Contains(string(body), freshProposed.
 		In(time.FixedZone("CEST", 2*60*60)).Format(time.RFC3339)) {
 		t.Errorf("adjusted public Schedule missing Forecast End: %s", body)
 	}
@@ -814,46 +616,29 @@ func TestOperatorPullsForwardOnlyAfterExplicitEndAndPreview(t *testing.T) {
 	sessionID := prepareActiveSchedule(t, administrator, server)
 	rippleSessionID := addSoftRippleSession(t, administrator, server)
 	operator := provisionOperator(t, administrator, server)
-	client := connectClient(sessionv1connect.NewSessionControlServiceClient, operator, server.address)
-	started, err := client.StartSession(t.Context(), connect.NewRequest(&sessionv1.StartSessionRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "start-before-pull-forward",
-		ExpectedLiveStateRevision: proto.Int64(0),
-	}))
-	if err != nil {
-		t.Fatalf("Start Session before Pull Forward: %v", err)
+	startSessionThroughOperations(t, operator, server.address, sessionID, "start-before-pull-forward")
+	endSessionThroughOperations(t, operator, server.address, sessionID, "end-before-pull-forward")
+	endedRevision := sessionLiveRevision(t, operator, server.address, sessionID)
+	actualEnd, ended := runHistoryTime(t, sessionRunHistory(t, operator, server.address, sessionID), "Actual End")
+	if !ended {
+		t.Fatal("ended Session has no Actual End")
 	}
-	ended, err := client.EndSession(t.Context(), connect.NewRequest(&sessionv1.EndSessionRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "end-before-pull-forward",
-		ExpectedLiveStateRevision: new(started.Msg.GetState().GetLiveStateRevision()),
-	}))
-	if err != nil {
-		t.Fatalf("End Session before Pull Forward: %v", err)
+	preview := previewPullForwardThroughOperations(t, operator, server.address, sessionID)
+	effects := timingEffects(t, preview.body)
+	// The Run history shows the Actual End to the second, so the moved
+	// start is compared to the second.
+	if preview.status != http.StatusOK || strings.Count(preview.body, "data-pull-forward-session=") != 1 ||
+		len(effects) != 1 || effects[0].times[0] != "2099-08-21T09:00:00Z" ||
+		firstDateTime(t, pullForwardChange(t, preview.body, rippleSessionID)) != actualEnd.UTC().Format(time.RFC3339) {
+		t.Fatalf("Pull Forward preview = %d, effects %v, Actual End %v", preview.status, effects, actualEnd)
 	}
-	preview, err := client.PreviewPullForward(t.Context(), connect.NewRequest(
-		&sessionv1.PreviewPullForwardRequest{EventId: 1, SessionId: sessionID},
-	))
-	if err != nil {
-		t.Fatalf("Preview Pull Forward: %v", err)
+	unconfirmed := timingConfirmation(t, preview, "pull-forward", "reject-unconfirmed-pull-forward")
+	if unconfirmed.Get("preview_fingerprint") == "" {
+		t.Fatalf("Pull Forward confirmation = %v, want a preview fingerprint", unconfirmed)
 	}
-	if preview.Msg.GetPreviewFingerprint() == "" || len(preview.Msg.GetChanges()) != 1 ||
-		len(preview.Msg.GetEffects()) != 1 ||
-		preview.Msg.GetChanges()[0].GetSessionId() != rippleSessionID ||
-		!preview.Msg.GetEffects()[0].GetCurrentForecastStart().AsTime().Equal(
-			time.Date(2099, 8, 21, 9, 0, 0, 0, time.UTC),
-		) ||
-		!preview.Msg.GetChanges()[0].GetForecastStart().AsTime().Equal(
-			ended.Msg.GetState().GetActualEnd().AsTime(),
-		) {
-		t.Fatalf("Pull Forward preview = %+v", preview.Msg)
-	}
-	unconfirmed := &sessionv1.PullForwardRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "reject-unconfirmed-pull-forward",
-		ExpectedLiveStateRevision: new(ended.Msg.GetState().GetLiveStateRevision()),
-		PreviewFingerprint:        preview.Msg.GetPreviewFingerprint(),
-	}
-	_, unconfirmedErr := client.PullForward(t.Context(), connect.NewRequest(unconfirmed))
-	if connect.CodeOf(unconfirmedErr) != connect.CodeFailedPrecondition {
-		t.Fatalf("unconfirmed Pull Forward error = %v, want FailedPrecondition", unconfirmedErr)
+	if refused := postSessionOperation(t, operator, server.address, sessionOperationsPath, unconfirmed); refused.status != http.StatusConflict ||
+		!frontendAlertsContain(refused.body, "Confirm Pull Forward.") {
+		t.Fatalf("unconfirmed Pull Forward = %d %q", refused.status, frontendAlerts(refused.body))
 	}
 	databasePath := filepath.Join(server.dataDir, "beamers.db")
 	if fixtureErr := storetest.FailSessionForecastUpdate(
@@ -861,45 +646,36 @@ func TestOperatorPullsForwardOnlyAfterExplicitEndAndPreview(t *testing.T) {
 	); fixtureErr != nil {
 		t.Fatalf("install Pull Forward rollback fixture: %v", fixtureErr)
 	}
-	request := &sessionv1.PullForwardRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "pull-forward-after-end",
-		ExpectedLiveStateRevision: new(ended.Msg.GetState().GetLiveStateRevision()),
-		PreviewFingerprint:        preview.Msg.GetPreviewFingerprint(), Confirmed: true,
-	}
-	_, rollbackErr := client.PullForward(t.Context(), connect.NewRequest(request))
-	if connect.CodeOf(rollbackErr) != connect.CodeInternal {
-		t.Fatalf("forced Pull Forward rollback error = %v, want Internal", rollbackErr)
-	}
+	request := maps.Clone(unconfirmed)
+	request.Set("command_id", "pull-forward-after-end")
+	request.Set("confirmed", "true")
+	rollback := postSessionOperation(t, operator, server.address, sessionOperationsPath, request)
+	assertFrontendRecovery(t, rollback, http.StatusInternalServerError, "Something went wrong")
 	if fixtureErr := storetest.AllowSessionForecastUpdates(
 		t.Context(), databasePath,
 	); fixtureErr != nil {
 		t.Fatalf("remove Pull Forward rollback fixture: %v", fixtureErr)
 	}
-	afterRollback, err := client.PreviewPullForward(t.Context(), connect.NewRequest(
-		&sessionv1.PreviewPullForwardRequest{EventId: 1, SessionId: sessionID},
-	))
-	if err != nil ||
-		afterRollback.Msg.GetPreviewFingerprint() != preview.Msg.GetPreviewFingerprint() {
-		t.Fatalf("Pull Forward rollback changed timing = %+v, %v", afterRollback, err)
+	afterRollback := timingConfirmation(t, previewPullForwardThroughOperations(t, operator, server.address, sessionID), "pull-forward", "")
+	if afterRollback.Get("preview_fingerprint") != request.Get("preview_fingerprint") {
+		t.Fatalf("Pull Forward rollback changed timing: fingerprint %q, want %q",
+			afterRollback.Get("preview_fingerprint"), request.Get("preview_fingerprint"))
 	}
-	pulled, err := client.PullForward(t.Context(), connect.NewRequest(request))
-	if err != nil {
-		t.Fatalf(
-			"Pull Forward with expected revision %d: %v",
-			request.GetExpectedLiveStateRevision(), err,
-		)
+	postFrontendCommand(t, operator, server.address, sessionOperationsPath, "Pull Forward", request)
+	// Pull Forward moves the later Session and keeps the live state
+	// revision of the Ended Session.
+	page := getFrontendPage(t, operator, server.address, sessionOperationsPath)
+	if article := frontendSessionArticle(t, page.body, sessionID); !strings.Contains(article, `data-tone="ended">Ended</span>`) ||
+		sessionLiveRevision(t, operator, server.address, sessionID) != endedRevision ||
+		firstDateTime(t, frontendSessionArticle(t, page.body, rippleSessionID)) != actualEnd.UTC().Format(time.RFC3339) {
+		t.Fatalf("Pull Forward result = %q, later Session %q", article, frontendSessionArticle(t, page.body, rippleSessionID))
 	}
-	if pulled.Msg.GetState().GetLifecycle() !=
-		sessionv1.SessionLifecycle_SESSION_LIFECYCLE_ENDED ||
-		pulled.Msg.GetState().GetLiveStateRevision() !=
-			ended.Msg.GetState().GetLiveStateRevision() ||
-		len(pulled.Msg.GetChanges()) != 1 ||
-		pulled.Msg.GetChanges()[0].GetSessionId() != rippleSessionID {
-		t.Fatalf("Pull Forward result = %+v", pulled.Msg)
+	postFrontendCommand(t, operator, server.address, sessionOperationsPath, "exact Pull Forward retry", request)
+	if revision := sessionLiveRevision(t, operator, server.address, sessionID); revision != endedRevision {
+		t.Fatalf("exact Pull Forward retry moved the Session to revision %d, want %d", revision, endedRevision)
 	}
-	retried, err := client.PullForward(t.Context(), connect.NewRequest(request))
-	if err != nil || !proto.Equal(retried.Msg, pulled.Msg) {
-		t.Fatalf("exact Pull Forward retry = %+v, %v", retried, err)
+	if audits := sessionAudits(t, administrator, server.address, "PullForward", sessionID); audits["Succeeded"] != 1 {
+		t.Fatalf("Pull Forward Audit Entries after an exact retry = %v, want one success", audits)
 	}
 	server.stop(t)
 }
@@ -908,88 +684,49 @@ func TestOperatorCorrectsLiveDetailsWithoutRewritingRunSnapshot(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
 	sessionID := prepareActiveSchedule(t, administrator, server)
 	operator := provisionOperator(t, administrator, server)
-	client := connectClient(sessionv1connect.NewSessionControlServiceClient, operator, server.address)
-	started, err := client.StartSession(t.Context(), connect.NewRequest(&sessionv1.StartSessionRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "start-before-detail-correction",
-		ExpectedLiveStateRevision: proto.Int64(0),
-	}))
-	if err != nil {
-		t.Fatalf("Start Session before Live Detail Correction: %v", err)
+	startSessionThroughOperations(t, operator, server.address, sessionID, "start-before-detail-correction")
+	pending := editDraftSession(t, administrator, server, "draft-title-before-live-correction", sessionID,
+		url.Values{"session_title": {"Pending Draft Title"}})
+	request := correctLiveDetailsThroughOperations(t, operator, server.address, sessionID, "correct-live-details", url.Values{
+		"title": {"Corrected Keynote"}, "speaker": {"Avery Speaker"}, "public_details": {"Corrected public description"},
+	})
+	amendments := func() []string {
+		t.Helper()
+		return regexp.MustCompile(`data-amendment-id="(\d+)"`).FindAllString(sessionRunHistory(t, operator, server.address, sessionID), -1)
 	}
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, administrator, server.address)
-	current, err := rundownClient.GetCrewRundown(t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}))
-	if err != nil {
-		t.Fatalf("Get Rundown before conflicting Draft edit: %v", err)
+	corrected := amendments()
+	if revision := sessionLiveRevision(t, operator, server.address, sessionID); revision != 2 || len(corrected) != 1 {
+		t.Errorf("corrected Live state = revision %d, amendments %v", revision, corrected)
 	}
-	pending, err := rundownClient.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "draft-title-before-live-correction", ExpectedDraftRevision: current.Msg.GetDraftRevision(),
-		Sessions: []*rundownv1.SessionDraft{{
-			Id: sessionID, Title: "Pending Draft Title",
-			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"title"}},
-		}},
-	}))
-	if err != nil {
-		t.Fatalf("Edit Draft before Live Detail Correction: %v", err)
+	// An exact retry replays the correction and adds no Amendment.
+	postFrontendCommand(t, operator, server.address, sessionLiveDetailsPath, "exact Live Detail Correction retry", request)
+	if retried := amendments(); !slices.Equal(retried, corrected) {
+		t.Fatalf("exact Live Detail Correction retry = amendments %v, want %v", retried, corrected)
 	}
-	request := &sessionv1.CorrectLiveDetailsRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "correct-live-details",
-		ExpectedLiveStateRevision: new(started.Msg.GetState().GetLiveStateRevision()),
-		Confirmed:                 true, Title: "Corrected Keynote", Speaker: "Avery Speaker",
-		PublicDetails: "Corrected public description",
-		UpdateMask:    &fieldmaskpb.FieldMask{Paths: []string{"title", "speaker", "public_details"}},
-	}
-	corrected, err := client.CorrectLiveDetails(t.Context(), connect.NewRequest(request))
-	if err != nil {
-		t.Fatalf("Correct Live Details RPC: %v", err)
-	}
-	if corrected.Msg.GetState().GetLiveStateRevision() != 2 || corrected.Msg.GetAmendmentId() <= 0 {
-		t.Errorf("corrected Live state = %+v, amendment %d", corrected.Msg.GetState(), corrected.Msg.GetAmendmentId())
-	}
-	retried, err := client.CorrectLiveDetails(t.Context(), connect.NewRequest(request))
-	if err != nil || retried.Msg.GetAmendmentId() != corrected.Msg.GetAmendmentId() {
-		t.Fatalf("exact Live Detail Correction retry = %+v, %v", retried, err)
-	}
-	unconfirmedRequest := &sessionv1.CorrectLiveDetailsRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "unconfirmed-live-details",
-		ExpectedLiveStateRevision: proto.Int64(2), Title: "Must Not Apply",
-		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"title"}},
-	}
-	for range 2 {
-		_, unconfirmedErr := client.CorrectLiveDetails(
-			t.Context(), connect.NewRequest(unconfirmedRequest),
-		)
-		if connect.CodeOf(unconfirmedErr) != connect.CodeFailedPrecondition {
-			t.Errorf("unconfirmed Live Detail Correction error = %v, want FailedPrecondition", unconfirmedErr)
+	// Each refused correction is posted twice. A refusal replays, so each
+	// records one Audit Entry.
+	refuse := func(commandID string, fields []string, confirmed bool) {
+		t.Helper()
+		values := sessionOperationForm(t, operator, server.address, sessionID, operationAction("correct-live-details"))
+		values.Set("command_id", commandID)
+		values.Set("title", "Must Not Apply")
+		values["update_fields"] = fields
+		if confirmed {
+			values.Set("confirmed", "true")
+		}
+		if values.Get("expected_live_state_revision") != "2" {
+			t.Fatalf("Live Detail Correction form posts revision %q, want 2", values.Get("expected_live_state_revision"))
+		}
+		for range 2 {
+			if refused := postSessionOperation(t, operator, server.address, sessionLiveDetailsPath, values); refused.status !=
+				http.StatusUnprocessableEntity {
+				t.Errorf("Live Detail Correction %s = %d %q", commandID, refused.status, frontendAlerts(refused.body))
+			}
 		}
 	}
-	broadCorrectionRequest := &sessionv1.CorrectLiveDetailsRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "reject-broad-live-correction",
-		ExpectedLiveStateRevision: proto.Int64(2), Confirmed: true,
-		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"crew_notes"}},
-	}
-	for range 2 {
-		_, broadCorrectionErr := client.CorrectLiveDetails(
-			t.Context(), connect.NewRequest(broadCorrectionRequest),
-		)
-		if connect.CodeOf(broadCorrectionErr) != connect.CodeInvalidArgument {
-			t.Errorf("broad Live Detail Correction error = %v, want InvalidArgument", broadCorrectionErr)
-		}
-	}
-	emptyCorrectionRequest := &sessionv1.CorrectLiveDetailsRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "reject-empty-live-correction",
-		ExpectedLiveStateRevision: proto.Int64(2), Confirmed: true,
-	}
-	for range 2 {
-		_, emptyCorrectionErr := client.CorrectLiveDetails(
-			t.Context(), connect.NewRequest(emptyCorrectionRequest),
-		)
-		if connect.CodeOf(emptyCorrectionErr) != connect.CodeInvalidArgument {
-			t.Errorf(
-				"empty Live Detail Correction error = %v, want InvalidArgument",
-				emptyCorrectionErr,
-			)
-		}
-	}
+	refuse("unconfirmed-live-details", []string{"title"}, false)
+	refuse("reject-broad-live-correction", []string{"crew_notes"}, true)
+	refuse("reject-empty-live-correction", nil, true)
 
 	public := get(t, authenticatedClient(t), server.address, "/events/beamconf-2099/schedule")
 	publicBody, readErr := io.ReadAll(public.Body)
@@ -1003,51 +740,21 @@ func TestOperatorCorrectsLiveDetailsWithoutRewritingRunSnapshot(t *testing.T) {
 		}
 	}
 
-	if _, endErr := client.EndSession(t.Context(), connect.NewRequest(&sessionv1.EndSessionRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "end-after-live-detail-correction",
-		ExpectedLiveStateRevision: proto.Int64(2),
-	})); endErr != nil {
-		t.Fatalf("End Session after Live Detail Correction: %v", endErr)
+	// The refused corrections leave the Session at revision 2.
+	if revision := sessionLiveRevision(t, operator, server.address, sessionID); revision != 2 {
+		t.Fatalf("refused Live Detail Corrections moved the Session to revision %d, want 2", revision)
 	}
-	conflictPreview, err := rundownClient.PublishPreview(t.Context(), connect.NewRequest(&rundownv1.PublishPreviewRequest{
-		EventId: 1, ChangeIds: []int64{pending.Msg.GetChanges()[0].GetId()},
-	}))
-	if err != nil {
-		t.Fatalf("Preview Draft conflict after Live Detail Correction: %v", err)
+	endSessionThroughOperations(t, operator, server.address, sessionID, "end-after-live-detail-correction")
+	if section := planningPreview(t, administrator, server.address, 1, []int64{pending}); len(frontendAlerts(section)) != 1 ||
+		!strings.Contains(frontendAlerts(section)[0], "live detail correction") {
+		t.Errorf("corrected fact Draft conflict = %q", frontendAlerts(section))
 	}
-	if len(conflictPreview.Msg.GetValidationFailures()) != 1 ||
-		!strings.Contains(conflictPreview.Msg.GetValidationFailures()[0], "live detail correction") {
-		t.Errorf("corrected fact Draft conflict = %v", conflictPreview.Msg.GetValidationFailures())
+	reviewed := editDraftSession(t, administrator, server, "review-corrected-title", sessionID,
+		url.Values{"session_title": {"Reviewed Corrected Keynote"}})
+	if section := planningPreview(t, administrator, server.address, 1, []int64{reviewed}); len(frontendAlerts(section)) != 0 {
+		t.Fatalf("Preview reviewed correction failures = %q", frontendAlerts(section))
 	}
-	afterCorrection, err := rundownClient.GetCrewRundown(t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}))
-	if err != nil {
-		t.Fatalf("Get Rundown after Live Detail Correction: %v", err)
-	}
-	reviewed, err := rundownClient.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "review-corrected-title", ExpectedDraftRevision: afterCorrection.Msg.GetDraftRevision(),
-		Sessions: []*rundownv1.SessionDraft{{
-			Id: sessionID, Title: "Reviewed Corrected Keynote",
-			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"title"}},
-		}},
-	}))
-	if err != nil {
-		t.Fatalf("review corrected Draft fact: %v", err)
-	}
-	reviewedPreview, err := rundownClient.PublishPreview(t.Context(), connect.NewRequest(&rundownv1.PublishPreviewRequest{
-		EventId: 1, ChangeIds: []int64{reviewed.Msg.GetChanges()[0].GetId()},
-	}))
-	if err != nil || len(reviewedPreview.Msg.GetValidationFailures()) != 0 {
-		t.Fatalf("Preview reviewed correction = %+v, %v", reviewedPreview, err)
-	}
-	if _, publishErr := rundownClient.Publish(t.Context(), connect.NewRequest(&rundownv1.PublishRequest{
-		EventId: 1, CommandId: "publish-reviewed-correction",
-		Confirmation: &rundownv1.PublishConfirmation{
-			DraftRevision: reviewedPreview.Msg.GetDraftRevision(), PublishedRevision: reviewedPreview.Msg.GetPublishedRevision(),
-			ChangeIds: reviewedPreview.Msg.GetChangeIds(), Fingerprint: reviewedPreview.Msg.GetFingerprint(),
-		},
-	})); publishErr != nil {
-		t.Fatalf("Publish reviewed correction: %v", publishErr)
-	}
+	planningPublish(t, administrator, server.address, 1, "publish-reviewed-correction", []int64{reviewed})
 	deepLink := get(t, authenticatedClient(t), server.address, fmt.Sprintf("/events/beamconf-2099/schedule/sessions/%d", sessionID))
 	deepLinkBody, readErr := io.ReadAll(deepLink.Body)
 	closeErr = deepLink.Body.Close()
@@ -1058,27 +765,21 @@ func TestOperatorCorrectsLiveDetailsWithoutRewritingRunSnapshot(t *testing.T) {
 		t.Errorf("reviewed corrected Session = %s", deepLinkBody)
 	}
 
-	history, err := client.GetSessionHistory(t.Context(), connect.NewRequest(&sessionv1.GetSessionHistoryRequest{
-		EventId: 1, SessionId: sessionID,
-	}))
-	if err != nil {
-		t.Fatalf("Get Session history RPC: %v", err)
-	}
-	if len(history.Msg.GetRuns()) != 1 {
-		t.Fatalf("Session Run history = %+v, want one Run", history.Msg.GetRuns())
-	}
-	run := history.Msg.GetRuns()[0]
-	if run.GetSnapshot().GetTitle() != "Opening Keynote" || run.GetSnapshot().GetSpeaker() != "Original Speaker" ||
-		run.GetSnapshot().GetPublishedRevision() != 1 ||
-		run.GetSnapshot().GetType() != rundownv1.SessionType_SESSION_TYPE_PRESENTATION ||
-		run.GetSnapshot().GetTimingPolicy() != rundownv1.TimingPolicy_TIMING_POLICY_FIXED_END ||
-		run.GetSnapshot().GetStartBoundary() != rundownv1.Boundary_BOUNDARY_HARD ||
-		run.GetSnapshot().GetEndBoundary() != rundownv1.Boundary_BOUNDARY_HARD ||
-		run.GetSnapshot().GetMinimumDuration().AsDuration() != 30*time.Minute ||
-		len(run.GetSnapshot().GetLaneIds()) != 1 || len(run.GetSnapshot().GetLocationIds()) != 1 ||
-		len(run.GetAmendments()) != 1 || run.GetAmendments()[0].GetId() != corrected.Msg.GetAmendmentId() ||
-		run.GetAmendments()[0].GetDetails().GetTitle() != "Corrected Keynote" {
-		t.Errorf("Session Run immutable history = %+v", run)
+	// The panel shows the title, the speaker and the planned times of the
+	// Run snapshot and each Amendment. The Session service test of Run
+	// history holds the other snapshot facts and the Amendment ID that the
+	// command returns.
+	history := sessionRunHistory(t, operator, server.address, sessionID)
+	runs := runHistoryIDs(t, history)
+	plannedStart, _ := runHistoryTime(t, history, "Planned Start")
+	plannedEnd, _ := runHistoryTime(t, history, "Planned End")
+	if len(runs) != 1 || !strings.Contains(history, fmt.Sprintf("Run #%d: Opening Keynote</h4>", runs[0])) ||
+		!strings.Contains(history, "<dd>Original Speaker</dd>") ||
+		!plannedStart.Equal(time.Date(2099, 8, 21, 8, 0, 0, 0, time.UTC)) ||
+		!plannedEnd.Equal(time.Date(2099, 8, 21, 9, 0, 0, 0, time.UTC)) ||
+		strings.Count(history, "data-amendment-id=") != 1 || !strings.Contains(history, corrected[0]) ||
+		!strings.Contains(history, `<dt data-changed-field="title">Title</dt><dd>Corrected Keynote</dd>`) {
+		t.Errorf("Session Run immutable history = %q", history)
 	}
 	audits, _ := readAuditHistory(t, administrator, server.address)
 	correctionAudits := 0
@@ -1114,57 +815,18 @@ func TestOrdinaryPublishDoesNotAlterLiveSession(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
 	sessionID := prepareActiveSchedule(t, administrator, server)
 	operator := provisionOperator(t, administrator, server)
-	sessionClient := connectClient(sessionv1connect.NewSessionControlServiceClient, operator, server.address)
-	if _, err := sessionClient.StartSession(t.Context(), connect.NewRequest(&sessionv1.StartSessionRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "start-before-blocked-publish",
-		ExpectedLiveStateRevision: proto.Int64(0),
-	})); err != nil {
-		t.Fatalf("Start Session before blocked Publish: %v", err)
-	}
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, administrator, server.address)
-	current, err := rundownClient.GetCrewRundown(t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}))
-	if err != nil {
-		t.Fatalf("Get current Rundown before Live edit: %v", err)
-	}
-	edited, err := rundownClient.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "edit-live-session-title", ExpectedDraftRevision: current.Msg.GetDraftRevision(),
-		Sessions: []*rundownv1.SessionDraft{{
-			Id: sessionID, Title: "Draft Must Not Reach Live",
-			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"title"}},
-		}},
-	}))
-	if err != nil {
-		t.Fatalf("Edit currently Live Session Draft: %v", err)
-	}
-	preview, err := rundownClient.PublishPreview(t.Context(), connect.NewRequest(&rundownv1.PublishPreviewRequest{
-		EventId: 1, ChangeIds: []int64{edited.Msg.GetChanges()[0].GetId()},
-	}))
-	if err != nil {
-		t.Fatalf("Preview currently Live Session Publish: %v", err)
-	}
-	if len(preview.Msg.GetValidationFailures()) != 1 ||
-		!strings.Contains(preview.Msg.GetValidationFailures()[0], "currently Live Session") {
-		t.Errorf("Live Session Publish validation = %v", preview.Msg.GetValidationFailures())
-	}
-	structuralEdit, err := rundownClient.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "rename-live-session-lane", ExpectedDraftRevision: edited.Msg.GetDraftRevision(),
-		Lanes: []*rundownv1.LaneDraft{{
-			Id: current.Msg.GetLanes()[0].GetId(), Name: "Renamed Live Lane",
-			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"name"}},
-		}},
-	}))
-	if err != nil {
-		t.Fatalf("Edit Live Session Lane Draft: %v", err)
-	}
-	structuralPreview, err := rundownClient.PublishPreview(t.Context(), connect.NewRequest(&rundownv1.PublishPreviewRequest{
-		EventId: 1, ChangeIds: []int64{structuralEdit.Msg.GetChanges()[0].GetId()},
-	}))
-	if err != nil {
-		t.Fatalf("Preview Live Session Lane Publish: %v", err)
-	}
-	if len(structuralPreview.Msg.GetValidationFailures()) != 1 ||
-		!strings.Contains(structuralPreview.Msg.GetValidationFailures()[0], "currently Live Session") {
-		t.Errorf("Live Session Lane Publish validation = %v", structuralPreview.Msg.GetValidationFailures())
+	startSessionThroughOperations(t, operator, server.address, sessionID, "start-before-blocked-publish")
+	title := editDraftSession(t, administrator, server, "edit-live-session-title", sessionID,
+		url.Values{"session_title": {"Draft Must Not Reach Live"}})
+	laneID := strconv.FormatInt(planningFirstStructureID(t, administrator, server.address, "session_lane_id"), 10)
+	lane := planningSubmitDraft(t, administrator, server.address, 1, "rename-live-session-lane",
+		[]string{`name="action" value="draft"`, `name="lane_id" value="` + laneID + `"`}, url.Values{"lane_name": {"Renamed Live Lane"}})
+	for name, changes := range map[string][]int64{"title": {title}, "Lane": lane} {
+		section := planningPreview(t, administrator, server.address, 1, changes)
+		if alerts := frontendAlerts(section); len(alerts) != 1 || !strings.Contains(alerts[0], "currently Live Session") ||
+			strings.Contains(section, `name="action" value="publish"`) {
+			t.Errorf("Live Session %s Publish validation = %q", name, alerts)
+		}
 	}
 	public := get(t, authenticatedClient(t), server.address, "/events/beamconf-2099/schedule")
 	publicBody, readErr := io.ReadAll(public.Body)
@@ -1178,176 +840,175 @@ func TestOrdinaryPublishDoesNotAlterLiveSession(t *testing.T) {
 	server.stop(t)
 }
 
+// importProposals returns the Import proposals of a Planning page, each as
+// its classification and its proposed value or message.
+func importProposals(body string) []string {
+	var proposals []string
+	expression := regexp.MustCompile(`(?s)<li>\s*((?:Addition|Update|Conflict|Unresolved):[^<]*)</li>`)
+	for _, match := range expression.FindAllStringSubmatch(body, -1) {
+		proposals = append(proposals, strings.Join(strings.Fields(html.UnescapeString(match[1])), " "))
+	}
+	return proposals
+}
+
+// TestProducerDeletesOnlyNeverPublishedDraftSession deletes a Draft-only
+// Session through the Planning form. The deletion is one Draft revision, a
+// retry of the same form replays it, and a Published Session is refused.
 func TestProducerDeletesOnlyNeverPublishedDraftSession(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
 	publishedSessionID := prepareActiveSchedule(t, administrator, server)
-	client := connectClient(rundownv1connect.NewRundownServiceClient, administrator, server.address)
-	current, err := client.GetCrewRundown(t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}))
-	if err != nil || len(current.Msg.GetLanes()) == 0 || len(current.Msg.GetLocations()) == 0 {
-		t.Fatalf("Get Rundown for Draft Session deletion = %+v, %v", current, err)
-	}
-	created, err := client.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "create-disposable-draft-session", ExpectedDraftRevision: current.Msg.GetDraftRevision(),
-		Sessions: []*rundownv1.SessionDraft{{
-			Ref: "disposable", Title: "Disposable Draft Session",
-			Type:               rundownv1.SessionType_SESSION_TYPE_PRESENTATION,
-			AudienceVisibility: rundownv1.AudienceVisibility_AUDIENCE_VISIBILITY_PUBLIC,
-			PlannedStart:       timestamppb.New(time.Date(2099, 8, 21, 11, 0, 0, 0, time.UTC)),
-			PlannedEnd:         timestamppb.New(time.Date(2099, 8, 21, 12, 0, 0, 0, time.UTC)),
-			TimingPolicy:       rundownv1.TimingPolicy_TIMING_POLICY_FIXED_END,
-			MinimumDuration:    durationpb.New(30 * time.Minute),
-			StartBoundary:      rundownv1.Boundary_BOUNDARY_SOFT, EndBoundary: rundownv1.Boundary_BOUNDARY_SOFT,
-			Lanes:     []*rundownv1.TargetRef{{Target: &rundownv1.TargetRef_Id{Id: current.Msg.GetLanes()[0].GetId()}}},
-			Locations: []*rundownv1.TargetRef{{Target: &rundownv1.TargetRef_Id{Id: current.Msg.GetLocations()[0].GetId()}}},
-		}},
-	}))
-	if err != nil {
-		t.Fatalf("Create disposable Draft Session: %v", err)
-	}
-	var draftSessionID int64
-	for _, change := range created.Msg.GetChanges() {
-		if change.GetKind() == "CreateSession" {
-			draftSessionID = change.GetTargetId()
+	draftSessionID := addDraftSession(t, administrator, server, "Disposable Draft Session")
+	page := getFrontendPage(t, administrator, server.address, planningPath)
+	revision := planningDraftRevision(t, page.body)
+	form := controlFormValues(t, draftSessionDetails(t, page.body, draftSessionID), "delete-draft-session")
+	form.Set("confirmed", "true")
+	for attempt := range 2 {
+		postFrontendCommand(t, administrator, server.address, planningPath, fmt.Sprintf("Draft Session deletion, attempt %d", attempt), form)
+		page = getFrontendPage(t, administrator, server.address, planningPath)
+		if got := planningDraftRevision(t, page.body); got != revision+1 || strings.Contains(page.body, "Disposable Draft Session") {
+			t.Fatalf("Draft after deletion attempt %d = revision %d, want the Session gone at %d", attempt, got, revision+1)
 		}
 	}
-	request := &rundownv1.DeleteDraftSessionRequest{
-		EventId: 1, SessionId: draftSessionID, CommandId: "delete-disposable-draft-session",
-		ExpectedDraftRevision: created.Msg.GetDraftRevision(),
-	}
-	deleted, err := client.DeleteDraftSession(t.Context(), connect.NewRequest(request))
-	if err != nil || deleted.Msg.GetSessionId() != draftSessionID ||
-		deleted.Msg.GetDraftRevision() != created.Msg.GetDraftRevision()+1 {
-		t.Fatalf("Delete Draft Session = %+v, %v", deleted, err)
-	}
-	retried, err := client.DeleteDraftSession(t.Context(), connect.NewRequest(request))
-	if err != nil || retried.Msg.GetDraftRevision() != deleted.Msg.GetDraftRevision() {
-		t.Fatalf("exact Delete Draft Session retry = %+v, %v", retried, err)
-	}
-	_, publishedErr := client.DeleteDraftSession(t.Context(), connect.NewRequest(&rundownv1.DeleteDraftSessionRequest{
-		EventId: 1, SessionId: publishedSessionID, CommandId: "reject-published-session-deletion",
-		ExpectedDraftRevision: deleted.Msg.GetDraftRevision(),
-	}))
-	if connect.CodeOf(publishedErr) != connect.CodeFailedPrecondition {
-		t.Errorf("Published Session deletion error = %v, want FailedPrecondition", publishedErr)
+	published := maps.Clone(form)
+	published.Set("session_id", strconv.FormatInt(publishedSessionID, 10))
+	published.Set("command_id", "reject-published-session-deletion")
+	published.Set("expected_draft_revision", strconv.Itoa(revision+1))
+	if answer := postFrontendForm(t, withoutRedirects(administrator), server.address, planningPath, published); answer.status != http.StatusConflict {
+		t.Errorf("Published Session deletion = %d %q, want 409", answer.status, frontendAlerts(answer.body))
 	}
 	server.stop(t)
 }
 
+// importSection returns the CSV or iCalendar import section of a Planning
+// page, so its alerts are the import's own.
+func importSection(t *testing.T, body, kind string) string {
+	t.Helper()
+	start := strings.Index(body, "<summary>"+kind+" import</summary>")
+	if start == -1 {
+		t.Fatalf("Planning page has no %s import section", kind)
+	}
+	section, _, _ := strings.Cut(body[start:], "</details>")
+	return section
+}
+
+// postImportPreview posts an Import preview form of the Planning page.
+func postImportPreview(t *testing.T, client *http.Client, server *runningServer, fields url.Values) frontendResponse {
+	t.Helper()
+	page := getFrontendPage(t, client, server.address, planningPath)
+	values := maps.Clone(fields)
+	values.Set("csrf_token", requireFrontendCSRF(t, page))
+	return postFrontendForm(t, withoutRedirects(client), server.address, planningPath, values)
+}
+
+// confirmImport posts the Import confirmation form of a preview with its
+// default selection, then posts it again, which must replay the import.
+// It returns the Draft changes of the import.
+func confirmImport(t *testing.T, client *http.Client, server *runningServer, preview frontendResponse, action, commandID string) []int64 {
+	t.Helper()
+	known := planningChangeIDs(getFrontendPage(t, client, server.address, planningPath).body)
+	confirmation := frontendFormFields(frontendForm(t, preview.body, `name="action" value="`+action+`"`))
+	confirmation.Set("command_id", commandID)
+	postFrontendCommand(t, client, server.address, planningPath, "import "+commandID, confirmation)
+	imported, page := newDraftChanges(t, client, server, &known)
+	revision := planningDraftRevision(t, page.body)
+	postFrontendCommand(t, client, server.address, planningPath, "retried import "+commandID, confirmation)
+	replayed, page := newDraftChanges(t, client, server, &known)
+	if len(replayed) != 0 || planningDraftRevision(t, page.body) != revision {
+		t.Errorf("retried import %s added changes %v, want a replay at revision %d", commandID, replayed, revision)
+	}
+	return imported
+}
+
+// TestProducerImportsCSVAsReviewedDraftProposals imports CSV rows into the
+// Draft through the Planning forms. The page does not show the ignored
+// columns; TestCSVImportPreviewClassifiesAdditionAndIgnoredFields holds
+// them.
 func TestProducerImportsCSVAsReviewedDraftProposals(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
 	prepareActiveSchedule(t, administrator, server)
-	client := connectClient(rundownv1connect.NewRundownServiceClient, administrator, server.address)
-	mappings := []*rundownv1.CSVFieldMapping{
-		{SourceColumn: "key", TargetField: "external_key"},
-		{SourceColumn: "title", TargetField: "title"},
-		{SourceColumn: "speaker", TargetField: "speaker"},
-		{SourceColumn: "details", TargetField: "public_details"},
-		{SourceColumn: "start", TargetField: "planned_start"},
-		{SourceColumn: "end", TargetField: "planned_end"},
-		{SourceColumn: "lane", TargetField: "lane"},
+	const mappings = "key=external_key\ntitle=title\nspeaker=speaker\ndetails=public_details\nstart=planned_start\nend=planned_end\nlane=lane"
+	const csvData = "key,title,speaker,details,start,end,lane,vendor_only\n" +
+		"fosdem-1,Imported Session,Ada Speaker,Imported public details,2099-08-21 12:00,2099-08-21 13:00,Main Lane,ignored\n"
+	preview := postImportPreview(t, administrator, server, url.Values{
+		"action": {"csv-preview"}, "csv_mappings": {mappings}, "csv_data": {csvData},
+	})
+	if proposals := importProposals(preview.body); preview.status != http.StatusOK ||
+		len(frontendAlerts(importSection(t, preview.body, "CSV"))) != 0 ||
+		!slices.Equal(proposals, []string{"Addition: Imported Session"}) {
+		t.Fatalf("CSV preview = %d %q, proposals %q", preview.status, frontendAlerts(preview.body), proposals)
 	}
-	csvData := []byte("key,title,speaker,details,start,end,lane,vendor_only\n" +
-		"fosdem-1,Imported Session,Ada Speaker,Imported public details,2099-08-21 12:00,2099-08-21 13:00,Main Lane,ignored\n")
-	preview, err := client.PreviewCSVImport(t.Context(), connect.NewRequest(&rundownv1.PreviewCSVImportRequest{
-		EventId: 1, CsvData: csvData, Mappings: mappings,
-	}))
-	if err != nil {
-		t.Fatalf("Preview CSV Import: %v", err)
+	imported := confirmImport(t, administrator, server, preview, "csv-import", "import-csv-session")
+	page := getFrontendPage(t, administrator, server.address, planningPath)
+	if len(imported) != 1 || !strings.Contains(historyEntry(t, page.body, imported[0]), "New Session #") {
+		t.Fatalf("CSV import changes = %v, want one Session creation", imported)
 	}
-	if len(preview.Msg.GetValidationFailures()) != 0 || len(preview.Msg.GetProposals()) != 1 ||
-		preview.Msg.GetProposals()[0].GetClassification() != "Addition" ||
-		len(preview.Msg.GetIgnoredFields()) != 1 || preview.Msg.GetIgnoredFields()[0] != "vendor_only" {
-		t.Fatalf("CSV Import Preview = %+v", preview.Msg)
-	}
-	request := &rundownv1.ImportCSVRequest{
-		EventId: 1, CommandId: "import-csv-session", ExpectedDraftRevision: preview.Msg.GetDraftRevision(),
-		CsvData: csvData, Mappings: mappings, Fingerprint: preview.Msg.GetFingerprint(),
-		ProposalIds: []string{preview.Msg.GetProposals()[0].GetId()},
-	}
-	imported, err := client.ImportCSV(t.Context(), connect.NewRequest(request))
-	if err != nil || len(imported.Msg.GetChanges()) != 1 || imported.Msg.GetChanges()[0].GetKind() != "CreateSession" {
-		t.Fatalf("Import CSV = %+v, %v", imported, err)
-	}
-	retried, err := client.ImportCSV(t.Context(), connect.NewRequest(request))
-	if err != nil || retried.Msg.GetDraftRevision() != imported.Msg.GetDraftRevision() {
-		t.Fatalf("exact CSV Import retry = %+v, %v", retried, err)
-	}
-	published, err := client.GetCrewRundown(t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}))
-	if err != nil {
-		t.Fatalf("Get Published Rundown after CSV Import: %v", err)
-	}
-	for _, session := range published.Msg.GetSessions() {
-		if session.GetTitle() == "Imported Session" {
-			t.Error("CSV Import mutated Published state")
+	for id, title := range planningPublishedSessions(t, page.body) {
+		if title == "Imported Session" {
+			t.Errorf("CSV Import Published Session #%d", id)
 		}
 	}
 
-	repeatData := []byte("key,title,details\nfosdem-1,Reviewed Imported Session,Updated imported details\n")
-	repeatMappings := []*rundownv1.CSVFieldMapping{
-		{SourceColumn: "key", TargetField: "external_key"},
-		{SourceColumn: "title", TargetField: "title"},
-		{SourceColumn: "details", TargetField: "public_details"},
+	const repeatMappings = "key=external_key\ntitle=title\ndetails=public_details"
+	const repeatData = "key,title,details\nfosdem-1,Reviewed Imported Session,Updated imported details\n"
+	repeat := postImportPreview(t, administrator, server, url.Values{
+		"action": {"csv-preview"}, "csv_mappings": {repeatMappings}, "csv_data": {repeatData},
+	})
+	if proposals := importProposals(repeat.body); repeat.status != http.StatusOK ||
+		!slices.Equal(proposals, []string{"Update: Reviewed Imported Session", "Update: Updated imported details"}) {
+		t.Fatalf("repeat CSV preview = %d, proposals %q", repeat.status, proposals)
 	}
-	repeat, err := client.PreviewCSVImport(t.Context(), connect.NewRequest(&rundownv1.PreviewCSVImportRequest{
-		EventId: 1, CsvData: repeatData, Mappings: repeatMappings,
-	}))
-	if err != nil || len(repeat.Msg.GetProposals()) != 2 {
-		t.Fatalf("Preview repeat CSV Import = %+v, %v", repeat, err)
-	}
-	selected := []string{}
-	for _, proposal := range repeat.Msg.GetProposals() {
-		if proposal.GetClassification() != "Update" {
-			t.Errorf("repeat CSV proposal = %+v, want Update", proposal)
-		}
-		if proposal.GetField() == "title" {
-			selected = append(selected, proposal.GetId())
+	titleOnly := frontendForm(t, repeat.body, `name="action" value="csv-import"`)
+	confirmation := frontendFormFields(titleOnly)
+	confirmation["proposal_id"] = nil
+	for _, match := range regexp.MustCompile(`(?s)name="proposal_id" value="([^"]+)"[^>]*>\s*Apply ([^<]*)`).FindAllStringSubmatch(titleOnly, -1) {
+		if strings.TrimSpace(html.UnescapeString(match[2])) == "Reviewed Imported Session" {
+			confirmation.Add("proposal_id", html.UnescapeString(match[1]))
 		}
 	}
-	updated, err := client.ImportCSV(t.Context(), connect.NewRequest(&rundownv1.ImportCSVRequest{
-		EventId: 1, CommandId: "import-reviewed-csv-title", ExpectedDraftRevision: repeat.Msg.GetDraftRevision(),
-		CsvData: repeatData, Mappings: repeatMappings, Fingerprint: repeat.Msg.GetFingerprint(), ProposalIds: selected,
-	}))
-	if err != nil || len(updated.Msg.GetChanges()) != 1 || updated.Msg.GetChanges()[0].GetFactKey() != "title" {
-		t.Fatalf("Apply reviewed CSV field = %+v, %v", updated, err)
+	if len(confirmation["proposal_id"]) != 1 {
+		t.Fatalf("CSV import form offers no title proposal: %q", titleOnly)
+	}
+	confirmation.Set("command_id", "import-reviewed-csv-title")
+	known := planningChangeIDs(getFrontendPage(t, administrator, server.address, planningPath).body)
+	postFrontendCommand(t, administrator, server.address, planningPath, "import reviewed CSV title", confirmation)
+	updated, page := newDraftChanges(t, administrator, server, &known)
+	if len(updated) != 1 || !strings.Contains(historyEntry(t, page.body, updated[0]),
+		"title &#34;Imported Session&#34; → &#34;Reviewed Imported Session&#34;") ||
+		strings.Contains(historyEntry(t, page.body, updated[0]), "Updated imported details") {
+		t.Errorf("selected CSV title import changes = %v, want the title alone", updated)
 	}
 
-	duplicate, err := client.PreviewCSVImport(t.Context(), connect.NewRequest(&rundownv1.PreviewCSVImportRequest{
-		EventId: 1, CsvData: []byte("key\nduplicate\nduplicate\n"),
-		Mappings: []*rundownv1.CSVFieldMapping{{SourceColumn: "key", TargetField: "external_key"}},
-	}))
-	if err != nil || len(duplicate.Msg.GetValidationFailures()) == 0 ||
-		!strings.Contains(duplicate.Msg.GetValidationFailures()[0], "duplicate Import Reference") {
-		t.Errorf("duplicate CSV Import References = %+v, %v", duplicate, err)
+	for data, want := range map[[2]string]string{
+		{"key=external_key", "key\nduplicate\nduplicate\n"}:                  "duplicate Import Reference",
+		{"key=external_key\nnotes=crew_notes", "key,notes\nunsafe,secret\n"}: "cannot target crew_notes",
+	} {
+		refused := postImportPreview(t, administrator, server, url.Values{
+			"action": {"csv-preview"}, "csv_mappings": {data[0]}, "csv_data": {data[1]},
+		})
+		if alerts := strings.Join(frontendAlerts(importSection(t, refused.body, "CSV")), " "); !strings.Contains(alerts, want) {
+			t.Errorf("CSV preview of %q = %d %q, want %q", data[1], refused.status, alerts, want)
+		}
 	}
-	unsafe, err := client.PreviewCSVImport(t.Context(), connect.NewRequest(&rundownv1.PreviewCSVImportRequest{
-		EventId: 1, CsvData: []byte("key,notes\nunsafe,secret\n"),
-		Mappings: []*rundownv1.CSVFieldMapping{
-			{SourceColumn: "key", TargetField: "external_key"},
-			{SourceColumn: "notes", TargetField: "crew_notes"},
-		},
-	}))
-	if err != nil || len(unsafe.Msg.GetValidationFailures()) == 0 ||
-		!strings.Contains(strings.Join(unsafe.Msg.GetValidationFailures(), " "), "cannot target crew_notes") {
-		t.Errorf("unsafe CSV target = %+v, %v", unsafe, err)
-	}
-	_, malformedErr := client.PreviewCSVImport(t.Context(), connect.NewRequest(&rundownv1.PreviewCSVImportRequest{
-		EventId: 1, CsvData: []byte("key,title\nmalformed,\"unterminated\n"),
-		Mappings: []*rundownv1.CSVFieldMapping{
-			{SourceColumn: "key", TargetField: "external_key"},
-			{SourceColumn: "title", TargetField: "title"},
-		},
-	}))
-	if connect.CodeOf(malformedErr) != connect.CodeInvalidArgument {
-		t.Errorf("malformed CSV error = %v, want InvalidArgument", malformedErr)
+	malformed := postImportPreview(t, administrator, server, url.Values{
+		"action": {"csv-preview"}, "csv_mappings": {"key=external_key\ntitle=title"},
+		"csv_data": {"key,title\nmalformed,\"unterminated\n"},
+	})
+	if malformed.status != http.StatusUnprocessableEntity ||
+		!strings.Contains(importSection(t, malformed.body, "CSV"), `aria-describedby="csv-data-error"`) {
+		t.Errorf("malformed CSV preview = %d %q", malformed.status, frontendAlerts(malformed.body))
 	}
 	server.stop(t)
 }
 
+// TestProducerImportsICalendarWithEventTimeReview imports iCalendar events
+// into the Draft through the Planning forms, with review of local times
+// that are repeated or missing. The page does not show the unsupported
+// properties or the applied defaults;
+// TestICalendarPreviewConsumesFOSDEMStyleEventExplicitly holds them.
 func TestProducerImportsICalendarWithEventTimeReview(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
 	prepareActiveSchedule(t, administrator, server)
-	client := connectClient(rundownv1connect.NewRundownServiceClient, administrator, server.address)
-	calendar := []byte("BEGIN:VCALENDAR\r\n" +
+	const calendar = "BEGIN:VCALENDAR\r\n" +
 		"VERSION:2.0\r\n" +
 		"X-WR-TIMEZONE:Europe/Berlin\r\n" +
 		"BEGIN:VEVENT\r\n" +
@@ -1360,69 +1021,52 @@ func TestProducerImportsICalendarWithEventTimeReview(t *testing.T) {
 		"CATEGORIES:General\r\n" +
 		"URL:https://fosdem.org/example\r\n" +
 		"END:VEVENT\r\n" +
-		"END:VCALENDAR\r\n")
-	preview, err := client.PreviewICalendarImport(t.Context(), connect.NewRequest(&rundownv1.PreviewICalendarImportRequest{
-		EventId: 1, IcalendarData: calendar,
-	}))
-	if err != nil || len(preview.Msg.GetProposals()) != 1 ||
-		preview.Msg.GetProposals()[0].GetClassification() != "Addition" ||
-		!slices.Contains(preview.Msg.GetUnsupportedFields(), "URL") || len(preview.Msg.GetAppliedDefaults()) == 0 {
-		t.Fatalf("Preview iCalendar Import = %+v, %v", preview, err)
+		"END:VCALENDAR\r\n"
+	preview := postImportPreview(t, administrator, server, url.Values{
+		"action": {"icalendar-preview"}, "icalendar_data": {calendar},
+	})
+	if proposals := importProposals(preview.body); preview.status != http.StatusOK ||
+		len(frontendAlerts(importSection(t, preview.body, "iCalendar"))) != 0 ||
+		!slices.Equal(proposals, []string{"Addition: Imported Café & λ"}) {
+		t.Fatalf("iCalendar preview = %d %q, proposals %q", preview.status, frontendAlerts(preview.body), proposals)
 	}
-	request := &rundownv1.ImportICalendarRequest{
-		EventId: 1, CommandId: "import-icalendar-session",
-		ExpectedDraftRevision: preview.Msg.GetDraftRevision(), IcalendarData: calendar,
-		Fingerprint: preview.Msg.GetFingerprint(), ProposalIds: []string{preview.Msg.GetProposals()[0].GetId()},
+	imported := confirmImport(t, administrator, server, preview, "icalendar-import", "import-icalendar-session")
+	page := getFrontendPage(t, administrator, server.address, planningPath)
+	if len(imported) != 1 || !strings.Contains(historyEntry(t, page.body, imported[0]), "New Session #") {
+		t.Fatalf("iCalendar import changes = %v, want one Session creation", imported)
 	}
-	imported, err := client.ImportICalendar(t.Context(), connect.NewRequest(request))
-	if err != nil || len(imported.Msg.GetChanges()) != 1 || imported.Msg.GetChanges()[0].GetKind() != "CreateSession" {
-		t.Fatalf("Import iCalendar = %+v, %v", imported, err)
-	}
-	retried, err := client.ImportICalendar(t.Context(), connect.NewRequest(request))
-	if err != nil || retried.Msg.GetDraftRevision() != imported.Msg.GetDraftRevision() {
-		t.Fatalf("exact iCalendar Import retry = %+v, %v", retried, err)
-	}
-	published, err := client.GetCrewRundown(t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}))
-	if err != nil {
-		t.Fatalf("Get Published Rundown after iCalendar Import: %v", err)
-	}
-	for _, session := range published.Msg.GetSessions() {
-		if session.GetTitle() == "Imported Café & λ" {
-			t.Error("iCalendar Import mutated Published state")
+	for id, title := range planningPublishedSessions(t, page.body) {
+		if title == "Imported Café & λ" {
+			t.Errorf("iCalendar Import Published Session #%d", id)
 		}
 	}
 
-	ambiguous := []byte("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ambiguous\n" +
+	const ambiguous = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ambiguous\n" +
 		"DTSTART;TZID=Europe/Berlin:20261025T023000\nDTEND;TZID=Europe/Berlin:20261025T034500\n" +
-		"SUMMARY:Repeated hour\nLOCATION:Main Lane\nEND:VEVENT\nEND:VCALENDAR\n")
-	unresolved, err := client.PreviewICalendarImport(t.Context(), connect.NewRequest(&rundownv1.PreviewICalendarImportRequest{
-		EventId: 1, IcalendarData: ambiguous,
-	}))
-	if err != nil || len(unresolved.Msg.GetProposals()) != 1 ||
-		unresolved.Msg.GetProposals()[0].GetClassification() != "Unresolved" ||
-		!strings.Contains(unresolved.Msg.GetProposals()[0].GetMessage(), "choose Earlier or Later") {
-		t.Fatalf("ambiguous iCalendar preview = %+v, %v", unresolved, err)
+		"SUMMARY:Repeated hour\nLOCATION:Main Lane\nEND:VEVENT\nEND:VCALENDAR\n"
+	unresolved := postImportPreview(t, administrator, server, url.Values{
+		"action": {"icalendar-preview"}, "icalendar_data": {ambiguous},
+	})
+	if proposals := importProposals(unresolved.body); len(proposals) != 1 ||
+		!strings.HasPrefix(proposals[0], "Unresolved:") || !strings.Contains(proposals[0], "choose Earlier or Later") {
+		t.Errorf("ambiguous iCalendar proposals = %q", proposals)
 	}
-	resolved, err := client.PreviewICalendarImport(t.Context(), connect.NewRequest(&rundownv1.PreviewICalendarImportRequest{
-		EventId: 1, IcalendarData: ambiguous,
-		Choices: []*rundownv1.ICalendarOccurrenceChoice{{
-			Uid: "ambiguous", Property: "DTSTART", Occurrence: "Later",
-		}},
-	}))
-	if err != nil || len(resolved.Msg.GetProposals()) != 1 || resolved.Msg.GetProposals()[0].GetClassification() != "Addition" {
-		t.Fatalf("resolved repeated-hour preview = %+v, %v", resolved, err)
+	resolved := postImportPreview(t, administrator, server, url.Values{
+		"action": {"icalendar-preview"}, "icalendar_data": {ambiguous}, "icalendar_choices": {"ambiguous,DTSTART,Later"},
+	})
+	if proposals := importProposals(resolved.body); !slices.Equal(proposals, []string{"Addition: Repeated hour"}) {
+		t.Errorf("resolved iCalendar proposals = %q", proposals)
 	}
 
-	nonexistent := []byte("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:nonexistent\n" +
+	const nonexistent = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:nonexistent\n" +
 		"DTSTART;TZID=Europe/Berlin:20260329T023000\nDTEND;TZID=Europe/Berlin:20260329T034500\n" +
-		"SUMMARY:Missing hour\nLOCATION:Main Lane\nEND:VEVENT\nEND:VCALENDAR\n")
-	blocked, err := client.PreviewICalendarImport(t.Context(), connect.NewRequest(&rundownv1.PreviewICalendarImportRequest{
-		EventId: 1, IcalendarData: nonexistent,
-	}))
-	if err != nil || len(blocked.Msg.GetProposals()) != 1 ||
-		blocked.Msg.GetProposals()[0].GetClassification() != "Unresolved" ||
-		!strings.Contains(blocked.Msg.GetProposals()[0].GetMessage(), "does not exist") {
-		t.Fatalf("nonexistent-time iCalendar preview = %+v, %v", blocked, err)
+		"SUMMARY:Missing hour\nLOCATION:Main Lane\nEND:VEVENT\nEND:VCALENDAR\n"
+	blocked := postImportPreview(t, administrator, server, url.Values{
+		"action": {"icalendar-preview"}, "icalendar_data": {nonexistent},
+	})
+	if proposals := importProposals(blocked.body); len(proposals) != 1 ||
+		!strings.HasPrefix(proposals[0], "Unresolved:") || !strings.Contains(proposals[0], "does not exist") {
+		t.Errorf("nonexistent iCalendar proposals = %q", proposals)
 	}
 	server.stop(t)
 }
@@ -1431,27 +1075,18 @@ func TestOperatorEndsLiveSessionWithoutMovingLaterSessions(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
 	sessionID := prepareActiveSchedule(t, administrator, server)
 	operator := provisionOperator(t, administrator, server)
-	client := connectClient(sessionv1connect.NewSessionControlServiceClient, operator, server.address)
-	started, err := client.StartSession(t.Context(), connect.NewRequest(&sessionv1.StartSessionRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "start-keynote-before-end",
-		ExpectedLiveStateRevision: proto.Int64(0),
-	}))
-	if err != nil {
-		t.Fatalf("Start Session before End: %v", err)
-	}
-	ended, err := client.EndSession(t.Context(), connect.NewRequest(&sessionv1.EndSessionRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "end-keynote",
-		ExpectedLiveStateRevision: proto.Int64(1),
-	}))
-	if err != nil {
-		t.Fatalf("End Session RPC: %v", err)
-	}
-	state := ended.Msg.GetState()
-	if state.GetSessionId() != sessionID || state.GetSessionRunId() != started.Msg.GetState().GetSessionRunId() ||
-		state.GetLifecycle() != sessionv1.SessionLifecycle_SESSION_LIFECYCLE_ENDED ||
-		state.GetLiveStateRevision() != 2 || state.GetActualEnd() == nil ||
-		state.GetActualEnd().AsTime().Before(state.GetActualStart().AsTime()) {
-		t.Errorf("ended Session state = %+v", state)
+	startSessionThroughOperations(t, operator, server.address, sessionID, "start-keynote-before-end")
+	startedRuns := runHistoryIDs(t, sessionRunHistory(t, operator, server.address, sessionID))
+	endSessionThroughOperations(t, operator, server.address, sessionID, "end-keynote")
+	page := getFrontendPage(t, operator, server.address, sessionOperationsPath)
+	history := sessionRunHistory(t, operator, server.address, sessionID)
+	actualStart, _ := runHistoryTime(t, history, "Actual Start")
+	actualEnd, ended := runHistoryTime(t, history, "Actual End")
+	if article := frontendSessionArticle(t, page.body, sessionID); !strings.Contains(article, `data-tone="ended">Ended</span>`) ||
+		sessionLiveRevision(t, operator, server.address, sessionID) != 2 ||
+		!slices.Equal(runHistoryIDs(t, history), startedRuns) || len(startedRuns) != 1 ||
+		!ended || actualEnd.Before(actualStart) {
+		t.Errorf("ended Session = %q, history %q", article, history)
 	}
 
 	listing := get(t, authenticatedClient(t), server.address, "/events/beamconf-2099/schedule")
@@ -1482,91 +1117,59 @@ func TestSessionCommandsRejectStaleAndConflictingRetries(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
 	sessionID := prepareActiveSchedule(t, administrator, server)
 	operator := provisionOperator(t, administrator, server)
-	client := connectClient(sessionv1connect.NewSessionControlServiceClient, operator, server.address)
-	_, missingRevisionErr := client.StartSession(t.Context(), connect.NewRequest(&sessionv1.StartSessionRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "missing-live-state-revision",
-	}))
-	if connect.CodeOf(missingRevisionErr) != connect.CodeInvalidArgument {
-		t.Fatalf("missing expected Live State Revision error = %v, want InvalidArgument", missingRevisionErr)
+	missingRevision := sessionOperationForm(t, operator, server.address, sessionID, operationAction("start-session"))
+	missingRevision.Set("command_id", "missing-live-state-revision")
+	missingRevision.Del("expected_live_state_revision")
+	if refused := postSessionOperation(t, operator, server.address, sessionOperationsPath, missingRevision); refused.status != http.StatusBadRequest ||
+		!frontendAlertsContain(refused.body, "Check the operation details and try again.") {
+		t.Fatalf("missing expected Live State Revision = %d %q, want 400", refused.status, frontendAlerts(refused.body))
 	}
-	request := connect.NewRequest(&sessionv1.StartSessionRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "idempotent-start",
-		ExpectedLiveStateRevision: proto.Int64(0),
-	})
-	started, err := client.StartSession(t.Context(), request)
-	if err != nil {
-		t.Fatalf("first Start Session: %v", err)
+	request := startSessionThroughOperations(t, operator, server.address, sessionID, "idempotent-start")
+	history := sessionRunHistory(t, operator, server.address, sessionID)
+	started := runHistoryIDs(t, history)
+	actualStart, _ := runHistoryTime(t, history, "Actual Start")
+	postFrontendCommand(t, operator, server.address, sessionOperationsPath, "exact Start Session retry", request)
+	history = sessionRunHistory(t, operator, server.address, sessionID)
+	retriedStart, _ := runHistoryTime(t, history, "Actual Start")
+	if retried := runHistoryIDs(t, history); len(started) != 1 || !slices.Equal(retried, started) ||
+		sessionLiveRevision(t, operator, server.address, sessionID) != 1 || !retriedStart.Equal(actualStart) {
+		t.Errorf("exact retry = Runs %v starting %v, want original Runs %v starting %v", retried, retriedStart, started, actualStart)
 	}
-	retried, err := client.StartSession(t.Context(), connect.NewRequest(request.Msg))
-	if err != nil {
-		t.Fatalf("exact Start Session retry: %v", err)
-	}
-	if retried.Msg.GetState().GetSessionRunId() != started.Msg.GetState().GetSessionRunId() ||
-		retried.Msg.GetState().GetLiveStateRevision() != 1 ||
-		!retried.Msg.GetState().GetActualStart().AsTime().Equal(started.Msg.GetState().GetActualStart().AsTime()) {
-		t.Errorf("exact retry = %+v, want original %+v", retried.Msg.GetState(), started.Msg.GetState())
+	if audits := sessionAudits(t, administrator, server.address, "StartSession", sessionID); audits["Succeeded"] != 1 {
+		t.Errorf("Start Session Audit Entries after an exact retry = %v, want one success", audits)
 	}
 
-	staleRequest := &sessionv1.StartSessionRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "stale-start",
-		ExpectedLiveStateRevision: proto.Int64(0),
-	}
-	_, staleErr := client.StartSession(t.Context(), connect.NewRequest(staleRequest))
-	if connect.CodeOf(staleErr) != connect.CodeAborted {
-		t.Fatalf("stale Start error = %v, want Aborted", staleErr)
-	}
-	var staleConnectErr *connect.Error
-	if !errors.As(staleErr, &staleConnectErr) {
-		t.Fatalf("stale Start error type = %T", staleErr)
-	}
-	var current *sessionv1.SessionState
-	for _, detail := range staleConnectErr.Details() {
-		value, detailErr := detail.Value()
-		if detailErr != nil {
-			t.Fatalf("decode stale Start detail: %v", detailErr)
-		}
-		if state, ok := value.(*sessionv1.SessionState); ok {
-			current = state
+	// A stale Start is refused, and its retry replays the refusal. The page
+	// does not carry the current Session state of the refusal; the Session
+	// service test of a stale command holds it.
+	stale := maps.Clone(request)
+	stale.Set("command_id", "stale-start")
+	stale.Set("expected_live_state_revision", "0")
+	for range 2 {
+		refused := postSessionOperation(t, operator, server.address, sessionOperationsPath, stale)
+		if refused.status != http.StatusConflict || !frontendAlertsContain(refused.body, "Session changed; reload and try again.") {
+			t.Fatalf("stale Start = %d %q, want 409", refused.status, frontendAlerts(refused.body))
 		}
 	}
-	if current == nil || current.GetSessionRunId() != started.Msg.GetState().GetSessionRunId() ||
-		current.GetLifecycle() != sessionv1.SessionLifecycle_SESSION_LIFECYCLE_LIVE ||
-		current.GetLiveStateRevision() != 1 {
-		t.Errorf("stale Start current state = %+v", current)
-	}
-	_, staleRetryErr := client.StartSession(t.Context(), connect.NewRequest(staleRequest))
-	var staleRetryConnectErr *connect.Error
-	if connect.CodeOf(staleRetryErr) != connect.CodeAborted ||
-		!errors.As(staleRetryErr, &staleRetryConnectErr) || len(staleRetryConnectErr.Details()) != 1 {
-		t.Fatalf("stale Start retry error = %v, want original Aborted detail", staleRetryErr)
-	}
-	retriedDetail, detailErr := staleRetryConnectErr.Details()[0].Value()
-	if detailErr != nil {
-		t.Fatalf("decode stale Start retry detail: %v", detailErr)
-	}
-	retriedCurrent, ok := retriedDetail.(*sessionv1.SessionState)
-	if !ok || retriedCurrent.GetSessionRunId() != current.GetSessionRunId() ||
-		retriedCurrent.GetLiveStateRevision() != current.GetLiveStateRevision() {
-		t.Errorf("stale Start retry detail = %+v, want original %+v", retriedCurrent, current)
+	if audits := sessionAudits(t, administrator, server.address, "StartSession", sessionID); audits["Rejected:live_state_revision_conflict"] != 1 {
+		t.Errorf("stale Start Audit Entries = %v, want one live_state_revision_conflict refusal", audits)
 	}
 
-	_, conflictErr := client.StartSession(t.Context(), connect.NewRequest(&sessionv1.StartSessionRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "idempotent-start",
-		ExpectedLiveStateRevision: proto.Int64(1),
-	}))
-	if connect.CodeOf(conflictErr) != connect.CodeAlreadyExists {
-		t.Errorf("conflicting Command ID error = %v, want AlreadyExists", conflictErr)
+	conflict := maps.Clone(request)
+	conflict.Set("expected_live_state_revision", "1")
+	if refused := postSessionOperation(t, operator, server.address, sessionOperationsPath, conflict); refused.status != http.StatusConflict ||
+		!frontendAlertsContain(refused.body, "command_id was already used with a different payload") {
+		t.Errorf("conflicting Command ID = %d %q, want 409", refused.status, frontendAlerts(refused.body))
 	}
-	ended, err := client.EndSession(t.Context(), connect.NewRequest(&sessionv1.EndSessionRequest{
-		EventId: 1, SessionId: sessionID, CommandId: "end-after-rejections",
-		ExpectedLiveStateRevision: proto.Int64(1),
-	}))
-	if err != nil {
-		t.Fatalf("End Session after rejected commands: %v", err)
+	// End at revision 1 succeeds only if the refused commands changed
+	// nothing.
+	if revision := sessionLiveRevision(t, operator, server.address, sessionID); revision != 1 {
+		t.Fatalf("state mutated by rejected commands: revision %d, want 1", revision)
 	}
-	if ended.Msg.GetState().GetSessionRunId() != started.Msg.GetState().GetSessionRunId() ||
-		ended.Msg.GetState().GetLiveStateRevision() != 2 {
-		t.Errorf("state mutated by rejected commands: %+v", ended.Msg.GetState())
+	endSessionThroughOperations(t, operator, server.address, sessionID, "end-after-rejections")
+	if revision, runs := sessionLiveRevision(t, operator, server.address, sessionID),
+		runHistoryIDs(t, sessionRunHistory(t, operator, server.address, sessionID)); revision != 2 || !slices.Equal(runs, started) {
+		t.Errorf("ended Session = revision %d, Runs %v, want 2 and %v", revision, runs, started)
 	}
 	server.stop(t)
 }

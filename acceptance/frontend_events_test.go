@@ -12,15 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"connectrpc.com/connect"
-	"google.golang.org/protobuf/proto"
-
-	competitionv1 "github.com/dotwaffle/beamers/gen/beamers/competition/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/competition/v1/competitionv1connect"
-	rundownv1 "github.com/dotwaffle/beamers/gen/beamers/rundown/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/rundown/v1/rundownv1connect"
-	sessionv1 "github.com/dotwaffle/beamers/gen/beamers/session/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/session/v1/sessionv1connect"
 	"github.com/dotwaffle/beamers/internal/store/storetest"
 )
 
@@ -576,18 +567,7 @@ func TestBrowserFollowsCanonicalPublicEventJourney(t *testing.T) {
 	); configured.status != http.StatusOK {
 		t.Fatalf("configure Event Attachment release = %d %q", configured.status, configured.body)
 	}
-	sessionClient := connectClient(sessionv1connect.NewSessionControlServiceClient, administrator, server.address)
-	startedPresentation, err := sessionClient.StartSession(
-		t.Context(),
-		connect.NewRequest(&sessionv1.StartSessionRequest{
-			EventId: 1, SessionId: presentationID,
-			CommandId:                 "start-presentation-page-release",
-			ExpectedLiveStateRevision: proto.Int64(0),
-		}),
-	)
-	if err != nil {
-		t.Fatalf("start Presentation for Attachment release: %v", err)
-	}
+	startSessionThroughOperations(t, administrator, server.address, presentationID, "start-presentation-page-release")
 	sessionPage = getFrontendPage(t, publicClient, server.publicAddress, sessionPath)
 	for _, want := range []string{
 		"Keynote slides (slides.txt)",
@@ -647,18 +627,7 @@ func TestBrowserFollowsCanonicalPublicEventJourney(t *testing.T) {
 			unknown.body,
 		)
 	}
-	if _, err = sessionClient.EndSession(
-		t.Context(),
-		connect.NewRequest(&sessionv1.EndSessionRequest{
-			EventId: 1, SessionId: presentationID,
-			CommandId: "end-presentation-page-release",
-			ExpectedLiveStateRevision: new(
-				startedPresentation.Msg.GetState().GetLiveStateRevision(),
-			),
-		}),
-	); err != nil {
-		t.Fatalf("end Presentation after Attachment release: %v", err)
-	}
+	endSessionThroughOperations(t, administrator, server.address, presentationID, "end-presentation-page-release")
 
 	competitions := getFrontendPage(
 		t,
@@ -767,32 +736,11 @@ func TestBrowserFollowsCanonicalPublicEventJourney(t *testing.T) {
 		strings.Contains(competition.body, "crew.txt") {
 		t.Fatalf("unreleased Competition Attachment leaked: %q", competition.body)
 	}
-	competitionClient := connectClient(competitionv1connect.NewCompetitionServiceClient, administrator, server.address)
 	for _, version := range []attachmentVersionResponse{publicVersion, crewVersion} {
-		if _, err = competitionClient.SetEntryAttachmentReadiness(
-			t.Context(),
-			connect.NewRequest(&competitionv1.SetEntryAttachmentReadinessRequest{
-				EventId: 1, SessionId: competitionID, EntryId: entryID,
-				AttachmentVersionId: int64(version.ID),
-				CommandId:           fmt.Sprintf("finalize-competition-file-%d", version.ID),
-				ExpectedRevision:    int64(version.ReadinessRevision),
-				Final:               true,
-				Primary:             version.ID == publicVersion.ID,
-			}),
-		); err != nil {
-			t.Fatalf("finalize Competition Attachment %d: %v", version.ID, err)
-		}
+		setAttachmentReadiness(t, administrator, server.address, competitionID, entryID, int64(version.ID),
+			fmt.Sprintf("finalize-competition-file-%d", version.ID), true, version.ID == publicVersion.ID)
 	}
-	if _, err = sessionClient.StartSession(
-		t.Context(),
-		connect.NewRequest(&sessionv1.StartSessionRequest{
-			EventId: 1, SessionId: competitionID,
-			CommandId:                 "start-competition-page-release",
-			ExpectedLiveStateRevision: proto.Int64(0),
-		}),
-	); err != nil {
-		t.Fatalf("start Competition for Attachment release: %v", err)
-	}
+	startSessionThroughOperations(t, administrator, server.address, competitionID, "start-competition-page-release")
 	competition = getFrontendPage(
 		t,
 		publicClient,
@@ -1085,19 +1033,9 @@ func TestBrowserControlsEventAttachmentRelease(t *testing.T) {
 	administrator.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, administrator, server.address)
-	rundown, err := rundownClient.GetCrewRundown(t.Context(), connect.NewRequest(
-		&rundownv1.GetCrewRundownRequest{EventId: 1},
-	))
-	if err != nil {
-		t.Fatalf("load release cue Ceremony: %v", err)
-	}
 	var ceremonyID int64
-	for _, session := range rundown.Msg.GetSessions() {
-		if session.GetType() == rundownv1.SessionType_SESSION_TYPE_CEREMONY {
-			ceremonyID = session.GetId()
-			break
-		}
+	if ceremonies := planningSessionsOfType(t, administrator, server.address, "Ceremony"); len(ceremonies) != 0 {
+		ceremonyID = ceremonies[0]
 	}
 	if ceremonyID == 0 {
 		t.Fatal("release cue Ceremony not found")
@@ -1394,11 +1332,7 @@ func TestBrowserPreflightsAndActivatesEvent(t *testing.T) {
 	bin := server.bin
 	server.stop(t)
 	server = startBeamersWithPublicListener(t, bin, dataDir)
-	page = getFrontendPage(t, administrator, server.address, path)
-	if !strings.Contains(page.body, "Active Event #1") ||
-		!strings.Contains(page.body, "generation 3") {
-		t.Fatalf("restarted Active Event = %d %q", page.status, page.body)
-	}
+	requireActiveEvent(t, administrator, server.address, 1, 3)
 	server.stop(t)
 }
 

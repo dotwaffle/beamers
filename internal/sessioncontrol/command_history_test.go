@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dotwaffle/beamers/internal/competition"
+	"github.com/dotwaffle/beamers/internal/results"
 	"github.com/dotwaffle/beamers/internal/rundown"
 	"github.com/dotwaffle/beamers/internal/sessioncontrol"
 	"github.com/dotwaffle/beamers/internal/store"
@@ -21,7 +22,11 @@ import (
 // comes from an actor without Event authority, so a second decision would
 // fail. It also pins that a reused Command ID with other input is refused,
 // that a Run keeps the Published snapshot of the Session after a
-// correction, and that a Cancellation links to the Run it ends.
+// correction, and that a Cancellation links to the Run it ends. The
+// Operations forms answer with a redirect, so it also pins the results
+// that no page shows: the Forecast End and changes of Adjust Target, the
+// current and proposed placement and changes of a Reinstate preview, and
+// the previous Forecast Start of Reinstate.
 func TestSessionCommandsReplayExactRetriesAndKeepRunHistory(t *testing.T) {
 	storage, producer, eventID := openSessionControlTest(t)
 	sessions := publishSessionControlRundown(t, storage, producer, eventID)
@@ -74,6 +79,12 @@ func TestSessionCommandsReplayExactRetriesAndKeepRunHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("preview Adjust Target: %v", err)
 	}
+	// The Event keeps the default presets, and the preview offers them.
+	if want := []time.Duration{-5 * time.Minute, 5 * time.Minute, 10 * time.Minute}; !slices.Equal(
+		targetPreview.ConfiguredPresets, want,
+	) {
+		t.Errorf("Adjust Target preview presets = %v, want the configured %v", targetPreview.ConfiguredPresets, want)
+	}
 	adjustInput := sessioncontrol.AdjustTargetInput{
 		EventID: eventID, SessionID: primary, CommandID: "adjust-primary",
 		ExpectedLiveStateRevision: corrected.State.LiveStateRevision, Adjustment: adjustment,
@@ -83,6 +94,14 @@ func TestSessionCommandsReplayExactRetriesAndKeepRunHistory(t *testing.T) {
 	adjusted, err := service.AdjustTarget(t.Context(), producer, adjustInput)
 	if err != nil {
 		t.Fatalf("Adjust Target: %v", err)
+	}
+	if !adjusted.ForecastEnd.Equal(targetPreview.ProposedTarget) ||
+		len(adjusted.Changes) != len(targetPreview.Effects)+1 ||
+		!slices.ContainsFunc(adjusted.Changes, func(change sessioncontrol.ForecastChange) bool {
+			return change.SessionID == primary && change.ForecastEnd.Equal(targetPreview.ProposedTarget)
+		}) {
+		t.Errorf("Adjust Target = Forecast End %v, changes %+v, want the proposed target %v and one change per effect and the Session",
+			adjusted.ForecastEnd, adjusted.Changes, targetPreview.ProposedTarget)
 	}
 	retriedAdjustment, err := service.AdjustTarget(t.Context(), revoked, adjustInput)
 	requireReplay("Adjust Target", adjusted, retriedAdjustment, err)
@@ -103,7 +122,7 @@ func TestSessionCommandsReplayExactRetriesAndKeepRunHistory(t *testing.T) {
 	reinstateInput := sessioncontrol.ReinstateInput{
 		EventID: eventID, SessionID: primary, CommandID: "reinstate-primary",
 		ExpectedLiveStateRevision: canceled.LiveStateRevision, ForecastStart: forecastStart,
-		LaneIDs: []int{lanes["A"]}, LocationIDs: []int{lanes["hall-a"]}, Confirmed: true,
+		LaneIDs: []int{lanes["B"]}, LocationIDs: []int{lanes["hall-b"]}, Confirmed: true,
 	}
 	emptyFingerprint := reinstateInput
 	emptyFingerprint.CommandID = "reinstate-without-preview"
@@ -117,11 +136,24 @@ func TestSessionCommandsReplayExactRetriesAndKeepRunHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("preview Reinstate: %v", err)
 	}
+	if !slices.Equal(reinstatePreview.CurrentLaneIDs, []int{lanes["A"]}) ||
+		!slices.Equal(reinstatePreview.ProposedLaneIDs, []int{lanes["B"]}) ||
+		!slices.Equal(reinstatePreview.CurrentLocationIDs, []int{lanes["hall-a"]}) ||
+		!slices.Equal(reinstatePreview.ProposedLocationIDs, []int{lanes["hall-b"]}) ||
+		len(reinstatePreview.Changes) != 1 || reinstatePreview.Changes[0].SessionID != primary ||
+		!reinstatePreview.Changes[0].ForecastStart.Equal(forecastStart) {
+		t.Errorf("Reinstate preview = %+v, want the move from Lane A in Hall A to Lane B in Hall B at %v",
+			reinstatePreview, forecastStart)
+	}
 	reinstateInput.PreviewFingerprint = reinstatePreview.Fingerprint
 	reinstateInput.HardBoundaryConfirmed = reinstatePreview.RequiresHardBoundaryConfirmation
 	reinstated, err := service.Reinstate(t.Context(), producer, reinstateInput)
 	if err != nil {
 		t.Fatalf("Reinstate: %v", err)
+	}
+	if reinstated.State.Lifecycle != "Scheduled" || !reinstated.PreviousForecastStart.Equal(started.ActualStart) {
+		t.Errorf("Reinstate = %+v, want a Scheduled Session whose previous Forecast Start is the Actual Start %v",
+			reinstated, started.ActualStart)
 	}
 	retriedReinstate, err := service.Reinstate(t.Context(), revoked, reinstateInput)
 	requireReplay("Reinstate", reinstated, retriedReinstate, err)
@@ -137,6 +169,9 @@ func TestSessionCommandsReplayExactRetriesAndKeepRunHistory(t *testing.T) {
 	if run.ID != started.SessionRunID || run.Outcome != "Canceled" || run.ActualEnd == nil {
 		t.Errorf("Run = ID %d outcome %q end %v, want Run %d Canceled with an Actual End",
 			run.ID, run.Outcome, run.ActualEnd, started.SessionRunID)
+	}
+	if !run.TargetAdjustedAt.Equal(adjusted.AdjustedAt) {
+		t.Errorf("Run Target adjusted at %s, want %s", run.TargetAdjustedAt, adjusted.AdjustedAt)
 	}
 	if cancellation.SessionRunID == nil || *cancellation.SessionRunID != run.ID ||
 		cancellation.PublicCancellationMessage != "Power failure." {
@@ -334,5 +369,75 @@ func TestStartRefusesAnUnreadyCompetition(t *testing.T) {
 	history, err := service.History(t.Context(), producer, eventID, competitionID)
 	if err != nil || len(history.Runs) != 0 {
 		t.Errorf("Competition history after the refused Start = %+v, %v, want no Run", history, err)
+	}
+}
+
+// TestRunHistoryKeepsSubSecondTiming pins that End returns the clock as
+// the Actual End, and that the Run history gives the stored Actual Start,
+// Target adjustment time and Actual End with their sub-second part, which
+// the capacity soak and the public schedule tests read from the Run
+// history panel.
+func TestRunHistoryKeepsSubSecondTiming(t *testing.T) {
+	storage, producer, eventID := openSessionControlTest(t)
+	sessions := publishSessionControlRundown(t, storage, producer, eventID)
+	activateSessionControlEvent(t, storage, producer, eventID)
+	primary := sessions["primary"]
+	now := time.Date(2026, 8, 20, 12, 0, 0, 123456789, time.UTC)
+	publications, err := results.New(storage, func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("create Results service: %v", err)
+	}
+	service, err := sessioncontrol.New(storage, publications, func() time.Time { return now }, nil, nil)
+	if err != nil {
+		t.Fatalf("create Session Control service: %v", err)
+	}
+	started, err := service.Start(t.Context(), producer, sessioncontrol.StartInput{
+		EventID: eventID, SessionID: primary, CommandID: "start-sub-second",
+	})
+	if err != nil {
+		t.Fatalf("start the primary Session: %v", err)
+	}
+	now = now.Add(1500 * time.Millisecond)
+	adjustment := sessioncontrol.TargetAdjustment{Duration: time.Minute}
+	preview, err := service.PreviewAdjustTarget(t.Context(), producer, sessioncontrol.PreviewAdjustTargetInput{
+		EventID: eventID, SessionID: primary, Adjustment: adjustment,
+	})
+	if err != nil {
+		t.Fatalf("preview Adjust Target: %v", err)
+	}
+	adjusted, err := service.AdjustTarget(t.Context(), producer, sessioncontrol.AdjustTargetInput{
+		EventID: eventID, SessionID: primary, CommandID: "adjust-sub-second",
+		ExpectedLiveStateRevision: started.LiveStateRevision, Adjustment: adjustment,
+		PreviewFingerprint: preview.Fingerprint, Confirmed: true,
+		HardBoundaryConfirmed: preview.RequiresHardBoundaryConfirmation,
+	})
+	if err != nil {
+		t.Fatalf("Adjust Target: %v", err)
+	}
+	adjustedAt := now
+	now = now.Add(2250 * time.Millisecond)
+	ended, err := service.End(t.Context(), producer, sessioncontrol.EndInput{
+		EventID: eventID, SessionID: primary, CommandID: "end-sub-second",
+		ExpectedLiveStateRevision: adjusted.State.LiveStateRevision,
+	})
+	if err != nil {
+		t.Fatalf("end the primary Session: %v", err)
+	}
+	if ended.ActualEnd == nil || !ended.ActualEnd.Equal(now) {
+		t.Errorf("End Actual End = %v, want the clock %s", ended.ActualEnd, now)
+	}
+	history, err := service.History(t.Context(), producer, eventID, primary)
+	if err != nil || len(history.Runs) != 1 {
+		t.Fatalf("Session history = %+v, %v", history, err)
+	}
+	run := history.Runs[0]
+	if want := time.Date(2026, 8, 20, 12, 0, 0, 123456789, time.UTC); !run.ActualStart.Equal(want) {
+		t.Errorf("Run Actual Start = %s, want %s", run.ActualStart, want)
+	}
+	if !run.TargetAdjustedAt.Equal(adjustedAt) {
+		t.Errorf("Run Target adjusted at = %s, want %s", run.TargetAdjustedAt, adjustedAt)
+	}
+	if run.ActualEnd == nil || !run.ActualEnd.Equal(now) {
+		t.Errorf("Run Actual End = %v, want the clock %s", run.ActualEnd, now)
 	}
 }

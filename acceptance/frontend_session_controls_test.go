@@ -12,14 +12,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"connectrpc.com/connect"
-	"google.golang.org/protobuf/types/known/durationpb"
-	"google.golang.org/protobuf/types/known/fieldmaskpb"
-	"google.golang.org/protobuf/types/known/timestamppb"
-
-	rundownv1 "github.com/dotwaffle/beamers/gen/beamers/rundown/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/rundown/v1/rundownv1connect"
 )
 
 // sessionHistoryPanel returns the Run history panel of the Session in a
@@ -214,79 +206,28 @@ func pullForwardChange(t *testing.T, body string, sessionID int64) string {
 // Opening Keynote in the same Lane, so an early End can pull it forward.
 func addSoftBoundarySession(t *testing.T, client *http.Client, server *runningServer) int64 {
 	t.Helper()
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, client, server.address)
-	current, err := rundownClient.GetCrewRundown(
-		t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("load Rundown before the Soft Boundary Session: %v", err)
-	}
 	plannedStart := time.Date(2099, 8, 21, 9, 0, 0, 0, time.UTC)
-	edited, err := rundownClient.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "add-lightning-talks",
-		ExpectedDraftRevision: current.Msg.GetDraftRevision(),
-		Sessions: []*rundownv1.SessionDraft{{
-			Ref: "lightning", Title: "Lightning Talks",
-			Type:               rundownv1.SessionType_SESSION_TYPE_PRESENTATION,
-			AudienceVisibility: rundownv1.AudienceVisibility_AUDIENCE_VISIBILITY_PUBLIC,
-			PlannedStart:       timestamppb.New(plannedStart),
-			PlannedEnd:         timestamppb.New(plannedStart.Add(time.Hour)),
-			TimingPolicy:       rundownv1.TimingPolicy_TIMING_POLICY_FIXED_END,
-			MinimumDuration:    durationpb.New(30 * time.Minute),
-			StartBoundary:      rundownv1.Boundary_BOUNDARY_SOFT,
-			EndBoundary:        rundownv1.Boundary_BOUNDARY_SOFT,
-			Lanes: []*rundownv1.TargetRef{{
-				Target: &rundownv1.TargetRef_Id{Id: current.Msg.GetLanes()[0].GetId()},
-			}},
-			Locations: []*rundownv1.TargetRef{{
-				Target: &rundownv1.TargetRef_Id{Id: current.Msg.GetLocations()[0].GetId()},
-			}},
-		}},
-	}))
-	if err != nil {
-		t.Fatalf("add the Soft Boundary Session: %v", err)
-	}
-	publishEditedDraft(t, rundownClient, edited.Msg, "publish-lightning-talks")
-	return crewSessionID(t, rundownClient, "Lightning Talks")
+	changes := planningDraft(t, client, server.address, 1, "add-lightning-talks", planningSession{
+		Title: "Lightning Talks", Type: "Presentation", Visibility: "Public",
+		Start: plannedStart, End: plannedStart.Add(time.Hour),
+		TimingPolicy: "FixedEnd", MinimumDuration: 30 * time.Minute,
+		StartBoundary: "Soft", EndBoundary: "Soft",
+		LaneID:     planningFirstStructureID(t, client, server.address, "session_lane_id"),
+		LocationID: planningFirstStructureID(t, client, server.address, "session_location_id"),
+		Timezone:   "Europe/Berlin",
+	}.values(t))
+	planningPublish(t, client, server.address, 1, "publish-lightning-talks", changes)
+	return planningSessionID(t, client, server.address, "Lightning Talks")
 }
 
-func crewSessionID(t *testing.T, client rundownv1connect.RundownServiceClient, title string) int64 {
-	t.Helper()
-	current, err := client.GetCrewRundown(
-		t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("load Rundown: %v", err)
-	}
-	for _, session := range current.Msg.GetSessions() {
-		if session.GetTitle() == title {
-			return session.GetId()
-		}
-	}
-	t.Fatalf("Rundown has no Session %q", title)
-	return 0
-}
-
-// editPublishedSession publishes one change to a Published Session.
+// editPublishedSession publishes one edit of a Published Session through
+// its Planning editor.
 func editPublishedSession(
-	t *testing.T, client *http.Client, server *runningServer, commandID string, session *rundownv1.SessionDraft,
+	t *testing.T, client *http.Client, server *runningServer, commandID string, sessionID int64, overrides url.Values,
 ) {
 	t.Helper()
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, client, server.address)
-	current, err := rundownClient.GetCrewRundown(
-		t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("load Rundown before %s: %v", commandID, err)
-	}
-	edited, err := rundownClient.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: commandID, ExpectedDraftRevision: current.Msg.GetDraftRevision(),
-		Sessions: []*rundownv1.SessionDraft{session},
-	}))
-	if err != nil {
-		t.Fatalf("edit Draft for %s: %v", commandID, err)
-	}
-	publishEditedDraft(t, rundownClient, edited.Msg, "publish-"+commandID)
+	changes := planningEditSession(t, client, server.address, sessionID, commandID, overrides)
+	planningPublish(t, client, server.address, 1, "publish-"+commandID, changes)
 }
 
 // TestOperationsPullsForwardLaterSessions ends a Session early, previews
@@ -386,9 +327,9 @@ func TestOperationsPullsForwardLaterSessions(t *testing.T) {
 
 	// A timing change of a moved Session makes the preview stale.
 	retimed := time.Date(2099, 8, 21, 9, 30, 0, 0, time.UTC)
-	editPublishedSession(t, administrator, server, "retime-lightning-talks", &rundownv1.SessionDraft{
-		Id: lightningID, PlannedStart: timestamppb.New(retimed), PlannedEnd: timestamppb.New(retimed.Add(time.Hour)),
-		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"planned_start", "planned_end"}},
+	editPublishedSession(t, administrator, server, "retime-lightning-talks", lightningID, url.Values{
+		"planned_start": {eventLocalMinute(t, retimed, "Europe/Berlin")},
+		"planned_end":   {eventLocalMinute(t, retimed.Add(time.Hour), "Europe/Berlin")},
 	})
 	confirm = controlFormValues(t, unconfirmed.body, "pull-forward")
 	confirm.Set("confirmed", "true")
@@ -406,10 +347,8 @@ func TestOperationsPullsForwardLaterSessions(t *testing.T) {
 
 	// A title-only change does not change the move, so the preview stays
 	// valid and the confirmed move is the previewed move.
-	editPublishedSession(t, administrator, server, "rename-lightning-talks", &rundownv1.SessionDraft{
-		Id: lightningID, Title: "Renamed Lightning Talks",
-		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"title"}},
-	})
+	editPublishedSession(t, administrator, server, "rename-lightning-talks", lightningID,
+		url.Values{"session_title": {"Renamed Lightning Talks"}})
 	fresh.Set("confirmed", "true")
 	for attempt := range 2 {
 		if answer := postFrontendForm(t, administrator, server.address, operations, fresh); answer.status != http.StatusSeeOther {
@@ -558,17 +497,13 @@ func TestOperationsCorrectsLiveDetails(t *testing.T) {
 	if answer := postFrontendForm(t, administrator, server.address, liveDetails, long); answer.status != http.StatusSeeOther {
 		t.Fatalf("long correction = %d %q", answer.status, frontendAlerts(answer.body))
 	}
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, administrator, server.address)
-	current, err := rundownClient.GetCrewRundown(
-		t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("load Rundown after the long correction: %v", err)
-	}
-	for _, session := range current.Msg.GetSessions() {
-		if session.GetId() == keynoteID && session.GetPublicDetails() != strings.ReplaceAll(details, "\r\n", "\n") {
-			t.Fatalf("stored public details have %d bytes, want LF line breaks", len(session.GetPublicDetails()))
-		}
+	// The correction form of the Operations page shows the stored details,
+	// and it shows only while the Session is Live.
+	page = getFrontendPage(t, administrator, server.address, operations)
+	stored := frontendFormFields(frontendForm(t, frontendSessionArticle(t, page.body, keynoteID),
+		`name="action" value="correct-live-details"`))
+	if got := stored.Get("public_details"); got != strings.ReplaceAll(details, "\r\n", "\n") {
+		t.Fatalf("stored public details have %d bytes, want LF line breaks", len(got))
 	}
 
 	// The Run history shows each Amendment with its changed field.
@@ -645,10 +580,8 @@ func TestOperationsCapturesThePublicScheduleBaseline(t *testing.T) {
 	}
 
 	// A Published change makes the preview stale.
-	editPublishedSession(t, administrator, server, "rename-keynote-before-baseline", &rundownv1.SessionDraft{
-		Id: keynoteID, Title: "Renamed Keynote",
-		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"title"}},
-	})
+	editPublishedSession(t, administrator, server, "rename-keynote-before-baseline", keynoteID,
+		url.Values{"session_title": {"Renamed Keynote"}})
 	stale := postFrontendForm(t, administrator, server.address, operations, capture)
 	if stale.status != http.StatusConflict || !strings.Contains(baselineSection(t, stale.body), "Renamed Keynote") {
 		t.Fatalf("stale Baseline capture = %d %q", stale.status, frontendAlerts(stale.body))
