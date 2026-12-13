@@ -58,11 +58,19 @@ func TestDiscardListsEveryEffectiveChange(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			form := renderedForm(t, PlanningPage{
+			page := PlanningPage{
 				Event:          events.Event{ID: 1, EventLocale: "en"},
 				CurrentPreview: preview,
 				DraftHistory:   history,
-			}, "discard-draft-changes")
+			}
+			var output bytes.Buffer
+			if err := Planning(page).Render(t.Context(), &output); err != nil {
+				t.Fatalf("render the Planning page: %v", err)
+			}
+			if strings.Contains(output.String(), "No effective Draft changes.") {
+				t.Error("Planning page says there are no effective Draft changes above a Discard list")
+			}
+			form := renderedForm(t, page, "discard-draft-changes")
 			if form == "" {
 				t.Fatal("Planning page has no Draft discard form")
 			}

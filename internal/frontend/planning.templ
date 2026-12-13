@@ -794,7 +794,9 @@ templ Planning(page PlanningPage) {
 							@ErrorFlash(failure)
 						}
 						if len(page.CurrentPreview.Changes) == 0 {
-							@EmptyState("No effective Draft changes.")
+							if len(page.effectiveChanges()) == 0 {
+								@EmptyState("No effective Draft changes.")
+							}
 						} else {
 							<ul>
 								for _, change := range page.CurrentPreview.Changes {
