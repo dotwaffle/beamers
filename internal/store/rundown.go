@@ -50,6 +50,10 @@ type PublishState struct {
 	PublishedRevision int
 	Changes           []PendingDraftChange
 	LiveTargetIDs     map[string][]int
+	// sessions and laneNames let SessionFailures build and name the
+	// Sessions that a Publish would publish.
+	sessions  map[int]publishSessionBaseline
+	laneNames map[int]string
 }
 
 // LoadPublishState returns all Draft Change evidence needed for dependency closure.
@@ -64,6 +68,7 @@ func (installation *SQLite) LoadPublishState(ctx context.Context, eventID int) (
 		installation.client.DraftChange,
 		installation.client.DraftChangeDependency,
 		installation.client.Session,
+		installation.client.Lane,
 		eventID,
 	)
 }
@@ -80,6 +85,7 @@ func (transaction *CommandTx) LoadPublishState(ctx context.Context, eventID int)
 		transaction.transaction.DraftChange,
 		transaction.transaction.DraftChangeDependency,
 		transaction.transaction.Session,
+		transaction.transaction.Lane,
 		eventID,
 	)
 }
@@ -90,6 +96,7 @@ func loadPublishState(
 	changes *ent.DraftChangeClient,
 	dependencies *ent.DraftChangeDependencyClient,
 	sessions *ent.SessionClient,
+	lanes *ent.LaneClient,
 	eventID int,
 ) (PublishState, error) {
 	found, err := rundowns.Query().Where(rundown.EventIDEQ(eventID)).Only(ctx)
@@ -156,6 +163,10 @@ func loadPublishState(
 		state.LiveTargetIDs["Lane"] = append(state.LiveTargetIDs["Lane"], laneIDs...)
 		state.LiveTargetIDs["Location"] = append(state.LiveTargetIDs["Location"], locationIDs...)
 		state.LiveTargetIDs["Track"] = append(state.LiveTargetIDs["Track"], trackIDs...)
+	}
+	state.sessions, state.laneNames, err = loadPublishSessionBaselines(ctx, sessions, lanes, storedChanges)
+	if err != nil {
+		return PublishState{}, err
 	}
 	for _, change := range storedChanges {
 		publishedRevision := 0
@@ -514,12 +525,19 @@ func (transaction *CommandTx) publishCreatedSessionFacts(ctx context.Context, cr
 		return errors.New("decode Session creation evidence")
 	}
 	laneIDs, locationIDs, trackIDs := targetIDs(input.Lanes), targetIDs(input.Locations), targetIDs(input.Tracks)
+	configuration := sessionDraftConfigurationOfCreation(input)
 	for _, fact := range facts {
 		handled, membershipErr := applyMembershipAfter(fact, &laneIDs, &locationIDs, &trackIDs)
 		if membershipErr != nil {
 			return membershipErr
 		}
 		if handled {
+			continue
+		}
+		if handled, configurationErr := applyConfigurationAfter(fact, &configuration); handled {
+			if configurationErr != nil {
+				return configurationErr
+			}
 			continue
 		}
 		switch fact.FactKey {
@@ -529,10 +547,6 @@ func (transaction *CommandTx) publishCreatedSessionFacts(ctx context.Context, cr
 			}
 		case "speaker":
 			if err := changeAfter(fact, &input.Speaker); err != nil {
-				return err
-			}
-		case "type":
-			if err := changeAfter(fact, &input.Type); err != nil {
 				return err
 			}
 		case "audience_visibility":
@@ -571,18 +585,6 @@ func (transaction *CommandTx) publishCreatedSessionFacts(ctx context.Context, cr
 			if err := changeAfter(fact, &input.EndBoundary); err != nil {
 				return err
 			}
-		case "upload_deadline":
-			if err := changeAfter(fact, &input.UploadDeadline); err != nil {
-				return err
-			}
-		case "submission_deadline":
-			if err := changeAfter(fact, &input.SubmissionDeadline); err != nil {
-				return err
-			}
-		case "entry_default_disposition":
-			if err := changeAfter(fact, &input.EntryDefaultDisposition); err != nil {
-				return err
-			}
 		case "lanes":
 			if err := changeAfter(fact, &laneIDs); err != nil {
 				return err
@@ -600,13 +602,13 @@ func (transaction *CommandTx) publishCreatedSessionFacts(ctx context.Context, cr
 		}
 	}
 	create := transaction.transaction.SessionPublishedVersion.Create().SetSessionID(creation.TargetID).SetPublishedRevision(revision).
-		SetTitle(input.Title).SetSpeaker(input.Speaker).SetType(sessionpublishedversion.Type(input.Type)).SetAudienceVisibility(sessionpublishedversion.AudienceVisibility(input.AudienceVisibility)).
+		SetTitle(input.Title).SetSpeaker(input.Speaker).SetType(sessionpublishedversion.Type(configuration.sessionType)).SetAudienceVisibility(sessionpublishedversion.AudienceVisibility(input.AudienceVisibility)).
 		SetPublicDetails(input.PublicDetails).SetCrewNotes(input.CrewNotes).SetPlannedStart(input.PlannedStart).SetPlannedEnd(input.PlannedEnd).
 		SetTimingPolicy(sessionpublishedversion.TimingPolicy(input.TimingPolicy)).SetMinimumDurationSeconds(input.MinimumDurationSeconds).
 		SetStartBoundary(sessionpublishedversion.StartBoundary(input.StartBoundary)).SetEndBoundary(sessionpublishedversion.EndBoundary(input.EndBoundary)).
 		SetCreatedAt(now).AddLaneIDs(laneIDs...).AddLocationIDs(locationIDs...).AddTrackIDs(trackIDs...)
-	setPresentationPublishedFields(create, input.UploadDeadline)
-	setCompetitionPublishedFields(create, input.SubmissionDeadline, input.EntryDefaultDisposition)
+	setPresentationPublishedFields(create, configuration.uploadDeadline)
+	setCompetitionPublishedFields(create, configuration.submissionDeadline, configuration.entryDefaultDisposition)
 	_, err := create.Save(ctx)
 	return err
 }
@@ -762,13 +764,12 @@ func (transaction *CommandTx) publishSessionFacts(ctx context.Context, id int, c
 	if err != nil {
 		return opaqueError("load Published Session Tracks", err)
 	}
-	title, speaker, sessionType := baseline.Title, baseline.Speaker, string(baseline.Type)
+	title, speaker := baseline.Title, baseline.Speaker
+	configuration := sessionDraftConfigurationOfPublished(baseline)
 	audience, publicDetails, crewNotes := string(baseline.AudienceVisibility), baseline.PublicDetails, baseline.CrewNotes
 	plannedStart, plannedEnd := baseline.PlannedStart, baseline.PlannedEnd
 	timingPolicy, minimumDuration := string(baseline.TimingPolicy), baseline.MinimumDurationSeconds
 	startBoundary, endBoundary := string(baseline.StartBoundary), string(baseline.EndBoundary)
-	uploadDeadline := baseline.UploadDeadline
-	submissionDeadline, entryDefaultDisposition := baseline.SubmissionDeadline, string(baseline.EntryDefaultDisposition)
 	for _, change := range changes {
 		handled, membershipErr := applyMembershipAfter(change, &laneIDs, &locationIDs, &trackIDs)
 		if membershipErr != nil {
@@ -777,13 +778,17 @@ func (transaction *CommandTx) publishSessionFacts(ctx context.Context, id int, c
 		if handled {
 			continue
 		}
+		if handled, configurationErr := applyConfigurationAfter(change, &configuration); handled {
+			if configurationErr != nil {
+				return errors.New("decode Session fact change")
+			}
+			continue
+		}
 		switch change.FactKey {
 		case "title":
 			err = changeAfter(change, &title)
 		case "speaker":
 			err = changeAfter(change, &speaker)
-		case "type":
-			err = changeAfter(change, &sessionType)
 		case "audience_visibility":
 			err = changeAfter(change, &audience)
 		case "public_details":
@@ -802,12 +807,6 @@ func (transaction *CommandTx) publishSessionFacts(ctx context.Context, id int, c
 			err = changeAfter(change, &startBoundary)
 		case "end_boundary":
 			err = changeAfter(change, &endBoundary)
-		case "upload_deadline":
-			err = changeAfter(change, &uploadDeadline)
-		case "submission_deadline":
-			err = changeAfter(change, &submissionDeadline)
-		case "entry_default_disposition":
-			err = changeAfter(change, &entryDefaultDisposition)
 		case "lanes":
 			err = changeAfter(change, &laneIDs)
 		case "locations":
@@ -822,7 +821,7 @@ func (transaction *CommandTx) publishSessionFacts(ctx context.Context, id int, c
 		}
 	}
 	create := transaction.transaction.SessionPublishedVersion.Create().SetSessionID(id).SetPublishedRevision(revision).
-		SetTitle(title).SetSpeaker(speaker).SetType(sessionpublishedversion.Type(sessionType)).
+		SetTitle(title).SetSpeaker(speaker).SetType(sessionpublishedversion.Type(configuration.sessionType)).
 		SetAudienceVisibility(sessionpublishedversion.AudienceVisibility(audience)).
 		SetPublicDetails(publicDetails).SetCrewNotes(crewNotes).
 		SetPlannedStart(plannedStart).SetPlannedEnd(plannedEnd).
@@ -831,8 +830,8 @@ func (transaction *CommandTx) publishSessionFacts(ctx context.Context, id int, c
 		SetStartBoundary(sessionpublishedversion.StartBoundary(startBoundary)).
 		SetEndBoundary(sessionpublishedversion.EndBoundary(endBoundary)).SetCreatedAt(now).
 		AddLaneIDs(laneIDs...).AddLocationIDs(locationIDs...).AddTrackIDs(trackIDs...)
-	setPresentationPublishedFields(create, uploadDeadline)
-	setCompetitionPublishedFields(create, submissionDeadline, entryDefaultDisposition)
+	setPresentationPublishedFields(create, configuration.uploadDeadline)
+	setCompetitionPublishedFields(create, configuration.submissionDeadline, configuration.entryDefaultDisposition)
 	if _, err = create.Save(ctx); err != nil {
 		return opaqueError("publish Session fact version", err)
 	}
