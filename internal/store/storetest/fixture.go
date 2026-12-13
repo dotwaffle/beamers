@@ -63,6 +63,88 @@ func SetDraftChangeBefore(ctx context.Context, path string, changeID int, before
 	})
 }
 
+// SetSessionDraftMinimumDuration replaces the minimum duration of one
+// Session Draft, so a test can hold a Session Draft that breaks a Session
+// rule, as data from before the rule can.
+func SetSessionDraftMinimumDuration(ctx context.Context, path string, sessionID, seconds int) error {
+	if sessionID <= 0 {
+		return errors.New("session ID must be positive")
+	}
+	return updateOneRow(ctx, path, "set Session Draft minimum duration",
+		"UPDATE session_drafts SET minimum_duration_seconds = ? WHERE session_id = ?", seconds, sessionID)
+}
+
+// DeleteRundown removes the Rundown of one Event that has no Draft
+// structure, as an Event from before Event creation made its Rundown.
+func DeleteRundown(ctx context.Context, path string, eventID int) error {
+	if eventID <= 0 {
+		return errors.New("event ID must be positive")
+	}
+	return updateOneRow(ctx, path, "delete Rundown", "DELETE FROM rundowns WHERE event_id = ?", eventID)
+}
+
+// SetDraftChangeFact rewrites one Draft change as a change of another fact
+// with another after value, recorded at another Draft revision. A test
+// uses it to hold a legacy whole-list membership change, which a Draft
+// edit no longer records, or changes whose revision order differs from
+// their ID order.
+func SetDraftChangeFact(ctx context.Context, path string, changeID int, factKey, after string, revision int) error {
+	if changeID <= 0 || revision <= 0 {
+		return errors.New("draft change ID and revision must be positive")
+	}
+	return updateOneRow(ctx, path, "set Draft change fact",
+		"UPDATE draft_changes SET fact_key = ?, revision = ?, payload_json = json_set(payload_json, '$.after', json(?)) WHERE id = ?",
+		factKey, revision, after, changeID)
+}
+
+// RetireLatestPublishedVersion marks the latest Published version of one
+// Lane, Location or Track retired.
+func RetireLatestPublishedVersion(ctx context.Context, path, targetType string, id int) error {
+	table := map[string]string{
+		"Lane": "lane", "Location": "location", "Track": "track",
+	}[targetType]
+	if table == "" || id <= 0 {
+		return errors.New("retire needs a Lane, Location or Track ID")
+	}
+	versions := table + "_published_versions"
+	return updateOneRow(ctx, path, "retire Published version",
+		"UPDATE "+versions+" SET retired = true WHERE id = (SELECT id FROM "+versions+
+			" WHERE "+table+"_id = ? ORDER BY published_revision DESC LIMIT 1)", id)
+}
+
+// SetLatestPublishedSessionFact replaces the title or the minimum duration
+// of the latest Published version of one Session, so a test can hold a
+// Published Session that breaks a Session rule, as data from before the
+// rule can.
+func SetLatestPublishedSessionFact(ctx context.Context, path string, sessionID int, column string, value any) error {
+	if column != "title" && column != "minimum_duration_seconds" {
+		return errors.New("only title and minimum_duration_seconds can be set")
+	}
+	if sessionID <= 0 {
+		return errors.New("session ID must be positive")
+	}
+	return updateOneRow(ctx, path, "set Published Session fact",
+		"UPDATE session_published_versions SET "+column+" = ? WHERE id = (SELECT id FROM session_published_versions"+
+			" WHERE session_id = ? ORDER BY published_revision DESC LIMIT 1)", value, sessionID)
+}
+
+func updateOneRow(ctx context.Context, path, action, statement string, arguments ...any) error {
+	return mutateSchema(path, func(database *sql.DB) error {
+		result, err := database.ExecContext(ctx, statement, arguments...)
+		if err != nil {
+			return fmt.Errorf("%s: %w", action, err)
+		}
+		updated, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("read %s count: %w", action, err)
+		}
+		if updated != 1 {
+			return fmt.Errorf("%s: changed %d rows", action, updated)
+		}
+		return nil
+	})
+}
+
 // MarkSchemaNewer makes an initialized fixture newer than the executable.
 func MarkSchemaNewer(ctx context.Context, path string) error {
 	return mutateSchema(path, func(database *sql.DB) error {

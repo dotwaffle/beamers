@@ -15,7 +15,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/command"
 	"github.com/dotwaffle/beamers/internal/displayviews"
 	"github.com/dotwaffle/beamers/internal/events"
-	"github.com/dotwaffle/beamers/internal/rundown"
+	"github.com/dotwaffle/beamers/internal/sessionrules"
 	"github.com/dotwaffle/beamers/internal/store"
 )
 
@@ -289,13 +289,14 @@ func structuralBlockers(state store.ActivationPreflightState) []Finding {
 		}
 	}
 	for _, session := range state.PublishedRundown.Sessions {
-		if !validPublishedSession(session) {
+		structure, membership := classifyViolations(publishedSessionViolations(session))
+		if structure {
 			blockers = append(blockers, Finding{
 				Code:    "published_structure_invalid",
 				Message: fmt.Sprintf("Session %d contains invalid Published state", session.ID),
 			})
 		}
-		if len(session.LaneIDs) == 0 || len(session.LocationIDs) == 0 {
+		if membership {
 			blockers = append(blockers, Finding{
 				Code:    "published_reference_invalid",
 				Message: fmt.Sprintf("Session %d requires a Lane and Location", session.ID),
@@ -330,22 +331,46 @@ func structuralBlockers(state store.ActivationPreflightState) []Finding {
 	return blockers
 }
 
-func validPublishedSession(session store.PublishedSession) bool {
-	const maximumDurationSeconds = int64((1<<63 - 1) / time.Second)
-	if int64(session.MinimumDurationSeconds) > maximumDurationSeconds {
-		return false
+// publishedSessionViolations applies the Session rules to one Published
+// Session.
+func publishedSessionViolations(session store.PublishedSession) []sessionrules.Violation {
+	return sessionrules.Validate(sessionrules.Session{
+		Title: session.Title, Speaker: session.Speaker, Type: session.Type,
+		AudienceVisibility: session.AudienceVisibility,
+		PublicDetails:      session.PublicDetails, CrewNotes: session.CrewNotes,
+		PlannedStart: session.PlannedStart, PlannedEnd: session.PlannedEnd,
+		TimingPolicy:    session.TimingPolicy,
+		MinimumDuration: minimumDuration(session.MinimumDurationSeconds),
+		StartBoundary:   session.StartBoundary, EndBoundary: session.EndBoundary,
+		UploadDeadline: session.UploadDeadline, SubmissionDeadline: session.SubmissionDeadline,
+		EntryDefault: session.EntryDefaultDisposition,
+		LaneCount:    len(session.LaneIDs), LocationCount: len(session.LocationIDs),
+	})
+}
+
+// minimumDuration converts seconds to a duration. A value that a duration
+// cannot hold becomes a negative duration, which the rules refuse, so the
+// other rules still run.
+func minimumDuration(seconds int) time.Duration {
+	const maximumSeconds = int64((1<<63 - 1) / time.Second)
+	if int64(seconds) > maximumSeconds {
+		return -1
 	}
-	return rundown.ValidateSessionScalars(rundown.SessionDraftInput{
-		Title: session.Title, Speaker: session.Speaker, Type: rundown.SessionType(session.Type),
-		AudienceVisibility: rundown.AudienceVisibility(session.AudienceVisibility),
-		PlannedStart:       session.PlannedStart, PlannedEnd: session.PlannedEnd,
-		TimingPolicy:       rundown.TimingPolicy(session.TimingPolicy),
-		MinimumDuration:    time.Duration(session.MinimumDurationSeconds) * time.Second,
-		StartBoundary:      rundown.Boundary(session.StartBoundary),
-		EndBoundary:        rundown.Boundary(session.EndBoundary),
-		SubmissionDeadline: session.SubmissionDeadline,
-		EntryDefault:       rundown.EntryDisposition(session.EntryDefaultDisposition),
-	}) == nil
+	return time.Duration(seconds) * time.Second
+}
+
+// classifyViolations reports whether the violations break a scalar rule,
+// which is a structure blocker, and whether they break a membership rule,
+// which is a reference blocker.
+func classifyViolations(violations []sessionrules.Violation) (structure, membership bool) {
+	for _, violation := range violations {
+		if sessionrules.Membership(violation.Rule) {
+			membership = true
+		} else {
+			structure = true
+		}
+	}
+	return structure, membership
 }
 
 func operationalWarnings(state store.ActivationPreflightState, now time.Time) []Finding {

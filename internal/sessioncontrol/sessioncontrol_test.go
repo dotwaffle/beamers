@@ -39,6 +39,12 @@ func TestValidateLiveDetailFieldsGuardsEveryCorrectableFact(t *testing.T) {
 			},
 		},
 		{
+			name: "title with a control character",
+			input: CorrectLiveDetailsInput{
+				Title: "Opening\nTalk", UpdateFields: []string{"title"},
+			},
+		},
+		{
 			name: "overlong speaker",
 			input: CorrectLiveDetailsInput{
 				Speaker: strings.Repeat("s", 201), UpdateFields: []string{"speaker"},
@@ -236,4 +242,29 @@ func replayedRejection(t *testing.T, rejection store.CommandRejection) error {
 		t.Fatalf("decode stored rejection = %v, want a rejected command", decoded)
 	}
 	return decoded
+}
+
+// TestCorrectionRuleRefusalSurvivesReplay pins that a replayed Session
+// rule refusal of a Live Detail Correction restores its details, and that
+// a refusal recorded without details still restores its sentinel.
+func TestCorrectionRuleRefusalSurvivesReplay(t *testing.T) {
+	t.Parallel()
+	details, err := json.Marshal(LiveDetailRuleError{
+		SessionID: 7, Rule: "planned_time", Facts: []string{"planned_end", "planned_start"}, Message: "must be after planned_start",
+	})
+	if err != nil {
+		t.Fatalf("encode refusal details: %v", err)
+	}
+	restored := restoreCorrectionRejection(replayedRejection(t, store.CommandRejection{
+		Code: "live_detail_fields_invalid", Details: details,
+	}))
+	var refused *LiveDetailRuleError
+	if !errors.Is(restored, ErrLiveDetailFields) || !errors.As(restored, &refused) ||
+		refused.SessionID != 7 || refused.Rule != "planned_time" || len(refused.Facts) != 2 {
+		t.Fatalf("replayed rule refusal = %v, want its details", restored)
+	}
+	restored = restoreCorrectionRejection(replayedRejection(t, store.CommandRejection{Code: "live_detail_fields_invalid"}))
+	if !errors.Is(restored, ErrLiveDetailFields) || errors.As(restored, &refused) {
+		t.Fatalf("replayed refusal without details = %v, want %v", restored, ErrLiveDetailFields)
+	}
 }

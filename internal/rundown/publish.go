@@ -143,7 +143,7 @@ func (queries *Queries) PublishPreview(
 	if err != nil {
 		return PublishPreview{}, err
 	}
-	preview, err := formPublishPreview(state, input.ChangeIDs)
+	preview, err := formPublishPreview(state, input.ChangeIDs, true)
 	if err != nil {
 		return PublishPreview{}, err
 	}
@@ -203,7 +203,7 @@ func (commands *Commands) Publish(
 			if loadErr != nil {
 				return command.Execution[PublishResult]{}, loadErr
 			}
-			preview, previewErr := formPublishPreview(state, input.Confirmation.ChangeIDs)
+			preview, previewErr := formPublishPreview(state, input.Confirmation.ChangeIDs, false)
 			if previewErr != nil || len(preview.ValidationFailures) > 0 || !confirmationMatches(input.Confirmation, preview) {
 				return publishRejection(rejection{Code: "stale_preview", Message: ErrStalePreview.Error()})
 			}
@@ -266,7 +266,11 @@ func publishRejectionError(rejected rejection) error {
 	}
 }
 
-func formPublishPreview(state store.PublishState, requested []int) (PublishPreview, error) {
+// formPublishPreview forms the Preview of the requested changes. With
+// explain, each Session failure also names the changes that fix it. A
+// Publish needs only to know whether the Preview fails, so it does not
+// explain.
+func formPublishPreview(state store.PublishState, requested []int, explain bool) (PublishPreview, error) {
 	preview := PublishPreview{
 		DraftRevision: state.DraftRevision, PublishedRevision: state.PublishedRevision,
 	}
@@ -386,7 +390,7 @@ func formPublishPreview(state store.PublishState, requested []int) (PublishPrevi
 	}
 	sort.Strings(preview.AffectedStructure)
 	preview.Fingerprint = command.PayloadHash(fingerprintValues...)
-	failures, err := state.SessionFailures(changeIDs)
+	failures, err := state.SessionFailures(changeIDs, explain)
 	if err != nil {
 		return PublishPreview{}, err
 	}

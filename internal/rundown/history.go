@@ -59,13 +59,7 @@ func (commands *Commands) changeDraftHistory(
 		Authorization: command.Authorization{
 			Facts: authz.Event(input.EventID), Refusals: rundownAuthorizationRejections,
 		},
-		Replay: func(original string) (EditDraftResult, error) {
-			var result EditDraftResult
-			if decodeErr := json.Unmarshal([]byte(original), &result); decodeErr != nil {
-				return EditDraftResult{}, errors.New("decode Draft history outcome")
-			}
-			return result, nil
-		},
+		Replay: decodeDraftHistoryOutcome,
 		Apply: func(transaction *store.CommandTx) (command.Execution[EditDraftResult], error) {
 			params := store.DraftHistoryParams{EventID: input.EventID, ActorAccountID: actor.ID,
 				ExpectedDraftRevision: input.ExpectedDraftRevision, ChangeIDs: input.ChangeIDs, Now: identity.Now}
@@ -75,6 +69,11 @@ func (commands *Commands) changeDraftHistory(
 				stored, historyErr = transaction.RevertDraftChange(actor.Context(ctx), params)
 			} else {
 				stored, historyErr = transaction.DiscardDraftChanges(actor.Context(ctx), params)
+			}
+			if ruleErr, broken := errors.AsType[*store.SessionRuleError](historyErr); broken {
+				// The store refuses a rule breach before its first write, so
+				// the command records the refusal.
+				return editDraftRejection(sessionRuleRejection(ruleErr, ""))
 			}
 			if errors.Is(historyErr, store.ErrDraftReference) {
 				// The error rolls the command back, so it writes nothing.
@@ -91,4 +90,22 @@ func (commands *Commands) changeDraftHistory(
 			return command.Success(result, string(encoded)), nil
 		},
 	})
+}
+
+// decodeDraftHistoryOutcome replays a Draft history receipt. A success
+// receipt holds the bare result. A refusal receipt holds the outcome
+// envelope that a Draft edit records.
+func decodeDraftHistoryOutcome(original string) (EditDraftResult, error) {
+	var outcome editDraftOutcome
+	if err := json.Unmarshal([]byte(original), &outcome); err != nil {
+		return EditDraftResult{}, errors.New("decode Draft history outcome")
+	}
+	if outcome.Rejection != nil {
+		return EditDraftResult{}, rejectionError(*outcome.Rejection)
+	}
+	var result EditDraftResult
+	if err := json.Unmarshal([]byte(original), &result); err != nil {
+		return EditDraftResult{}, errors.New("decode Draft history outcome")
+	}
+	return result, nil
 }

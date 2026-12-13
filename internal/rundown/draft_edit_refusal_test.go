@@ -10,17 +10,23 @@ import (
 )
 
 // refusedEdit runs a Draft edit that must be refused and asserts that it
-// returns the references validation error and leaves the Draft revision,
-// the Draft history, and the Session unchanged.
-func (harness *discardHarness) refusedEdit(input rundown.EditDraftInput) {
+// returns a validation error of the field and leaves the Draft revision,
+// the Draft history, and the Session unchanged. A Session rule refusal
+// names a Session field and the Session. Unknown or malformed structure
+// keeps the references field.
+func (harness *discardHarness) refusedEdit(field string, input rundown.EditDraftInput) {
 	harness.t.Helper()
 	revision, statuses, before := harness.revision(), harness.historyStatuses(), harness.draftSession()
 	input.EventID = harness.eventID
 	input.ExpectedDraftRevision = revision
 	_, err := harness.commands.EditDraft(harness.t.Context(), harness.actor, input)
 	var invalid *rundown.ValidationError
-	if !errors.As(err, &invalid) || invalid.Field != "references" {
-		harness.t.Fatalf("refused Draft edit = %v, want a references validation error", err)
+	if !errors.As(err, &invalid) || invalid.Field != field {
+		harness.t.Fatalf("refused Draft edit = %v, want a %s validation error", err, field)
+	}
+	if field != "references" && (invalid.SessionID != harness.targetID || invalid.Rule == "") {
+		harness.t.Errorf("refused Draft edit names Session %d and rule %q, want Session %d and its rule",
+			invalid.SessionID, invalid.Rule, harness.targetID)
 	}
 	if after := harness.revision(); after != revision {
 		harness.t.Errorf("Draft revision after the refused edit = %d, want %d", after, revision)
@@ -73,14 +79,14 @@ func TestARefusedDraftEditWritesNothing(t *testing.T) {
 				ID: harness.targetID, RemoveLanes: []rundown.TargetRef{{ID: first}}, UpdateFields: []string{"remove_lanes"},
 			}},
 		}
-		harness.refusedEdit(removal)
+		harness.refusedEdit("sessions.lanes", removal)
 		// With a second Lane the removal is valid, so only the recorded
 		// rejection refuses the same command again.
 		harness.addSecondLane()
 		removal.EventID, removal.ExpectedDraftRevision = harness.eventID, harness.revision()-1
 		_, err := harness.commands.EditDraft(t.Context(), harness.actor, removal)
 		var invalid *rundown.ValidationError
-		if !errors.As(err, &invalid) || invalid.Field != "references" {
+		if !errors.As(err, &invalid) || invalid.Field != "sessions.lanes" || invalid.SessionID != harness.targetID {
 			t.Errorf("retry of the refused edit = %v, want its recorded rejection", err)
 		}
 		if lanes := harness.draftSession().LaneIDs; !slices.Contains(lanes, first) {
@@ -91,7 +97,7 @@ func TestARefusedDraftEditWritesNothing(t *testing.T) {
 		harness := newSessionTypeHarness(t)
 		first := harness.draftSession().LaneIDs[0]
 		second := harness.addSecondLane()
-		harness.refusedEdit(rundown.EditDraftInput{
+		harness.refusedEdit("sessions.lanes", rundown.EditDraftInput{
 			CommandID: harness.commandID("remove-both-lanes"),
 			Sessions: []rundown.SessionDraftInput{
 				{ID: harness.targetID, RemoveLanes: []rundown.TargetRef{{ID: first}}, UpdateFields: []string{"remove_lanes"}},
@@ -101,7 +107,7 @@ func TestARefusedDraftEditWritesNothing(t *testing.T) {
 	})
 	t.Run("clear the deadline in a second update of the Session", func(t *testing.T) {
 		harness := newSessionTypeHarness(t)
-		harness.refusedEdit(rundown.EditDraftInput{
+		harness.refusedEdit("sessions.submission_deadline", rundown.EditDraftInput{
 			CommandID: harness.commandID("competition-without-deadline"),
 			Sessions: []rundown.SessionDraftInput{
 				{
@@ -115,7 +121,7 @@ func TestARefusedDraftEditWritesNothing(t *testing.T) {
 	})
 	t.Run("select a Lane change without a Lane", func(t *testing.T) {
 		harness := newSessionTypeHarness(t)
-		harness.refusedEdit(rundown.EditDraftInput{
+		harness.refusedEdit("references", rundown.EditDraftInput{
 			CommandID: harness.commandID("empty-lane-change"),
 			Sessions: []rundown.SessionDraftInput{{
 				ID: harness.targetID, Title: "Retitled", UpdateFields: []string{"title", "add_lanes"},
@@ -131,7 +137,7 @@ func TestARefusedDraftEditWritesNothing(t *testing.T) {
 			harness := newSessionTypeHarness(t)
 			input.CommandID = harness.commandID("unknown-target")
 			input.Sessions = []rundown.SessionDraftInput{{ID: harness.targetID, Title: "Retitled", UpdateFields: []string{"title"}}}
-			harness.refusedEdit(input)
+			harness.refusedEdit("references", input)
 		})
 	}
 }

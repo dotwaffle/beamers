@@ -170,11 +170,15 @@ func (commands *Commands) ImportCSV(
 			}
 			normalized, validationErr := ValidateEditDraft(draftInput)
 			if validationErr != nil {
-				var invalid *ValidationError
-				_ = errors.As(validationErr, &invalid)
-				return rejectCSVImport(rejection{Code: "validation", Field: invalid.Field, Message: invalid.Message})
+				return rejectCSVImport(validationRejection(validationErr))
 			}
 			stored, editErr := transaction.EditDraft(actor.Context(ctx), EditDraftParams(actor.ID, normalized, identity.Now))
+			if ruleErr, broken := errors.AsType[*store.SessionRuleError](editErr); broken {
+				return rejectCSVImport(sessionRuleRejection(ruleErr, importRuleAdvice(ruleErr)))
+			}
+			if errors.Is(editErr, store.ErrDraftReference) {
+				return rejectCSVImport(draftReferenceRejection)
+			}
 			if editErr != nil {
 				return command.Execution[CSVImportResult]{}, editErr
 			}
@@ -191,6 +195,19 @@ func (commands *Commands) ImportCSV(
 			return command.Success(result, string(encoded)), nil
 		},
 	})
+}
+
+// importRuleAdvice tells the operator to fix an existing Session on the
+// Planning page. An import can apply only a title, speaker, public details
+// or audience visibility update to an existing Session. The preview marks
+// a change of any other field as a conflict that the import cannot apply.
+// Each applied value passes its single-field rule. So a rule that such a
+// Session breaks reads facts that the import cannot change.
+func importRuleAdvice(ruleErr *store.SessionRuleError) string {
+	if ruleErr.SessionID <= 0 {
+		return ""
+	}
+	return "fix Session " + strconv.Quote(ruleErr.Title) + " on the Planning page before this import"
 }
 
 func rejectCSVImport(rejected rejection) (command.Execution[CSVImportResult], error) {

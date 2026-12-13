@@ -73,6 +73,11 @@ func (transaction *CommandTx) changeDraftHistory(ctx context.Context, params Dra
 	if len(changes) != len(params.ChangeIDs) {
 		return EditDraftResult{}, ErrDraftRevisionConflict
 	}
+	// The command records a rule refusal together with the writes made
+	// before it, so the rule check runs before the first write.
+	if ruleErr := transaction.validateHistorySessions(ctx, changes); ruleErr != nil {
+		return EditDraftResult{}, ruleErr
+	}
 	nextRevision := current.DraftRevision + 1
 	updated, err := transaction.transaction.Rundown.UpdateOneID(current.ID).
 		Where(rundown.DraftRevisionEQ(current.DraftRevision)).SetDraftRevision(nextRevision).Save(ctx)
@@ -94,12 +99,9 @@ func (transaction *CommandTx) changeDraftHistory(ctx context.Context, params Dra
 		if change.TargetType == draftTargetSession {
 			sessionIDs[change.TargetID] = struct{}{}
 		}
-		var evidence struct {
-			Before json.RawMessage `json:"before"`
-			After  json.RawMessage `json:"after"`
-		}
-		if err = json.Unmarshal([]byte(change.PayloadJSON), &evidence); err != nil || len(evidence.Before) == 0 || string(evidence.Before) == "null" {
-			return EditDraftResult{}, ErrDraftChangeIrreversible
+		before, beforeErr := reversibleBefore(change)
+		if beforeErr != nil {
+			return EditDraftResult{}, beforeErr
 		}
 		if currentErr := transaction.requireCurrentDraftEvidence(ctx, change); currentErr != nil {
 			return EditDraftResult{}, currentErr
@@ -110,7 +112,7 @@ func (transaction *CommandTx) changeDraftHistory(ctx context.Context, params Dra
 		if currentErr != nil {
 			return EditDraftResult{}, currentErr
 		}
-		if applyErr := transaction.draftFacts().apply(ctx, change.TargetType, change.TargetID, change.FactKey, evidence.Before); applyErr != nil {
+		if applyErr := transaction.draftFacts().apply(ctx, change.TargetType, change.TargetID, change.FactKey, before); applyErr != nil {
 			return EditDraftResult{}, applyErr
 		}
 		if !revert {
@@ -127,18 +129,18 @@ func (transaction *CommandTx) changeDraftHistory(ctx context.Context, params Dra
 		inverse, inverseErr := transaction.recordNamedFactChange(ctx, EditDraftParams{
 			EventID: params.EventID, ActorAccountID: params.ActorAccountID, Now: params.Now,
 		}, edit.ID, nextRevision, "Revert"+change.TargetType, change.TargetType, change.TargetID, change.FactKey,
-			currentFact, evidence.Before)
+			currentFact, before)
 		if inverseErr != nil {
 			return EditDraftResult{}, inverseErr
 		}
-		if dependencyErr := transaction.restoreMembershipDependency(ctx, inverse, evidence.Before); dependencyErr != nil {
+		if dependencyErr := transaction.restoreMembershipDependency(ctx, inverse, before); dependencyErr != nil {
 			return EditDraftResult{}, dependencyErr
 		}
 		baseline, baselineErr := transaction.publishedDraftFact(ctx, change)
 		if baselineErr != nil {
 			return EditDraftResult{}, baselineErr
 		}
-		if len(baseline) > 0 && bytes.Equal(baseline, evidence.Before) {
+		if len(baseline) > 0 && bytes.Equal(baseline, before) {
 			inverse, inverseErr = transaction.transaction.DraftChange.UpdateOne(inverse).
 				SetStatus(draftchange.StatusReverted).Save(ctx)
 			if inverseErr != nil {
@@ -148,28 +150,120 @@ func (transaction *CommandTx) changeDraftHistory(ctx context.Context, params Dra
 		result.Changes = append(result.Changes, draftChangeResult(inverse))
 	}
 	for sessionID := range sessionIDs {
-		if validationErr := transaction.validateSessionDraft(ctx, sessionID); validationErr != nil {
+		if validationErr := transaction.requireRestoredSessionDraft(ctx, sessionID); validationErr != nil {
 			return EditDraftResult{}, validationErr
 		}
 	}
 	return result, nil
 }
 
-// validateSessionDraft refuses a Session Draft that a Draft edit would
-// refuse to make, with the error that the edit gives.
-func (transaction *CommandTx) validateSessionDraft(ctx context.Context, sessionID int) error {
-	state, err := transaction.transaction.SessionDraft.Query().Where(sessiondraft.SessionIDEQ(sessionID)).Only(ctx)
+// reversibleBefore returns the value that a change replaced. A change
+// without one, such as a creation, cannot be restored.
+func reversibleBefore(change *ent.DraftChange) (json.RawMessage, error) {
+	var evidence struct {
+		Before json.RawMessage `json:"before"`
+	}
+	if err := json.Unmarshal([]byte(change.PayloadJSON), &evidence); err != nil ||
+		len(evidence.Before) == 0 || string(evidence.Before) == "null" {
+		return nil, ErrDraftChangeIrreversible
+	}
+	return evidence.Before, nil
+}
+
+// historyProspect is a Session Draft as Revert or Discard leaves it.
+type historyProspect struct {
+	sessionID int
+	title     string
+	facts     sessionFacts
+}
+
+// historySessionProspects applies the restored value of each selected
+// Session change, in ID order as the writes do, to the stored Session
+// Draft. It returns the Sessions in the order that the changes first name
+// them.
+func historySessionProspects(
+	changes []*ent.DraftChange,
+	loadSession func(sessionID int) (sessionFacts, error),
+) ([]*historyProspect, error) {
+	byID := make(map[int]*historyProspect)
+	prospects := make([]*historyProspect, 0)
+	for _, change := range changes {
+		if change.TargetType != draftTargetSession {
+			continue
+		}
+		before, err := reversibleBefore(change)
+		if err != nil {
+			return nil, err
+		}
+		prospect, loaded := byID[change.TargetID]
+		if !loaded {
+			facts, loadErr := loadSession(change.TargetID)
+			if loadErr != nil {
+				return nil, loadErr
+			}
+			prospect = &historyProspect{sessionID: change.TargetID, title: facts.title, facts: facts}
+			byID[change.TargetID] = prospect
+			prospects = append(prospects, prospect)
+		}
+		if applyErr := prospect.facts.apply(change.FactKey, before); applyErr != nil {
+			return nil, applyErr
+		}
+	}
+	return prospects, nil
+}
+
+// validateHistorySessions refuses a Revert or Discard that would leave a
+// Session Draft that breaks the Session rules, with the error that a
+// Draft edit gives. It writes nothing.
+func (transaction *CommandTx) validateHistorySessions(ctx context.Context, changes []*ent.DraftChange) error {
+	prospects, err := historySessionProspects(changes, func(sessionID int) (sessionFacts, error) {
+		return transaction.loadSessionDraftFacts(ctx, sessionID)
+	})
+	if err != nil {
+		return err
+	}
+	for _, prospect := range prospects {
+		if ruleErr := sessionRuleError(prospect.sessionID, "", prospect.title, prospect.facts.rules()); ruleErr != nil {
+			return ruleErr
+		}
+	}
+	return nil
+}
+
+// requireRestoredSessionDraft checks a Session Draft after Revert or
+// Discard wrote it. The check before the writes refuses a rule breach, so
+// a breach here means that the two disagree. The error is opaque, so the
+// command rolls back and records nothing.
+func (transaction *CommandTx) requireRestoredSessionDraft(ctx context.Context, sessionID int) error {
+	facts, err := transaction.loadSessionDraftFacts(ctx, sessionID)
 	if err != nil {
 		return opaqueError("load restored Session Draft", err)
 	}
-	if configurationErr := sessionDraftConfigurationOf(state).validate(); configurationErr != nil {
-		return configurationErr
+	if ruleErr := sessionRuleError(sessionID, "", facts.title, facts.rules()); ruleErr != nil {
+		return opaqueError("check restored Session Draft", ruleErr)
 	}
-	laneCount, err := state.QueryLanes().Count(ctx)
+	return nil
+}
+
+// loadSessionDraftFacts loads one Session Draft with its Lane and
+// Location IDs.
+func (transaction *CommandTx) loadSessionDraftFacts(ctx context.Context, sessionID int) (sessionFacts, error) {
+	state, err := transaction.transaction.SessionDraft.Query().Where(sessiondraft.SessionIDEQ(sessionID)).Only(ctx)
+	if ent.IsNotFound(err) {
+		return sessionFacts{}, ErrDraftReference
+	}
 	if err != nil {
-		return opaqueError("count restored Session Draft Lanes", err)
+		return sessionFacts{}, opaqueError("load Session Draft", err)
 	}
-	return requireSessionDraftLane(laneCount)
+	laneIDs, err := state.QueryLanes().IDs(ctx)
+	if err != nil {
+		return sessionFacts{}, opaqueError("load Session Draft Lanes", err)
+	}
+	locationIDs, err := state.QueryLocations().IDs(ctx)
+	if err != nil {
+		return sessionFacts{}, opaqueError("load Session Draft Locations", err)
+	}
+	return sessionFactsOfDraft(state, laneIDs, locationIDs, nil), nil
 }
 
 func (transaction *CommandTx) restoreMembershipDependency(ctx context.Context, inverse *ent.DraftChange, restored json.RawMessage) error {

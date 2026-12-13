@@ -592,3 +592,48 @@ func TestKeepRecordedMovesTheMarkToTheMappedError(t *testing.T) {
 		}
 	}
 }
+
+// TestExecuteMarksADomainRejectionEnvelopeAsReplayed pins that a refusal
+// recorded in a domain envelope, under "rejection", is Recorded on the
+// first execution and Recorded and Replayed on replay, and that a replay
+// error of a success receipt is not.
+func TestExecuteMarksADomainRejectionEnvelopeAsReplayed(t *testing.T) {
+	storage, actorID, ctx, _ := openExecutionTestStore(t)
+	now := time.Date(2026, time.July, 22, 14, 0, 0, 0, time.UTC)
+	refused := errors.New("refused")
+	plan := func(commandID, outcome string, rejected bool) Plan[string] {
+		return Plan[string]{
+			Storage: storage,
+			Identity: store.CommandIdentity{
+				ActorAccountID: actorID, CommandID: commandID, PayloadHash: strings.Repeat("b", 64),
+				Action: "UpdateAccountProfile", TargetType: "Account", TargetID: "1", Now: now,
+			},
+			Authorization: Authorization{Facts: authz.Installation()},
+			Replay:        func(string) (string, error) { return "", refused },
+			Apply: func(*store.CommandTx) (Execution[string], error) {
+				if rejected {
+					return RejectEncoded("", outcome, refused), nil
+				}
+				return Success("done", outcome), nil
+			},
+		}
+	}
+	rejection := plan("executor-domain-rejection", `{"rejection":{"code":"validation"}}`, true)
+	for _, step := range []struct {
+		name     string
+		replayed bool
+	}{{"first execution", false}, {"replay", true}} {
+		_, err := Execute(ctx, rejection)
+		if !errors.Is(err, refused) || !Recorded(err) || Replayed(err) != step.replayed {
+			t.Errorf("%s: err = %v, Recorded = %t, Replayed = %t, want Recorded and Replayed %t",
+				step.name, err, Recorded(err), Replayed(err), step.replayed)
+		}
+	}
+	success := plan("executor-domain-success", `{"result":{}}`, false)
+	if _, err := Execute(ctx, success); err != nil {
+		t.Fatalf("success: %v", err)
+	}
+	if _, err := Execute(ctx, success); !errors.Is(err, refused) || Recorded(err) {
+		t.Errorf("replay error of a success receipt = %v, Recorded = %t, want not Recorded", err, Recorded(err))
+	}
+}

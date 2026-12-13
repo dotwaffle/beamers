@@ -15,6 +15,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/authz"
 	"github.com/dotwaffle/beamers/internal/command"
 	"github.com/dotwaffle/beamers/internal/results"
+	"github.com/dotwaffle/beamers/internal/sessionrules"
 	"github.com/dotwaffle/beamers/internal/sessiontarget"
 	"github.com/dotwaffle/beamers/internal/store"
 	"github.com/dotwaffle/beamers/internal/timingripple"
@@ -817,6 +818,13 @@ func (service *Service) CorrectLiveDetails(
 				Details: store.SessionDetails{Title: input.Title, Speaker: input.Speaker, PublicDetails: input.PublicDetails},
 				Now:     identity.Now,
 			})
+			if ruleErr, broken := errors.AsType[*store.SessionRuleError](correctionErr); broken {
+				// The store refuses a rule breach before its first write.
+				return correctionRejection(
+					Correction{}, store.LiveDetailCorrection{},
+					"live_detail_fields_invalid", liveDetailRuleError(ruleErr),
+				)
+			}
 			if correctionErr != nil {
 				code, rejected := rejectionCode(correctionErr)
 				if !rejected {
@@ -896,14 +904,17 @@ func validateLiveDetailFields(input CorrectLiveDetailsInput) error {
 		}
 		seen[field] = struct{}{}
 	}
-	if slices.Contains(input.UpdateFields, "title") && (input.Title == "" || utf8.RuneCountInString(input.Title) > 200) {
-		return ErrLiveDetailFields
-	}
-	if slices.Contains(input.UpdateFields, "speaker") && utf8.RuneCountInString(input.Speaker) > 200 {
-		return ErrLiveDetailFields
-	}
-	if slices.Contains(input.UpdateFields, "public_details") && utf8.RuneCountInString(input.PublicDetails) > 10000 {
-		return ErrLiveDetailFields
+	// The corrected values are the only facts that these rules read.
+	corrected := sessionrules.ValidateScalars(sessionrules.Session{
+		Title: input.Title, Speaker: input.Speaker, PublicDetails: input.PublicDetails,
+	})
+	for _, violation := range corrected {
+		if len(violation.Facts) == 1 && slices.Contains(input.UpdateFields, violation.Facts[0]) {
+			return &LiveDetailRuleError{
+				SessionID: input.SessionID, Rule: violation.Rule, Facts: violation.Facts,
+				Message: violation.Message, Corrected: true,
+			}
+		}
 	}
 	return nil
 }
@@ -1092,12 +1103,72 @@ func correctionRejection(
 		rejection.Details = encoded
 		returnErr = &RevisionConflictError{Current: current.State}
 	}
+	if ruleErr, broken := errors.AsType[*LiveDetailRuleError](reason); broken {
+		encoded, err := json.Marshal(ruleErr)
+		if err != nil {
+			return command.Execution[Correction]{}, errors.Join(reason, errors.New("encode Session rule refusal"))
+		}
+		rejection.Details = encoded
+	}
 	return command.Reject(current, rejection, returnErr), nil
 }
 
 func restoreCorrectionRejection(err error) error {
+	var rejected *store.RejectedCommandError
+	if errors.As(err, &rejected) && rejected.Rejection.Code == "live_detail_fields_invalid" &&
+		len(rejected.Rejection.Details) > 0 {
+		var ruleErr LiveDetailRuleError
+		if decodeErr := json.Unmarshal(rejected.Rejection.Details, &ruleErr); decodeErr != nil {
+			return errors.New("decode Session rule refusal")
+		}
+		return &ruleErr
+	}
 	_, restored := restoreRejected(err)
 	return restored
+}
+
+// LiveDetailRuleError refuses a Live Detail Correction that breaks a
+// Session rule. It names the Session, the first rule that it breaks and
+// the facts that the rule reads. Corrected reports that a corrected value
+// breaks the rule. Otherwise the Session Draft with the correction breaks
+// it, and the Draft must be fixed first. errors.Is matches
+// ErrLiveDetailFields.
+type LiveDetailRuleError struct {
+	SessionID int      `json:"session_id"`
+	Rule      string   `json:"rule"`
+	Facts     []string `json:"facts"`
+	Message   string   `json:"message"`
+	Corrected bool     `json:"corrected,omitempty"`
+}
+
+// Fact returns the fact that the refusal names first.
+func (err *LiveDetailRuleError) Fact() string {
+	if len(err.Facts) > 0 {
+		return err.Facts[0]
+	}
+	return err.Rule
+}
+
+// Error implements error.
+func (err *LiveDetailRuleError) Error() string {
+	if err.Corrected {
+		return ErrLiveDetailFields.Error() + ": " + err.Fact() + " " + err.Message
+	}
+	return ErrLiveDetailFields.Error() + ": Session Draft " + err.Fact() + " " + err.Message
+}
+
+// Unwrap returns ErrLiveDetailFields.
+func (err *LiveDetailRuleError) Unwrap() error {
+	return ErrLiveDetailFields
+}
+
+func liveDetailRuleError(ruleErr *store.SessionRuleError) *LiveDetailRuleError {
+	refused := &LiveDetailRuleError{SessionID: ruleErr.SessionID}
+	if len(ruleErr.Violations) > 0 {
+		first := ruleErr.Violations[0]
+		refused.Rule, refused.Facts, refused.Message = first.Rule, first.Facts, first.Message
+	}
+	return refused
 }
 
 type sessionCommand struct {
