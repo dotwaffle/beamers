@@ -139,7 +139,7 @@ func (handlers authenticationHandlers) signIn(
 		writeAuthRateLimit(response, retryAfter)
 		return
 	}
-	session, err := handlers.service.SignIn(request.Context(), input.Name, input.Password, requestSessionPurpose(request))
+	session, err := handlers.service.Sessions().SignIn(request.Context(), input.Name, input.Password, requestSessionPurpose(request))
 	if errors.Is(err, auth.ErrAuthenticationBusy) {
 		handlers.limiter.release(clientKey, accountKey)
 		writeAuthRateLimit(response, time.Second)
@@ -178,7 +178,7 @@ func (handlers authenticationHandlers) session(
 		http.Error(response, "authentication required", http.StatusUnauthorized)
 		return
 	}
-	account, err := handlers.service.Authenticate(request.Context(), cookie.Value)
+	account, err := handlers.service.Sessions().Authenticate(request.Context(), cookie.Value)
 	if errors.Is(err, auth.ErrInvalidSession) {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
 		return
@@ -215,7 +215,7 @@ func (handlers authenticationHandlers) signOut(
 		return
 	}
 	for _, token := range sessionTokens(request) {
-		if err := handlers.service.SignOut(request.Context(), token); err != nil {
+		if err := handlers.service.Sessions().SignOut(request.Context(), token); err != nil {
 			handlers.logger.ErrorContext(
 				request.Context(),
 				"Account sign-out failed",

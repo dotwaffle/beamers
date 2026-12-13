@@ -139,7 +139,7 @@ func registerDiagnosticsRoutes(
 			http.Error(response, "authentication required", http.StatusUnauthorized)
 			return
 		}
-		actor, err := authentication.Authenticate(request.Context(), cookie.Value)
+		actor, err := authentication.Sessions().Authenticate(request.Context(), cookie.Value)
 		if err != nil {
 			http.Error(response, "authentication required", http.StatusUnauthorized)
 			return
@@ -189,7 +189,7 @@ func (handlers diagnosticHandlers) collect(
 			"error", capacityErr,
 		)
 	}
-	sessionCounts, sessionCountsErr := handlers.authentication.SessionCounts(ctx)
+	sessionCounts, sessionCountsErr := handlers.authentication.Sessions().SessionCounts(ctx)
 	if sessionCountsErr != nil {
 		handlers.logger.ErrorContext(
 			ctx,

@@ -140,7 +140,7 @@ func entriesProgramTestHandlers(t *testing.T) (entryHandlers, auth.Account, stri
 	if err != nil {
 		t.Fatalf("bootstrap Administrator: %v", err)
 	}
-	observer, err := authentication.Authenticate(t.Context(), session.Token)
+	observer, err := authentication.Sessions().Authenticate(t.Context(), session.Token)
 	if err != nil {
 		t.Fatalf("authenticate Administrator: %v", err)
 	}

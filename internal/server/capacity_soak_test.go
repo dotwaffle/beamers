@@ -1245,7 +1245,7 @@ func prepareCapacityFixture(tb testing.TB, envelope capacityEnvelope) capacityFi
 	); err != nil {
 		t.Fatalf("grant capacity Producer: %v", err)
 	}
-	actor, err := installation.Authentication().Authenticate(
+	actor, err := installation.Authentication().Sessions().Authenticate(
 		t.Context(),
 		session.Token,
 	)
@@ -1367,7 +1367,7 @@ func prepareCapacityFixture(tb testing.TB, envelope capacityEnvelope) capacityFi
 	if err != nil {
 		t.Fatalf("reopen capacity installation: %v", err)
 	}
-	actor, err = installation.Authentication().Authenticate(
+	actor, err = installation.Authentication().Sessions().Authenticate(
 		t.Context(),
 		session.Token,
 	)

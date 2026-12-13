@@ -24,7 +24,7 @@ func registerProofTestCredential(
 	rp := proofTestRelyingParty
 	authenticator := virtualwebauthn.NewAuthenticator()
 	credential := virtualwebauthn.NewCredential(virtualwebauthn.KeyTypeEC2)
-	registration, err := service.BeginWebAuthnRegistration(t.Context(), account, rp)
+	registration, err := service.Credentials().BeginWebAuthnRegistration(t.Context(), account, rp)
 	if err != nil {
 		t.Fatalf("begin WebAuthn registration: %v", err)
 	}
@@ -40,7 +40,7 @@ func registerProofTestCredential(
 		virtualwebauthn.RelyingParty{ID: rp.ID, Origin: rp.Origin, Name: rp.DisplayName},
 		authenticator, credential, *options,
 	)
-	if _, err = service.FinishWebAuthnRegistration(
+	if _, err = service.Credentials().FinishWebAuthnRegistration(
 		t.Context(), account, rp, registration.CeremonyID, "Security key", []byte(response),
 	); err != nil {
 		t.Fatalf("finish WebAuthn registration: %v", err)
@@ -87,7 +87,7 @@ func TestWebAuthnProofIsItsOwnCeremony(t *testing.T) {
 	}
 	begin := func() WebAuthnSignIn {
 		t.Helper()
-		begun, beginErr := service.BeginWebAuthnProof(
+		begun, beginErr := service.Credentials().BeginWebAuthnProof(
 			t.Context(), administrator, proofTestSession, AuthorityGrant, member.ID, rp,
 		)
 		if beginErr != nil {
@@ -98,16 +98,16 @@ func TestWebAuthnProofIsItsOwnCeremony(t *testing.T) {
 
 	// A proof ceremony does not finish as a sign-in.
 	begun := begin()
-	if _, err = service.FinishWebAuthnSignIn(
+	if _, err = service.Credentials().FinishWebAuthnSignIn(
 		t.Context(), rp, begun.CeremonyID, proofTestAssertion(t, authenticator, credential, begun), CrewSession); !errors.Is(err, ErrAuthenticationFailed) {
 		t.Fatalf("proof ceremony finished as a sign-in: %v", err)
 	}
 	// A sign-in ceremony does not finish as a proof.
-	signIn, err := service.BeginWebAuthnSignIn(t.Context(), administrator.Handle, rp)
+	signIn, err := service.Credentials().BeginWebAuthnSignIn(t.Context(), administrator.Handle, rp)
 	if err != nil {
 		t.Fatalf("begin WebAuthn sign-in: %v", err)
 	}
-	if err = service.FinishWebAuthnProof(
+	if err = service.Credentials().FinishWebAuthnProof(
 		t.Context(), administrator, proofTestSession, rp, signIn.CeremonyID,
 		proofTestAssertion(t, authenticator, credential, signIn),
 	); !errors.Is(err, ErrAuthenticationFailed) {
@@ -115,7 +115,7 @@ func TestWebAuthnProofIsItsOwnCeremony(t *testing.T) {
 	}
 	// Another session cannot finish the ceremony.
 	begun = begin()
-	if err = service.FinishWebAuthnProof(
+	if err = service.Credentials().FinishWebAuthnProof(
 		t.Context(), administrator, "another-session-token", rp, begun.CeremonyID,
 		proofTestAssertion(t, authenticator, credential, begun),
 	); !errors.Is(err, ErrAuthenticationFailed) {
@@ -125,7 +125,7 @@ func TestWebAuthnProofIsItsOwnCeremony(t *testing.T) {
 	other := administrator
 	other.ID = member.ID
 	begun = begin()
-	if err = service.FinishWebAuthnProof(
+	if err = service.Credentials().FinishWebAuthnProof(
 		t.Context(), other, proofTestSession, rp, begun.CeremonyID,
 		proofTestAssertion(t, authenticator, credential, begun),
 	); !errors.Is(err, ErrAuthenticationFailed) {
@@ -135,7 +135,7 @@ func TestWebAuthnProofIsItsOwnCeremony(t *testing.T) {
 	begun = begin()
 	stranger := virtualwebauthn.NewCredential(virtualwebauthn.KeyTypeEC2)
 	stranger.ID = credential.ID
-	if err = service.FinishWebAuthnProof(
+	if err = service.Credentials().FinishWebAuthnProof(
 		t.Context(), administrator, proofTestSession, rp, begun.CeremonyID,
 		proofTestAssertion(t, authenticator, stranger, begun),
 	); !errors.Is(err, ErrAuthenticationFailed) {
@@ -146,7 +146,7 @@ func TestWebAuthnProofIsItsOwnCeremony(t *testing.T) {
 	}
 
 	begun = begin()
-	if err = service.FinishWebAuthnProof(
+	if err = service.Credentials().FinishWebAuthnProof(
 		t.Context(), administrator, proofTestSession, rp, begun.CeremonyID,
 		proofTestAssertion(t, authenticator, credential, begun),
 	); err != nil {
@@ -163,7 +163,7 @@ func TestWebAuthnProofIsItsOwnCeremony(t *testing.T) {
 	}
 
 	// A member cannot start a proof.
-	if _, err = service.BeginWebAuthnProof(
+	if _, err = service.Credentials().BeginWebAuthnProof(
 		t.Context(), Account{ID: member.ID, Handle: member.Handle}, proofTestSession, AuthorityGrant, member.ID, rp,
 	); !errors.Is(err, ErrAdministratorRequired) {
 		t.Fatalf("proof by a non-Administrator error = %v, want %v", err, ErrAdministratorRequired)

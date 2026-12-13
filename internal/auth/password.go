@@ -19,25 +19,25 @@ import (
 
 // SignIn verifies an Account credential without distinguishing unknown,
 // disabled, and incorrect credentials.
-func (service *Service) SignIn(
+func (view SessionsService) SignIn(
 	ctx context.Context,
 	name, password string,
 	purpose SessionPurpose,
 ) (Session, error) {
 	ctx = systemactor.NewContext(ctx, systemactor.PublicVisitor)
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		return Session{}, ErrStorageDegraded
 	}
 	normalizedName, _, nameErr := normalizeAccountName(name)
-	credential, found, err := service.storage.FindAccountCredential(ctx, normalizedName)
+	credential, found, err := view.s.storage.FindAccountCredential(ctx, normalizedName)
 	if err != nil {
 		return Session{}, err
 	}
-	passwordHash := service.dummyHash
+	passwordHash := view.s.dummyHash
 	if found && nameErr == nil {
 		passwordHash = credential.PasswordHash
 	}
-	matches, err := service.comparePassword(passwordHash, password)
+	matches, err := view.s.comparePassword(passwordHash, password)
 	if errors.Is(err, ErrAuthenticationBusy) {
 		return Session{}, ErrAuthenticationBusy
 	}
@@ -47,8 +47,8 @@ func (service *Service) SignIn(
 	if nameErr != nil || !found || !matches {
 		return Session{}, ErrAuthenticationFailed
 	}
-	if service.storageState != nil {
-		prepareErr := service.storageState.PrepareEmergencyStorage(ctx)
+	if view.s.storageState != nil {
+		prepareErr := view.s.storageState.PrepareEmergencyStorage(ctx)
 		if prepareErr != nil {
 			if errors.Is(prepareErr, context.Canceled) ||
 				errors.Is(prepareErr, context.DeadlineExceeded) {
@@ -56,20 +56,20 @@ func (service *Service) SignIn(
 			}
 			return Session{}, ErrStorageDegraded
 		}
-		if service.storageDegraded() {
+		if view.s.storageDegraded() {
 			return Session{}, ErrStorageDegraded
 		}
 	}
 
-	token, err := service.newToken()
+	token, err := view.s.newToken()
 	if err != nil {
 		return Session{}, err
 	}
-	now := service.now().UTC()
-	expiresAt := now.Add(service.sessionTTL)
+	now := view.s.now().UTC()
+	expiresAt := now.Add(view.s.sessionTTL)
 	// Read the revocation count before storage. See cacheIssuedSession.
-	revocations := service.sessionRevocationCount()
-	revoked, err := service.storage.CreateAccountSession(
+	revocations := view.s.sessionRevocationCount()
+	revoked, err := view.s.storage.CreateAccountSession(
 		ctx,
 		credential.ID,
 		credential.PasswordHash,
@@ -85,7 +85,7 @@ func (service *Service) SignIn(
 		return Session{}, err
 	}
 	session := newSession(token, expiresAt, credential, purpose)
-	service.cacheIssuedSession(issuedSession{
+	view.s.cacheIssuedSession(issuedSession{
 		session: session, now: now, evicted: revoked, revocations: revocations,
 	})
 	return session, nil

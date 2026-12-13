@@ -15,13 +15,13 @@ import (
 // purpose is stored with the session.
 func TestPublicSessionHasNoCrewAuthority(t *testing.T) {
 	service, administrator := openHostTestService(t)
-	public, err := service.SignIn(
+	public, err := service.Sessions().SignIn(
 		t.Context(), administrator.Handle, "administrator password", PublicSession,
 	)
 	if err != nil {
 		t.Fatalf("public sign-in: %v", err)
 	}
-	crew, err := service.SignIn(
+	crew, err := service.Sessions().SignIn(
 		t.Context(), administrator.Handle, "administrator password", CrewSession,
 	)
 	if err != nil {
@@ -36,12 +36,12 @@ func TestPublicSessionHasNoCrewAuthority(t *testing.T) {
 
 	// The stored purpose decides, on a lookup from storage and from the cache.
 	for range 2 {
-		found, authErr := service.Authenticate(t.Context(), public.Token)
+		found, authErr := service.Sessions().Authenticate(t.Context(), public.Token)
 		if authErr != nil || found.ID != administrator.ID || found.Administrator ||
 			len(found.EventRoles) != 0 {
 			t.Fatalf("public session Account = %+v, %v; want an attendee", found, authErr)
 		}
-		found, authErr = service.Authenticate(t.Context(), crew.Token)
+		found, authErr = service.Sessions().Authenticate(t.Context(), crew.Token)
 		if authErr != nil || !found.Administrator {
 			t.Fatalf("Crew session Account = %+v, %v; want an Administrator", found, authErr)
 		}
@@ -49,17 +49,17 @@ func TestPublicSessionHasNoCrewAuthority(t *testing.T) {
 
 	// A Crew route refuses a public session, whatever cookie carried it.
 	crewRoute := RequireCrewSession(t.Context())
-	if _, err = service.Authenticate(crewRoute, public.Token); !errors.Is(err, ErrInvalidSession) {
+	if _, err = service.Sessions().Authenticate(crewRoute, public.Token); !errors.Is(err, ErrInvalidSession) {
 		t.Fatalf("public session on a Crew route error = %v, want %v", err, ErrInvalidSession)
 	}
-	if _, err = service.AuthenticatePreviouslyValidated(crewRoute, public.Token); !errors.Is(err, ErrInvalidSession) {
+	if _, err = service.Sessions().AuthenticatePreviouslyValidated(crewRoute, public.Token); !errors.Is(err, ErrInvalidSession) {
 		t.Fatalf("public session on a degraded-capable Crew route error = %v, want %v", err, ErrInvalidSession)
 	}
-	if _, err = service.Authenticate(crewRoute, crew.Token); err != nil {
+	if _, err = service.Sessions().Authenticate(crewRoute, crew.Token); err != nil {
 		t.Fatalf("Crew session on a Crew route: %v", err)
 	}
 	// The refusal does not end the public session.
-	if _, err = service.Authenticate(t.Context(), public.Token); err != nil {
+	if _, err = service.Sessions().Authenticate(t.Context(), public.Token); err != nil {
 		t.Fatalf("public session after a Crew route refused it: %v", err)
 	}
 }
@@ -75,14 +75,14 @@ func TestPublicSessionCannotChangeCredentialsOfACrewAccount(t *testing.T) {
 	); err != nil {
 		t.Fatalf("create Account: %v", err)
 	}
-	crewSession, err := service.SignIn(
+	crewSession, err := service.Sessions().SignIn(
 		t.Context(), administrator.Handle, "administrator password", PublicSession,
 	)
 	if err != nil {
 		t.Fatalf("public sign-in of the Administrator: %v", err)
 	}
 	// The lookup from storage and the session value agree.
-	withheld, err := service.Authenticate(t.Context(), crewSession.Token)
+	withheld, err := service.Sessions().Authenticate(t.Context(), crewSession.Token)
 	if err != nil || !withheld.CrewAuthorityWithheld || !crewSession.Account.CrewAuthorityWithheld {
 		t.Fatalf("public session of an Administrator = %+v, %v; want authority withheld", withheld, err)
 	}
@@ -92,16 +92,16 @@ func TestPublicSessionCannotChangeCredentialsOfACrewAccount(t *testing.T) {
 			_, changeErr := service.ReplaceRecoveryCodes(t.Context(), withheld, "replace-codes")
 			return changeErr
 		},
-		"remove password": func() error { return service.RemovePassword(t.Context(), withheld, "remove-password") },
+		"remove password": func() error { return service.Credentials().RemovePassword(t.Context(), withheld, "remove-password") },
 		"revoke passkey": func() error {
-			return service.RevokeWebAuthnCredential(t.Context(), withheld, 1, "revoke-passkey")
+			return service.Credentials().RevokeWebAuthnCredential(t.Context(), withheld, 1, "revoke-passkey")
 		},
 		"begin passkey registration": func() error {
-			_, changeErr := service.BeginWebAuthnRegistration(t.Context(), withheld, rp)
+			_, changeErr := service.Credentials().BeginWebAuthnRegistration(t.Context(), withheld, rp)
 			return changeErr
 		},
 		"finish passkey registration": func() error {
-			_, changeErr := service.FinishWebAuthnRegistration(
+			_, changeErr := service.Credentials().FinishWebAuthnRegistration(
 				t.Context(), withheld, rp, "ceremony", "key", []byte("{}"),
 			)
 			return changeErr
@@ -116,7 +116,7 @@ func TestPublicSessionCannotChangeCredentialsOfACrewAccount(t *testing.T) {
 		}
 	}
 
-	member, err := service.SignIn(t.Context(), "Mel Member", "member correct horse battery", PublicSession)
+	member, err := service.Sessions().SignIn(t.Context(), "Mel Member", "member correct horse battery", PublicSession)
 	if err != nil || member.Account.CrewAuthorityWithheld {
 		t.Fatalf("public sign-in of an attendee = %+v, %v; want nothing withheld", member, err)
 	}
@@ -130,33 +130,33 @@ func TestPublicSessionCannotChangeCredentialsOfACrewAccount(t *testing.T) {
 // public session to a Crew route.
 func TestDegradedStorageKeepsThePurposeOfACachedSession(t *testing.T) {
 	service, administrator := openHostTestService(t)
-	public, err := service.SignIn(
+	public, err := service.Sessions().SignIn(
 		t.Context(), administrator.Handle, "administrator password", PublicSession,
 	)
 	if err != nil {
 		t.Fatalf("public sign-in: %v", err)
 	}
-	crew, err := service.SignIn(
+	crew, err := service.Sessions().SignIn(
 		t.Context(), administrator.Handle, "administrator password", CrewSession,
 	)
 	if err != nil {
 		t.Fatalf("Crew sign-in: %v", err)
 	}
 	for _, token := range []string{public.Token, crew.Token} {
-		if _, err = service.AuthenticatePreviouslyValidated(t.Context(), token); err != nil {
+		if _, err = service.Sessions().AuthenticatePreviouslyValidated(t.Context(), token); err != nil {
 			t.Fatalf("validate session: %v", err)
 		}
 	}
 	degradeAfterWarmUp(service)
 	crewRoute := RequireCrewSession(t.Context())
-	if found, authErr := service.AuthenticatePreviouslyValidated(crewRoute, public.Token); authErr == nil {
+	if found, authErr := service.Sessions().AuthenticatePreviouslyValidated(crewRoute, public.Token); authErr == nil {
 		t.Fatalf("cached public session on a Crew route = %+v, want an error", found)
 	}
-	found, err := service.AuthenticatePreviouslyValidated(crewRoute, crew.Token)
+	found, err := service.Sessions().AuthenticatePreviouslyValidated(crewRoute, crew.Token)
 	if err != nil || !found.Administrator {
 		t.Fatalf("cached Crew session on a Crew route = %+v, %v", found, err)
 	}
-	found, err = service.AuthenticatePreviouslyValidated(t.Context(), public.Token)
+	found, err = service.Sessions().AuthenticatePreviouslyValidated(t.Context(), public.Token)
 	if err != nil || found.Administrator {
 		t.Fatalf("cached public session = %+v, %v; want an attendee", found, err)
 	}
@@ -170,7 +170,7 @@ func TestEachSessionCreationStoresItsPurpose(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create session: %v", err)
 		}
-		_, authErr := service.Authenticate(RequireCrewSession(t.Context()), session.Token)
+		_, authErr := service.Sessions().Authenticate(RequireCrewSession(t.Context()), session.Token)
 		if accepted := authErr == nil; accepted != (purpose == CrewSession) || session.Purpose != purpose {
 			t.Fatalf("session with purpose %d: Crew route accepted = %t, reported purpose %d",
 				purpose, accepted, session.Purpose)

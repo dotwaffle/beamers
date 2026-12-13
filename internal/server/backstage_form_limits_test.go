@@ -49,7 +49,7 @@ func openBackstageFormFixture(t *testing.T) backstageFormFixture {
 	application, administratorToken, installation, _ := newDiagnosticsTestApplication(
 		t, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
 	)
-	administrator, err := installation.Authentication().Authenticate(t.Context(), administratorToken)
+	administrator, err := installation.Authentication().Sessions().Authenticate(t.Context(), administratorToken)
 	if err != nil {
 		t.Fatalf("authenticate Administrator: %v", err)
 	}
@@ -69,7 +69,7 @@ func openBackstageFormFixture(t *testing.T) backstageFormFixture {
 	); err != nil {
 		t.Fatalf("grant form limit Producer: %v", err)
 	}
-	administrator, err = installation.Authentication().Authenticate(t.Context(), administratorToken)
+	administrator, err = installation.Authentication().Sessions().Authenticate(t.Context(), administratorToken)
 	if err != nil {
 		t.Fatalf("refresh form limit Producer: %v", err)
 	}

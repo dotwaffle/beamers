@@ -58,7 +58,7 @@ func purposeTestRoutes(t *testing.T, policy interfacePolicy) http.Handler {
 	}
 
 	signIn := func(response http.ResponseWriter, request *http.Request) {
-		session, signInErr := service.SignIn(
+		session, signInErr := service.Sessions().SignIn(
 			request.Context(), "Ada Admin", purposeTestPassword, requestSessionPurpose(request),
 		)
 		if signInErr != nil {
@@ -73,7 +73,7 @@ func purposeTestRoutes(t *testing.T, policy interfacePolicy) http.Handler {
 			http.Error(response, "no session cookie", http.StatusUnauthorized)
 			return
 		}
-		account, authErr := service.Authenticate(request.Context(), cookie.Value)
+		account, authErr := service.Sessions().Authenticate(request.Context(), cookie.Value)
 		if authErr != nil {
 			http.Error(response, "no session", http.StatusUnauthorized)
 			return

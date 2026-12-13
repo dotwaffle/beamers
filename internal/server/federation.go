@@ -131,7 +131,7 @@ func (handlers *federationHandlers) begin(
 			http.Error(response, "authentication required", http.StatusUnauthorized)
 			return
 		}
-		actor, err := handlers.authentication.Authenticate(request.Context(), cookie.Value)
+		actor, err := handlers.authentication.Sessions().Authenticate(request.Context(), cookie.Value)
 		if errors.Is(err, auth.ErrInvalidSession) {
 			http.Error(response, "authentication required", http.StatusUnauthorized)
 			return
@@ -259,7 +259,7 @@ func (handlers *federationHandlers) finishLink(
 		http.Error(response, "authentication required", http.StatusUnauthorized)
 		return
 	}
-	actor, err := handlers.authentication.Authenticate(request.Context(), cookie.Value)
+	actor, err := handlers.authentication.Sessions().Authenticate(request.Context(), cookie.Value)
 	if errors.Is(err, auth.ErrInvalidSession) || err == nil && actor.ID != flow.accountID {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
 		return
@@ -324,7 +324,7 @@ func (handlers *federationHandlers) finishProof(
 		return
 	}
 	sessionHash := sha256.Sum256([]byte(cookie.Value))
-	actor, err := handlers.authentication.Authenticate(request.Context(), cookie.Value)
+	actor, err := handlers.authentication.Sessions().Authenticate(request.Context(), cookie.Value)
 	if errors.Is(err, auth.ErrInvalidSession) || err == nil && (actor.ID != flow.accountID ||
 		subtle.ConstantTimeCompare(sessionHash[:], flow.proof.sessionHash[:]) != 1) {
 		http.Error(response, "authentication required", http.StatusUnauthorized)

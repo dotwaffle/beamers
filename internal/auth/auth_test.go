@@ -147,7 +147,7 @@ func TestOpenRegistrationSeparatesHandleFromDisplayName(t *testing.T) {
 	); err != nil {
 		t.Fatalf("register duplicate Display Name: %v", err)
 	}
-	session, err := service.SignIn(
+	session, err := service.Sessions().SignIn(
 		t.Context(),
 		"PAT",
 		"participant correct horse battery staple", CrewSession)
@@ -173,7 +173,7 @@ func TestOpenRegistrationSeparatesHandleFromDisplayName(t *testing.T) {
 	); !errors.Is(err, ErrRegistrationClosed) {
 		t.Fatalf("closed registration error = %v, want %v", err, ErrRegistrationClosed)
 	}
-	if _, err = service.SignIn(
+	if _, err = service.Sessions().SignIn(
 		t.Context(),
 		"pat",
 		"participant correct horse battery staple", CrewSession); err != nil {
@@ -199,7 +199,7 @@ func TestPublicProfileIsPrivateByDefaultAndDetachedOnDisable(t *testing.T) {
 	); profileErr != nil || found {
 		t.Fatalf("private Public Profile = found %t, %v", found, profileErr)
 	}
-	session, err := service.SignIn(
+	session, err := service.Sessions().SignIn(
 		t.Context(),
 		"profile-owner",
 		"profile correct horse battery staple", CrewSession)
@@ -207,7 +207,7 @@ func TestPublicProfileIsPrivateByDefaultAndDetachedOnDisable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sign in profile owner: %v", err)
 	}
-	authenticated, err := service.Authenticate(t.Context(), session.Token)
+	authenticated, err := service.Sessions().Authenticate(t.Context(), session.Token)
 	if err != nil || authenticated.Handle != "profile-owner" {
 		t.Fatalf("authenticated Profile owner = %+v, %v", authenticated, err)
 	}
@@ -267,7 +267,7 @@ func TestUpdateProfileReplayDoesNotRegressSessionCache(t *testing.T) {
 	); err != nil {
 		t.Fatalf("register replay owner: %v", err)
 	}
-	session, err := service.SignIn(
+	session, err := service.Sessions().SignIn(
 		t.Context(),
 		"replay-owner",
 		"replay correct horse battery staple", CrewSession)
@@ -275,7 +275,7 @@ func TestUpdateProfileReplayDoesNotRegressSessionCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sign in replay owner: %v", err)
 	}
-	authenticated, err := service.Authenticate(t.Context(), session.Token)
+	authenticated, err := service.Sessions().Authenticate(t.Context(), session.Token)
 	if err != nil {
 		t.Fatalf("authenticate replay owner: %v", err)
 	}
@@ -409,7 +409,7 @@ func TestAuthenticateUsesOnlyUnexpiredPreviouslyValidatedSessionDuringStorageFai
 	if err != nil {
 		t.Fatalf("bootstrap Administrator: %v", err)
 	}
-	validated, err := service.Authenticate(t.Context(), session.Token)
+	validated, err := service.Sessions().Authenticate(t.Context(), session.Token)
 	if err != nil {
 		t.Fatalf("validate Account session: %v", err)
 	}
@@ -427,7 +427,7 @@ func TestAuthenticateUsesOnlyUnexpiredPreviouslyValidatedSessionDuringStorageFai
 	if err != nil {
 		t.Fatalf("create unwarmed authentication service: %v", err)
 	}
-	if _, authenticateErr := unwarmed.AuthenticatePreviouslyValidated(
+	if _, authenticateErr := unwarmed.Sessions().AuthenticatePreviouslyValidated(
 		t.Context(),
 		strings.Repeat("A", len(session.Token)),
 	); !errors.Is(authenticateErr, ErrInvalidSession) {
@@ -437,7 +437,7 @@ func TestAuthenticateUsesOnlyUnexpiredPreviouslyValidatedSessionDuringStorageFai
 		t.Fatalf("storage probes for unknown session = %d, want 0", unwarmedState.prepareCalls)
 	}
 	unwarmedState.prepareErr = errors.New("command evidence unavailable")
-	if _, authenticateErr := unwarmed.AuthenticatePreviouslyValidated(
+	if _, authenticateErr := unwarmed.Sessions().AuthenticatePreviouslyValidated(
 		t.Context(),
 		session.Token,
 	); !errors.Is(authenticateErr, ErrStorageDegraded) {
@@ -449,7 +449,7 @@ func TestAuthenticateUsesOnlyUnexpiredPreviouslyValidatedSessionDuringStorageFai
 
 	signInState := &testStorageState{prepareErr: errors.New("command evidence unavailable")}
 	service.storageState = signInState
-	_, signInErr := service.SignIn(
+	_, signInErr := service.Sessions().SignIn(
 		t.Context(),
 		"Ada Admin",
 		"correct horse battery staple", CrewSession)
@@ -463,7 +463,7 @@ func TestAuthenticateUsesOnlyUnexpiredPreviouslyValidatedSessionDuringStorageFai
 
 	cachedState := &testStorageState{prepareErr: errors.New("command evidence unavailable")}
 	service.storageState = cachedState
-	cached, err := service.AuthenticatePreviouslyValidated(t.Context(), session.Token)
+	cached, err := service.Sessions().AuthenticatePreviouslyValidated(t.Context(), session.Token)
 	if err != nil || !reflect.DeepEqual(cached, validated) {
 		t.Fatalf("authenticate across newly detected failure = %+v, %v", cached, err)
 	}
@@ -472,17 +472,17 @@ func TestAuthenticateUsesOnlyUnexpiredPreviouslyValidatedSessionDuringStorageFai
 	}
 
 	service.storageState = staticStorageState(true)
-	if _, authenticateErr := service.Authenticate(
+	if _, authenticateErr := service.Sessions().Authenticate(
 		t.Context(),
 		session.Token,
 	); !errors.Is(authenticateErr, ErrStorageDegraded) {
 		t.Fatalf("ordinary authentication while degraded error = %v", authenticateErr)
 	}
-	cached, err = service.AuthenticatePreviouslyValidated(t.Context(), session.Token)
+	cached, err = service.Sessions().AuthenticatePreviouslyValidated(t.Context(), session.Token)
 	if err != nil || !reflect.DeepEqual(cached, validated) {
 		t.Fatalf("authenticate while degraded = %+v, %v", cached, err)
 	}
-	_, signInErr = service.SignIn(
+	_, signInErr = service.Sessions().SignIn(
 		t.Context(),
 		"Ada Admin",
 		"correct horse battery staple", CrewSession)
@@ -495,13 +495,13 @@ func TestAuthenticateUsesOnlyUnexpiredPreviouslyValidatedSessionDuringStorageFai
 		t.Fatalf("fail authentication storage: %v", closeErr)
 	}
 
-	if _, authenticateErr := service.Authenticate(
+	if _, authenticateErr := service.Sessions().Authenticate(
 		t.Context(),
 		session.Token,
 	); authenticateErr == nil {
 		t.Fatal("ordinary authentication succeeded without storage")
 	}
-	cached, err = service.AuthenticatePreviouslyValidated(t.Context(), session.Token)
+	cached, err = service.Sessions().AuthenticatePreviouslyValidated(t.Context(), session.Token)
 	if err != nil {
 		t.Fatalf("authenticate from pre-fault session snapshot: %v", err)
 	}
@@ -510,13 +510,13 @@ func TestAuthenticateUsesOnlyUnexpiredPreviouslyValidatedSessionDuringStorageFai
 	}
 
 	now = now.Add(2 * time.Hour)
-	if _, authenticateErr := service.AuthenticatePreviouslyValidated(
+	if _, authenticateErr := service.Sessions().AuthenticatePreviouslyValidated(
 		t.Context(),
 		session.Token,
 	); authenticateErr == nil {
 		t.Fatal("expired cached Account session authenticated")
 	}
-	if _, signInErr = service.SignIn(
+	if _, signInErr = service.Sessions().SignIn(
 		t.Context(),
 		"Ada Admin",
 		"correct horse battery staple", CrewSession); signInErr == nil {
@@ -567,7 +567,7 @@ func TestSignInBoundsSessionsAndPrunesExpiryWithoutTokenReuse(t *testing.T) {
 	}
 	active := []Session{oldest}
 	for range expectedLimit {
-		session, signInErr := service.SignIn(
+		session, signInErr := service.Sessions().SignIn(
 			t.Context(),
 			"Ada Admin",
 			"correct horse battery staple", CrewSession)
@@ -577,7 +577,7 @@ func TestSignInBoundsSessionsAndPrunesExpiryWithoutTokenReuse(t *testing.T) {
 		}
 		active = append(active, session)
 	}
-	counts, err := service.SessionCounts(t.Context())
+	counts, err := service.Sessions().SessionCounts(t.Context())
 	if err != nil {
 		t.Fatalf("count Account sessions: %v", err)
 	}
@@ -587,20 +587,20 @@ func TestSignInBoundsSessionsAndPrunesExpiryWithoutTokenReuse(t *testing.T) {
 		counts.PerAccountLimit != expectedLimit {
 		t.Fatalf("session counts = %+v", counts)
 	}
-	if _, err = service.Authenticate(t.Context(), active[0].Token); !errors.Is(
+	if _, err = service.Sessions().Authenticate(t.Context(), active[0].Token); !errors.Is(
 		err,
 		ErrInvalidSession,
 	) {
 		t.Fatalf("oldest session error = %v, want %v", err, ErrInvalidSession)
 	}
 	for _, current := range active[1:] {
-		if _, err = service.Authenticate(t.Context(), current.Token); err != nil {
+		if _, err = service.Sessions().Authenticate(t.Context(), current.Token); err != nil {
 			t.Fatalf("current session rejected: %v", err)
 		}
 	}
 
 	now = now.Add(2 * time.Hour)
-	replacement, err := service.SignIn(
+	replacement, err := service.Sessions().SignIn(
 		t.Context(),
 		"Ada Admin",
 		"correct horse battery staple", CrewSession)
@@ -608,20 +608,20 @@ func TestSignInBoundsSessionsAndPrunesExpiryWithoutTokenReuse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sign in after expiry: %v", err)
 	}
-	counts, err = service.SessionCounts(t.Context())
+	counts, err = service.Sessions().SessionCounts(t.Context())
 	if err != nil {
 		t.Fatalf("count pruned Account sessions: %v", err)
 	}
 	if counts.Active != 1 || counts.Cached != 1 || counts.Stored != 1 {
 		t.Fatalf("pruned session counts = %+v, want one", counts)
 	}
-	if _, err = service.Authenticate(t.Context(), active[len(active)-1].Token); !errors.Is(
+	if _, err = service.Sessions().Authenticate(t.Context(), active[len(active)-1].Token); !errors.Is(
 		err,
 		ErrInvalidSession,
 	) {
 		t.Fatalf("expired session error = %v, want %v", err, ErrInvalidSession)
 	}
-	if _, err = service.Authenticate(t.Context(), replacement.Token); err != nil {
+	if _, err = service.Sessions().Authenticate(t.Context(), replacement.Token); err != nil {
 		t.Fatalf("replacement session rejected: %v", err)
 	}
 }
@@ -641,7 +641,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("register participant: %v", err)
 	}
-	oldSession, err := service.SignIn(
+	oldSession, err := service.Sessions().SignIn(
 		t.Context(),
 		participant.Handle,
 		"participant correct horse battery staple", CrewSession)
@@ -712,10 +712,10 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 	if recovered.Account.ID != participant.ID {
 		t.Fatalf("recovered Account = %+v, want %d", recovered.Account, participant.ID)
 	}
-	if _, crewErr := restarted.Authenticate(RequireCrewSession(t.Context()), recovered.Token); !errors.Is(crewErr, ErrInvalidSession) {
+	if _, crewErr := restarted.Sessions().Authenticate(RequireCrewSession(t.Context()), recovered.Token); !errors.Is(crewErr, ErrInvalidSession) {
 		t.Fatalf("public session on a Crew route error = %v, want %v", crewErr, ErrInvalidSession)
 	}
-	if _, err = restarted.Authenticate(t.Context(), oldSession.Token); !errors.Is(
+	if _, err = restarted.Sessions().Authenticate(t.Context(), oldSession.Token); !errors.Is(
 		err,
 		ErrInvalidSession,
 	) {
@@ -751,7 +751,7 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 	if token.Token == "" || !token.ExpiresAt.Equal(now.Add(15*time.Minute)) {
 		t.Fatalf("Administrator Recovery Token = %+v", token)
 	}
-	if _, err = restarted.Authenticate(t.Context(), recovered.Token); !errors.Is(
+	if _, err = restarted.Sessions().Authenticate(t.Context(), recovered.Token); !errors.Is(
 		err,
 		ErrInvalidSession,
 	) {
@@ -784,13 +784,13 @@ func TestAccountRecoveryIsSingleUseDurableAndRevokesSessions(t *testing.T) {
 		"recover-with-administrator-token", CrewSession); err != nil {
 		t.Fatalf("consume Administrator Recovery Token: %v", err)
 	}
-	if _, err = restarted.SignIn(
+	if _, err = restarted.Sessions().SignIn(
 		t.Context(),
 		participant.Handle,
 		"administrator recovered horse battery staple", CrewSession); err != nil {
 		t.Fatalf("sign in with recovered Credential: %v", err)
 	}
-	if _, err = restarted.SignIn(
+	if _, err = restarted.Sessions().SignIn(
 		t.Context(),
 		participant.Handle,
 		"replacement correct horse battery staple", CrewSession); !errors.Is(err, ErrAuthenticationFailed) {

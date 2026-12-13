@@ -136,7 +136,7 @@ func TestAdministratorDownloadsFullFidelityBackupAfterReauthentication(t *testin
 	if err != nil {
 		t.Fatalf("open Full-Fidelity Restore: %v", err)
 	}
-	if _, err = restored.Authentication().SignIn(
+	if _, err = restored.Authentication().Sessions().SignIn(
 		t.Context(),
 		"Administrator",
 		"correct horse battery staple", auth.CrewSession); err != nil {

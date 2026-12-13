@@ -39,7 +39,7 @@ func registerProgramControlRoutes(
 		return counterErr
 	}
 	registerProgramJSONRoutes(mux, jsonDependencies{
-		authentication: authentication, buildVersion: buildVersion,
+		authentication: authentication.Sessions(), buildVersion: buildVersion,
 		logger: logger, responses: responses,
 	}, programJSONHandlers{
 		service: service, displays: displayService, displayStream: displayStream,
@@ -272,7 +272,7 @@ func (handlers programViewHandlers) authenticate(
 		http.Error(response, "authentication required", http.StatusUnauthorized)
 		return auth.Account{}, false
 	}
-	actor, err := handlers.authentication.Authenticate(request.Context(), cookie.Value)
+	actor, err := handlers.authentication.Sessions().Authenticate(request.Context(), cookie.Value)
 	if errors.Is(err, auth.ErrInvalidSession) {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
 		return auth.Account{}, false

@@ -88,7 +88,7 @@ func (user webAuthnUser) WebAuthnCredentials() []webauthn.Credential {
 }
 
 // BeginWebAuthnRegistration starts one Credential registration for an Account.
-func (service *Service) BeginWebAuthnRegistration(
+func (view CredentialsService) BeginWebAuthnRegistration(
 	ctx context.Context,
 	actor Account,
 	rp WebAuthnRelyingParty,
@@ -96,14 +96,14 @@ func (service *Service) BeginWebAuthnRegistration(
 	if actor.CrewAuthorityWithheld {
 		return WebAuthnRegistration{}, ErrCrewSessionRequired
 	}
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		return WebAuthnRegistration{}, ErrStorageDegraded
 	}
 	verifier, err := newWebAuthn(rp)
 	if err != nil {
 		return WebAuthnRegistration{}, ErrInvalidAccountDetails
 	}
-	found, err := service.storage.WebAuthnAccountByID(actor.Context(ctx), actor.ID)
+	found, err := view.s.storage.WebAuthnAccountByID(actor.Context(ctx), actor.ID)
 	if errors.Is(err, store.ErrInvalidSession) {
 		return WebAuthnRegistration{}, ErrInvalidSession
 	}
@@ -121,19 +121,19 @@ func (service *Service) BeginWebAuthnRegistration(
 	if err != nil {
 		return WebAuthnRegistration{}, errors.New("begin WebAuthn registration")
 	}
-	ceremonyID, err := service.newToken()
+	ceremonyID, err := view.s.newToken()
 	if err != nil {
 		return WebAuthnRegistration{}, err
 	}
-	service.rememberWebAuthnCeremony(ceremonyID, webAuthnCeremony{
+	view.s.rememberWebAuthnCeremony(ceremonyID, webAuthnCeremony{
 		kind: "registration", rp: rp, account: found, session: *session,
-		expiresAt: service.now().UTC().Add(webAuthnCeremonyTTL),
+		expiresAt: view.s.now().UTC().Add(webAuthnCeremonyTTL),
 	})
 	return WebAuthnRegistration{CeremonyID: ceremonyID, Options: options}, nil
 }
 
 // FinishWebAuthnRegistration verifies and persists one new Credential.
-func (service *Service) FinishWebAuthnRegistration(
+func (view CredentialsService) FinishWebAuthnRegistration(
 	ctx context.Context,
 	actor Account,
 	rp WebAuthnRelyingParty,
@@ -153,7 +153,7 @@ func (service *Service) FinishWebAuthnRegistration(
 	}
 	parsed, err := protocol.ParseCredentialCreationResponseBytes(response)
 	if err != nil {
-		service.takeWebAuthnCeremony(ceremonyID, "registration", rp)
+		view.s.takeWebAuthnCeremony(ceremonyID, "registration", rp)
 		return WebAuthnCredential{}, ErrAuthenticationFailed
 	}
 	identity := store.CommandIdentity{
@@ -167,11 +167,11 @@ func (service *Service) FinishWebAuthnRegistration(
 		Action:     "RegisterWebAuthnCredential",
 		TargetType: "Credential",
 		TargetID:   "unidentified",
-		Now:        service.now().UTC(),
+		Now:        view.s.now().UTC(),
 	}
 	ctx = actor.Context(ctx)
 	return command.Execute(ctx, command.Plan[WebAuthnCredential]{
-		Storage:       service.storage,
+		Storage:       view.s.storage,
 		Authorization: command.Authorization{Facts: authz.Installation(), Refusals: accountRejections},
 		Identity:      identity,
 		Replay: func(outcome string) (WebAuthnCredential, error) {
@@ -182,7 +182,7 @@ func (service *Service) FinishWebAuthnRegistration(
 			return original, nil
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[WebAuthnCredential], error) {
-			ceremony, ok := service.takeWebAuthnCeremony(ceremonyID, "registration", rp)
+			ceremony, ok := view.s.takeWebAuthnCeremony(ceremonyID, "registration", rp)
 			if !ok || ceremony.account.Account.ID != actor.ID {
 				return command.Execution[WebAuthnCredential]{}, ErrAuthenticationFailed
 			}
@@ -231,12 +231,12 @@ func (service *Service) FinishWebAuthnRegistration(
 }
 
 // BeginWebAuthnSignIn starts a known-Account assertion.
-func (service *Service) BeginWebAuthnSignIn(
+func (view CredentialsService) BeginWebAuthnSignIn(
 	ctx context.Context,
 	handle string,
 	rp WebAuthnRelyingParty,
 ) (WebAuthnSignIn, error) {
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		return WebAuthnSignIn{}, ErrStorageDegraded
 	}
 	normalizedName, _, err := normalizeAccountName(handle)
@@ -248,7 +248,7 @@ func (service *Service) BeginWebAuthnSignIn(
 		return WebAuthnSignIn{}, ErrAuthenticationFailed
 	}
 	ctx = systemactor.NewContext(ctx, systemactor.PublicVisitor)
-	found, err := service.storage.WebAuthnAccountByName(ctx, normalizedName)
+	found, err := view.s.storage.WebAuthnAccountByName(ctx, normalizedName)
 	if errors.Is(err, store.ErrInvalidSession) {
 		return WebAuthnSignIn{}, ErrAuthenticationFailed
 	}
@@ -266,26 +266,26 @@ func (service *Service) BeginWebAuthnSignIn(
 	if err != nil {
 		return WebAuthnSignIn{}, errors.New("begin WebAuthn sign-in")
 	}
-	ceremonyID, err := service.newToken()
+	ceremonyID, err := view.s.newToken()
 	if err != nil {
 		return WebAuthnSignIn{}, err
 	}
-	service.rememberWebAuthnCeremony(ceremonyID, webAuthnCeremony{
+	view.s.rememberWebAuthnCeremony(ceremonyID, webAuthnCeremony{
 		kind: "sign-in", rp: rp, account: found, session: *session,
-		expiresAt: service.now().UTC().Add(webAuthnCeremonyTTL),
+		expiresAt: view.s.now().UTC().Add(webAuthnCeremonyTTL),
 	})
 	return WebAuthnSignIn{CeremonyID: ceremonyID, Options: options}, nil
 }
 
 // FinishWebAuthnSignIn verifies an assertion and creates the ordinary Account session.
-func (service *Service) FinishWebAuthnSignIn(
+func (view CredentialsService) FinishWebAuthnSignIn(
 	ctx context.Context,
 	rp WebAuthnRelyingParty,
 	ceremonyID string,
 	response []byte,
 	purpose SessionPurpose,
 ) (Session, error) {
-	ceremony, ok := service.takeWebAuthnCeremony(ceremonyID, "sign-in", rp)
+	ceremony, ok := view.s.takeWebAuthnCeremony(ceremonyID, "sign-in", rp)
 	if !ok {
 		return Session{}, ErrAuthenticationFailed
 	}
@@ -309,15 +309,15 @@ func (service *Service) FinishWebAuthnSignIn(
 	if err != nil {
 		return Session{}, errors.New("encode verified WebAuthn Credential")
 	}
-	sessionToken, err := service.newToken()
+	sessionToken, err := view.s.newToken()
 	if err != nil {
 		return Session{}, err
 	}
-	now := service.now().UTC()
-	expiresAt := now.Add(service.sessionTTL)
+	now := view.s.now().UTC()
+	expiresAt := now.Add(view.s.sessionTTL)
 	// Read the revocation count before storage. See cacheIssuedSession.
-	revocations := service.sessionRevocationCount()
-	found, revoked, err := service.storage.CreateWebAuthnSession(
+	revocations := view.s.sessionRevocationCount()
+	found, revoked, err := view.s.storage.CreateWebAuthnSession(
 		systemactor.NewContext(ctx, systemactor.PublicVisitor),
 		ceremony.account.Account.ID,
 		credential.ID,
@@ -334,7 +334,7 @@ func (service *Service) FinishWebAuthnSignIn(
 		return Session{}, err
 	}
 	session := newSession(sessionToken, expiresAt, found, purpose)
-	service.cacheIssuedSession(issuedSession{
+	view.s.cacheIssuedSession(issuedSession{
 		session: session, now: now, evicted: revoked, revocations: revocations,
 	})
 	return session, nil
@@ -343,7 +343,7 @@ func (service *Service) FinishWebAuthnSignIn(
 // BeginWebAuthnProof starts an assertion that proves the Administrator again
 // for one change of Administrator authority. The ceremony is of its own kind:
 // it cannot finish as a sign-in, and a sign-in cannot finish as a proof.
-func (service *Service) BeginWebAuthnProof(
+func (view CredentialsService) BeginWebAuthnProof(
 	ctx context.Context,
 	actor Account,
 	sessionToken string,
@@ -354,7 +354,7 @@ func (service *Service) BeginWebAuthnProof(
 	if !actor.Administrator {
 		return WebAuthnSignIn{}, ErrAdministratorRequired
 	}
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		return WebAuthnSignIn{}, ErrStorageDegraded
 	}
 	normalizedName, _, err := normalizeAccountName(actor.Handle)
@@ -366,7 +366,7 @@ func (service *Service) BeginWebAuthnProof(
 		return WebAuthnSignIn{}, ErrAuthenticationFailed
 	}
 	ctx = actor.Context(ctx)
-	found, err := service.storage.WebAuthnAccountByName(ctx, normalizedName)
+	found, err := view.s.storage.WebAuthnAccountByName(ctx, normalizedName)
 	if errors.Is(err, store.ErrInvalidSession) {
 		return WebAuthnSignIn{}, ErrAuthenticationFailed
 	}
@@ -385,14 +385,14 @@ func (service *Service) BeginWebAuthnProof(
 	if err != nil {
 		return WebAuthnSignIn{}, errors.New("begin WebAuthn proof")
 	}
-	ceremonyID, err := service.newToken()
+	ceremonyID, err := view.s.newToken()
 	if err != nil {
 		return WebAuthnSignIn{}, err
 	}
-	service.rememberWebAuthnCeremony(ceremonyID, webAuthnCeremony{
+	view.s.rememberWebAuthnCeremony(ceremonyID, webAuthnCeremony{
 		kind: "proof", proof: newProofKey(sessionToken, change, accountID),
 		rp: rp, account: found, session: *session,
-		expiresAt: service.now().UTC().Add(webAuthnCeremonyTTL),
+		expiresAt: view.s.now().UTC().Add(webAuthnCeremonyTTL),
 	})
 	return WebAuthnSignIn{CeremonyID: ceremonyID, Options: options}, nil
 }
@@ -400,7 +400,7 @@ func (service *Service) BeginWebAuthnProof(
 // FinishWebAuthnProof verifies the assertion and records the fresh proof that
 // the ceremony was started for. It creates no session. The ceremony must
 // belong to the same Administrator and the same session.
-func (service *Service) FinishWebAuthnProof(
+func (view CredentialsService) FinishWebAuthnProof(
 	ctx context.Context,
 	actor Account,
 	sessionToken string,
@@ -411,7 +411,7 @@ func (service *Service) FinishWebAuthnProof(
 	if !actor.Administrator {
 		return ErrAdministratorRequired
 	}
-	ceremony, ok := service.takeWebAuthnCeremony(ceremonyID, "proof", rp)
+	ceremony, ok := view.s.takeWebAuthnCeremony(ceremonyID, "proof", rp)
 	if !ok || ceremony.account.Account.ID != actor.ID ||
 		ceremony.proof.sessionHash != tokenDigest(sessionToken) {
 		return ErrAuthenticationFailed
@@ -436,8 +436,8 @@ func (service *Service) FinishWebAuthnProof(
 	if err != nil {
 		return errors.New("encode verified WebAuthn Credential")
 	}
-	err = service.storage.VerifyWebAuthnCredential(
-		actor.Context(ctx), actor.ID, credential.ID, encoded, service.now().UTC(),
+	err = view.s.storage.VerifyWebAuthnCredential(
+		actor.Context(ctx), actor.ID, credential.ID, encoded, view.s.now().UTC(),
 	)
 	if errors.Is(err, store.ErrInvalidSession) {
 		return ErrAuthenticationFailed
@@ -445,16 +445,16 @@ func (service *Service) FinishWebAuthnProof(
 	if err != nil {
 		return err
 	}
-	service.recordProof(ceremony.proof)
+	view.s.recordProof(ceremony.proof)
 	return nil
 }
 
 // WebAuthnCredentials lists Account-visible Credential metadata.
-func (service *Service) WebAuthnCredentials(
+func (view CredentialsService) WebAuthnCredentials(
 	ctx context.Context,
 	actor Account,
 ) ([]WebAuthnCredential, error) {
-	found, err := service.storage.ListWebAuthnCredentials(actor.Context(ctx), actor.ID)
+	found, err := view.s.storage.ListWebAuthnCredentials(actor.Context(ctx), actor.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -466,12 +466,12 @@ func (service *Service) WebAuthnCredentials(
 }
 
 // PasswordActive reports whether an Account has an active password Credential.
-func (service *Service) PasswordActive(ctx context.Context, actor Account) (bool, error) {
-	return service.storage.PasswordActive(actor.Context(ctx), actor.ID)
+func (view CredentialsService) PasswordActive(ctx context.Context, actor Account) (bool, error) {
+	return view.s.storage.PasswordActive(actor.Context(ctx), actor.ID)
 }
 
 // RemovePassword removes an Account password only when another Credential remains.
-func (service *Service) RemovePassword(
+func (view CredentialsService) RemovePassword(
 	ctx context.Context,
 	actor Account,
 	commandID string,
@@ -479,7 +479,7 @@ func (service *Service) RemovePassword(
 	if actor.CrewAuthorityWithheld {
 		return ErrCrewSessionRequired
 	}
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		return ErrStorageDegraded
 	}
 	if err := command.ValidateID(commandID); err != nil {
@@ -492,11 +492,11 @@ func (service *Service) RemovePassword(
 		Action:         "RemovePasswordCredential",
 		TargetType:     "Credential",
 		TargetID:       "unidentified",
-		Now:            service.now().UTC(),
+		Now:            view.s.now().UTC(),
 	}
 	ctx = actor.Context(ctx)
 	_, err := command.Execute(ctx, command.Plan[struct{}]{
-		Storage:       service.storage,
+		Storage:       view.s.storage,
 		Authorization: command.Authorization{Facts: authz.Installation(), Refusals: accountRejections},
 		Identity:      identity,
 		Replay: func(outcome string) (struct{}, error) {
@@ -528,7 +528,7 @@ func (service *Service) RemovePassword(
 }
 
 // RevokeWebAuthnCredential revokes one Account-owned Credential.
-func (service *Service) RevokeWebAuthnCredential(
+func (view CredentialsService) RevokeWebAuthnCredential(
 	ctx context.Context,
 	actor Account,
 	credentialID int,
@@ -537,7 +537,7 @@ func (service *Service) RevokeWebAuthnCredential(
 	if actor.CrewAuthorityWithheld {
 		return ErrCrewSessionRequired
 	}
-	if service.storageDegraded() {
+	if view.s.storageDegraded() {
 		return ErrStorageDegraded
 	}
 	if err := command.ValidateID(commandID); err != nil || credentialID <= 0 {
@@ -553,11 +553,11 @@ func (service *Service) RevokeWebAuthnCredential(
 		Action:     "RevokeWebAuthnCredential",
 		TargetType: "Credential",
 		TargetID:   strconv.Itoa(credentialID),
-		Now:        service.now().UTC(),
+		Now:        view.s.now().UTC(),
 	}
 	ctx = actor.Context(ctx)
 	_, err := command.Execute(ctx, command.Plan[struct{}]{
-		Storage:       service.storage,
+		Storage:       view.s.storage,
 		Authorization: command.Authorization{Facts: authz.Installation(), Refusals: accountRejections},
 		Identity:      identity,
 		Replay: func(outcome string) (struct{}, error) {

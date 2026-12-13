@@ -29,7 +29,7 @@ type displayFrameTest struct {
 func newDisplayFrameTest(t *testing.T, listener net.Addr) *displayFrameTest {
 	t.Helper()
 	app, sessionToken, installation, stream := newDiagnosticsTestApplication(t, listener)
-	actor, err := installation.Authentication().Authenticate(t.Context(), sessionToken)
+	actor, err := installation.Authentication().Sessions().Authenticate(t.Context(), sessionToken)
 	if err != nil {
 		t.Fatalf("authenticate Administrator: %v", err)
 	}

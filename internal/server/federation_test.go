@@ -295,7 +295,7 @@ func TestSceneIDBrowserFlowNeverMergesMutableProfiles(t *testing.T) {
 	providerState.Lock()
 	providerState.subject = "linked-administrator"
 	providerState.Unlock()
-	otherSession, err := authentication.SignIn(t.Context(), "Ada Admin", "administrator password", auth.CrewSession)
+	otherSession, err := authentication.Sessions().SignIn(t.Context(), "Ada Admin", "administrator password", auth.CrewSession)
 	if err != nil {
 		t.Fatalf("second Administrator session: %v", err)
 	}
@@ -421,7 +421,7 @@ func authenticatedFederationAccount(
 	found, _ := url.Parse(baseURL)
 	for _, cookie := range client.Jar.Cookies(found) {
 		if cookie.Name == sessionCookieName {
-			account, err := installation.Authentication().Authenticate(t.Context(), cookie.Value)
+			account, err := installation.Authentication().Sessions().Authenticate(t.Context(), cookie.Value)
 			if err != nil {
 				t.Fatalf("authenticate federation session: %v", err)
 			}

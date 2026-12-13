@@ -53,7 +53,7 @@ func TestFederatedIdentityLinksAndCreatesOnlyDistinctAccounts(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("first federated registration = %+v, created %t, %v", first, created, err)
 	}
-	if _, crewErr := service.Authenticate(RequireCrewSession(t.Context()), first.Token); !errors.Is(crewErr, ErrInvalidSession) {
+	if _, crewErr := service.Sessions().Authenticate(RequireCrewSession(t.Context()), first.Token); !errors.Is(crewErr, ErrInvalidSession) {
 		t.Fatalf("public session on a Crew route error = %v, want %v", crewErr, ErrInvalidSession)
 	}
 	second, created, err := service.FederatedSignIn(
@@ -133,7 +133,7 @@ func TestFederatedIdentityCanReplacePassword(t *testing.T) {
 	if err != nil || len(identities) != 1 || identities[0] != linked {
 		t.Fatalf("Federated Identities = %+v, %v", identities, err)
 	}
-	if err = service.RemovePassword(
+	if err = service.Credentials().RemovePassword(
 		t.Context(),
 		administrator,
 		"remove-password-after-sceneid",

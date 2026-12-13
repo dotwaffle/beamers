@@ -27,7 +27,7 @@ func TestAccountSubmissionBrowserFlowKeepsEntriesPresentationsAndFilesPrivate(t 
 		t,
 		&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
 	)
-	administrator, err := installation.Authentication().Authenticate(
+	administrator, err := installation.Authentication().Sessions().Authenticate(
 		t.Context(),
 		administratorToken,
 	)
@@ -60,7 +60,7 @@ func TestAccountSubmissionBrowserFlowKeepsEntriesPresentationsAndFilesPrivate(t 
 	); err != nil {
 		t.Fatalf("grant submission Producer: %v", err)
 	}
-	administrator, err = installation.Authentication().Authenticate(
+	administrator, err = installation.Authentication().Sessions().Authenticate(
 		t.Context(),
 		administratorToken,
 	)
@@ -160,7 +160,7 @@ func TestAccountSubmissionBrowserFlowKeepsEntriesPresentationsAndFilesPrivate(t 
 	if err != nil {
 		t.Fatalf("create other Account: %v", err)
 	}
-	attendeeSession, err := installation.Authentication().SignIn(
+	attendeeSession, err := installation.Authentication().Sessions().SignIn(
 		t.Context(),
 		attendee.Handle,
 		attendeePassword, auth.CrewSession)
@@ -168,7 +168,7 @@ func TestAccountSubmissionBrowserFlowKeepsEntriesPresentationsAndFilesPrivate(t 
 	if err != nil {
 		t.Fatalf("sign in attendee: %v", err)
 	}
-	otherSession, err := installation.Authentication().SignIn(
+	otherSession, err := installation.Authentication().Sessions().SignIn(
 		t.Context(),
 		other.Handle,
 		attendeePassword, auth.CrewSession)

@@ -27,7 +27,7 @@ func (handlers authenticationHandlers) beginWebAuthnRegistration(
 		http.Error(response, "WebAuthn requires a secure origin", http.StatusForbidden)
 		return
 	}
-	registration, err := handlers.service.BeginWebAuthnRegistration(
+	registration, err := handlers.service.Credentials().BeginWebAuthnRegistration(
 		request.Context(),
 		actor,
 		rp,
@@ -73,7 +73,7 @@ func (handlers authenticationHandlers) finishWebAuthnRegistration(
 		http.Error(response, "WebAuthn requires a secure origin", http.StatusForbidden)
 		return
 	}
-	credential, err := handlers.service.FinishWebAuthnRegistration(
+	credential, err := handlers.service.Credentials().FinishWebAuthnRegistration(
 		request.Context(),
 		actor,
 		rp,
@@ -127,7 +127,7 @@ func (handlers authenticationHandlers) beginWebAuthnSignIn(
 		http.Error(response, "WebAuthn requires a secure origin", http.StatusForbidden)
 		return
 	}
-	signIn, err := handlers.service.BeginWebAuthnSignIn(request.Context(), input.Handle, rp)
+	signIn, err := handlers.service.Credentials().BeginWebAuthnSignIn(request.Context(), input.Handle, rp)
 	if errors.Is(err, auth.ErrAuthenticationFailed) {
 		http.Error(response, "authentication failed", http.StatusUnauthorized)
 		return
@@ -165,7 +165,7 @@ func (handlers authenticationHandlers) finishWebAuthnSignIn(
 		http.Error(response, "WebAuthn requires a secure origin", http.StatusForbidden)
 		return
 	}
-	session, err := handlers.service.FinishWebAuthnSignIn(
+	session, err := handlers.service.Credentials().FinishWebAuthnSignIn(
 		request.Context(),
 		rp,
 		input.CeremonyID,
@@ -196,7 +196,7 @@ func (handlers authenticationHandlers) webAuthnAccount(
 		http.Error(response, "authentication required", http.StatusUnauthorized)
 		return auth.Account{}, false
 	}
-	account, err := handlers.service.Authenticate(request.Context(), cookie.Value)
+	account, err := handlers.service.Sessions().Authenticate(request.Context(), cookie.Value)
 	if errors.Is(err, auth.ErrInvalidSession) {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
 		return auth.Account{}, false
@@ -293,7 +293,7 @@ func (handlers authenticationHandlers) beginWebAuthnProof(
 		http.Error(response, "authentication required", http.StatusUnauthorized)
 		return
 	}
-	begun, err := handlers.service.BeginWebAuthnProof(
+	begun, err := handlers.service.Credentials().BeginWebAuthnProof(
 		request.Context(), actor, cookie.Value, change, input.AccountID, rp,
 	)
 	switch {
@@ -345,7 +345,7 @@ func (handlers authenticationHandlers) finishWebAuthnProof(
 		writeAuthRateLimit(response, retryAfter)
 		return
 	}
-	err = handlers.service.FinishWebAuthnProof(
+	err = handlers.service.Credentials().FinishWebAuthnProof(
 		request.Context(), actor, cookie.Value, rp, input.CeremonyID, input.Credential,
 	)
 	switch {

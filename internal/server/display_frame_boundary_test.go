@@ -100,7 +100,7 @@ func newBoundaryFixture(t *testing.T, viewKey string) *boundaryFixture {
 	); err != nil {
 		t.Fatalf("grant Producer: %v", err)
 	}
-	actor, err := installation.Authentication().Authenticate(t.Context(), session.Token)
+	actor, err := installation.Authentication().Sessions().Authenticate(t.Context(), session.Token)
 	if err != nil {
 		t.Fatalf("refresh authorization: %v", err)
 	}

@@ -780,7 +780,7 @@ func (handlers scheduleHandlers) account(
 		}
 		return auth.Account{}, false, true
 	}
-	found, err := handlers.frontend.authentication.Authenticate(request.Context(), cookie.Value)
+	found, err := handlers.frontend.authentication.Sessions().Authenticate(request.Context(), cookie.Value)
 	switch {
 	case err == nil:
 		return found, true, true

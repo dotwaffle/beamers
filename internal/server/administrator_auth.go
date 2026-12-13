@@ -20,7 +20,7 @@ func authenticateAdministrator(
 		http.Error(response, "authentication required", http.StatusUnauthorized)
 		return auth.Account{}, false
 	}
-	actor, err := authentication.Authenticate(request.Context(), cookie.Value)
+	actor, err := authentication.Sessions().Authenticate(request.Context(), cookie.Value)
 	if errors.Is(err, auth.ErrInvalidSession) {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
 		return auth.Account{}, false

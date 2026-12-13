@@ -324,7 +324,7 @@ func TestBackupCommandCreatesAndVerifiesSanitizedArchive(t *testing.T) {
 	if err = restored.Ready(t.Context()); err != nil {
 		t.Fatalf("restored installation readiness: %v", err)
 	}
-	if _, err = restored.Authentication().SignIn(
+	if _, err = restored.Authentication().Sessions().SignIn(
 		t.Context(),
 		"Administrator",
 		"correct horse battery staple", auth.CrewSession); !errors.Is(err, auth.ErrAuthenticationFailed) {

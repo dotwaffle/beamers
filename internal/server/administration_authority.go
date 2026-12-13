@@ -222,12 +222,12 @@ func (handlers administrationHandlers) renderAuthority(
 		return
 	}
 	authentication := handlers.browser.authentication
-	passwordActive, err := authentication.PasswordActive(request.Context(), actor)
+	passwordActive, err := authentication.Credentials().PasswordActive(request.Context(), actor)
 	if err != nil {
 		handlers.browser.frontendError(response, request, "read the password state", err)
 		return
 	}
-	credentials, err := authentication.WebAuthnCredentials(request.Context(), actor)
+	credentials, err := authentication.Credentials().WebAuthnCredentials(request.Context(), actor)
 	if err != nil {
 		handlers.browser.frontendError(response, request, "list WebAuthn Credentials", err)
 		return

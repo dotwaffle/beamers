@@ -50,11 +50,11 @@ func TestAccountTextCountsCharacters(t *testing.T) {
 			utf8.RuneCountInString(registered.Handle), utf8.RuneCountInString(registered.Name))
 	}
 
-	session, err := service.SignIn(t.Context(), fourByteText(200), password, CrewSession)
+	session, err := service.Sessions().SignIn(t.Context(), fourByteText(200), password, CrewSession)
 	if err != nil {
 		t.Fatalf("sign in the registered Account: %v", err)
 	}
-	authenticated, err := service.Authenticate(t.Context(), session.Token)
+	authenticated, err := service.Sessions().Authenticate(t.Context(), session.Token)
 	if err != nil {
 		t.Fatalf("authenticate the registered Account: %v", err)
 	}
@@ -70,7 +70,7 @@ func TestAccountTextCountsCharacters(t *testing.T) {
 	}
 
 	rp := WebAuthnRelyingParty{ID: "beamers.test", Origin: "https://beamers.test", DisplayName: "Beamers"}
-	registration, err := service.BeginWebAuthnRegistration(t.Context(), administrator, rp)
+	registration, err := service.Credentials().BeginWebAuthnRegistration(t.Context(), administrator, rp)
 	if err != nil {
 		t.Fatalf("begin WebAuthn registration: %v", err)
 	}
@@ -88,12 +88,12 @@ func TestAccountTextCountsCharacters(t *testing.T) {
 		virtualwebauthn.NewCredential(virtualwebauthn.KeyTypeEC2),
 		*options,
 	)
-	if _, err = service.FinishWebAuthnRegistration(
+	if _, err = service.Credentials().FinishWebAuthnRegistration(
 		t.Context(), administrator, rp, registration.CeremonyID, fourByteText(201), []byte(response),
 	); !errors.Is(err, ErrInvalidAccountDetails) {
 		t.Fatalf("WebAuthn Credential name of 201 characters: error = %v, want %v", err, ErrInvalidAccountDetails)
 	}
-	credential, err := service.FinishWebAuthnRegistration(
+	credential, err := service.Credentials().FinishWebAuthnRegistration(
 		t.Context(), administrator, rp, registration.CeremonyID, fourByteText(200), []byte(response),
 	)
 	if err != nil {

@@ -11,3 +11,15 @@ type ProfilesService struct{ s *Service }
 
 // Profiles returns the Profiles view of the authentication Service.
 func (service *Service) Profiles() ProfilesService { return ProfilesService{s: service} }
+
+// SessionsService groups the sign-in, sign-out, and Session validation operations.
+type SessionsService struct{ s *Service }
+
+// Sessions returns the Sessions view of the authentication Service.
+func (service *Service) Sessions() SessionsService { return SessionsService{s: service} }
+
+// CredentialsService groups the password and WebAuthn credential operations.
+type CredentialsService struct{ s *Service }
+
+// Credentials returns the Credentials view of the authentication Service.
+func (service *Service) Credentials() CredentialsService { return CredentialsService{s: service} }

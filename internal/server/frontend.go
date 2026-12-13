@@ -269,7 +269,7 @@ func (handlers frontendHandlers) profile(response http.ResponseWriter, request *
 			)
 			return
 		case "remove-password":
-			err = handlers.authentication.RemovePassword(
+			err = handlers.authentication.Credentials().RemovePassword(
 				request.Context(),
 				actor,
 				request.Form.Get("command_id"),
@@ -305,7 +305,7 @@ func (handlers frontendHandlers) profile(response http.ResponseWriter, request *
 				)
 				return
 			}
-			err = handlers.authentication.RevokeWebAuthnCredential(
+			err = handlers.authentication.Credentials().RevokeWebAuthnCredential(
 				request.Context(),
 				actor,
 				credentialID,
@@ -479,12 +479,12 @@ func (handlers frontendHandlers) renderProfile(
 		handlers.frontendError(response, request, "create Profile command identity", err)
 		return
 	}
-	passwordActive, err := handlers.authentication.PasswordActive(request.Context(), actor)
+	passwordActive, err := handlers.authentication.Credentials().PasswordActive(request.Context(), actor)
 	if err != nil {
 		handlers.frontendError(response, request, "read password Credential", err)
 		return
 	}
-	credentials, err := handlers.authentication.WebAuthnCredentials(request.Context(), actor)
+	credentials, err := handlers.authentication.Credentials().WebAuthnCredentials(request.Context(), actor)
 	if err != nil {
 		handlers.frontendError(response, request, "read WebAuthn Credentials", err)
 		return
@@ -1184,7 +1184,7 @@ func (handlers frontendHandlers) browserAccount(
 		http.Redirect(response, request, "/sign-in", http.StatusSeeOther)
 		return auth.Account{}, false
 	}
-	found, err := handlers.authentication.Authenticate(request.Context(), cookie.Value)
+	found, err := handlers.authentication.Sessions().Authenticate(request.Context(), cookie.Value)
 	if errors.Is(err, auth.ErrInvalidSession) {
 		clearSessionCookie(response, request)
 		http.Redirect(response, request, "/sign-in", http.StatusSeeOther)
@@ -1224,7 +1224,7 @@ func (handlers frontendHandlers) shell(
 	if err != nil {
 		return shell, true
 	}
-	account, err := handlers.authentication.Authenticate(request.Context(), cookie.Value)
+	account, err := handlers.authentication.Sessions().Authenticate(request.Context(), cookie.Value)
 	switch {
 	case err == nil:
 		shell.accountName = account.Name
@@ -1451,7 +1451,7 @@ func (handlers frontendHandlers) signIn(response http.ResponseWriter, request *h
 	}
 	if request.Method == http.MethodGet || request.Method == http.MethodHead {
 		if cookie, cookieErr := sessionCookie(request); cookieErr == nil {
-			_, authenticateErr := handlers.authentication.Authenticate(
+			_, authenticateErr := handlers.authentication.Sessions().Authenticate(
 				request.Context(),
 				cookie.Value,
 			)
@@ -1508,7 +1508,7 @@ func (handlers frontendHandlers) signIn(response http.ResponseWriter, request *h
 		writeAuthRateLimit(response, retryAfter)
 		return
 	}
-	session, err := handlers.authentication.SignIn(
+	session, err := handlers.authentication.Sessions().SignIn(
 		request.Context(),
 		handle,
 		request.Form.Get("password"),
@@ -1673,7 +1673,7 @@ func (handlers frontendHandlers) signOut(response http.ResponseWriter, request *
 	}
 	// A sign-out ends the Crew session and the public session of the browser.
 	for _, token := range sessionTokens(request) {
-		if err := handlers.authentication.SignOut(request.Context(), token); err != nil {
+		if err := handlers.authentication.Sessions().SignOut(request.Context(), token); err != nil {
 			handlers.frontendError(response, request, "sign out Account", err)
 			return
 		}

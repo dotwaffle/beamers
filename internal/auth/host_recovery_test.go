@@ -46,7 +46,7 @@ func hostAuditEntries(t *testing.T, service *Service, administrator Account, act
 func TestHostRecoveryReplacesCredentialsAndSessions(t *testing.T) {
 	service, administrator := openHostTestService(t)
 	host := HostActor{User: "uid 1000"}
-	before, err := service.SignIn(t.Context(), administrator.Handle, "administrator password", CrewSession)
+	before, err := service.Sessions().SignIn(t.Context(), administrator.Handle, "administrator password", CrewSession)
 	if err != nil {
 		t.Fatalf("sign in before host recovery: %v", err)
 	}
@@ -55,7 +55,7 @@ func TestHostRecoveryReplacesCredentialsAndSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("host recovery: %v", err)
 	}
-	if _, err = service.Authenticate(t.Context(), before.Token); err != nil {
+	if _, err = service.Sessions().Authenticate(t.Context(), before.Token); err != nil {
 		t.Fatalf("issuing a Host Setup Token must not revoke a session: %v", err)
 	}
 	if _, err = service.RecoverAsHost(
@@ -79,14 +79,14 @@ func TestHostRecoveryReplacesCredentialsAndSessions(t *testing.T) {
 	if !session.Account.Administrator || session.Account.ID != administrator.ID {
 		t.Fatalf("redeemed session Account = %+v", session.Account)
 	}
-	if _, err = service.Authenticate(t.Context(), before.Token); err == nil {
+	if _, err = service.Sessions().Authenticate(t.Context(), before.Token); err == nil {
 		t.Fatal("redemption left an earlier session active")
 	}
-	if _, err = service.SignIn(
+	if _, err = service.Sessions().SignIn(
 		t.Context(), administrator.Handle, "administrator password", CrewSession); !errors.Is(err, ErrAuthenticationFailed) {
 		t.Fatalf("old password error = %v, want %v", err, ErrAuthenticationFailed)
 	}
-	if _, err = service.SignIn(t.Context(), administrator.Handle, hostTestPassword, CrewSession); err != nil {
+	if _, err = service.Sessions().SignIn(t.Context(), administrator.Handle, hostTestPassword, CrewSession); err != nil {
 		t.Fatalf("sign in with the new password: %v", err)
 	}
 	if _, err = service.RedeemHostSetupToken(
@@ -277,7 +277,7 @@ func TestAdministratorAuthorityChanges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create Account: %v", err)
 	}
-	memberSession, err := service.SignIn(t.Context(), member.Handle, "member correct horse battery", CrewSession)
+	memberSession, err := service.Sessions().SignIn(t.Context(), member.Handle, "member correct horse battery", CrewSession)
 	if err != nil {
 		t.Fatalf("sign in member: %v", err)
 	}
@@ -300,7 +300,7 @@ func TestAdministratorAuthorityChanges(t *testing.T) {
 	if !granted.Administrator {
 		t.Fatalf("granted Account = %+v", granted)
 	}
-	if _, err = service.Authenticate(t.Context(), memberSession.Token); err == nil {
+	if _, err = service.Sessions().Authenticate(t.Context(), memberSession.Token); err == nil {
 		t.Fatal("a grant left the sessions of the target active")
 	}
 	if _, err = service.GrantAdministratorAsHost(
