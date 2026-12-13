@@ -203,3 +203,27 @@ func TestUploadLimitsMediaType(t *testing.T) {
 		t.Errorf("stored media type has %d bytes, want %d", len(created.MediaType), maxMediaTypeBytes)
 	}
 }
+
+// TestUploadStoresCheckedFilename proves that an upload stores the
+// filename that it checks: the last path element without surrounding
+// spaces.
+func TestUploadStoresCheckedFilename(t *testing.T) {
+	storage, producer, eventID := openAttachmentAuthorizationTest(t)
+	now := time.Date(2026, time.August, 21, 10, 0, 0, 0, time.UTC)
+	sessionID := publishUploadTarget(t, storage, producer, eventID, now)
+	service, err := New(t.Context(), storage, t.TempDir(), func() time.Time { return now }, nil)
+	if err != nil {
+		t.Fatalf("create Attachment service: %v", err)
+	}
+	created, err := service.UploadForCrew(t.Context(), producer, CrewUploadInput{
+		EventID: eventID, TargetID: sessionID, TargetType: TargetPresentation,
+		CommandID: "upload-padded-filename", Name: "Slides",
+		OriginalFilename: "  talks/slides.pdf  ", Body: strings.NewReader("payload"),
+	})
+	if err != nil {
+		t.Fatalf("upload with a padded filename: %v", err)
+	}
+	if created.OriginalFilename != "slides.pdf" {
+		t.Errorf("stored filename = %q, want %q", created.OriginalFilename, "slides.pdf")
+	}
+}

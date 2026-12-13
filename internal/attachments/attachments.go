@@ -415,7 +415,7 @@ func (service *Service) storeVersion(
 	now := service.now().UTC()
 	params := store.SaveAttachmentVersionParams{
 		Authorization: authorization,
-		Name:          strings.TrimSpace(name), OriginalFilename: filepath.Base(originalFilename),
+		Name:          strings.TrimSpace(name), OriginalFilename: uploadFilename(originalFilename),
 		MediaType: strings.TrimSpace(mediaType), SizeBytes: storedFile.size,
 		SHA256: storedFile.digest, StorageKey: storedFile.key,
 		UploaderType: uploaderType, UploaderID: uploaderID, Now: now,
@@ -1206,9 +1206,15 @@ func (service *Service) UpdateReopenWindow(
 	})
 }
 
+// uploadFilename is the stored form of an uploaded filename: its last path
+// element without surrounding spaces. The check and the store both use it.
+func uploadFilename(originalFilename string) string {
+	return filepath.Base(strings.TrimSpace(originalFilename))
+}
+
 func validateAttachmentInput(name, originalFilename, mediaType string, body io.Reader) error {
 	name = strings.TrimSpace(name)
-	originalFilename = filepath.Base(strings.TrimSpace(originalFilename))
+	originalFilename = uploadFilename(originalFilename)
 	var fieldErrors []error
 	if len(strings.TrimSpace(mediaType)) > maxMediaTypeBytes {
 		fieldErrors = append(fieldErrors, ErrInvalidMediaType)
