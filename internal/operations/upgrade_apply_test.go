@@ -1,7 +1,10 @@
 package operations
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -126,12 +129,14 @@ func requireVerifiedRollbackBackup(t *testing.T, dataDir string, result UpgradeR
 }
 
 // TestApplyUpgradeKeepsARestorableRollbackBackup guards the success path:
-// a Sanitized rollback Backup of the original data is kept outside the
-// data directory, the cutover leaves no state behind, the installation
-// opens with its data, and the Backup restores that data.
+// a Sanitized rollback Backup of the original database and Attachments is
+// kept outside the data directory, the cutover leaves no state behind, the
+// installation opens with its data, and the Backup restores that data.
 func TestApplyUpgradeKeepsARestorableRollbackBackup(t *testing.T) {
 	dataDir := initializeUpgradeInstallation(t)
 	addStagedEvent(t, filepath.Join(dataDir, "beamers.db"))
+	content := []byte("slides of the original generation")
+	attachment := addStoredAttachment(t, dataDir, content)
 	upgrade := currentSchemaUpgrade(t, dataDir, false, nil)
 	result, err := upgrade.Apply(t.Context(), UpgradeApproval{})
 	if err != nil {
@@ -140,6 +145,9 @@ func TestApplyUpgradeKeepsARestorableRollbackBackup(t *testing.T) {
 	requireVerifiedRollbackBackup(t, dataDir, result)
 	if result.Manifest.Mode != backup.Sanitized {
 		t.Errorf("rollback Backup mode = %q, want %q", result.Manifest.Mode, backup.Sanitized)
+	}
+	if !reflect.DeepEqual(result.Manifest.Attachments, []backup.Attachment{attachment}) {
+		t.Errorf("rollback Backup Attachments = %+v, want %+v", result.Manifest.Attachments, attachment)
 	}
 	if leftovers := upgradeLeftovers(t, dataDir); len(leftovers) != 0 {
 		t.Errorf("upgrade left %q", leftovers)
@@ -166,6 +174,13 @@ func TestApplyUpgradeKeepsARestorableRollbackBackup(t *testing.T) {
 	requireInstallationOpens(t, restoredDir)
 	if got := countEvents(t, filepath.Join(restoredDir, "beamers.db")); got != 1 {
 		t.Errorf("Events of the restored rollback Backup = %d, want 1", got)
+	}
+	restored, err := os.ReadFile(filepath.Join(restoredDir, "attachments", attachment.StorageKey))
+	if err != nil || !bytes.Equal(restored, content) {
+		t.Errorf("restored Attachment = %q, %v; want %q", restored, err, content)
+	}
+	if got := countLinkedAttachmentVersions(t, filepath.Join(restoredDir, "beamers.db"), attachment.StorageKey); got != 1 {
+		t.Errorf("restored Attachment versions with their Attachment = %d, want 1", got)
 	}
 }
 
@@ -309,26 +324,97 @@ func TestApplyRemovesAFailedBackup(t *testing.T) {
 
 func addMissingAttachment(t *testing.T, path string) {
 	t.Helper()
+	hash := strings.Repeat("a", 64)
+	addAttachmentVersion(t, path, backup.Attachment{
+		StorageKey: "sha256/" + hash, SHA256: hash, SizeBytes: 4,
+	}, false)
+}
+
+// addStoredAttachment writes one Attachment to the Attachment Store of the
+// installation, and records it and its version in the database. The
+// Attachment belongs to the first Event, which must exist.
+func addStoredAttachment(t *testing.T, dataDir string, content []byte) backup.Attachment {
+	t.Helper()
+	sum := sha256.Sum256(content)
+	hash := hex.EncodeToString(sum[:])
+	attachment := backup.Attachment{
+		StorageKey: "sha256/" + hash, SHA256: hash, SizeBytes: int64(len(content)),
+	}
+	stored := filepath.Join(dataDir, "attachments", attachment.StorageKey)
+	if err := os.MkdirAll(filepath.Dir(stored), 0o700); err != nil {
+		t.Fatalf("create Attachment directory: %v", err)
+	}
+	if err := os.WriteFile(stored, content, 0o600); err != nil {
+		t.Fatalf("write Attachment: %v", err)
+	}
+	addAttachmentVersion(t, filepath.Join(dataDir, "beamers.db"), attachment, true)
+	return attachment
+}
+
+// addAttachmentVersion records one Attachment Version. With withParent it
+// also records its Attachment for the first Event. Without it, the version
+// names an Attachment that does not exist. The connection does not enforce
+// foreign keys.
+func addAttachmentVersion(t *testing.T, path string, attachment backup.Attachment, withParent bool) {
+	t.Helper()
 	database, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}
-	// The connection does not enforce foreign keys, so the version needs no
-	// Attachment row.
+	// One connection keeps last_insert_rowid() of the parent.
+	database.SetMaxOpenConns(1)
+	parent := "999"
+	if withParent {
+		if _, err = database.ExecContext(
+			t.Context(),
+			"INSERT INTO attachments (event_id, owner_type, owner_id, name, created_at) "+
+				"SELECT id, 'Presentation', 1, 'Slides', CURRENT_TIMESTAMP "+
+				"FROM events ORDER BY id LIMIT 1",
+		); err != nil {
+			_ = database.Close()
+			t.Fatalf("add Attachment: %v", err)
+		}
+		parent = "last_insert_rowid()"
+	}
 	if _, err = database.ExecContext(
 		t.Context(),
 		"INSERT INTO attachment_versions (version, original_filename, size_bytes, "+
 			"sha256, storage_key, uploader_type, uploader_id, created_at, attachment_id) "+
-			"VALUES (1, 'slides.pdf', 4, ?, ?, 'Account', 1, CURRENT_TIMESTAMP, 1)",
-		strings.Repeat("a", 64),
-		"sha256/"+strings.Repeat("a", 64),
+			"VALUES (1, 'slides.pdf', ?, ?, ?, 'Account', 1, CURRENT_TIMESTAMP, "+parent+")",
+		attachment.SizeBytes, attachment.SHA256, attachment.StorageKey,
 	); err != nil {
 		_ = database.Close()
-		t.Fatalf("add missing Attachment: %v", err)
+		t.Fatalf("add Attachment version: %v", err)
 	}
 	if err = database.Close(); err != nil {
 		t.Fatalf("close database: %v", err)
 	}
+}
+
+// countLinkedAttachmentVersions counts the versions with storageKey whose
+// Attachment exists and belongs to an Event of the database.
+func countLinkedAttachmentVersions(t *testing.T, path, storageKey string) int {
+	t.Helper()
+	database, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	var count int
+	err = database.QueryRowContext(
+		t.Context(),
+		"SELECT COUNT(*) FROM attachment_versions AS version "+
+			"JOIN attachments AS attachment ON attachment.id = version.attachment_id "+
+			"JOIN events AS event ON event.id = attachment.event_id "+
+			"WHERE version.storage_key = ? AND attachment.name = 'Slides'",
+		storageKey,
+	).Scan(&count)
+	if closeErr := database.Close(); closeErr != nil {
+		t.Fatalf("close database: %v", closeErr)
+	}
+	if err != nil {
+		t.Fatalf("count linked Attachment versions: %v", err)
+	}
+	return count
 }
 
 // TestApplyRollsBackWhenTheInstalledDatabaseFailsValidation guards a
