@@ -108,7 +108,10 @@ type programViewHandlers struct {
 	stream             *displaystream.Hub
 }
 
+// programInvalidation names the Account that the stream is bound to, so
+// the console can close a stream of another Account.
 type programInvalidation struct {
+	AccountID       int    `json:"account_id"`
 	StreamID        string `json:"stream_id"`
 	StreamPosition  uint64 `json:"stream_position"`
 	LiveRevision    int    `json:"live_state_revision"`
@@ -163,7 +166,7 @@ func (handlers programViewHandlers) events(response http.ResponseWriter, request
 	response.Header().Set("Cache-Control", "no-store")
 	response.Header().Set("Content-Type", "text/event-stream")
 	response.Header().Set("X-Accel-Buffering", "no")
-	if err = writeProgramInvalidation(response, cursor, state); err != nil {
+	if err = writeProgramInvalidation(response, actor.ID, cursor, state); err != nil {
 		return
 	}
 	heartbeats := time.NewTicker(displayHeartbeatInterval)
@@ -181,7 +184,7 @@ func (handlers programViewHandlers) events(response http.ResponseWriter, request
 			state, err = handlers.service.Current(
 				request.Context(), actor, eventID, sessionID,
 			)
-			if err != nil || writeProgramInvalidation(response, notification, state) != nil {
+			if err != nil || writeProgramInvalidation(response, actor.ID, notification, state) != nil {
 				return
 			}
 		case <-heartbeats.C:
@@ -194,11 +197,12 @@ func (handlers programViewHandlers) events(response http.ResponseWriter, request
 
 func writeProgramInvalidation(
 	response http.ResponseWriter,
+	accountID int,
 	cursor displaystream.Cursor,
 	state programcontrol.State,
 ) error {
 	data, err := json.Marshal(programInvalidation{
-		StreamID: cursor.StreamID, StreamPosition: cursor.Position,
+		AccountID: accountID, StreamID: cursor.StreamID, StreamPosition: cursor.Position,
 		LiveRevision: state.Channel.Revision, ControlRevision: state.ControlRevision,
 	})
 	if err != nil {

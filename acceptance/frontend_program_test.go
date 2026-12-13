@@ -639,11 +639,17 @@ func TestOnlyTheChannelReadPublishesAnElapsedReveal(t *testing.T) {
 	// before it.
 	stream := openProgramStream(t, administrator, server.address, fixture.ceremonyID)
 	opened := stream.next()
+	// The console closes a stream that is bound to another Account.
+	if opened.AccountID == 0 || opened.AccountID != taken.ViewerAccountID {
+		t.Fatalf("Program stream Account = %d, want %d", opened.AccountID, taken.ViewerAccountID)
+	}
 	selectPreview := fixture.common("elapsed-select-preview", taken)
 	selectPreview["expected_control_state_revision"] = opened.ControlRevision
 	selectPreview["item"] = taken.Items[0].Ref
 	fixture.program.mustApply("select-preview", selectPreview)
-	stream.nextAbove(opened.ControlRevision)
+	if notified := stream.nextAbove(opened.ControlRevision); notified.AccountID != opened.AccountID {
+		t.Fatalf("Program stream notification Account = %d, want %d", notified.AccountID, opened.AccountID)
+	}
 	stream.close()
 	if early := published(); early.status != http.StatusNotFound {
 		t.Fatalf("Program page or stream published the elapsed Reveal: %d %q", early.status, early.body)
@@ -659,6 +665,7 @@ func TestOnlyTheChannelReadPublishesAnElapsedReveal(t *testing.T) {
 }
 
 type programStreamEvent struct {
+	AccountID       int `json:"account_id"`
 	LiveRevision    int `json:"live_state_revision"`
 	ControlRevision int `json:"control_state_revision"`
 }

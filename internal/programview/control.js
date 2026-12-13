@@ -203,14 +203,16 @@ function createConsole(env) {
   //      current epoch: the new epoch has no Account (suspendEpoch). A
   //      command handler compares the expected Account first, so any
   //      other refusal of a command comes from the same Account;
-  //    - a successful read that names another Account than the epoch:
-  //      the new epoch has no Account (suspendEpoch);
+  //    - a successful read or a stream event that names another Account
+  //      than the epoch: the new epoch has no Account (suspendEpoch);
   //    - a successful read of an epoch without an Account: the new epoch
   //      belongs to the Account that the read names (resumeEpoch).
   // 3. Each advance closes the stream. An epoch without an Account
   //    disables the controls, hides the pending commands and reads again.
-  // 4. A stream opens only in an epoch with an Account, so each stream
-  //    belongs to one epoch and one Account. At most one is open.
+  // 4. A stream opens only in an epoch with an Account, and each of its
+  //    events must name that Account, so each stream belongs to one epoch
+  //    and one Account. An event that names another Account suspends the
+  //    epoch (rule 2). At most one stream is open.
   // 5. A pending command belongs to the Account that made it. Only that
   //    Account, in a live epoch, shows it or sends it.
 
@@ -382,8 +384,14 @@ function createConsole(env) {
     const events = new env.EventSource(`/crew/program/${sessionId}/events?event_id=${eventId}`);
     state.stream = events;
     const current = () => epoch === state.epoch && state.stream === events;
-    events.addEventListener("invalidate", () => {
+    events.addEventListener("invalidate", (event) => {
       if (!current()) return;
+      // Rule 4: the server binds the stream to the Account of the cookie
+      // when it connects, and names that Account in each event.
+      if (streamAccount(event) !== state.account) {
+        suspendEpoch("Another Account is signed in.", false);
+        return;
+      }
       state.streamFailures = 0;
       read();
     });
@@ -397,6 +405,16 @@ function createConsole(env) {
       state.notice = "Program stream reconnecting…";
       renderNotice();
     });
+  }
+
+  // streamAccount gives the Account that an invalidation names, or
+  // undefined.
+  function streamAccount(event) {
+    try {
+      return JSON.parse(event.data).account_id;
+    } catch {
+      return undefined;
+    }
   }
 
   // scheduleStream recreates a closed stream later in the same epoch. An

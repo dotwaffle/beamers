@@ -223,6 +223,7 @@ function fakeEnvironment() {
       this.listeners = {};
       this.readyState = 1;
       this.closed = false;
+      this.account = env.channel.viewer_account_id;
       env.streams.push(this);
     }
 
@@ -235,8 +236,10 @@ function fakeEnvironment() {
       this.closed = true;
     }
 
-    emit(type) {
-      for (const listener of this.listeners[type] ?? []) listener();
+    // emit sends an event. An invalidation names the Account of the
+    // cookie when the stream connected, as the server does.
+    emit(type, data = JSON.stringify({account_id: this.account})) {
+      for (const listener of this.listeners[type] ?? []) listener({data});
     }
   };
   env.addVisibilityListener = (listener) => {
@@ -1020,6 +1023,42 @@ test("a refusal of a read of the suspended epoch after the resume changes nothin
   assert.equal(env.openStreams()[0], stream);
   assert.equal(env.node("#take").disabled, false);
   assert.equal(env.reads().length, 3);
+});
+
+// The server binds a stream to the cookie when the stream connects. Here
+// Account 2 signs in between the read of Account 1 and the stream connect,
+// and Account 1 signs in again before the connect event arrives. The read
+// that the connect event would trigger names Account 1, so only the
+// Account of the event shows the stream of Account 2.
+test("a stream of another Account suspends the page even when reads name the epoch Account", async () => {
+  const env = fakeEnvironment();
+  env.readAnswers.push(() => {
+    const first = answer(200, {channel: channel({viewer_account_id: 1})});
+    env.channel = channel({viewer_account_id: 2});
+    return first;
+  });
+  await started(env);
+  assert.equal(env.streams.length, 1);
+  assert.equal(env.streams[0].account, 2);
+  env.channel = channel({viewer_account_id: 1});
+  const recovery = held();
+  env.readAnswers.push(recovery.answer);
+  const reads = env.reads().length;
+  env.streams[0].emit("invalidate");
+  await flush();
+  assert.equal(env.streams[0].closed, true);
+  assertSuspended(env, "after the stream of Account 2");
+  assert.equal(env.reads().length, reads + 1);
+  recovery.release(answer(200, {channel: env.channel}));
+  await flush();
+  assert.equal(env.streams.length, 2);
+  assert.equal(env.openStreams()[0], env.streams[1]);
+  env.streams[1].emit("invalidate");
+  await flush();
+  assert.equal(env.streams.length, 2);
+  assert.equal(env.node("#take").disabled, false);
+  await click(env.node("#take"));
+  assert.equal(JSON.parse(env.posts().at(-1).init.body).expected_account_id, 1);
 });
 
 // A command answer of an earlier epoch changes only its own entry. It
