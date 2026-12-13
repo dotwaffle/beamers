@@ -116,7 +116,14 @@ func (service *Service) RunTimedReveals(ctx context.Context, config TimedRevealC
 	}
 	telemetry, err := newTimedRevealTelemetry(config)
 	if err != nil {
-		return err
+		// The reconciler runs without metrics rather than not at all.
+		telemetry.logger.LogAttrs(ctx, slog.LevelWarn,
+			"timed Reveal metrics unavailable; the reconciler runs without them",
+			slog.String("component", "program"), slog.String("error", err.Error()))
+		config.MeterProvider = metricnoop.NewMeterProvider()
+		if telemetry, err = newTimedRevealTelemetry(config); err != nil {
+			return err
+		}
 	}
 	reconciler := &timedRevealReconciler{
 		service: service, config: config, telemetry: telemetry,
@@ -414,24 +421,24 @@ func newTimedRevealTelemetry(config TimedRevealConfig) (timedRevealTelemetry, er
 	if telemetry.scans, err = meter.Int64Counter("beamers.program.timed_reveal.scans",
 		metric.WithDescription("Scans for timed Reveals by outcome."), metric.WithUnit("{scan}"),
 	); err != nil {
-		return timedRevealTelemetry{}, err
+		return timedRevealTelemetry{logger: telemetry.logger}, err
 	}
 	if telemetry.scanErrors, err = meter.Int64Counter("beamers.program.timed_reveal.scan_entry_errors",
 		metric.WithDescription("Ceremony entries of timed Reveal scans that failed to load."),
 		metric.WithUnit("{ceremony}"),
 	); err != nil {
-		return timedRevealTelemetry{}, err
+		return timedRevealTelemetry{logger: telemetry.logger}, err
 	}
 	if telemetry.delay, err = meter.Float64Histogram("beamers.program.timed_reveal.delay",
 		metric.WithDescription("Time from the completion of a timed Reveal to its publication by the reconciler."),
 		metric.WithUnit("s"),
 	); err != nil {
-		return timedRevealTelemetry{}, err
+		return timedRevealTelemetry{logger: telemetry.logger}, err
 	}
 	if telemetry.scanDurations, err = meter.Float64Histogram("beamers.program.timed_reveal.scan_duration",
 		metric.WithDescription("Duration of one scan for timed Reveals."), metric.WithUnit("s"),
 	); err != nil {
-		return timedRevealTelemetry{}, err
+		return timedRevealTelemetry{logger: telemetry.logger}, err
 	}
 	return telemetry, nil
 }

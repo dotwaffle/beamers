@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/metric"
+	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
@@ -292,6 +293,30 @@ func TestMalformedCeremonyDoesNotStopAHealthyPublication(t *testing.T) {
 	run := startReconciler(t, fixture, runOptions{})
 	run.drive(5 * time.Second)
 	requirePublished(t, fixture, 1, 1)
+}
+
+// failingMeterProvider refuses to create a counter.
+type failingMeterProvider struct{ metricnoop.MeterProvider }
+
+func (failingMeterProvider) Meter(string, ...metric.MeterOption) metric.Meter {
+	return failingMeter{}
+}
+
+type failingMeter struct{ metricnoop.Meter }
+
+func (failingMeter) Int64Counter(string, ...metric.Int64CounterOption) (metric.Int64Counter, error) {
+	return nil, errors.New("instrument refused")
+}
+
+// TestReconcilerRunsWhenMetricsFail gives the reconciler a meter provider
+// that refuses its instruments. The reconciler runs without metrics and
+// still publishes.
+func TestReconcilerRunsWhenMetricsFail(t *testing.T) {
+	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
+	fixture.TakeAndReveal(t, 0)
+	run := startReconciler(t, fixture, runOptions{meter: failingMeterProvider{}})
+	run.drive(5 * time.Second)
+	requirePublished(t, fixture, 0, 1)
 }
 
 func setActiveEvent(run *reconcilerRun, value any) func() {
