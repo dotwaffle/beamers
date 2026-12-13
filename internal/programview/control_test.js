@@ -706,9 +706,7 @@ test("an Account mismatch suspends the page until a read of the new Account", as
   await click(env.node("#take"));
   const staleRetry = env.pendingButton("Retry exact Take");
   const outstanding = held();
-  const outstandingRefusal = held();
-  env.readAnswers.push(outstanding.answer, outstandingRefusal.answer);
-  env.streams[0].emit("invalidate");
+  env.readAnswers.push(outstanding.answer);
   env.streams[0].emit("invalidate");
   await flush();
   const readsBefore = env.reads().length;
@@ -716,7 +714,8 @@ test("an Account mismatch suspends the page until a read of the new Account", as
   env.commandAnswers.push(refusal(409, "account_mismatch", "Another Account is signed in; reload the page."));
   env.readAnswers.push(forbidden);
   await click(env.node("#take"));
-  // The advance of the epoch sends one read, and the command sends none.
+  // The advance of the epoch sends one read that supersedes the
+  // outstanding one, and the command sends none.
   assert.equal(env.reads().length, readsBefore + 1);
   assert.equal(env.node("#pending-region").hidden, true);
   assert.equal(env.pendingText(), "");
@@ -727,7 +726,6 @@ test("an Account mismatch suspends the page until a read of the new Account", as
   assert.match(env.node("#program-notice").textContent, /Program control not permitted/);
   // A read sent before the mismatch is never adopted.
   outstanding.release(answer(200, {channel: channel({live_state_revision: 8})}));
-  outstandingRefusal.release(refusal(503, "maintenance", "Earlier refusal"));
   await flush();
   assert.match(env.node("#program-notice").textContent, /Program control not permitted/);
   assert.equal(env.node("#pending-region").hidden, true);
@@ -857,10 +855,6 @@ test("a refused channel read suspends the page until an authorized read", async 
     env.commandAnswers.push(new Error("timeout"));
     await click(env.node("#take"));
     const staleRetry = env.pendingButton("Retry exact Take");
-    const outstanding = held();
-    env.readAnswers.push(outstanding.answer);
-    env.streams[0].emit("invalidate");
-    await flush();
     env.readAnswers.push(refusal(status, code, "Program control not permitted"));
     env.readAnswers.push(refusal(status, code, "Program control not permitted"));
     env.visibility();
@@ -871,11 +865,6 @@ test("a refused channel read suspends the page until an authorized read", async 
     assert.ok(env.document.controls.every((button) => button.disabled), code);
     assert.equal(env.openStreams().length, 0, code);
     assert.match(env.node("#program-notice").textContent, /Program control not permitted/, code);
-    // A read sent before the refusal is never adopted.
-    outstanding.release(answer(200, {channel: env.channel}));
-    await flush();
-    assert.equal(env.node("#pending-region").hidden, true, code);
-    assert.equal(env.openStreams().length, 0, code);
     const posts = env.posts().length;
     await click(staleRetry);
     await click(env.node("#take"));
@@ -974,7 +963,7 @@ test("a delayed read of an earlier epoch never resumes the console", async () =>
     "command unauthenticated": {command: () => refusal(401, "unauthenticated", "Sign in")},
   };
   for (const [name, trigger] of Object.entries(refusals)) {
-    const {env} = await started();
+    const {env, console} = await started();
     env.commandAnswers.push(new Error("timeout"));
     await click(env.node("#take"));
     const staleRetry = env.pendingButton("Retry exact Take");
@@ -984,8 +973,10 @@ test("a delayed read of an earlier epoch never resumes the console", async () =>
     await flush();
     const refused = () => refusal(403, "permission_denied", "Not permitted");
     if (trigger.read) {
+      // A read that supersedes the late one, as the start of the console
+      // sends.
       env.readAnswers.push(trigger.read(), refused());
-      env.visibility();
+      console.read();
     } else {
       env.commandAnswers.push(trigger.command());
       env.readAnswers.push(refused(), refused());
@@ -1023,6 +1014,211 @@ test("a refusal of a read of the suspended epoch after the resume changes nothin
   assert.equal(env.openStreams()[0], stream);
   assert.equal(env.node("#take").disabled, false);
   assert.equal(env.reads().length, 3);
+});
+
+// Review schedule, both orders: Account 1 has an uncertain Take and the
+// page is suspended. The recovery read of Account 1 is slow. Account 2,
+// without Event access, signs in, and a newer read is refused. Only the
+// newest read applies, so the page stays suspended in both orders and a
+// later read resumes it.
+test("only the newest recovery read can resume a suspended page", async () => {
+  for (const order of ["refusal first", "recovery first"]) {
+    const {env} = await started();
+    env.commandAnswers.push(new Error("timeout"));
+    await click(env.node("#take"));
+    const staleRetry = env.pendingButton("Retry exact Take");
+    const recovery = held();
+    const refused = held();
+    env.readAnswers.push(recovery.answer, refused.answer);
+    env.commandAnswers.push(refusal(409, "account_mismatch", "Another Account"));
+    await click(env.node("#take"));
+    env.visibility();
+    await flush();
+    const posts = env.posts().length;
+    const deliveries = [
+      () => recovery.release(answer(200, {channel: env.channel})),
+      () => refused.release(refusal(403, "permission_denied", "Not permitted")),
+    ];
+    if (order === "refusal first") deliveries.reverse();
+    for (const deliver of deliveries) {
+      deliver();
+      await flush();
+      assertSuspended(env, order);
+      await click(staleRetry);
+      await click(env.node("#take"));
+    }
+    assert.equal(env.posts().length, posts, order);
+    // The refusal of the newest read scheduled the next read.
+    assert.equal(env.due().map((timer) => timer.delay).join(","), "1000", order);
+    env.fire(env.due()[0]);
+    await flush();
+    assert.equal(env.openStreams().length, 1, order);
+    assert.match(env.pendingText(), /^Take: no answer yet/, order);
+    assert.equal(env.posts().length, posts, order);
+  }
+});
+
+// Review schedule, both directions: a command answer of an earlier epoch
+// settles its own entry and leaves the notice of the current Account.
+test("a command answer of an earlier epoch never changes the notice", async () => {
+  const recordedRefusal = (message) => refusal(409, "aborted", message, {
+    recorded: true, replayed: false, generation_changed: false,
+  });
+  const schedules = {
+    "a late refusal after a success": {late: recordedRefusal("Earlier Account refused"), current: answer(204)},
+    "a late success after a refusal": {late: answer(204), current: recordedRefusal("Current Account refused")},
+    "a late unrecorded refusal after a success": {
+      late: refusal(403, "permission_denied", "Earlier Account not permitted"), current: answer(204),
+    },
+  };
+  for (const [name, schedule] of Object.entries(schedules)) {
+    const {env} = await started();
+    const command = held();
+    env.commandAnswers.push(command.answer);
+    await click(env.node("#take"));
+    env.channel = channel({viewer_account_id: 2});
+    env.streams[0].emit("invalidate");
+    await flush();
+    env.commandAnswers.push(schedule.current);
+    await click(env.node("#take"));
+    const notice = env.node("#program-notice").textContent;
+    command.release(schedule.late);
+    await flush();
+    assert.equal(env.node("#program-notice").textContent, notice, name);
+  }
+});
+
+// Review schedule: the answer of an attempt of Account 1 is lost after the
+// page was suspended and resumed for Account 1 again. The page reads once
+// more, so Dismiss comes without an operator action.
+test("a late lost answer of the current Account makes its entry dismissible", async () => {
+  const {env} = await started();
+  const command = held();
+  env.commandAnswers.push(command.answer);
+  await click(env.node("#take"));
+  env.readAnswers.push(refusal(401, "unauthenticated", "Sign in"));
+  env.visibility();
+  await flush();
+  // The suspension read again at once and resumed for Account 1.
+  assert.equal(env.streams.length, 2);
+  assert.equal(env.openStreams()[0], env.streams[1]);
+  env.openStreams()[0].emit("invalidate");
+  await flush();
+  assert.equal(env.due().length, 0);
+  const reads = env.reads().length;
+  const posts = env.posts().length;
+  command.release(answer(504, "gateway timeout"));
+  await flush();
+  assert.equal(env.reads().length, reads + 1);
+  assert.ok(env.pendingButton("Dismiss"));
+  assert.equal(env.posts().length, posts);
+});
+
+// A refusal that suspends a live page reads again at once. It schedules
+// no second read, so the backoff starts only if that read fails too.
+test("a refusal that suspends a live page reads again and schedules nothing", async () => {
+  const {env} = await started();
+  const recovery = held();
+  env.readAnswers.push(refusal(403, "permission_denied", "Not permitted"), recovery.answer);
+  const reads = env.reads().length;
+  env.visibility();
+  await flush();
+  assert.equal(env.reads().length, reads + 2);
+  assert.equal(env.due().length, 0);
+  recovery.release(refusal(403, "permission_denied", "Not permitted"));
+  await flush();
+  assert.equal(env.due().map((timer) => timer.delay).join(","), "1000");
+});
+
+// A late lost answer keeps the read backoff: when a read is already
+// scheduled, the page waits for it.
+test("a late lost answer of the current Account waits for a scheduled read", async () => {
+  const {env} = await started();
+  const command = held();
+  env.commandAnswers.push(command.answer);
+  await click(env.node("#take"));
+  env.readAnswers.push(refusal(401, "unauthenticated", "Sign in"), answer(200, {channel: env.channel}), new Error("offline"));
+  env.visibility();
+  await flush();
+  env.openStreams()[0].emit("invalidate");
+  await flush();
+  assert.equal(env.due().map((timer) => timer.delay).join(","), "1000");
+  const reads = env.reads().length;
+  command.release(answer(504, "gateway timeout"));
+  await flush();
+  assert.equal(env.reads().length, reads);
+  assert.equal(env.pendingButton("Dismiss"), undefined);
+  env.fire(env.due()[0]);
+  await flush();
+  assert.ok(env.pendingButton("Dismiss"));
+});
+
+// Stream events never supersede an outstanding read. A burst of them
+// while a read is slow gives that read and one trailing read, so a busy
+// Program still applies a read result in each read latency.
+test("a burst of stream events during a read applies it and sends one trailing read", async () => {
+  const {env} = await started();
+  const slow = held();
+  env.readAnswers.push(slow.answer);
+  const reads = env.reads().length;
+  for (let index = 0; index < 10; index++) env.streams[0].emit("invalidate");
+  env.visibility();
+  await flush();
+  assert.equal(env.reads().length, reads + 1);
+  const trailing = held();
+  env.readAnswers.push(trailing.answer);
+  slow.release(answer(200, {channel: channel({live_state_revision: 8})}));
+  await flush();
+  assert.equal(env.node('[data-item="programOutput"]').dataset.revision, "8");
+  assert.equal(env.reads().length, reads + 2);
+  // A second burst during the trailing read gives one more read.
+  env.channel = channel({live_state_revision: 9});
+  for (let index = 0; index < 10; index++) env.streams[0].emit("invalidate");
+  await flush();
+  assert.equal(env.reads().length, reads + 2);
+  trailing.release(answer(200, {channel: channel({live_state_revision: 9})}));
+  await flush();
+  assert.equal(env.node('[data-item="programOutput"]').dataset.revision, "9");
+  assert.equal(env.reads().length, reads + 3);
+  await flush();
+  assert.equal(env.reads().length, reads + 3);
+  assert.equal(env.posts().length, 0);
+  // When the outstanding read fails, its retry is the trailing read, and
+  // the backoff stays.
+  const failing = held();
+  env.readAnswers.push(failing.answer);
+  env.streams[0].emit("invalidate");
+  env.streams[0].emit("invalidate");
+  await flush();
+  failing.release(answer(503, ""));
+  await flush();
+  assert.equal(env.reads().length, reads + 4);
+  assert.equal(env.due().map((timer) => timer.delay).join(","), "1000");
+});
+
+// An Account event does supersede an outstanding read: the answer of the
+// outstanding read is dropped, and the page stays suspended.
+test("an Account refusal during an outstanding read supersedes it", async () => {
+  const {env} = await started();
+  env.commandAnswers.push(new Error("timeout"));
+  await click(env.node("#take"));
+  const staleRetry = env.pendingButton("Retry exact Take");
+  const outstanding = held();
+  env.readAnswers.push(outstanding.answer, refusal(403, "permission_denied", "Not permitted"));
+  env.streams[0].emit("invalidate");
+  await flush();
+  const reads = env.reads().length;
+  env.commandAnswers.push(refusal(409, "account_mismatch", "Another Account"));
+  await click(env.node("#take"));
+  assert.equal(env.reads().length, reads + 1);
+  assertSuspended(env, "after the refusal");
+  const posts = env.posts().length;
+  outstanding.release(answer(200, {channel: env.channel}));
+  await flush();
+  assertSuspended(env, "after the outstanding read");
+  await click(staleRetry);
+  assert.equal(env.posts().length, posts);
+  assert.equal(env.reads().length, reads + 1);
 });
 
 // The server binds a stream to the cookie when the stream connects. Here
@@ -1167,7 +1363,7 @@ test("a command that keeps an unrecorded failure can be dismissed after a read",
   assert.match(env.pendingText(), /Take: no answer yet/);
 });
 
-test("a late read never replaces a newer one, and a failed newer read does not block an older one", async () => {
+test("only the newest read applies, and a failed newest read schedules the next one", async () => {
   const {env, console} = await started();
   const older = held();
   env.readAnswers.push(older.answer);
@@ -1184,6 +1380,10 @@ test("a late read never replaces a newer one, and a failed newer read does not b
   await console.read();
   success.release(answer(200, {channel: channel({live_state_revision: 9})}));
   await pendingRead;
+  assert.equal(env.node('[data-item="programOutput"]').dataset.revision, "8");
+  env.channel = channel({live_state_revision: 9});
+  env.fire(env.due().find((timer) => timer.delay === 1000));
+  await flush();
   assert.equal(env.node('[data-item="programOutput"]').dataset.revision, "9");
 
   // A new generation replaces the view even with lower revisions.

@@ -168,7 +168,8 @@ function createConsole(env) {
     channel: null,
     lastBody: "",
     readSequence: 0,
-    adoptedSequence: 0,
+    readOutstanding: false,
+    readAgain: false,
     readFailures: 0,
     retryTimer: null,
     revealTimer: null,
@@ -192,12 +193,34 @@ function createConsole(env) {
   //
   // The console shows and sends only for the Account of the current epoch.
   //
-  // 1. Each channel read, each stream and each command attempt records the
-  //    epoch in which it starts. A result or an event of an earlier epoch
-  //    has no effect on the Account binding: a read result is dropped, a
-  //    stream event is dropped, and a command answer changes only its own
-  //    entry.
-  // 2. The epoch advances on each event that can mean another Account:
+  // 1. Reads are ordered by a sequence number. Only the result of the
+  //    newest started read is applied, success or refusal, in any epoch;
+  //    the result of an older read is dropped. A resume therefore comes
+  //    only from the newest read. Each advance from a live epoch starts a
+  //    read, and each other advance comes from the newest read, so no
+  //    read of an earlier epoch is ever applied.
+  //    In an epoch with an Account, a trigger that only means that the
+  //    channel changed (a stream event, a visible page, a Reveal tick, a
+  //    retry, a command answer) does not supersede an outstanding read.
+  //    It asks for one more read (requestRead), and when the outstanding
+  //    read settles, one trailing read starts. A read that starts covers
+  //    every request made before it. Only the start of the console, an
+  //    advance from such an epoch, and each trigger in an epoch without
+  //    an Account (a recovery read) start a superseding read.
+  //    No stall: a dropped result has a newer read that is outstanding;
+  //    a settled newest read starts the trailing read, or its result has
+  //    started a read or scheduled a retry. No starvation: a stream event
+  //    never supersedes, and an epoch without an Account has no stream,
+  //    so its triggers are few (a visible page, one retry at a time). So
+  //    at any rate of stream events, one read result is applied in each
+  //    read latency.
+  // 2. Each stream and each command attempt records the epoch in which it
+  //    starts. A stream event of an earlier epoch is dropped. A command
+  //    answer of an earlier epoch settles only its own entry: it never
+  //    changes the shared notice and never advances the epoch. A late
+  //    answer of a command of the current Account starts a read, so an
+  //    entry that it left uncertain becomes dismissible.
+  // 3. The epoch advances on each event that can mean another Account:
   //    - a refusal of a read in ACCOUNT_REFUSAL_CODES, or an
   //      account_mismatch or unauthenticated answer of a command, in the
   //      current epoch: the new epoch has no Account (suspendEpoch). A
@@ -207,13 +230,13 @@ function createConsole(env) {
   //      than the epoch: the new epoch has no Account (suspendEpoch);
   //    - a successful read of an epoch without an Account: the new epoch
   //      belongs to the Account that the read names (resumeEpoch).
-  // 3. Each advance closes the stream. An epoch without an Account
+  // 4. Each advance closes the stream. An epoch without an Account
   //    disables the controls, hides the pending commands and reads again.
-  // 4. A stream opens only in an epoch with an Account, and each of its
+  // 5. A stream opens only in an epoch with an Account, and each of its
   //    events must name that Account, so each stream belongs to one epoch
   //    and one Account. An event that names another Account suspends the
-  //    epoch (rule 2). At most one stream is open.
-  // 5. A pending command belongs to the Account that made it. Only that
+  //    epoch (rule 3). At most one stream is open.
+  // 6. A pending command belongs to the Account that made it. Only that
   //    Account, in a live epoch, shows it or sends it.
 
   // suspended reports whether the epoch has no Account.
@@ -274,6 +297,8 @@ function createConsole(env) {
   async function read() {
     const sequence = ++state.readSequence;
     const epoch = state.epoch;
+    state.readOutstanding = true;
+    state.readAgain = false;
     let response;
     let body;
     try {
@@ -290,23 +315,41 @@ function createConsole(env) {
     } catch {
       response = null;
     }
-    // Rule 1: a read of an earlier epoch has no effect.
-    if (epoch !== state.epoch) return;
+    // Rule 1: only the newest started read is applied.
+    if (sequence !== state.readSequence) return;
+    state.readOutstanding = false;
+    applyRead(sequence, epoch, response, body);
+    // Rule 1: one trailing read covers the changes that came meanwhile. A
+    // read that the result started has cleared readAgain, and a scheduled
+    // retry covers them with its backoff.
+    if (state.readAgain && state.retryTimer === null) read();
+  }
+
+  // requestRead asks for a read because the channel changed (rule 1). In
+  // an epoch with an Account, it never supersedes an outstanding read.
+  function requestRead() {
+    if (state.readOutstanding && !suspended()) {
+      state.readAgain = true;
+      return;
+    }
+    read();
+  }
+
+  function applyRead(sequence, epoch, response, body) {
     const valid = response?.status === 200 && typeof body?.channel === "object" &&
       body.channel !== null && Number.isInteger(body.channel.viewer_account_id);
     if (!valid) {
       if (response) readRefused(response, body);
-      if (epoch === state.epoch && sequence > state.adoptedSequence) scheduleRetry();
+      // An advance of the epoch has already read again or scheduled a read.
+      if (epoch === state.epoch) scheduleRetry();
       return;
     }
-    if (sequence <= state.adoptedSequence) return;
     const viewer = body.channel.viewer_account_id;
-    // Rule 2: a read that names another Account suspends the console.
+    // Rule 3: a read that names another Account suspends the console.
     if (!suspended() && viewer !== state.account) {
       suspendEpoch("Another Account is signed in.", false);
       return;
     }
-    state.adoptedSequence = sequence;
     state.readFailures = 0;
     if (state.retryTimer !== null) {
       env.clearTimeout(state.retryTimer);
@@ -341,7 +384,7 @@ function createConsole(env) {
     state.readFailures++;
     state.retryTimer = env.setTimeout(() => {
       state.retryTimer = null;
-      read();
+      requestRead();
     }, delay);
   }
 
@@ -369,14 +412,14 @@ function createConsole(env) {
     if (!revealing || document.hidden || state.revealTimer !== null) return;
     state.revealTimer = env.setTimeout(() => {
       state.revealTimer = null;
-      if (!document.hidden) read();
+      if (!document.hidden) requestRead();
     }, REVEALING_READ_MS);
   }
 
   // ---- Stream ----
 
   // openStream holds at most one EventSource, for the Account of the
-  // current epoch (rule 4). Each invalidation, and the one sent on
+  // current epoch (rule 5). Each invalidation, and the one sent on
   // connect, triggers a read.
   function openStream() {
     closeStream();
@@ -386,14 +429,14 @@ function createConsole(env) {
     const current = () => epoch === state.epoch && state.stream === events;
     events.addEventListener("invalidate", (event) => {
       if (!current()) return;
-      // Rule 4: the server binds the stream to the Account of the cookie
+      // Rule 5: the server binds the stream to the Account of the cookie
       // when it connects, and names that Account in each event.
       if (streamAccount(event) !== state.account) {
         suspendEpoch("Another Account is signed in.", false);
         return;
       }
       state.streamFailures = 0;
-      read();
+      requestRead();
     });
     events.addEventListener("error", () => {
       if (!current()) return;
@@ -502,12 +545,19 @@ function createConsole(env) {
     }
     state.inFlight.delete(entry.commandId);
     settle(entry, classifyAnswer(answer), response, epoch);
-    // An advance of the epoch has already started its own read.
-    if (epoch === state.epoch) read();
+    if (epoch === state.epoch) {
+      requestRead();
+    } else if (entry.accountId === state.account && state.retryTimer === null) {
+      // Rule 2: a late answer of a command of the current Account reads
+      // in the current epoch, so an entry that the answer left uncertain
+      // becomes dismissible. A scheduled read keeps its backoff.
+      requestRead();
+    }
   }
 
   // settle applies the outcome of one attempt to its entry. Only an answer
-  // of the current epoch can suspend the console (rule 1).
+  // of the current epoch can change the notice or suspend the console
+  // (rule 2).
   function settle(entry, outcome, response, epoch) {
     const current = epoch === state.epoch;
     const key = pendingKey(entry.accountId, entry.actionKey);
@@ -529,7 +579,7 @@ function createConsole(env) {
           break;
         }
         state.pending.delete(key);
-        state.notice = outcome.message ?? "";
+        if (current) state.notice = outcome.message ?? "";
         break;
       case "refused":
         if (entry.uncertain) {
@@ -538,7 +588,7 @@ function createConsole(env) {
           entry.final = outcome.code === "reload_required";
         } else {
           state.pending.delete(key);
-          state.notice = outcome.message;
+          if (current) state.notice = outcome.message;
         }
         if (outcome.code === "reload_required") reloadOnce(response);
         break;
@@ -876,10 +926,10 @@ function createConsole(env) {
   }
 
   function start() {
-    // The stream opens when the first read names the Account (rule 4).
+    // The stream opens when the first read names the Account (rule 5).
     env.addVisibilityListener(() => {
       if (document.hidden) return;
-      read();
+      requestRead();
     });
     for (const button of document.querySelectorAll("[data-control-action]")) {
       button.addEventListener("click", () => changeControl(button.dataset.controlAction).catch(showError));
