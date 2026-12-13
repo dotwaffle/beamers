@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -265,5 +268,56 @@ func TestUpgradeShellCountsJSONMaintenance(t *testing.T) {
 		if seen[key] != count {
 			t.Fatalf("JSON maintenance answers counted = %v, want %v", seen, want)
 		}
+	}
+}
+
+// TestUpgradeRoutesRefuseWithoutAPreparedUpgrade guards that the upgrade
+// shell answers its preview and apply routes with a conflict when it holds
+// no prepared upgrade, before it reads a session or a body.
+func TestUpgradeRoutesRefuseWithoutAPreparedUpgrade(t *testing.T) {
+	application := newTestUpgradeApplication(t, applicationConfig{
+		ListenerAddress: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8080},
+	})
+	for _, route := range []struct{ method, path string }{
+		{http.MethodGet, "/admin/upgrade"},
+		{http.MethodPost, "/admin/upgrade/apply"},
+	} {
+		response := httptest.NewRecorder()
+		application.ServeHTTP(response, httptest.NewRequestWithContext(
+			t.Context(), route.method, route.path,
+			unreadBody{t: t, route: route.method + " " + route.path},
+		))
+		if response.Code != http.StatusConflict ||
+			!strings.Contains(response.Body.String(), "upgrade is not available") {
+			t.Errorf("%s %s = %d %q, want 409 upgrade is not available",
+				route.method, route.path, response.Code, response.Body.String())
+		}
+	}
+}
+
+// unreadBody fails the test when a route reads the request body.
+type unreadBody struct {
+	t     *testing.T
+	route string
+}
+
+func (body unreadBody) Read([]byte) (int, error) {
+	body.t.Errorf("%s read the request body", body.route)
+	return 0, io.ErrUnexpectedEOF
+}
+
+// TestApplyPreparedUpgradeRefusesWithoutAPreparedUpgrade guards that the
+// application starts no upgrade after a shutdown starts, and none without
+// a prepared upgrade.
+func TestApplyPreparedUpgradeRefusesWithoutAPreparedUpgrade(t *testing.T) {
+	closing := newTestUpgradeApplication(t, applicationConfig{})
+	closing.closing = true
+	if _, err := closing.applyPreparedUpgrade(t.Context(), operations.UpgradeApproval{}); !errors.Is(err, errApplicationClosing) {
+		t.Errorf("apply during a shutdown: error = %v, want %v", err, errApplicationClosing)
+	}
+	unprepared := newTestUpgradeApplication(t, applicationConfig{})
+	if _, err := unprepared.applyPreparedUpgrade(t.Context(), operations.UpgradeApproval{}); err == nil ||
+		!strings.Contains(err.Error(), "upgrade is not available") {
+		t.Errorf("apply without a prepared upgrade: error = %v", err)
 	}
 }
