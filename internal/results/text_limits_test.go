@@ -113,16 +113,15 @@ func TestResultsTextCountsCharacters(t *testing.T) {
 			}
 		})
 	}
-	// The Audit Entry copies the Crew Reason and the public note, and limits
-	// each to 1000 characters. That limit binds before the 10,000-character
-	// limit of the Correction, so the accepted case stops at 1000.
-	corrected, err := service.SaveCorrection(t.Context(), actor, correction("save-correction-at-audit-limits", 1000, 1000))
+	// The Audit Entry copies the Crew Reason and the public note, so it must
+	// hold each at the 10,000-character limit of the Correction.
+	corrected, err := service.SaveCorrection(t.Context(), actor, correction("save-correction-at-character-limits", 10000, 10000))
 	if err != nil {
-		t.Fatalf("save Results Correction at the Audit Entry character limits: %v", err)
+		t.Fatalf("save Results Correction at every character limit: %v", err)
 	}
-	if utf8.RuneCountInString(corrected.Proposal.CrewReason) != 1000 ||
-		utf8.RuneCountInString(corrected.Proposal.PublicNote) != 1000 {
-		t.Errorf("saved Results Correction text has %d and %d characters, want 1000 each",
+	if utf8.RuneCountInString(corrected.Proposal.CrewReason) != 10000 ||
+		utf8.RuneCountInString(corrected.Proposal.PublicNote) != 10000 {
+		t.Errorf("saved Results Correction text has %d and %d characters, want 10000 each",
 			utf8.RuneCountInString(corrected.Proposal.CrewReason), utf8.RuneCountInString(corrected.Proposal.PublicNote))
 	}
 }

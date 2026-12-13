@@ -100,10 +100,9 @@ func TestCancelSessionRPCFitsCharacterLimits(t *testing.T) {
 }
 
 // TestResultsCorrectionRPCFitsCharacterLimits proves that the Results route
-// admits a SaveResultsCorrection request whose corrected explanation has
-// 10,000 four-byte characters, escaped as JSON surrogate pairs. The Crew
-// Reason and the public note stop at 1000 characters, because the Audit
-// Entry of the correction holds no more.
+// admits a SaveResultsCorrection request whose corrected explanation, Crew
+// Reason, and public note have 10,000 four-byte characters each, escaped as
+// JSON surrogate pairs.
 func TestResultsCorrectionRPCFitsCharacterLimits(t *testing.T) {
 	fixture := openBackstageFormFixture(t)
 	service := fixture.installation.Results()
@@ -159,7 +158,7 @@ func TestResultsCorrectionRPCFitsCharacterLimits(t *testing.T) {
 				ResultsTextTemplate: &resultsv1.ResultsTextTemplate{
 					Revision: int64(publication.Template.Revision), Source: publication.Template.Source,
 				},
-				CrewReason: fourByteText(1000), PublicNote: fourByteText(1000),
+				CrewReason: fourByteText(10000), PublicNote: fourByteText(10000),
 			},
 		},
 	)
@@ -173,10 +172,12 @@ func TestResultsCorrectionRPCFitsCharacterLimits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load saved Results Correction: %v", err)
 	}
-	if utf8.RuneCountInString(correction.Proposal.CrewReason) != 1000 ||
+	if utf8.RuneCountInString(correction.Proposal.CrewReason) != 10000 ||
+		utf8.RuneCountInString(correction.Proposal.PublicNote) != 10000 ||
 		len(correction.Proposal.Items) != 1 || correction.Proposal.Items[0].NoPublicResults == nil ||
 		utf8.RuneCountInString(correction.Proposal.Items[0].NoPublicResults.Explanation) != 10000 {
-		t.Errorf("saved Results Correction has a Crew Reason of %d characters and %d items, want 1000 and 1 with a 10000-character explanation",
-			utf8.RuneCountInString(correction.Proposal.CrewReason), len(correction.Proposal.Items))
+		t.Errorf("saved Results Correction has a Crew Reason of %d characters, a public note of %d characters, and %d items, want 10000, 10000, and 1 with a 10000-character explanation",
+			utf8.RuneCountInString(correction.Proposal.CrewReason), utf8.RuneCountInString(correction.Proposal.PublicNote),
+			len(correction.Proposal.Items))
 	}
 }
