@@ -68,6 +68,9 @@ var (
 	// ErrControlGeneration means the command names ownership state of
 	// another Service, such as one before a restart, a Restore or an upgrade.
 	ErrControlGeneration = errors.New("program control generation is stale")
+	// ErrTimedRevealSettlement means the host could not publish completed
+	// timed Results before a Result action. No receipt records the action.
+	ErrTimedRevealSettlement = results.ErrTimedRevealSettlement
 )
 
 // ControlAction selects one explicit ownership transition.
@@ -270,6 +273,9 @@ type Service struct {
 	// generation names the ownership state of this Service. It never
 	// changes, and a new Service never reuses it.
 	generation string
+	// timedRevealWake asks the timed Reveal reconciler for a scan. Its
+	// buffer of 1 keeps a wake that comes during a scan or a pass.
+	timedRevealWake chan struct{}
 }
 
 // New creates a Program control service. Its empty control map deliberately
@@ -294,8 +300,9 @@ func New(
 	return &Service{
 		storage: storage, publications: publications, now: now,
 		notifyDisplays: notifyDisplays, notifyProgram: notifyProgram, notifyVoting: notifyVoting,
-		controls:   make(map[int]*channelControl),
-		generation: rand.Text(),
+		controls:        make(map[int]*channelControl),
+		generation:      rand.Text(),
+		timedRevealWake: make(chan struct{}, 1),
 	}, nil
 }
 
@@ -593,10 +600,11 @@ func (service *Service) Current(
 	return service.currentAt(ctx, actor, eventID, sessionID, service.now().UTC())
 }
 
-// ControlView commits elapsed publication, then returns the control View
-// from one store snapshot. The titles, the Entry revisions and the Entry
-// Order fingerprint therefore describe the same Entry rows, and a command
-// that names them is refused when an Entry changed since.
+// ControlView returns the control View from one store snapshot. The
+// titles, the Entry revisions and the Entry Order fingerprint therefore
+// describe the same Entry rows, and a command that names them is refused
+// when an Entry changed since. The read commits nothing. The timed Reveal
+// reconciler publishes a completed Result.
 func (service *Service) ControlView(
 	ctx context.Context,
 	actor auth.Account,
@@ -606,11 +614,6 @@ func (service *Service) ControlView(
 		return View{}, ErrOperatorRequired
 	}
 	now := service.now().UTC()
-	if err := service.reconcileProgressivePublication(
-		ctx, actor, eventID, sessionID, now,
-	); err != nil {
-		return View{}, err
-	}
 	owned := service.acquireControl(sessionID)
 	defer service.releaseControl(sessionID, owned)
 	owned.mu.Lock()
@@ -662,138 +665,6 @@ func (service *Service) currentAt(
 		return State{}, err
 	}
 	return service.state(channel, owned.state), nil
-}
-
-func (service *Service) reconcileProgressivePublication(
-	ctx context.Context,
-	actor auth.Account,
-	eventID, sessionID int,
-	now time.Time,
-) error {
-	for range 2 {
-		channel, err := service.storage.LoadProgramChannelAt(
-			actor.Context(ctx), eventID, sessionID, now,
-		)
-		if err != nil {
-			return err
-		}
-		states := results.PrizegivingPublicationStates(channel.Items)
-		if len(states) == 0 {
-			return nil
-		}
-		plan, err := service.storage.LoadPrizegivingPlan(
-			actor.Context(ctx),
-			eventID,
-			sessionID,
-		)
-		if err != nil {
-			return err
-		}
-		if !plan.Locked ||
-			plan.ReleasePolicy != prizegivingvalue.ReleaseProgressiveOnReveal {
-			return nil
-		}
-		ready := false
-		for _, state := range states {
-			if state.Release == results.ResultReleaseReady {
-				ready = true
-				break
-			}
-		}
-		if !ready {
-			return nil
-		}
-		payload, err := progressiveReconciliationPayload(
-			eventID,
-			sessionID,
-			actor.ID,
-			states,
-		)
-		if err != nil {
-			return errors.New("encode Progressive Results reconciliation")
-		}
-		digest := command.PayloadHash(payload)
-		identity := store.CommandIdentity{
-			ActorAccountID: actor.ID,
-			CommandID:      "reconcile-progressive-results-" + digest,
-			PayloadHash:    digest,
-			Action:         "ReconcileProgressiveResultsPublication",
-			TargetType:     "Session",
-			TargetID:       strconv.Itoa(sessionID),
-			Now:            now,
-		}
-		_, err = command.Execute(
-			actor.Context(ctx),
-			command.Plan[results.Publication]{
-				Storage: service.storage, Identity: identity,
-				Authorization: command.Authorization{
-					LoadFacts: func(
-						ctx context.Context,
-						transaction *store.CommandTx,
-					) (authz.Facts, error) {
-						return transaction.ProgramChannelScope(ctx, eventID, sessionID)
-					},
-					EventID:  eventID,
-					Refusals: programRejections,
-				},
-				Replay: func(outcome string) (results.Publication, error) {
-					var publication results.Publication
-					if decodeErr := store.DecodeCommandReceipt(
-						outcome,
-						&publication,
-					); decodeErr != nil {
-						return results.Publication{}, decodeErr
-					}
-					return publication, nil
-				},
-				Apply: func(
-					transaction *store.CommandTx,
-				) (command.Execution[results.Publication], error) {
-					updated, _, advanceErr :=
-						service.publications.ReconcilePrizegivingPublication(
-							actor.Context(ctx),
-							actor,
-							transaction,
-							results.ReconcilePrizegivingPublicationInput{
-								EventID: eventID, CeremonySessionID: sessionID, Now: now,
-							},
-						)
-					if advanceErr != nil {
-						return command.Execution[results.Publication]{}, advanceErr
-					}
-					encoded, encodeErr := json.Marshal(updated)
-					if encodeErr != nil {
-						return command.Execution[results.Publication]{}, errors.New(
-							"encode Progressive Results reconciliation outcome",
-						)
-					}
-					return command.Success(updated, string(encoded)), nil
-				},
-			},
-		)
-		if !errors.Is(err, store.ErrResultsPublicationRevision) {
-			return err
-		}
-	}
-	return store.ErrResultsPublicationRevision
-}
-
-func progressiveReconciliationPayload(
-	eventID, sessionID, actorAccountID int,
-	states []results.ResultItemStageState,
-) (string, error) {
-	payload, err := json.Marshal(progressiveReconciliationIdentity{
-		EventID: eventID, SessionID: sessionID,
-		ActorAccountID: actorAccountID, States: states,
-	})
-	return string(payload), err
-}
-
-type progressiveReconciliationIdentity struct {
-	EventID        int                            `json:"event_id"`
-	SessionID      int                            `json:"session_id"`
-	ActorAccountID int                            `json:"actor_account_id"`
-	States         []results.ResultItemStageState `json:"states"`
 }
 
 // controlCommand is the varying work of one process-local ownership command.
@@ -1502,19 +1373,41 @@ func (service *Service) ActOnResult(
 	input ResultActionInput,
 ) (TakeResult, error) {
 	identity := service.resultIdentity(actor, input)
-	return service.runChannelCommand(ctx, actor, channelCommand{
+	durableCommand := channelCommand{
 		identity: identity, eventID: input.EventID, sessionID: input.SessionID,
 		generation: input.ControlGeneration,
-		notify:     func(takeReceipt) { service.notifyOutput(false) },
+		notify: func(takeReceipt) {
+			service.notifyOutput(false)
+			// A Reveal makes a new deadline for the reconciler.
+			service.wakeTimedReveals()
+		},
 		apply: func(
 			transaction *store.CommandTx,
 			control controlState,
 		) (command.Execution[takeReceipt], error) {
+			// Each attempt decides at the clock that it reads after the
+			// writer is held, and stamps no earlier than its arrival.
+			now := service.now().UTC()
 			return service.applyResultAction(ctx, actor, resultApplication{
-				input: input, now: identity.Now, control: control, transaction: transaction,
+				input: input, now: now, stampAt: latest(identity.Now, now),
+				control: control, transaction: transaction,
 			})
 		},
+	}
+	return results.SettleDue(ctx, service.publications, results.SettleRequest{
+		EventID: input.EventID, SessionID: input.SessionID,
+		Caller: results.CallerResultAction, CommandID: input.CommandID,
+	}, func(bool) (TakeResult, error) {
+		return service.runChannelCommand(ctx, actor, durableCommand)
 	})
+}
+
+// latest returns the later of two instants.
+func latest(first, second time.Time) time.Time {
+	if second.After(first) {
+		return second
+	}
+	return first
 }
 
 // orRejection returns the rejection of a command, or its failure.
@@ -1560,8 +1453,12 @@ func (service *Service) notifyOutput(voting bool) {
 
 // resultApplication is the complete context of one durable Result action.
 type resultApplication struct {
-	input       ResultActionInput
-	now         time.Time
+	input ResultActionInput
+	// now is the writer clock. Every decision about completion uses it.
+	now time.Time
+	// stampAt is the time of the stage timestamps that the action stores.
+	// It is never earlier than the arrival of the command.
+	stampAt     time.Time
 	control     controlState
 	transaction *store.CommandTx
 }
@@ -1586,7 +1483,7 @@ func (service *Service) applyResultAction(
 		return takeRejection(current, control, code, validationErr), nil
 	}
 	nextState, presentation, transitionErr := transitionResult(resultTransitionInput{
-		action: input.Action, selected: selected, channel: current, now: application.now,
+		action: input.Action, selected: selected, channel: current, now: application.stampAt,
 	})
 	if transitionErr != nil {
 		code = rejectionResultTransition
@@ -1599,6 +1496,15 @@ func (service *Service) applyResultAction(
 		actor.Context(ctx), input.EventID, input.SessionID,
 	); checkErr != nil {
 		return checkedRejection(current, control, checkErr)
+	}
+	// The host publishes each Result that completed by time before this
+	// action writes, so the action publishes only what its own write makes
+	// Ready.
+	if dueErr := service.publications.RequireTimedRevealsSettled(
+		actor.Context(ctx), application.transaction,
+		input.EventID, input.SessionID, application.now, results.InspectionReturn,
+	); dueErr != nil {
+		return command.Execution[takeReceipt]{}, dueErr
 	}
 	updated, err := persistResultAction(ctx, actor, resultPersistence{
 		input: input, now: application.now, transaction: application.transaction,

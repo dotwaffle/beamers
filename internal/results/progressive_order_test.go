@@ -24,7 +24,7 @@ func TestProgressivePublicationKeepsLockedPositions(t *testing.T) {
 	ceremonyID, competitionID := publishPrizegivingSessions(
 		t, storage, actor, eventID, now,
 	)
-	service, err := results.New(storage, now)
+	service, err := results.New(storage, now, nil)
 	if err != nil {
 		t.Fatalf("create Results service: %v", err)
 	}

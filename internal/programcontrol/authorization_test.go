@@ -36,7 +36,7 @@ func TestProgramChannelCommandsAreDisplayGroupScoped(t *testing.T) {
 	now := func() time.Time {
 		return time.Date(2026, 8, 21, 12, 30, 0, 0, time.UTC)
 	}
-	publications, err := results.New(storage, now)
+	publications, err := results.New(storage, now, nil)
 	if err != nil {
 		t.Fatalf("create Results service: %v", err)
 	}

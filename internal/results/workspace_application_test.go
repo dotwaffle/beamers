@@ -62,7 +62,7 @@ func TestWorkspaceLoadsOrdinaryResultsState(t *testing.T) {
 		t.Fatalf("create pending Competition Entry: %v", err)
 	}
 
-	service, err := results.New(storage, now)
+	service, err := results.New(storage, now, nil)
 	if err != nil {
 		t.Fatalf("create Results service: %v", err)
 	}

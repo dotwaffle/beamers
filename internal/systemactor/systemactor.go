@@ -33,7 +33,8 @@ const (
 	// Receipts and their Audit Entries.
 	CommandReplay
 	// HostMaintenance is host-authority operational work: startup readiness,
-	// diagnostics, capacity sampling, and the host command line.
+	// diagnostics, capacity sampling, the host command line, and the server
+	// passes that publish timed Results.
 	HostMaintenance
 )
 

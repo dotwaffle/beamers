@@ -312,7 +312,7 @@ func TestProgramEntryTakeSelectsDisplayProgramAndVotingNotifications(t *testing.
 	); err != nil {
 		t.Fatalf("activate Program Event: %v", err)
 	}
-	publications, err := results.New(storage, now)
+	publications, err := results.New(storage, now, nil)
 	if err != nil {
 		t.Fatalf("create Results service: %v", err)
 	}

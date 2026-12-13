@@ -114,6 +114,38 @@ func AdvancePublication(
 	}, true, nil
 }
 
+// OutstandingProgressive returns the Result Items that the next progressive
+// publication adds to input.Current. It compares items by identity, never
+// by full ref, because a display order is a position, not an identity. It
+// returns nil when the policy is not ProgressiveOnReveal, when the current
+// publication is Final, or when nothing changes.
+func OutstandingProgressive(input PublicationInput) []ResultItemRef {
+	if input.Policy != ResultsProgressiveOnReveal ||
+		input.Current.Status == ResultsPublicationFinal {
+		return nil
+	}
+	next, changed, err := AdvancePublication(input)
+	if err != nil || !changed {
+		return nil
+	}
+	return addedItems(input.Current, next)
+}
+
+// addedItems returns the items of next whose identity current does not hold.
+func addedItems(current, next Publication) []ResultItemRef {
+	released := make(map[resultItemIdentity]struct{}, len(current.Items))
+	for _, ref := range current.Items {
+		released[resultItemIdentityFromRef(ref)] = struct{}{}
+	}
+	var added []ResultItemRef
+	for _, ref := range next.Items {
+		if _, found := released[resultItemIdentityFromRef(ref)]; !found {
+			added = append(added, ref)
+		}
+	}
+	return added
+}
+
 func allResultsResolved(
 	order []ResultItemRef,
 	releases map[resultItemIdentity]ResultReleaseState,

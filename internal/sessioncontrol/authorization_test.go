@@ -744,7 +744,7 @@ func activateSessionControlEvent(
 func newSessionControlService(t *testing.T, storage *store.SQLite) *sessioncontrol.Service {
 	t.Helper()
 	now := func() time.Time { return time.Date(2026, 8, 20, 12, 0, 0, 0, time.UTC) }
-	publications, err := results.New(storage, now)
+	publications, err := results.New(storage, now, nil)
 	if err != nil {
 		t.Fatalf("create Results service: %v", err)
 	}

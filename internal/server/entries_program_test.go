@@ -144,7 +144,7 @@ func entriesProgramTestHandlers(t *testing.T) (entryHandlers, auth.Account, stri
 		t.Fatalf("authenticate Administrator: %v", err)
 	}
 	observer.Administrator, observer.EventRoles = false, nil
-	publications, err := results.New(storage, time.Now)
+	publications, err := results.New(storage, time.Now, nil)
 	if err != nil {
 		t.Fatalf("create results service: %v", err)
 	}

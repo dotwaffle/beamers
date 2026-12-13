@@ -107,7 +107,7 @@ func (service *Service) FirePrizegivingResultsCue(
 		) (command.Execution[Publication], error) {
 			next, _, advanceErr := service.advancePrizegivingPublication(
 				actor.Context(ctx),
-				actor,
+				actor.ID,
 				transaction,
 				input.EventID,
 				input.CeremonySessionID,
@@ -454,7 +454,7 @@ func (service *Service) ReconcilePrizegivingPublication(
 	}
 	return service.advancePrizegivingPublication(
 		ctx,
-		actor,
+		actor.ID,
 		transaction,
 		input.EventID,
 		input.CeremonySessionID,
@@ -476,7 +476,7 @@ func (service *Service) CompletePrizegivingPublication(
 	}
 	return service.advancePrizegivingPublication(
 		ctx,
-		actor,
+		actor.ID,
 		transaction,
 		input.EventID,
 		input.CeremonySessionID,
@@ -487,7 +487,7 @@ func (service *Service) CompletePrizegivingPublication(
 
 func (service *Service) advancePrizegivingPublication(
 	ctx context.Context,
-	actor auth.Account,
+	actorAccountID int,
 	transaction *store.CommandTx,
 	eventID, ceremonySessionID int,
 	now time.Time,
@@ -560,7 +560,7 @@ func (service *Service) advancePrizegivingPublication(
 				CueFired:      trigger.CueFired,
 				CeremonyEnded: trigger.CeremonyEnded,
 			},
-			ActorAccountID: actor.ID,
+			ActorAccountID: actorAccountID,
 			Now:            now,
 		},
 	)

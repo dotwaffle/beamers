@@ -254,6 +254,9 @@ var programJSONCommandErrors = []jsonErrorRule{
 	{err: programcontrol.ErrPrizegivingNotLive, status: http.StatusConflict, code: jsonCodeFailedPrecondition, message: "the Ceremony is not Live", recordedOnly: true},
 	{err: programcontrol.ErrEventNotActive, status: http.StatusConflict, code: jsonCodeFailedPrecondition, message: "the Event is not the Active Event", recordedOnly: true},
 	{err: programcontrol.ErrEntryOrderLocked, status: http.StatusConflict, code: jsonCodeFailedPrecondition, message: "the Competition is not Live", recordedOnly: true},
+	// No receipt records this refusal, so the console keeps the command and
+	// offers to send it again.
+	{err: programcontrol.ErrTimedRevealSettlement, status: http.StatusServiceUnavailable, code: jsonCodeUnavailable, message: "Results are being published. Send the command again."},
 }
 
 // programJSONHandlers serves Program control as JSON.
@@ -270,7 +273,7 @@ type programJSONHandlers struct {
 func programJSONRouteContracts() map[string]routeContract {
 	commands := accountJSONContract(routeContract{maxBodyBytes: maxProgramCommandBodyBytes})
 	return map[string]routeContract{
-		"/crew/program/{sessionID}/channel":        accountJSONContract(routeContract{mutatesOnRead: true}),
+		"/crew/program/{sessionID}/channel":        accountJSONContract(routeContract{}),
 		"/crew/program/{sessionID}/control":        commands,
 		"/crew/program/{sessionID}/select-preview": commands,
 		"/crew/program/{sessionID}/take":           commands,

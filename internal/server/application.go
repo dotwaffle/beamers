@@ -18,6 +18,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/hostsocket"
 	"github.com/dotwaffle/beamers/internal/localtls"
 	"github.com/dotwaffle/beamers/internal/operations"
+	"github.com/dotwaffle/beamers/internal/programcontrol"
 	"github.com/dotwaffle/beamers/internal/scheduledbackup"
 )
 
@@ -70,6 +71,10 @@ type application struct {
 	// closing is set when a shutdown starts, and it is never cleared. A
 	// Restore or an upgrade that finishes later must not admit requests.
 	closing bool
+	// draining is set when the in-flight drain or a shutdown starts, and it
+	// is never cleared. An admission after it keeps refusing mutations and
+	// streams.
+	draining bool
 	// hostSocket accepts host commands. It is nil until Run creates it.
 	hostSocket *hostsocket.Server
 	// scheduledBackup is nil when the scheduled Backup is off. It is not
@@ -380,8 +385,9 @@ func (application *application) runRestoreMaintenance(
 	application.maintenanceKind = ""
 	application.restoring = false
 	application.accepting = reopened.StartupError() == nil
-	application.rejectMutations = false
-	application.rejectStreams = false
+	application.rejectMutations = application.draining
+	application.rejectStreams = application.draining
+	application.startTimedRevealsLocked()
 	application.config.DisplayStream.Notify()
 	application.config.ScheduleStream.Notify()
 	application.mu.Unlock()
@@ -420,6 +426,8 @@ func (application *application) beginRestore(
 	drained := application.drained
 	backupSections := application.closeBackupGateLocked()
 	installation := application.installation
+	// The Restore closes this installation, which joins the reconciler.
+	application.stopTimedRevealsLocked()
 	application.mu.Unlock()
 	// Wait for the requests and for the gated section of a scheduled run.
 	// A scheduled run outside a section is canceled and does not wait.
@@ -436,8 +444,9 @@ func (application *application) beginRestore(
 	application.maintenance = false
 	application.maintenanceKind = ""
 	application.accepting = installation != nil && installation.StartupError() == nil
-	application.rejectMutations = false
-	application.rejectStreams = false
+	application.rejectMutations = application.draining
+	application.rejectStreams = application.draining
+	application.startTimedRevealsLocked()
 	application.mu.Unlock()
 	return nil, context.Cause(ctx)
 }
@@ -451,6 +460,16 @@ func waitClosed(ctx context.Context, done <-chan struct{}) bool {
 	case <-ctx.Done():
 		return false
 	}
+}
+
+// applyUpgrade applies a prepared upgrade. A test replaces it to reach the
+// upgrade admission without a schema change.
+var applyUpgrade = func(
+	ctx context.Context,
+	upgrade *operations.Upgrade,
+	approval operations.UpgradeApproval,
+) (operations.UpgradeResult, error) {
+	return upgrade.Apply(ctx, approval)
 }
 
 // errApplicationClosing means a shutdown started, so no Restore and no
@@ -506,7 +525,7 @@ func (application *application) applyPreparedUpgrade(
 	// the installation opens again. Stop the host socket first. A completed
 	// upgrade starts it again.
 	application.closeHostSocket()
-	result, err := upgrade.Apply(ctx, approval)
+	result, err := applyUpgrade(ctx, upgrade, approval)
 	if err != nil {
 		application.mu.Lock()
 		application.upgradeApplying = false
@@ -541,8 +560,9 @@ func (application *application) applyPreparedUpgrade(
 	application.maintenance = false
 	application.maintenanceKind = ""
 	application.upgradeApplying = false
-	application.rejectMutations = false
-	application.rejectStreams = false
+	application.rejectMutations = application.draining
+	application.rejectStreams = application.draining
+	application.startTimedRevealsLocked()
 	application.mu.Unlock()
 	application.listenForHostCommands(context.WithoutCancel(ctx))
 	// The upgrade application starts with no installation, so the
@@ -584,6 +604,16 @@ func (application *application) shutdown(ctx context.Context) error {
 		case <-ctx.Done():
 		}
 	}
+	application.mu.Lock()
+	reconciling := application.installation
+	application.mu.Unlock()
+	if err := reconciling.WaitTimedReveals(ctx); err != nil && application.config.Logger != nil {
+		application.config.Logger.Warn(
+			"timed Reveal reconciler left behind at shutdown",
+			slog.String("component", "program"),
+			slog.String("error", err.Error()),
+		)
+	}
 	if err := application.stopScheduledBackup(ctx); err != nil && application.config.Logger != nil {
 		application.config.Logger.Warn(
 			"scheduled Backup left behind at shutdown",
@@ -608,11 +638,13 @@ func (application *application) beginShutdown() {
 	application.mu.Lock()
 	defer application.mu.Unlock()
 	application.closing = true
+	application.draining = true
 	application.accepting = false
 	application.maintenance = true
 	application.maintenanceKind = "shutdown"
 	application.rejectMutations = true
 	application.rejectStreams = true
+	application.stopTimedRevealsLocked()
 	for _, cancel := range application.cancels {
 		cancel(errors.New("application closing"))
 	}
@@ -625,14 +657,47 @@ func (application *application) beginShutdown() {
 func (application *application) beginInFlightDrain() (int, <-chan struct{}) {
 	application.mu.Lock()
 	defer application.mu.Unlock()
+	application.draining = true
 	application.rejectMutations = true
 	application.rejectStreams = true
+	application.stopTimedRevealsLocked()
 	for id := range application.persistent {
 		if cancel := application.cancels[id]; cancel != nil {
 			cancel(errors.New("persistent stream closing"))
 		}
 	}
 	return application.active, application.drained
+}
+
+// Test seams for the timed Reveal reconciler. A test replaces them to see
+// when the application starts and stops it.
+var (
+	startTimedReveals = (*operations.Installation).StartTimedReveals
+	stopTimedReveals  = (*operations.Installation).StopTimedReveals
+)
+
+// startTimedRevealsLocked starts the timed Reveal reconciler of the admitted
+// installation. The caller holds application.mu. It starts nothing during a
+// shutdown, a drain, or maintenance, or for an installation that failed to
+// start.
+func (application *application) startTimedRevealsLocked() {
+	installation := application.installation
+	if application.closing || application.draining || application.maintenance ||
+		installation == nil || installation.StartupError() != nil {
+		return
+	}
+	config := application.openConfig()
+	startTimedReveals(installation, programcontrol.TimedRevealConfig{
+		Logger: config.Logger, MeterProvider: config.MeterProvider, TracerProvider: config.TracerProvider,
+	})
+}
+
+// stopTimedRevealsLocked stops the timed Reveal reconciler of the admitted
+// installation and does not wait. The caller holds application.mu.
+func (application *application) stopTimedRevealsLocked() {
+	if application.installation != nil {
+		stopTimedReveals(application.installation)
+	}
 }
 
 func (application *application) withdrawReadiness() (int, <-chan struct{}) {
@@ -665,6 +730,7 @@ func (application *application) openConfig() operations.OpenConfig {
 		},
 		NotifyProgram: application.config.ProgramStream.Notify,
 		NotifyVoting:  application.config.VotingStream.Notify,
+		Logger:        application.config.Logger,
 	}
 	if application.config.Telemetry != nil && application.config.Telemetry.Enabled() {
 		config.TracerProvider = application.config.TracerProvider

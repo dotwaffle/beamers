@@ -15,6 +15,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/presentation"
 	"github.com/dotwaffle/beamers/internal/programcontrol"
 	"github.com/dotwaffle/beamers/internal/results"
+	"github.com/dotwaffle/beamers/internal/sessioncontrol"
 )
 
 // TestResolveFormErrorFieldPicksFirstMatch exercises the shared
@@ -389,6 +390,16 @@ func TestOperationErrorPresent(t *testing.T) {
 	status, _, known := operationError(errInvalidOperationInput)
 	if !known || status != http.StatusBadRequest {
 		t.Fatalf("got status %d known %v", status, known)
+	}
+}
+
+// TestSessionSettlementAnswersUnavailable pins the Operations answer to an
+// End or a Cancel that the host could not settle: no receipt records it, so
+// the form answers 503 and a new page can send the command again.
+func TestSessionSettlementAnswersUnavailable(t *testing.T) {
+	status, message, known := operationError(sessioncontrol.ErrTimedRevealSettlement)
+	if !known || status != http.StatusServiceUnavailable || message != "Results are being published. Try again." {
+		t.Fatalf("settlement failure = %d %q %t", status, message, known)
 	}
 }
 

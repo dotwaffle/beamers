@@ -1,9 +1,7 @@
 package acceptance_test
 
 import (
-	"bufio"
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -714,145 +712,32 @@ func provisionProgramProducer(t *testing.T, administrator *http.Client, server *
 	return producer
 }
 
-// TestOnlyTheChannelReadPublishesAnElapsedReveal pins that the Program
-// page and the Program stream read without reconciling: after a timed
-// Reveal has elapsed, neither the page nor a stream event publishes the
-// Result. The channel read then publishes it.
-func TestOnlyTheChannelReadPublishesAnElapsedReveal(t *testing.T) {
+// TestServerPublishesAnElapsedRevealWithNoReader pins that the server
+// publishes a timed Reveal after it ends with no reader: no page, no
+// stream, and no channel read after the Reveal.
+func TestServerPublishesAnElapsedRevealWithNoReader(t *testing.T) {
 	administrator, server := startAuthenticatedAdministratorWithPublicListener(t)
 	fixture := newProgramResultFixture(t, administrator, server)
 	publication := fmt.Sprintf("/results/events/1/prizegiving/%d/revisions/1/results.json", fixture.ceremonyID)
-	published := func() frontendResponse {
-		t.Helper()
-		return getFrontendPage(t, authenticatedClient(t), server.publicAddress, publication)
-	}
-	// The test reads the channel before the Reveal only: a read after it
-	// publishes the Result when a slow test process reaches it after the
-	// Reveal ended. The Items and the control generation do not change with
-	// the Reveal.
 	taken := fixture.read()
 	if taken.ProgramOutput.Result.Status != "Taken" || len(taken.Items) == 0 {
 		t.Fatalf("channel before Reveal = %+v", taken)
 	}
 	fixture.act("elapsed-reveal", "Reveal")
-	revealedAt := time.Now()
-	// The Reveal ends by server time; the wait only grows with a pause.
-	time.Sleep(time.Until(revealedAt.Add(sequentialPodiumReveal + time.Second)))
-
-	page := getFrontendPage(
-		t, administrator, server.address, fmt.Sprintf("/crew/program/%d?event_id=1", fixture.ceremonyID),
-	)
-	if page.status != http.StatusOK {
-		t.Fatalf("Program page = %d", page.status)
-	}
-	// A Preview selection notifies the stream, so the stream reads the
-	// channel again for its second event. The command reads no channel
-	// before it.
-	stream := openProgramStream(t, administrator, server.address, fixture.ceremonyID)
-	opened := stream.next()
-	// The console closes a stream that is bound to another Account.
-	if opened.AccountID == 0 || opened.AccountID != taken.ViewerAccountID {
-		t.Fatalf("Program stream Account = %d, want %d", opened.AccountID, taken.ViewerAccountID)
-	}
-	selectPreview := fixture.common("elapsed-select-preview", taken)
-	selectPreview["expected_control_state_revision"] = opened.ControlRevision
-	selectPreview["item"] = taken.Items[0].Ref
-	fixture.program.mustApply("select-preview", selectPreview)
-	if notified := stream.nextAbove(opened.ControlRevision); notified.AccountID != opened.AccountID {
-		t.Fatalf("Program stream notification Account = %d, want %d", notified.AccountID, opened.AccountID)
-	}
-	stream.close()
-	if early := published(); early.status != http.StatusNotFound {
-		t.Fatalf("Program page or stream published the elapsed Reveal: %d %q", early.status, early.body)
-	}
-
-	if status := fixture.read().ProgramOutput.Result.Status; status != "Revealed" {
-		t.Fatalf("Result after the elapsed Reveal = %s", status)
-	}
-	if partial := published(); partial.status != http.StatusOK || !strings.Contains(partial.body, `"status": "Partial"`) {
-		t.Fatalf("channel read did not publish the elapsed Reveal: %d %q", partial.status, partial.body)
+	// The server publishes at the end of the Reveal. The deadline only
+	// stops a broken run.
+	deadline := time.Now().Add(sequentialPodiumReveal + 10*time.Second)
+	for {
+		published := getFrontendPage(t, authenticatedClient(t), server.publicAddress, publication)
+		if published.status == http.StatusOK && strings.Contains(published.body, `"status": "Partial"`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the server did not publish the elapsed Reveal: %d %q", published.status, published.body)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 	server.stop(t)
-}
-
-type programStreamEvent struct {
-	AccountID       int `json:"account_id"`
-	LiveRevision    int `json:"live_state_revision"`
-	ControlRevision int `json:"control_state_revision"`
-}
-
-// programStream is an open Program event stream, as the console opens it.
-type programStream struct {
-	t      *testing.T
-	cancel context.CancelFunc
-	body   io.ReadCloser
-	lines  *bufio.Scanner
-}
-
-func openProgramStream(t *testing.T, client *http.Client, address string, sessionID int64) programStream {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	request, err := http.NewRequestWithContext(
-		ctx, http.MethodGet, fmt.Sprintf("http://%s/crew/program/%d/events?event_id=1", address, sessionID), http.NoBody,
-	)
-	if err != nil {
-		cancel()
-		t.Fatalf("create Program stream request: %v", err)
-	}
-	request.Header.Set("Accept", "text/event-stream")
-	request.Header.Set("Sec-Fetch-Site", "same-origin")
-	response, err := client.Do(request)
-	if err != nil {
-		cancel()
-		t.Fatalf("open Program stream: %v", err)
-	}
-	if response.StatusCode != http.StatusOK {
-		_ = response.Body.Close()
-		cancel()
-		t.Fatalf("Program stream = %d", response.StatusCode)
-	}
-	return programStream{t: t, cancel: cancel, body: response.Body, lines: bufio.NewScanner(response.Body)}
-}
-
-// next reads the data of the next invalidate event.
-func (stream programStream) next() programStreamEvent {
-	stream.t.Helper()
-	invalidate := false
-	for stream.lines.Scan() {
-		line := stream.lines.Text()
-		if line == "event: invalidate" {
-			invalidate = true
-			continue
-		}
-		data, found := strings.CutPrefix(line, "data: ")
-		if !invalidate || !found {
-			continue
-		}
-		var event programStreamEvent
-		if err := json.Unmarshal([]byte(data), &event); err != nil {
-			stream.t.Fatalf("decode Program stream event: %v", err)
-		}
-		return event
-	}
-	stream.t.Fatalf("Program stream ended before an event: %v", stream.lines.Err())
-	return programStreamEvent{}
-}
-
-// nextAbove reads events until one shows a control revision above the
-// given one. The stream can first replay earlier notifications; the read
-// deadline of the stream bounds the wait.
-func (stream programStream) nextAbove(controlRevision int) programStreamEvent {
-	stream.t.Helper()
-	for {
-		if event := stream.next(); event.ControlRevision > controlRevision {
-			return event
-		}
-	}
-}
-
-func (stream programStream) close() {
-	_ = stream.body.Close()
-	stream.cancel()
 }
 
 // TestProducerCorrectsAPrizegivingPublication drives a Results Correction
