@@ -13,8 +13,8 @@ import (
 	"testing"
 
 	"github.com/dotwaffle/beamers/internal/backup"
+	"github.com/dotwaffle/beamers/internal/diskspace"
 	"github.com/dotwaffle/beamers/internal/store"
-	"github.com/dotwaffle/beamers/internal/systemactor"
 )
 
 // Before the first version-one release the committed history holds only
@@ -35,36 +35,16 @@ func currentSchemaUpgrade(
 	blockers []string,
 ) *Upgrade {
 	t.Helper()
-	ctx := systemactor.NewContext(t.Context(), systemactor.Migration)
-	config := OpenConfig{DataDir: dataDir, AttachmentsDir: filepath.Join(dataDir, "attachments")}
-	releaseAccess, err := store.HoldExclusiveAccess(configuredAccessRoots(config)...)
+	upgrade, err := PrepareCurrentSchemaUpgradeForTest(
+		t.Context(),
+		OpenConfig{DataDir: dataDir, AttachmentsDir: filepath.Join(dataDir, "attachments")},
+		requiresApproval,
+		blockers,
+	)
 	if err != nil {
-		t.Fatalf("hold exclusive access: %v", err)
+		t.Fatalf("prepare current-schema upgrade: %v", err)
 	}
-	source, err := store.Open(ctx, dataDir)
-	if err != nil {
-		_ = releaseAccess()
-		t.Fatalf("open upgrade source: %v", err)
-	}
-	migration, err := store.PlanMigrations(ctx, filepath.Join(dataDir, "beamers.db"))
-	if err != nil {
-		_ = source.Close()
-		_ = releaseAccess()
-		t.Fatalf("plan migrations: %v", err)
-	}
-	plan := UpgradePlan{
-		Migration:        migration,
-		LiveBlockers:     blockers,
-		RequiresApproval: requiresApproval,
-		Consequences:     []string{"version one provides no down migrations"},
-	}
-	plan.PreviewDigest, err = upgradePlanDigest(plan)
-	if err != nil {
-		_ = source.Close()
-		_ = releaseAccess()
-		t.Fatalf("digest upgrade plan: %v", err)
-	}
-	return &Upgrade{config: config, plan: plan, source: source, releaseAccess: releaseAccess}
+	return upgrade
 }
 
 // upgradeLeftovers returns the names that an upgrade left next to the data
@@ -247,24 +227,64 @@ func TestApplyApprovedUpgradeRecordsItsAuditEntry(t *testing.T) {
 }
 
 // TestApplyRefusesAnIncompleteApprovalBeforeTheBackup guards that a
-// refused approval takes no Backup, changes nothing, and releases the
-// installation.
+// refused approval takes no Backup and changes nothing. The coordinator
+// stays prepared: it keeps exclusive access, and a later complete approval
+// applies it.
 func TestApplyRefusesAnIncompleteApprovalBeforeTheBackup(t *testing.T) {
 	t.Parallel()
 	dataDir := initializeUpgradeInstallation(t)
 	upgrade := currentSchemaUpgrade(t, dataDir, true, nil)
+	t.Cleanup(func() { _ = upgrade.Close() })
 	_, err := upgrade.Apply(t.Context(), UpgradeApproval{
 		ApproveConsequences: true, HostAuthority: true,
 		PreviewDigest: upgrade.Plan().PreviewDigest,
 	})
-	if err == nil || !strings.Contains(err.Error(), "no down migration") {
-		t.Fatalf("apply with an incomplete approval: error = %v", err)
+	if !errors.Is(err, ErrUpgradeNotStarted) || !strings.Contains(err.Error(), "no down migration") {
+		t.Fatalf("apply with an incomplete approval: error = %v, want %v", err, ErrUpgradeNotStarted)
 	}
 	if roots := upgradeBackupRoots(t, dataDir); len(roots) != 0 {
 		t.Errorf("refused upgrade took a Backup: %q", roots)
 	}
 	if leftovers := upgradeLeftovers(t, dataDir); len(leftovers) != 0 {
 		t.Errorf("refused upgrade left %q", leftovers)
+	}
+	if installation, openErr := OpenInstallation(t.Context(), dataDir); !errors.Is(openErr, ErrInstallationInUse) {
+		if installation != nil {
+			_ = installation.Close()
+		}
+		t.Fatalf("open after the refusal: error = %v, want %v", openErr, ErrInstallationInUse)
+	}
+
+	result, err := upgrade.Apply(t.Context(), UpgradeApproval{
+		ApproveConsequences: true, AcknowledgeNoDownMigration: true, HostAuthority: true,
+		PreviewDigest: upgrade.Plan().PreviewDigest,
+	})
+	if err != nil {
+		t.Fatalf("apply after the refusal: %v", err)
+	}
+	requireVerifiedRollbackBackup(t, dataDir, result)
+	requireInstallationOpens(t, dataDir)
+}
+
+// TestApplyRefusesInsufficientDiskSpaceBeforeTheBackup guards that the
+// disk space check refuses before Apply takes ownership. The coordinator
+// stays prepared, and it applies when the space is available.
+func TestApplyRefusesInsufficientDiskSpaceBeforeTheBackup(t *testing.T) {
+	t.Parallel()
+	dataDir := initializeUpgradeInstallation(t)
+	upgrade := currentSchemaUpgrade(t, dataDir, false, nil)
+	t.Cleanup(func() { _ = upgrade.Close() })
+	upgrade.requireFree = func(string, uint64) error { return diskspace.ErrInsufficientSpace }
+	_, err := upgrade.Apply(t.Context(), UpgradeApproval{})
+	if !errors.Is(err, ErrUpgradeNotStarted) || !errors.Is(err, diskspace.ErrInsufficientSpace) {
+		t.Fatalf("apply without disk space: error = %v, want %v", err, ErrUpgradeNotStarted)
+	}
+	if roots := upgradeBackupRoots(t, dataDir); len(roots) != 0 {
+		t.Errorf("refused upgrade took a Backup: %q", roots)
+	}
+	upgrade.requireFree = func(string, uint64) error { return nil }
+	if _, err = upgrade.Apply(t.Context(), UpgradeApproval{}); err != nil {
+		t.Fatalf("apply with disk space: %v", err)
 	}
 	requireInstallationOpens(t, dataDir)
 }

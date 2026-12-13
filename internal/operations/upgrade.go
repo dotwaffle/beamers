@@ -72,6 +72,10 @@ type Upgrade struct {
 	source         *store.SQLite
 	authentication *auth.Service
 	releaseAccess  func() error
+	// requireFree checks the free disk space before Apply starts. It is
+	// nil in production, and Apply then uses diskspace.RequireFree. A test
+	// sets it to reach the refusal.
+	requireFree func(path string, neededBytes uint64) error
 }
 
 // Plan returns the exact immutable preview held by this coordinator.
@@ -165,6 +169,66 @@ func PrepareUpgrade(
 	}, nil
 }
 
+// PrepareCurrentSchemaUpgradeForTest holds exclusive access to an
+// installation at the current schema and returns a coordinator with an
+// empty plan, requiresApproval, and blockers. Before the first version-one
+// release, PrepareUpgrade refuses each database, because no older schema
+// is managed (ADR 0034). Tests in other packages use this function to reach
+// Apply and the authentication of the coordinator.
+//
+// This function exists only for tests, until version one has real upgrade
+// steps that a test can prepare with PrepareUpgrade. Production code must
+// not call it.
+func PrepareCurrentSchemaUpgradeForTest(
+	ctx context.Context,
+	config OpenConfig,
+	requiresApproval bool,
+	blockers []string,
+) (_ *Upgrade, returnErr error) {
+	ctx = systemactor.NewContext(ctx, systemactor.Migration)
+	if config.AttachmentsDir == "" {
+		config.AttachmentsDir = filepath.Join(config.DataDir, "attachments")
+	}
+	releaseAccess, err := store.HoldExclusiveAccess(configuredAccessRoots(config)...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if returnErr != nil {
+			returnErr = errors.Join(returnErr, releaseAccess())
+		}
+	}()
+	source, err := store.Open(ctx, config.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	migration, err := store.PlanMigrations(ctx, filepath.Join(config.DataDir, "beamers.db"))
+	if err != nil {
+		return nil, errors.Join(err, source.Close())
+	}
+	authentication, err := auth.New(source, auth.DefaultConfig())
+	if err != nil {
+		return nil, errors.Join(err, source.Close())
+	}
+	plan := UpgradePlan{
+		Migration:        migration,
+		LiveBlockers:     slices.Clone(blockers),
+		RequiresApproval: requiresApproval,
+		Consequences:     []string{"version one provides no down migrations"},
+	}
+	plan.PreviewDigest, err = upgradePlanDigest(plan)
+	if err != nil {
+		return nil, errors.Join(err, source.Close())
+	}
+	return &Upgrade{
+		config:         config,
+		plan:           plan,
+		source:         source,
+		authentication: authentication,
+		releaseAccess:  releaseAccess,
+	}, nil
+}
+
 // Authentication provides the constrained old-schema Administrator boundary.
 func (upgrade *Upgrade) Authentication() *auth.Service {
 	if upgrade == nil {
@@ -173,8 +237,17 @@ func (upgrade *Upgrade) Authentication() *auth.Service {
 	return upgrade.authentication
 }
 
+// ErrUpgradeNotStarted means that Apply refused the upgrade before it
+// changed anything: the approval or the disk space check failed. The
+// coordinator stays prepared and keeps exclusive access. The caller can
+// apply it again, and must close it.
+var ErrUpgradeNotStarted = errors.New("upgrade not started")
+
 // Apply creates rollback material, migrates staged state, and atomically
 // installs it after all required approvals.
+//
+// An error that wraps ErrUpgradeNotStarted leaves the coordinator open.
+// After each other return, Apply has closed the coordinator.
 func (upgrade *Upgrade) Apply(
 	ctx context.Context,
 	approval UpgradeApproval,
@@ -183,16 +256,22 @@ func (upgrade *Upgrade) Apply(
 	if upgrade == nil || upgrade.source == nil {
 		return UpgradeResult{}, errors.New("prepared upgrade is required")
 	}
+	// Do the checks that change nothing before Apply takes ownership of the
+	// coordinator. A refusal then keeps the upgrade prepared.
+	approval.Reason = strings.TrimSpace(approval.Reason)
+	if err := validateUpgradeApproval(upgrade.plan, approval); err != nil {
+		return UpgradeResult{}, fmt.Errorf("%w: %w", ErrUpgradeNotStarted, err)
+	}
+	requireFree := diskspace.RequireFree
+	if upgrade.requireFree != nil {
+		requireFree = upgrade.requireFree
+	}
+	if err := preflightUpgradeDiskSpace(upgrade.config, requireFree); err != nil {
+		return UpgradeResult{}, fmt.Errorf("%w: %w", ErrUpgradeNotStarted, err)
+	}
 	defer func() {
 		returnErr = errors.Join(returnErr, upgrade.Close())
 	}()
-	approval.Reason = strings.TrimSpace(approval.Reason)
-	if err := validateUpgradeApproval(upgrade.plan, approval); err != nil {
-		return UpgradeResult{}, err
-	}
-	if err := preflightUpgradeDiskSpace(upgrade.config, diskspace.RequireFree); err != nil {
-		return UpgradeResult{}, err
-	}
 
 	backupRoot, err := os.MkdirTemp(
 		filepath.Dir(upgrade.config.DataDir),
