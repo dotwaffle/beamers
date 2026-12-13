@@ -35,8 +35,11 @@ run at -benchtime=10x, where both numbers are steady:
   PublicScheduleRepeat  10.7m sec/op  1.79MB/op   9.3k allocs/op
 
 The Crew Rundown memo has no benchmark of its own because the RPC
-around it dominates; measured in process, a repeated Crew Rundown load
-at an unchanged revision falls from about 7.3ms to about 40us.
+request path that CrewRundownLoad measured around it dominates; measured
+in process, a repeated Crew Rundown load at an unchanged revision falls
+from about 7.3ms to about 40us. The Planning, Control, and Entries pages
+call the Crew Rundown build in process, not through that RPC. Issue
+#261 replaced CrewRundownLoad; see capacity_realistic_crew_baseline.txt.
 
 The wall-clock figures carry the same caveat as the baseline: an
 ordinary workstation under background load, useful for comparison on

@@ -1,0 +1,41 @@
+Baseline for the Crew Rundown benchmarks of the realistic capacity
+fixture (issue #261). These benchmarks replace
+BenchmarkCapacityRealisticCrewRundownLoad, which called the Crew Rundown
+RPC that issue #261 removes. benchstat pairs results by benchmark name,
+so the CrewRundownLoad rows in capacity_realistic_baseline.txt and
+capacity_realistic_196.txt have no successor in this file.
+
+- SessionsPageLoad loads the crew Sessions page over HTTP: authentication,
+  a cold Crew Rundown build, and the HTML render.
+- CrewRundownBuild calls the cold Crew Rundown build in process.
+
+Reproduce with the command of capacity_realistic_baseline.txt:
+
+  go test ./internal/server -run '^$' \
+    -bench 'BenchmarkCapacityRealistic' -benchtime=1x -benchmem -count=8
+
+Machine: the local development workstation of the earlier baselines,
+with other test suites running at the same time (load average about 8),
+so the wall-clock figures have high variance. Use them for comparison
+on the same machine only.
+
+goos: linux
+goarch: amd64
+pkg: github.com/dotwaffle/beamers/internal/server
+cpu: AMD Ryzen 5 3600 6-Core Processor              
+BenchmarkCapacityRealisticSessionsPageLoad-12                     	       1	   7101511 ns/op	 2316888 B/op	   33900 allocs/op
+BenchmarkCapacityRealisticSessionsPageLoad-12                     	       1	   9352984 ns/op	 2318144 B/op	   33898 allocs/op
+BenchmarkCapacityRealisticSessionsPageLoad-12                     	       1	   6225782 ns/op	 2312256 B/op	   33885 allocs/op
+BenchmarkCapacityRealisticSessionsPageLoad-12                     	       1	  28219779 ns/op	 2314568 B/op	   33879 allocs/op
+BenchmarkCapacityRealisticSessionsPageLoad-12                     	       1	  10567534 ns/op	 2315592 B/op	   33887 allocs/op
+BenchmarkCapacityRealisticSessionsPageLoad-12                     	       1	   7192193 ns/op	 2315800 B/op	   33890 allocs/op
+BenchmarkCapacityRealisticSessionsPageLoad-12                     	       1	   9050895 ns/op	 2315816 B/op	   33889 allocs/op
+BenchmarkCapacityRealisticSessionsPageLoad-12                     	       1	   6306615 ns/op	 2308904 B/op	   33868 allocs/op
+BenchmarkCapacityRealisticCrewRundownBuild-12                     	       1	   5398874 ns/op	 1795632 B/op	   28142 allocs/op
+BenchmarkCapacityRealisticCrewRundownBuild-12                     	       1	   4780949 ns/op	 1795520 B/op	   28142 allocs/op
+BenchmarkCapacityRealisticCrewRundownBuild-12                     	       1	   6131955 ns/op	 1795504 B/op	   28141 allocs/op
+BenchmarkCapacityRealisticCrewRundownBuild-12                     	       1	   4746034 ns/op	 1795504 B/op	   28141 allocs/op
+BenchmarkCapacityRealisticCrewRundownBuild-12                     	       1	   4993119 ns/op	 1795632 B/op	   28143 allocs/op
+BenchmarkCapacityRealisticCrewRundownBuild-12                     	       1	   5058873 ns/op	 1795744 B/op	   28144 allocs/op
+BenchmarkCapacityRealisticCrewRundownBuild-12                     	       1	   4704244 ns/op	 1795520 B/op	   28142 allocs/op
+BenchmarkCapacityRealisticCrewRundownBuild-12                     	       1	   6069608 ns/op	 1795616 B/op	   28142 allocs/op

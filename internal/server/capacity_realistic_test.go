@@ -15,13 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
-
 	"log/slog"
 	"net"
-
-	rundownv1 "github.com/dotwaffle/beamers/gen/beamers/rundown/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/rundown/v1/rundownv1connect"
 
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
@@ -690,16 +685,16 @@ func BenchmarkCapacityRealisticPublicScheduleRepeat(b *testing.B) {
 	}
 }
 
-// BenchmarkCapacityRealisticCrewRundownLoad measures the Crew Rundown read
-// path (backing every Planning, Control, and Entries page) against a
-// realistic Session count, through the same Connect RPC the crew console
-// load generator exercises.
+// BenchmarkCapacityRealisticSessionsPageLoad measures the crew Sessions
+// page against a realistic Session count: authentication, the Crew Rundown
+// build, and the HTML render, over HTTP as the crew console load generator
+// requests it.
 //
 // Each iteration advances the Display stream first, so every measured request
-// rebuilds the projection rather than reusing the memo. The memoized steady
+// rebuilds the Crew Rundown rather than reusing the memo. The memoized steady
 // state between changes is a different and much smaller number, and belongs in
 // its own benchmark rather than appearing here whenever benchtime rises.
-func BenchmarkCapacityRealisticCrewRundownLoad(b *testing.B) {
+func BenchmarkCapacityRealisticSessionsPageLoad(b *testing.B) {
 	fixture := prepareRealisticCapacityFixture(b)
 	application := newCapacityApplicationTB(b, fixture)
 	origin := httptest.NewServer(application)
@@ -713,16 +708,28 @@ func BenchmarkCapacityRealisticCrewRundownLoad(b *testing.B) {
 		},
 		Timeout: 30 * time.Second,
 	}
-	rundownClient := rundownv1connect.NewRundownServiceClient(client, origin.URL)
+	page := fmt.Sprintf("%s/backstage/events/%d/sessions", origin.URL, fixture.eventID)
 
 	for b.Loop() {
 		fixture.displayStream.Notify()
-		if _, err := rundownClient.GetCrewRundown(
-			b.Context(),
-			connect.NewRequest(&rundownv1.GetCrewRundownRequest{
-				EventId: int64(fixture.eventID),
-			}),
-		); err != nil {
+		if err := capacityCrewPageGET(b.Context(), client, page); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkCapacityRealisticCrewRundownBuild measures the in-process Crew
+// Rundown build that the Planning, Sessions, Control, and Entries pages
+// share, without the request path or the render around it. Like the page
+// benchmark, each iteration advances the Display stream first, so every
+// iteration is a cold build.
+func BenchmarkCapacityRealisticCrewRundownBuild(b *testing.B) {
+	fixture := prepareRealisticCapacityFixture(b)
+	queries := fixture.installation.RundownQueries()
+
+	for b.Loop() {
+		fixture.displayStream.Notify()
+		if _, err := queries.CrewRundown(b.Context(), fixture.actor, fixture.eventID); err != nil {
 			b.Fatal(err)
 		}
 	}
