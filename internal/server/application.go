@@ -1017,18 +1017,6 @@ func (application *application) buildHandler(
 	); err != nil {
 		return nil, err
 	}
-	if err := registerRundownRoutes(
-		mux,
-		installation.Authentication(),
-		installation.RundownCommands(),
-		installation.RundownQueries(),
-		application.config.ListenerAddress,
-		application.config.TracerProvider,
-		application.config.MeterProvider,
-		application.config.Propagator,
-	); err != nil {
-		return nil, err
-	}
 	if err := registerCompetitionRoutes(
 		mux,
 		installation.Authentication(),
@@ -1066,29 +1054,6 @@ func (application *application) buildHandler(
 		application.config.Propagator,
 		application.config.BuildVersion,
 		application.config.Logger,
-	); err != nil {
-		return nil, err
-	}
-	if err := registerActivationRoutes(
-		mux,
-		installation.Authentication(),
-		installation.Activation(),
-		application.config.ListenerAddress,
-		application.config.TracerProvider,
-		application.config.MeterProvider,
-		application.config.Propagator,
-	); err != nil {
-		return nil, err
-	}
-	if err := registerScheduleBaselineRoutes(
-		mux,
-		installation.Authentication(),
-		installation.ScheduleBaselineCommands(),
-		installation.ScheduleBaselineQueries(),
-		application.config.ListenerAddress,
-		application.config.TracerProvider,
-		application.config.MeterProvider,
-		application.config.Propagator,
 	); err != nil {
 		return nil, err
 	}
