@@ -428,27 +428,29 @@ test("the page keeps the DOM values of the browser certification", async () => {
   assert.equal(output.dataset.entryId, "4");
 });
 
-test("the stream opens before the first read and the status waits for it", async () => {
+// A stream belongs to the Account of its epoch, so it opens only when the
+// first read names that Account.
+test("the stream opens when the first read names the Account", async () => {
   const env = fakeEnvironment();
   const read = held();
   env.readAnswers.push(read.answer);
   const console = api.createConsole(env);
   const starting = console.start();
-  assert.equal(env.streams.length, 1);
-  assert.equal(env.streams[0].url, "/crew/program/2/events?event_id=1");
-  assert.equal(env.requestsBeforeStream, 0);
-  env.streams[0].emit("error");
+  assert.equal(env.streams.length, 0);
   assert.equal(env.node("#connection-status").textContent, "Loading authoritative state…");
   read.release(answer(200, {channel: env.channel}));
   await starting;
+  assert.equal(env.streams.length, 1);
+  assert.equal(env.streams[0].url, "/crew/program/2/events?event_id=1");
+  assert.equal(env.requestsBeforeStream, 1);
   assert.match(env.node("#connection-status").textContent, /^Live revision 7/);
 });
 
-test("a page that starts in the upgrade shell keeps its stream and retries the read", async () => {
+test("a page that starts in the upgrade shell retries the read and then opens its stream", async () => {
   const env = fakeEnvironment();
   env.readAnswers.push(refusal(503, "maintenance", "upgrade in progress"));
   await started(env);
-  assert.equal(env.openStreams().length, 1);
+  assert.equal(env.openStreams().length, 0);
   assert.equal(env.due().map((timer) => timer.delay).join(","), "1000");
   await click(env.node("#take"));
   await click(env.document.controls[0]);
@@ -459,6 +461,7 @@ test("a page that starts in the upgrade shell keeps its stream and retries the r
   env.fire(env.due()[0]);
   await flush();
   assert.match(env.node("#connection-status").textContent, /^Live revision 7/);
+  assert.equal(env.openStreams().length, 1);
 });
 
 test("an uncertain attempt keeps the exact command until an answer proves it", async () => {
@@ -705,10 +708,13 @@ test("an Account mismatch suspends the page until a read of the new Account", as
   env.streams[0].emit("invalidate");
   env.streams[0].emit("invalidate");
   await flush();
+  const readsBefore = env.reads().length;
   const forbidden = refusal(403, "permission_denied", "Program control not permitted");
   env.commandAnswers.push(refusal(409, "account_mismatch", "Another Account is signed in; reload the page."));
-  env.readAnswers.push(forbidden, forbidden);
+  env.readAnswers.push(forbidden);
   await click(env.node("#take"));
+  // The advance of the epoch sends one read, and the command sends none.
+  assert.equal(env.reads().length, readsBefore + 1);
   assert.equal(env.node("#pending-region").hidden, true);
   assert.equal(env.pendingText(), "");
   assert.equal(env.node("#take").disabled, true);
@@ -752,8 +758,8 @@ test("an unauthenticated answer suspends the page and asks for a sign-in", async
   env.commandAnswers.push(new Error("timeout"), refusal(401, "unauthenticated", "Sign in"));
   await click(env.node("#take"));
   const staleRetry = env.pendingButton("Retry exact Take");
-  const reads = [held(), held()];
-  env.readAnswers.push(reads[0].answer, reads[1].answer);
+  const recovery = held();
+  env.readAnswers.push(recovery.answer);
   await click(env.document.controls[0]);
   assert.equal(env.node("#pending-region").hidden, true);
   assert.equal(env.openStreams().length, 0);
@@ -765,7 +771,7 @@ test("an unauthenticated answer suspends the page and asks for a sign-in", async
   await click(env.document.controls[3]);
   assert.equal(env.posts().length, posts);
   assert.equal(env.confirms.length, 0);
-  for (const read of reads) read.release(answer(200, {channel: env.channel}));
+  recovery.release(answer(200, {channel: env.channel}));
   await flush();
   assert.equal(env.node("#pending-region").hidden, false);
   assert.match(env.pendingText(), /^Take: no answer yet.*Claim: no answer yet/);
@@ -779,7 +785,16 @@ test("a read without a signed-in Account suspends the page", async () => {
   await started(env);
   assert.equal(env.openStreams().length, 0);
   assert.ok(env.node("#program-notice").children.some((child) => child.href === "/sign-in"));
-  env.fire(env.due().find((timer) => timer.delay === 1000));
+  // A refusal of a suspended page waits for the retry delay, so it backs
+  // off and cannot loop.
+  assert.equal(env.reads().length, 1);
+  assert.equal(env.due().map((timer) => timer.delay).join(","), "1000");
+  env.fire(env.due()[0]);
+  await flush();
+  assert.equal(env.reads().length, 2);
+  assert.equal(env.openStreams().length, 0);
+  assert.equal(env.due().map((timer) => timer.delay).join(","), "2000");
+  env.fire(env.due()[0]);
   await flush();
   assert.equal(env.openStreams().length, 1);
   assert.match(env.node("#connection-status").textContent, /^Live revision 7/);
@@ -805,8 +820,12 @@ test("a read of another Account replaces the stream and hides earlier commands",
   // The closed stream of Account 1 triggers nothing.
   const reads = env.reads().length;
   env.streams[0].emit("invalidate");
+  env.streams[0].readyState = 2;
+  env.streams[0].emit("error");
   await flush();
   assert.equal(env.reads().length, reads);
+  assert.equal(env.due().length, 0);
+  assert.equal(env.streams.length, 2);
   await click(staleRetry);
   assert.equal(env.posts().length, posts);
   await click(env.node("#take"));
@@ -868,6 +887,223 @@ test("a refused channel read suspends the page until an authorized read", async 
     assert.equal(env.openStreams().length, 1, code);
     await click(staleRetry);
     assert.equal(env.posts().length, posts + 1, code);
+  }
+});
+
+// assertSuspended checks that a console shows and sends nothing for any
+// Account.
+function assertSuspended(env, name) {
+  assert.equal(env.node("#pending-region").hidden, true, name);
+  assert.equal(env.pendingText(), "", name);
+  assert.equal(env.openStreams().length, 0, name);
+  assert.equal(env.node("#take").disabled, true, name);
+  assert.ok(env.document.controls.every((button) => button.disabled), name);
+}
+
+// Schedule of the review: Account 1 has an uncertain Take, and the console
+// is suspended. Account 1 signs in again, and its recovery read is slow.
+// Account 2, without Event access, signs in, and a newer read is refused.
+// The late recovery read of Account 1 must not resume the console.
+test("a refusal while suspended drops the recovery read of the earlier Account", async () => {
+  const {env} = await started();
+  env.commandAnswers.push(new Error("timeout"));
+  await click(env.node("#take"));
+  const staleRetry = env.pendingButton("Retry exact Take");
+  const recovery = held();
+  env.readAnswers.push(recovery.answer);
+  env.commandAnswers.push(refusal(409, "account_mismatch", "Another Account is signed in; reload the page."));
+  await click(env.node("#take"));
+  assertSuspended(env, "after the mismatch");
+  const posts = env.posts().length;
+  env.readAnswers.push(refusal(403, "permission_denied", "Program control not permitted"));
+  env.visibility();
+  await flush();
+  recovery.release(answer(200, {channel: env.channel}));
+  await flush();
+  assertSuspended(env, "after the late recovery read");
+  await click(staleRetry);
+  await click(env.node("#take"));
+  assert.equal(env.posts().length, posts);
+  // The suspended page keeps reading with a backoff, and resumes only on a
+  // read that it starts after the refusal.
+  env.readAnswers.push(refusal(403, "permission_denied", "Program control not permitted"));
+  env.fire(env.due().find((timer) => timer.delay === 1000));
+  await flush();
+  assertSuspended(env, "after a second refusal");
+  env.fire(env.due().find((timer) => timer.delay === 2000));
+  await flush();
+  assert.equal(env.openStreams().length, 1);
+  assert.match(env.pendingText(), /^Take: no answer yet/);
+});
+
+// Schedule of the review: the first read of Account 1 is slow, and Account
+// 2 signs in. A newer read names Account 2. No stream opens before a read
+// names its Account, so no stream of Account 1 can stay open.
+test("a page whose first read is slow opens one stream, for the Account of the read that wins", async () => {
+  const env = fakeEnvironment();
+  const first = held();
+  env.readAnswers.push(first.answer);
+  const console = api.createConsole(env);
+  const starting = console.start();
+  assert.equal(env.streams.length, 0);
+  env.channel = channel({viewer_account_id: 2});
+  env.visibility();
+  await flush();
+  assert.equal(env.openStreams().length, 1);
+  const stream = env.openStreams()[0];
+  first.release(answer(200, {channel: channel({viewer_account_id: 1})}));
+  await starting;
+  await flush();
+  assert.equal(env.streams.length, 1);
+  assert.ok(env.openStreams()[0] === stream);
+  await click(env.node("#take"));
+  assert.equal(JSON.parse(env.posts().at(-1).init.body).expected_account_id, 2);
+});
+
+// Every event that can mean another Account starts a new epoch. A read of
+// the earlier epoch that arrives late never resumes the console.
+test("a delayed read of an earlier epoch never resumes the console", async () => {
+  const refusals = {
+    "read unauthenticated": {read: () => refusal(401, "unauthenticated", "Sign in")},
+    "read permission_denied": {read: () => refusal(403, "permission_denied", "Not permitted")},
+    "read not_found": {read: () => refusal(404, "not_found", "not found")},
+    "command account_mismatch": {command: () => refusal(409, "account_mismatch", "Another Account")},
+    "command unauthenticated": {command: () => refusal(401, "unauthenticated", "Sign in")},
+  };
+  for (const [name, trigger] of Object.entries(refusals)) {
+    const {env} = await started();
+    env.commandAnswers.push(new Error("timeout"));
+    await click(env.node("#take"));
+    const staleRetry = env.pendingButton("Retry exact Take");
+    const late = held();
+    env.readAnswers.push(late.answer);
+    env.streams.at(-1).emit("invalidate");
+    await flush();
+    const refused = () => refusal(403, "permission_denied", "Not permitted");
+    if (trigger.read) {
+      env.readAnswers.push(trigger.read(), refused());
+      env.visibility();
+    } else {
+      env.commandAnswers.push(trigger.command());
+      env.readAnswers.push(refused(), refused());
+      await click(env.node("#take"));
+    }
+    await flush();
+    assertSuspended(env, name);
+    const posts = env.posts().length;
+    late.release(answer(200, {channel: env.channel}));
+    await flush();
+    assertSuspended(env, `${name}: after the late read`);
+    await click(staleRetry);
+    assert.equal(env.posts().length, posts, name);
+  }
+});
+
+// A resume also starts an epoch, so a read of the suspended epoch that
+// answers after the resume changes nothing.
+test("a refusal of a read of the suspended epoch after the resume changes nothing", async () => {
+  const {env} = await started();
+  const older = held();
+  const newer = held();
+  env.commandAnswers.push(refusal(409, "account_mismatch", "Another Account"));
+  env.readAnswers.push(older.answer, newer.answer);
+  await click(env.node("#take"));
+  env.visibility();
+  await flush();
+  assert.equal(env.reads().length, 3);
+  newer.release(answer(200, {channel: env.channel}));
+  await flush();
+  assert.equal(env.openStreams().length, 1);
+  const stream = env.openStreams()[0];
+  older.release(refusal(403, "permission_denied", "Not permitted"));
+  await flush();
+  assert.equal(env.openStreams()[0], stream);
+  assert.equal(env.node("#take").disabled, false);
+  assert.equal(env.reads().length, 3);
+});
+
+// A command answer of an earlier epoch changes only its own entry. It
+// does not suspend the epoch of the Account that is signed in now.
+test("a late Account refusal of a command of an earlier Account does not suspend the page", async () => {
+  const answers = {
+    "account_mismatch": () => refusal(409, "account_mismatch", "Another Account"),
+    "unauthenticated": () => refusal(401, "unauthenticated", "Sign in"),
+  };
+  for (const [name, late] of Object.entries(answers)) {
+    const {env} = await started();
+    const command = held();
+    env.commandAnswers.push(command.answer);
+    await click(env.node("#take"));
+    env.channel = channel({viewer_account_id: 2});
+    env.streams[0].emit("invalidate");
+    await flush();
+    assert.equal(env.openStreams().length, 1, name);
+    const stream = env.openStreams()[0];
+    const reads = env.reads().length;
+    command.release(late());
+    await flush();
+    assert.equal(env.reads().length, reads, name);
+    assert.equal(env.openStreams()[0], stream, name);
+    assert.equal(env.node("#pending-region").hidden, false, name);
+    assert.equal(env.node("#take").disabled, false, name);
+    assert.doesNotMatch(env.node("#program-notice").textContent, /Sign in|Another Account/, name);
+  }
+});
+
+// A channel read must name its Account. A read without one cannot start
+// an epoch, so the page retries as after a failed read.
+test("a channel read without a viewer Account is a failed read", async () => {
+  const env = fakeEnvironment();
+  env.readAnswers.push(answer(200, {channel: channel({viewer_account_id: null})}));
+  await started(env);
+  assert.equal(env.streams.length, 0);
+  await click(env.node("#take"));
+  assert.equal(env.posts().length, 0);
+  assert.equal(env.due().map((timer) => timer.delay).join(","), "1000");
+  env.fire(env.due()[0]);
+  await flush();
+  assert.equal(env.openStreams().length, 1);
+  assert.equal(env.node("#take").disabled, false);
+});
+
+// Each way that the page can send (buttons, timers, stream events and
+// reads) sends nothing for a pending command of an earlier Account.
+test("no pending command of an earlier Account is ever sent", async () => {
+  const {env} = await started();
+  env.commandAnswers.push(new Error("timeout"));
+  await click(env.node("#take"));
+  const first = JSON.parse(env.posts()[0].init.body);
+  const staleRetry = env.pendingButton("Retry exact Take");
+  env.channel = channel({viewer_account_id: 2});
+  env.streams[0].emit("invalidate");
+  await flush();
+  await click(staleRetry);
+  for (const timer of env.due()) env.fire(timer);
+  env.visibility();
+  env.openStreams()[0].emit("invalidate");
+  await flush();
+  await click(staleRetry);
+  assert.equal(env.posts().length, 1);
+  // Account 2 makes and retries its own command.
+  env.commandAnswers.push(new Error("timeout"));
+  await click(env.node("#take"));
+  await click(env.pendingButton("Retry exact Take"));
+  // A refusal suspends the page, and a late read cannot resume it.
+  const late = held();
+  env.readAnswers.push(late.answer, refusal(403, "permission_denied", "Not permitted"));
+  env.openStreams()[0].emit("invalidate");
+  env.visibility();
+  await flush();
+  late.release(answer(200, {channel: channel({viewer_account_id: 1})}));
+  await flush();
+  await click(staleRetry);
+  for (const timer of env.due()) env.fire(timer);
+  await flush();
+  await click(staleRetry);
+  assert.equal(env.posts().length, 3);
+  for (const post of env.posts()) {
+    const body = JSON.parse(post.init.body);
+    assert.equal(body.command_id === first.command_id, body.expected_account_id === 1);
   }
 });
 

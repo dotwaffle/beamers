@@ -49,8 +49,8 @@ const ATTEMPT_REFUSED_CODES = new Set([
   "resource_exhausted",
   "reload_required",
 ]);
-// Codes of a channel read that the signed-in Account may not make.
-const READ_SUSPEND_CODES = new Set(["permission_denied", "not_found"]);
+// Codes of a channel read refusal that can mean another signed-in Account.
+const ACCOUNT_REFUSAL_CODES = new Set(["unauthenticated", "permission_denied", "not_found"]);
 const ATTEMPT_TIMEOUT_MS = 15000;
 const BACKOFF_BASE_MS = 1000;
 const READ_RETRY_MAX_MS = 10000;
@@ -175,10 +175,9 @@ function createConsole(env) {
     stream: null,
     streamTimer: null,
     streamFailures: 0,
-    // epoch changes when the signed-in Account may have changed. A read
-    // of an earlier epoch is never adopted.
+    // epoch and account are the Account epoch; see "Account epoch" below.
     epoch: 0,
-    suspended: false,
+    account: undefined,
     signIn: false,
     pending: new Map(),
     inFlight: new Set(),
@@ -189,26 +188,83 @@ function createConsole(env) {
     return `${accountId}|${actionKey}`;
   }
 
-  function viewerAccount() {
-    return state.channel?.viewer_account_id;
+  // ---- Account epoch ----
+  //
+  // The console shows and sends only for the Account of the current epoch.
+  //
+  // 1. Each channel read, each stream and each command attempt records the
+  //    epoch in which it starts. A result or an event of an earlier epoch
+  //    has no effect on the Account binding: a read result is dropped, a
+  //    stream event is dropped, and a command answer changes only its own
+  //    entry.
+  // 2. The epoch advances on each event that can mean another Account:
+  //    - a refusal of a read in ACCOUNT_REFUSAL_CODES, or an
+  //      account_mismatch or unauthenticated answer of a command, in the
+  //      current epoch: the new epoch has no Account (suspendEpoch). A
+  //      command handler compares the expected Account first, so any
+  //      other refusal of a command comes from the same Account;
+  //    - a successful read that names another Account than the epoch:
+  //      the new epoch has no Account (suspendEpoch);
+  //    - a successful read of an epoch without an Account: the new epoch
+  //      belongs to the Account that the read names (resumeEpoch).
+  // 3. Each advance closes the stream. An epoch without an Account
+  //    disables the controls, hides the pending commands and reads again.
+  // 4. A stream opens only in an epoch with an Account, so each stream
+  //    belongs to one epoch and one Account. At most one is open.
+  // 5. A pending command belongs to the Account that made it. Only that
+  //    Account, in a live epoch, shows it or sends it.
+
+  // suspended reports whether the epoch has no Account.
+  function suspended() {
+    return state.account === undefined;
+  }
+
+  function advanceEpoch(account) {
+    state.epoch++;
+    state.account = account;
+    closeStream();
+  }
+
+  // suspendEpoch starts an epoch without an Account. A live console reads
+  // again at once; a suspended one waits for its retry delay, so repeated
+  // refusals cannot loop.
+  function suspendEpoch(message, signIn) {
+    const wasLive = !suspended();
+    advanceEpoch(undefined);
+    state.signIn = signIn;
+    state.notice = message;
+    renderControls();
+    renderPending();
+    if (wasLive) {
+      read();
+    } else {
+      scheduleRetry();
+    }
+  }
+
+  // resumeEpoch starts an epoch for the Account of a successful read of a
+  // suspended epoch, and opens the stream of that epoch.
+  function resumeEpoch(account) {
+    advanceEpoch(account);
+    state.signIn = false;
+    state.notice = "";
+    openStream();
   }
 
   // Pending entries of another Account stay in memory, hidden, and are
   // never sent.
   function visiblePending() {
-    const viewer = viewerAccount();
-    if (viewer === undefined) return [];
-    return [...state.pending.values()].filter((entry) => entry.accountId === viewer);
+    if (suspended()) return [];
+    return [...state.pending.values()].filter((entry) => entry.accountId === state.account);
   }
 
   function pendingFor(actionKey) {
-    const viewer = viewerAccount();
-    if (viewer === undefined) return undefined;
-    return state.pending.get(pendingKey(viewer, actionKey));
+    if (suspended()) return undefined;
+    return state.pending.get(pendingKey(state.account, actionKey));
   }
 
   function sendable(entry) {
-    return !state.suspended && !entry.final && entry.accountId === viewerAccount();
+    return !suspended() && !entry.final && entry.accountId === state.account;
   }
 
   // ---- Reads ----
@@ -216,9 +272,10 @@ function createConsole(env) {
   async function read() {
     const sequence = ++state.readSequence;
     const epoch = state.epoch;
+    let response;
     let body;
     try {
-      const response = await env.fetch(
+      response = await env.fetch(
         `/crew/program/${sessionId}/channel?event_id=${eventId}`,
         {
           method: "GET",
@@ -228,39 +285,49 @@ function createConsole(env) {
         },
       );
       body = await response.json().catch(() => null);
-      if (response.status !== 200 || typeof body?.channel !== "object" || body.channel === null) {
-        readRefused(response, body, epoch);
-        throw new Error("channel read failed");
-      }
     } catch {
-      if (sequence > state.adoptedSequence) scheduleRetry();
+      response = null;
+    }
+    // Rule 1: a read of an earlier epoch has no effect.
+    if (epoch !== state.epoch) return;
+    const valid = response?.status === 200 && typeof body?.channel === "object" &&
+      body.channel !== null && Number.isInteger(body.channel.viewer_account_id);
+    if (!valid) {
+      if (response) readRefused(response, body);
+      if (epoch === state.epoch && sequence > state.adoptedSequence) scheduleRetry();
       return;
     }
-    if (epoch !== state.epoch || sequence <= state.adoptedSequence) return;
+    if (sequence <= state.adoptedSequence) return;
+    const viewer = body.channel.viewer_account_id;
+    // Rule 2: a read that names another Account suspends the console.
+    if (!suspended() && viewer !== state.account) {
+      suspendEpoch("Another Account is signed in.", false);
+      return;
+    }
     state.adoptedSequence = sequence;
     state.readFailures = 0;
     if (state.retryTimer !== null) {
       env.clearTimeout(state.retryTimer);
       state.retryTimer = null;
     }
+    if (suspended()) resumeEpoch(viewer);
     adopt(body.channel, sequence);
   }
 
-  function readRefused(response, body, epoch) {
-    if (epoch !== state.epoch) return;
-    if (body?.code === "reload_required") reloadOnce(response);
-    if (body?.code === "unauthenticated" && !state.suspended) {
-      suspend("Sign in again.", true);
+  function readRefused(response, body) {
+    if (body?.code === "reload_required") {
+      reloadOnce(response);
       return;
     }
-    // Another Account can be signed in now, so a refused read suspends the
-    // page like an Account mismatch.
-    if (READ_SUSPEND_CODES.has(body?.code) && !state.suspended) {
-      suspend(typeof body.message === "string" ? body.message : "Program control not permitted", false);
+    if (ACCOUNT_REFUSAL_CODES.has(body?.code)) {
+      const signIn = body.code === "unauthenticated";
+      const message = signIn ? "Sign in again."
+        : typeof body.message === "string" ? body.message : "Program control not permitted";
+      suspendEpoch(message, signIn);
       return;
     }
     // A suspended page shows why the fresh read was refused.
-    if (state.suspended && typeof body?.message === "string") {
+    if (suspended() && typeof body?.message === "string") {
       state.notice = body.message;
       renderNotice();
     }
@@ -279,20 +346,12 @@ function createConsole(env) {
   function adopt(channel, sequence) {
     const encoded = JSON.stringify(channel);
     const changed = encoded !== state.lastBody;
-    const previousViewer = viewerAccount();
     state.lastBody = encoded;
     state.channel = channel;
     // An entry that is still uncertain after a later read can be
     // dismissed, so it cannot hold its action key for ever.
     for (const entry of state.pending.values()) {
       if (entry.uncertain && entry.uncertainSequence < sequence) entry.dismissible = true;
-    }
-    if (state.suspended) {
-      resume();
-    } else if (previousViewer !== undefined && previousViewer !== channel.viewer_account_id) {
-      // The stream of the earlier Account marks that Account connected.
-      // The pending commands of that Account stay hidden and unsent.
-      openStream();
     }
     if (changed) renderChannel();
     renderControls();
@@ -314,33 +373,34 @@ function createConsole(env) {
 
   // ---- Stream ----
 
-  // openStream holds at most one EventSource. Each invalidation, and the
-  // one sent on connect, triggers a read.
+  // openStream holds at most one EventSource, for the Account of the
+  // current epoch (rule 4). Each invalidation, and the one sent on
+  // connect, triggers a read.
   function openStream() {
     closeStream();
+    const epoch = state.epoch;
     const events = new env.EventSource(`/crew/program/${sessionId}/events?event_id=${eventId}`);
     state.stream = events;
+    const current = () => epoch === state.epoch && state.stream === events;
     events.addEventListener("invalidate", () => {
-      if (state.stream !== events) return;
+      if (!current()) return;
       state.streamFailures = 0;
       read();
     });
     events.addEventListener("error", () => {
-      if (state.stream !== events) return;
+      if (!current()) return;
       // A non-200 answer closes an EventSource for good.
       if (events.readyState === EVENT_SOURCE_CLOSED) {
         scheduleStream();
         return;
       }
-      if (state.channel) {
-        state.notice = "Program stream reconnecting…";
-        renderNotice();
-      }
+      state.notice = "Program stream reconnecting…";
+      renderNotice();
     });
   }
 
-  // scheduleStream recreates a closed stream later. A suspension clears
-  // the timer, and the resume opens the stream.
+  // scheduleStream recreates a closed stream later in the same epoch. An
+  // advance of the epoch clears the timer.
   function scheduleStream() {
     if (state.streamTimer !== null) return;
     const delay = streamDelay(state.streamFailures, env.random);
@@ -360,28 +420,6 @@ function createConsole(env) {
     state.stream = null;
   }
 
-  // ---- Account binding ----
-
-  // suspend stops the page at once when the signed-in Account may have
-  // changed. It resumes only after a read of the new epoch succeeds.
-  function suspend(message, signIn) {
-    state.epoch++;
-    state.suspended = true;
-    state.signIn = signIn;
-    state.notice = message;
-    closeStream();
-    renderControls();
-    renderPending();
-    read();
-  }
-
-  function resume() {
-    state.suspended = false;
-    state.signIn = false;
-    state.notice = "";
-    openStream();
-  }
-
   // ---- Commands ----
 
   function guards(channel, commandId) {
@@ -397,7 +435,7 @@ function createConsole(env) {
   // command runs one operator intent under its action key. An entry that is
   // already pending sends its stored bytes and never mints a new command.
   async function command(actionKey, label, route, makeBody) {
-    if (!state.channel || state.suspended) return;
+    if (!state.channel || suspended()) return;
     let entry = pendingFor(actionKey);
     if (!entry) {
       const commandId = `program-${route}-${mintCommandID(env.crypto)}`;
@@ -405,7 +443,7 @@ function createConsole(env) {
       if (body === null) return;
       entry = {
         actionKey, label, route, commandId,
-        accountId: viewerAccount(),
+        accountId: state.account,
         body: JSON.stringify(body), uncertain: false,
       };
       state.pending.set(pendingKey(entry.accountId, actionKey), entry);
@@ -415,6 +453,7 @@ function createConsole(env) {
 
   async function attempt(entry) {
     if (state.inFlight.has(entry.commandId) || !sendable(entry)) return;
+    const epoch = state.epoch;
     state.inFlight.add(entry.commandId);
     renderPending();
     renderControls();
@@ -444,12 +483,15 @@ function createConsole(env) {
       answer = {thrown: true};
     }
     state.inFlight.delete(entry.commandId);
-    settle(entry, classifyAnswer(answer), response);
-    read();
+    settle(entry, classifyAnswer(answer), response, epoch);
+    // An advance of the epoch has already started its own read.
+    if (epoch === state.epoch) read();
   }
 
-  // settle applies the outcome of one attempt to its entry.
-  function settle(entry, outcome, response) {
+  // settle applies the outcome of one attempt to its entry. Only an answer
+  // of the current epoch can suspend the console (rule 1).
+  function settle(entry, outcome, response, epoch) {
+    const current = epoch === state.epoch;
     const key = pendingKey(entry.accountId, entry.actionKey);
     // A late answer of an older command under the same key changes nothing.
     if (state.pending.get(key)?.commandId !== entry.commandId) {
@@ -484,14 +526,17 @@ function createConsole(env) {
         break;
       case "account":
         // Nothing of the command ran; the entry stays as it was.
-        suspend(outcome.message, false);
-        return;
+        if (current) {
+          suspendEpoch(outcome.message, false);
+          return;
+        }
+        break;
       default:
         entry.uncertain = true;
         entry.uncertainSequence = state.readSequence;
         entry.message = outcome.message ?? "No answer; the outcome is not known yet.";
-        if (outcome.code === "unauthenticated") {
-          suspend("Sign in again.", true);
+        if (outcome.code === "unauthenticated" && current) {
+          suspendEpoch("Sign in again.", true);
           return;
         }
     }
@@ -534,7 +579,7 @@ function createConsole(env) {
 
   function changeControl(domAction) {
     const action = CONTROL_ACTIONS[domAction];
-    if (!action || !state.channel || state.suspended) return Promise.resolve();
+    if (!action || !state.channel || suspended()) return Promise.resolve();
     const actionKey = `program-control-${action}`;
     const repeat = pendingFor(actionKey) !== undefined;
     // Disconnect marks presence only, so only the connected owner sends it.
@@ -557,7 +602,7 @@ function createConsole(env) {
   // shows now. Its action key names the complete item reference, so an
   // action on another Result is a new command.
   function actOnResult(action) {
-    if (!state.channel || state.suspended) return Promise.resolve();
+    if (!state.channel || suspended()) return Promise.resolve();
     const item = resultTarget(state.channel, action);
     if (!item) return Promise.resolve();
     const actionKey = resultActionKey(action, item.ref);
@@ -715,18 +760,18 @@ function createConsole(env) {
       const action = CONTROL_ACTIONS[button.dataset.controlAction];
       const pending = pendingFor(`program-control-${action}`);
       button.textContent = pending ? `Retry exact ${CONTROL_LABELS[action]}` : CONTROL_LABELS[action];
-      button.disabled = state.suspended || (pending !== undefined && entryBlocked(pending));
+      button.disabled = suspended() || (pending !== undefined && entryBlocked(pending));
       if (action === "Disconnect") {
         button.hidden = pending === undefined && !connectedOwner(channel);
         node("#disconnect-hint").hidden = button.hidden;
       }
     }
-    for (const button of node("#program-items").children) button.disabled = state.suspended;
+    for (const button of node("#program-items").children) button.disabled = suspended();
     renderResultControls(channel);
     const takeButton = node("#take");
     const pendingTake = pendingFor("program-take");
     takeButton.textContent = pendingTake ? "Retry exact Take" : "Take Preview";
-    takeButton.disabled = state.suspended || (pendingTake
+    takeButton.disabled = suspended() || (pendingTake
       ? entryBlocked(pendingTake)
       : !channel.preview || channel.preview_unavailable);
     const deferButton = node("#defer");
@@ -738,7 +783,7 @@ function createConsole(env) {
       : deferrable
       ? `Defer ${itemLabel(channel.next)}`
       : "Defer current Entry";
-    deferButton.disabled = state.suspended || (pendingDefer !== undefined && entryBlocked(pendingDefer));
+    deferButton.disabled = suspended() || (pendingDefer !== undefined && entryBlocked(pendingDefer));
   }
 
   // renderResultControls shows each Result action that applies to the
@@ -754,7 +799,7 @@ function createConsole(env) {
       button.textContent = pending
         ? `Retry exact ${pending.label}`
         : `${RESULT_ACTIONS[action].label}${item ? ` ${itemLabel(item)}` : ""}`;
-      button.disabled = state.suspended || (pending !== undefined && entryBlocked(pending));
+      button.disabled = suspended() || (pending !== undefined && entryBlocked(pending));
     }
   }
 
@@ -776,8 +821,8 @@ function createConsole(env) {
   // suspended page hides the region.
   function renderPending() {
     renderNotice();
-    node("#pending-region").hidden = state.suspended;
-    const shown = state.suspended ? [] : visiblePending();
+    node("#pending-region").hidden = suspended();
+    const shown = visiblePending();
     node("#pending-commands").replaceChildren(...shown.map((entry) => {
       const item = document.createElement("li");
       item.dataset.commandId = entry.commandId;
@@ -813,8 +858,7 @@ function createConsole(env) {
   }
 
   function start() {
-    // The stream opens first; the page does not wait for the first read.
-    openStream();
+    // The stream opens when the first read names the Account (rule 4).
     env.addVisibilityListener(() => {
       if (document.hidden) return;
       read();
@@ -829,7 +873,7 @@ function createConsole(env) {
     node("#defer").addEventListener("click", () => deferEntry().catch(showError));
     env.addBeforeUnloadListener((event) => {
       const owner = state.channel?.control_owner;
-      if (owner?.connected && owner.account_id === viewerAccount()) event.preventDefault();
+      if (owner?.connected && owner.account_id === state.account) event.preventDefault();
     });
     return read();
   }
