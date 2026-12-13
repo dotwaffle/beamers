@@ -281,6 +281,19 @@ func requirePublished(t *testing.T, fixture *prizegivingtest.Fixture, ceremony, 
 	}
 }
 
+// TestMalformedCeremonyDoesNotStopAHealthyPublication stores Result Item
+// states that do not decode in one Ceremony. The reconciler still publishes
+// the completed Reveal of the other Ceremony.
+func TestMalformedCeremonyDoesNotStopAHealthyPublication(t *testing.T) {
+	fixture := prizegivingtest.Open(t, prizegivingtest.Options{Ceremonies: 2})
+	fixture.TakeAndReveal(t, 1)
+	fixture.Exec(t, `UPDATE prizegivings SET item_states = 'not JSON' WHERE ceremony_session_id = ?`,
+		fixture.Ceremonies[0].ID)
+	run := startReconciler(t, fixture, runOptions{})
+	run.drive(5 * time.Second)
+	requirePublished(t, fixture, 1, 1)
+}
+
 func setActiveEvent(run *reconcilerRun, value any) func() {
 	return func() {
 		if err := run.fixture.ExecContext(context.Background(),

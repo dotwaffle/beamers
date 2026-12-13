@@ -115,25 +115,28 @@ func loadTimedRevealCandidates(
 	if err != nil {
 		return TimedRevealScan{}, opaqueError("load Live Sessions for timed Reveals", err)
 	}
-	plans, err := client.Prizegiving.Query().
+	// The scan selects only the Ceremony IDs first, so a plan whose stored
+	// values do not decode fails only the entry of its Ceremony.
+	planIDs, err := client.Prizegiving.Query().
 		Where(
 			prizegiving.EventIDEQ(eventID),
 			prizegiving.LockedEQ(true),
 			prizegiving.CeremonySessionIDIn(ceremonyIDs...),
 		).
 		Order(ent.Asc(prizegiving.FieldCeremonySessionID)).
-		All(ctx)
+		Select(prizegiving.FieldCeremonySessionID).
+		Ints(ctx)
 	if err != nil {
 		return TimedRevealScan{}, opaqueError("load Locked Prizegiving plans for timed Reveals", err)
 	}
 	scan := TimedRevealScan{EventID: eventID}
-	for _, plan := range plans {
-		entry := TimedRevealCeremony{SessionID: plan.CeremonySessionID}
+	for _, sessionID := range planIDs {
+		entry := TimedRevealCeremony{SessionID: sessionID}
 		switch {
-		case params.Deferred[plan.CeremonySessionID]:
+		case params.Deferred[sessionID]:
 			entry.Deferred = true
 		default:
-			loaded, loadErr := loadTimedRevealCeremony(ctx, client, plan, params.At)
+			loaded, loadErr := loadTimedRevealPlan(ctx, client, eventID, sessionID, params.At)
 			if loadErr != nil {
 				entry.Err = loadErr
 			} else {
@@ -143,6 +146,27 @@ func loadTimedRevealCandidates(
 		scan.Ceremonies = append(scan.Ceremonies, entry)
 	}
 	return scan, nil
+}
+
+// loadTimedRevealPlan loads the Locked plan of one Ceremony and derives its
+// Result Item states at at.
+func loadTimedRevealPlan(
+	ctx context.Context,
+	client *ent.Client,
+	eventID, sessionID int,
+	at time.Time,
+) (TimedRevealCeremony, error) {
+	plan, err := client.Prizegiving.Query().
+		Where(
+			prizegiving.EventIDEQ(eventID),
+			prizegiving.CeremonySessionIDEQ(sessionID),
+			prizegiving.LockedEQ(true),
+		).
+		Only(ctx)
+	if err != nil {
+		return TimedRevealCeremony{}, opaqueError("load the Locked Prizegiving plan for timed Reveals", err)
+	}
+	return loadTimedRevealCeremony(ctx, client, plan, at)
 }
 
 func loadTimedRevealCeremony(

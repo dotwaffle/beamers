@@ -346,6 +346,32 @@ func TestTimedRevealCandidatesIsolateACeremonyError(t *testing.T) {
 	}
 }
 
+// TestTimedRevealCandidatesIsolateAMalformedPlan stores Result Item states
+// that do not decode in one Ceremony. Only the entry of that Ceremony fails,
+// and the scan loads the healthy Ceremony.
+func TestTimedRevealCandidatesIsolateAMalformedPlan(t *testing.T) {
+	first := newTimedRevealFixture(t, timedRevealFixtureOptions{
+		states: func(fixture *timedRevealFixture) []prizegivingvalue.StageState {
+			return []prizegivingvalue.StageState{fixture.revealing(fixture.refA, time.Second)}
+		},
+	})
+	second := addTimedRevealCeremony(t, first)
+	if _, err := first.client.ExecContext(first.host(t),
+		`UPDATE prizegivings SET item_states = 'not JSON' WHERE ceremony_session_id = ?`, first.ceremonyID,
+	); err != nil {
+		t.Fatalf("store malformed Result Item states: %v", err)
+	}
+	scan := first.scan(t, first.started.Add(time.Minute), nil)
+	failed, found := findCeremony(scan, first.ceremonyID)
+	if !found || failed.Err == nil {
+		t.Fatalf("malformed Ceremony entry = %+v", failed)
+	}
+	healthy, found := findCeremony(scan, second)
+	if !found || healthy.Err != nil || len(healthy.States) != 1 {
+		t.Fatalf("healthy Ceremony entry = %+v", healthy)
+	}
+}
+
 func TestTimedRevealCandidatesSkipDeferredCeremonies(t *testing.T) {
 	fixture := newTimedRevealFixture(t, timedRevealFixtureOptions{
 		states: func(fixture *timedRevealFixture) []prizegivingvalue.StageState {
