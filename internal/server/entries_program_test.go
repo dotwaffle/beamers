@@ -1,13 +1,16 @@
 package server
 
 import (
+	"bytes"
 	"crypto/rand"
 	"database/sql"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +34,8 @@ const (
 // and the page answers a failure to try again.
 func TestEntriesProgramFormsMapOnlyRecordedRefusals(t *testing.T) {
 	handlers, observer, dataDir := entriesProgramTestHandlers(t)
+	var logs bytes.Buffer
+	handlers.browser.logger = slog.New(slog.NewTextHandler(&logs, nil))
 	installEntriesReceiptFailures(t, dataDir)
 	forms := map[string]url.Values{
 		"claim-control": {
@@ -70,6 +75,10 @@ func TestEntriesProgramFormsMapOnlyRecordedRefusals(t *testing.T) {
 					action, testCase.commandID, status, formErrors, testCase.status, testCase.message)
 			}
 		}
+	}
+	// Each unrecorded failure, and only those, leaves its cause in the log.
+	if got := strings.Count(logs.String(), "Program form outcome unknown"); got != 2*len(forms) {
+		t.Errorf("unrecorded failures logged %d times, want %d", got, 2*len(forms))
 	}
 	// Form validation and the Account check run before the service, and
 	// keep their answers.

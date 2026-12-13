@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"log/slog"
@@ -631,7 +632,7 @@ func (handlers entryHandlers) submitEntryLiveAction(
 				ControlGeneration: generation,
 			},
 		)
-		return programFormOutcome(err)
+		return handlers.programFormOutcome(request.Context(), "claim-control", err)
 	case "defer-entry":
 		generation, err := programFormBinding(request, actor)
 		if err != nil {
@@ -660,7 +661,7 @@ func (handlers entryHandlers) submitEntryLiveAction(
 				ControlGeneration:       generation,
 			},
 		)
-		return programFormOutcome(err)
+		return handlers.programFormOutcome(request.Context(), "defer-entry", err)
 	default:
 		return competition.ErrInvalidInput
 	}
@@ -897,10 +898,12 @@ var errProgramFormUnrecorded = errors.New("program form outcome unknown")
 // programFormOutcome keeps a refusal of a Program command only when a
 // Command Receipt records it. An invalid command ID depends only on the
 // form, so it stays a refusal.
-func programFormOutcome(err error) error {
+// The cause of an unrecorded failure goes only to the server log.
+func (handlers entryHandlers) programFormOutcome(ctx context.Context, action string, err error) error {
 	if err == nil || command.Recorded(err) || errors.Is(err, command.ErrInvalidID) {
 		return err
 	}
+	handlers.browser.logger.WarnContext(ctx, "Program form outcome unknown", "action", action, "error", err)
 	return errProgramFormUnrecorded
 }
 
