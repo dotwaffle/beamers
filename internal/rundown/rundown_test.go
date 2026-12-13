@@ -680,51 +680,51 @@ func openRundownTest(t *testing.T) (*store.SQLite, auth.Account, int) {
 
 // openRundownTestIn is openRundownTest that also returns the data
 // directory, for a test that installs a storage fixture.
-func openRundownTestIn(t *testing.T) (*store.SQLite, auth.Account, int, string) {
-	t.Helper()
-	dataDir := t.TempDir()
-	if err := store.Initialize(systemactor.NewContext(t.Context(), systemactor.HostMaintenance), dataDir); err != nil {
-		t.Fatalf("initialize storage: %v", err)
+func openRundownTestIn(tb testing.TB) (*store.SQLite, auth.Account, int, string) {
+	tb.Helper()
+	dataDir := tb.TempDir()
+	if err := store.Initialize(systemactor.NewContext(tb.Context(), systemactor.HostMaintenance), dataDir); err != nil {
+		tb.Fatalf("initialize storage: %v", err)
 	}
-	storage, err := store.Open(systemactor.NewContext(t.Context(), systemactor.HostMaintenance), dataDir)
+	storage, err := store.Open(systemactor.NewContext(tb.Context(), systemactor.HostMaintenance), dataDir)
 	if err != nil {
-		t.Fatalf("open storage: %v", err)
+		tb.Fatalf("open storage: %v", err)
 	}
-	t.Cleanup(func() {
+	tb.Cleanup(func() {
 		if closeErr := storage.Close(); closeErr != nil {
-			t.Errorf("close storage: %v", closeErr)
+			tb.Errorf("close storage: %v", closeErr)
 		}
 	})
 	now := time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC)
 	bootstrapHash := strings.Repeat("b", 64)
-	if issueErr := storage.IssueBootstrap(systemactor.NewContext(t.Context(), systemactor.HostMaintenance), bootstrapHash, now, now.Add(time.Hour)); issueErr != nil {
-		t.Fatalf("issue bootstrap: %v", issueErr)
+	if issueErr := storage.IssueBootstrap(systemactor.NewContext(tb.Context(), systemactor.HostMaintenance), bootstrapHash, now, now.Add(time.Hour)); issueErr != nil {
+		tb.Fatalf("issue bootstrap: %v", issueErr)
 	}
-	created, err := storage.BootstrapAdministrator(systemactor.NewContext(t.Context(), systemactor.HostMaintenance), store.BootstrapAdministratorParams{
+	created, err := storage.BootstrapAdministrator(systemactor.NewContext(tb.Context(), systemactor.HostMaintenance), store.BootstrapAdministratorParams{
 		BootstrapHash: bootstrapHash,
 		Name:          "Producer", NormalizedName: "producer", PasswordHash: "test-password-hash",
 		SessionHash: strings.Repeat("s", 64), Now: now, SessionExpiry: now.Add(time.Hour),
 	})
 	if err != nil {
-		t.Fatalf("bootstrap Administrator: %v", err)
+		tb.Fatalf("bootstrap Administrator: %v", err)
 	}
 	administrator := auth.Account{ID: created.ID, Name: created.Name, Administrator: true}
 	eventService, err := events.New(storage, func() time.Time { return now }, nil, nil)
 	if err != nil {
-		t.Fatalf("create Event service: %v", err)
+		tb.Fatalf("create Event service: %v", err)
 	}
-	event, err := eventService.Create(t.Context(), administrator, events.CreateInput{
+	event, err := eventService.Create(tb.Context(), administrator, events.CreateInput{
 		Name: "Revision 2026", PlannedStartDate: "2026-08-21", PlannedEndDate: "2026-08-23",
 		Timezone: "Europe/Berlin", EventLocale: "de-DE", EventDayBoundary: "06:00",
 		CommandID: "create-event-for-rundown",
 	})
 	if err != nil {
-		t.Fatalf("create Event: %v", err)
+		tb.Fatalf("create Event: %v", err)
 	}
 	if _, err := eventService.GrantEventAccess(
-		t.Context(), administrator, event.ID, administrator.ID, "Producer", "grant-rundown-producer",
+		tb.Context(), administrator, event.ID, administrator.ID, "Producer", "grant-rundown-producer",
 	); err != nil {
-		t.Fatalf("grant Producer: %v", err)
+		tb.Fatalf("grant Producer: %v", err)
 	}
 	administrator.EventRoles = map[int]viewer.Role{event.ID: viewer.Producer}
 	return storage, administrator, event.ID, dataDir

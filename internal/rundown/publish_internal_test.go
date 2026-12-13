@@ -15,7 +15,7 @@ func TestDraftReviewKeepsConflictedWorkVisible(t *testing.T) {
 			FactKey: "title", Status: "Conflicted",
 			PayloadJSON: `{"before":"Published title","after":"Draft title"}`,
 		}},
-	}, nil)
+	}, nil, true)
 	if err != nil {
 		t.Fatalf("review conflicted Draft: %v", err)
 	}
@@ -33,7 +33,7 @@ func TestDraftReviewRejectsCorruptEvidence(t *testing.T) {
 			ID: 8, TargetType: "Session", TargetID: 3,
 			Status: "Effective", PayloadJSON: `{`,
 		}},
-	}, nil)
+	}, nil, true)
 	if err == nil {
 		t.Fatal("review corrupt Draft evidence succeeded")
 	}

@@ -53,7 +53,7 @@ func sessionUpdate(id, sessionID, revision int, factKey, after string) PendingDr
 
 func onlyFailure(t *testing.T, state PublishState, selected ...int) string {
 	t.Helper()
-	failures, err := state.SessionFailures(selected)
+	failures, err := state.SessionFailures(selected, true)
 	if err != nil {
 		t.Fatalf("check the Publish of %v: %v", selected, err)
 	}
@@ -123,7 +123,7 @@ func TestPublishFixSearchFindsTheSmallestSelection(t *testing.T) {
 			sessionUpdate(3, 8, 2, "lanes:3", "true"),
 			laneCreation, conflicted,
 		)
-		failures, err := state.SessionFailures([]int{1, 3})
+		failures, err := state.SessionFailures([]int{1, 3}, true)
 		if err != nil {
 			t.Fatalf("check the Publish: %v", err)
 		}
@@ -215,8 +215,86 @@ func TestPublishFixSearchAddsCreationsRecursively(t *testing.T) {
 	)
 	state.entities.names[publishTarget{draftTargetLocation, 5}] = "Five"
 	failure := onlyFailure(t, state, 1)
-	want := `Also select one of: Lane "Three" added (change 2) + creation of Lane "Three" (change 3) + creation of Location "Five" (change 4).`
+	want := `Also select together: Lane "Three" added (change 2) + creation of Lane "Three" (change 3) + creation of Location "Five" (change 4).`
 	if !strings.HasSuffix(failure, want) {
 		t.Errorf("failure = %q, want the suffix %q", failure, want)
+	}
+}
+
+// TestPublishFixSearchLeavesOutAMemberRemovalForARule pins that a
+// removal of a member is not a candidate for a membership rule. It cannot
+// make the rule hold, and with a later repair it gave a second, larger
+// fix.
+func TestPublishFixSearchLeavesOutAMemberRemovalForARule(t *testing.T) {
+	state := checkState(
+		sessionUpdate(1, 7, 1, "lanes:1", "false"),
+		sessionUpdate(2, 7, 2, "lanes:2", "true"),
+		sessionUpdate(3, 7, 3, "lanes:3", "false"),
+	)
+	failure := onlyFailure(t, state, 1)
+	if want := `Session "Seven": lanes must include at least one Lane. Also select one of: Lane "Two" added (change 2).`; failure != want {
+		t.Errorf("failure = %q, want %q", failure, want)
+	}
+}
+
+// TestPublishFixSearchChecksEveryVersionThatAFixWrites pins the versions
+// that a fix must leave without a failure: the Lanes that the Session
+// uses, and each other version that the fix changes.
+func TestPublishFixSearchChecksEveryVersionThatAFixWrites(t *testing.T) {
+	start := ruleStart.Add(-2 * time.Hour)
+	t.Run("a Lane that the Session uses", func(t *testing.T) {
+		// Lane Three moves to Location Five, which has no Published
+		// version, and Session Seven gets Lane Three and a minimum
+		// duration that only the end fixes.
+		state := checkState(
+			sessionUpdate(1, 7, 1, "minimum_duration", "7200"),
+			sessionUpdate(2, 7, 2, "planned_end", timeValue(start.Add(3*time.Hour))),
+			sessionUpdate(3, 7, 2, "lanes:3", "true"),
+			PendingDraftChange{
+				ID: 4, Kind: "UpdateLane", TargetType: draftTargetLane, TargetID: 3, FactKey: draftFactLocation,
+				PayloadJSON: evidence(`5`), Status: "Effective", DraftRevision: 1,
+			},
+			PendingDraftChange{
+				ID: 5, Kind: "CreateLocation", TargetType: draftTargetLocation, TargetID: 5, FactKey: draftFactEntity,
+				PayloadJSON: evidence(`{"Name":"Five"}`), Status: "Effective", DraftRevision: 1,
+			},
+		)
+		state.entities.available[publishTarget{draftTargetLane, 3}] = true
+		failures, err := state.SessionFailures([]int{1, 3, 4}, true)
+		if err != nil {
+			t.Fatalf("check the Publish: %v", err)
+		}
+		want := `Session "Seven": minimum_duration must fit within Planned Time. Also select together: planned_end (change 2) + creation of Location 5 (change 5).`
+		if !slices.Contains(failures, want) {
+			t.Errorf("failures = %q, want %q", failures, want)
+		}
+	})
+	t.Run("another Session that the fix changes", func(t *testing.T) {
+		// The end of Seven depends on a minimum duration of Eight that
+		// Eight cannot hold.
+		end := sessionUpdate(2, 7, 2, "planned_end", timeValue(start.Add(3*time.Hour)))
+		end.Dependencies = []int{3}
+		state := checkState(
+			sessionUpdate(1, 7, 1, "minimum_duration", "7200"),
+			end,
+			sessionUpdate(3, 8, 1, "minimum_duration", "14400"),
+		)
+		if failure := onlyFailure(t, state, 1); !strings.HasSuffix(failure, "Edit the Draft first: no other Draft change fixes this.") {
+			t.Errorf("failure = %q, want no fix that breaks Session Eight", failure)
+		}
+	})
+}
+
+// TestPublishCheckWithoutExplainSkipsTheFixSearch pins that a check
+// without explain, as a Publish runs it, names each failure without a
+// fix.
+func TestPublishCheckWithoutExplainSkipsTheFixSearch(t *testing.T) {
+	state := checkState(
+		sessionUpdate(1, 7, 1, "lanes:1", "false"),
+		sessionUpdate(2, 7, 2, "lanes:2", "true"),
+	)
+	failures, err := state.SessionFailures([]int{1}, false)
+	if want := `Session "Seven": lanes must include at least one Lane.`; err != nil || !slices.Equal(failures, []string{want}) {
+		t.Errorf("failures = %q, %v, want %q", failures, err, want)
 	}
 }

@@ -131,7 +131,7 @@ func TestPublishChecksTheIssueCases(t *testing.T) {
 		removed, _ := changeOf(t, moved, "Session", "lanes:"+strconv.Itoa(session.LaneIDs[0]))
 		harness.requireFix([]int{added, removed},
 			`Lane "Lane B" would not be available after this Publish`,
-			`Also select one of: creation of Location "Hall b" (change `+strconv.Itoa(hall)+
+			`Also select together: creation of Location "Hall b" (change `+strconv.Itoa(hall)+
 				`) + creation of Lane "Lane B" (change `+strconv.Itoa(creation)+").")
 	})
 	t.Run("publish a type change without its deadline", func(t *testing.T) {
@@ -263,7 +263,7 @@ func TestPublishChecksEverySessionVersionItWrites(t *testing.T) {
 			ID: harness.targetID, RemoveLanes: []rundown.TargetRef{{ID: session.LaneIDs[0]}}, UpdateFields: []string{"remove_lanes"},
 		}}})
 		harness.requireFix([]int{removal[0].ID},
-			`Also select one of: creation of Location "Hall b" (change `+strconv.Itoa(hall)+
+			`Also select together: creation of Location "Hall b" (change `+strconv.Itoa(hall)+
 				`) + creation of Lane "Lane B" (change `+strconv.Itoa(creation)+
 				`) + Lane "Lane B" added (change `+strconv.Itoa(added[0].ID)+").")
 	})
@@ -312,4 +312,61 @@ func TestPublishAppliesChangesInDraftRevisionOrder(t *testing.T) {
 	if got := slices.Sorted(slices.Values(published.LocationIDs)); !slices.Equal(got, []int{first, side}) {
 		t.Errorf("Published Locations = %v, want %v from the later list", published.LocationIDs, []int{first, side})
 	}
+}
+
+// TestPublishFixLeavesTheSessionWithoutAFailure pins that the advice of a
+// Publish failure, submitted to Preview again, leaves no failure for the
+// Session: a repair that exposes another rule of the Session adds its
+// fix, and a repair adds the creation of every unavailable entity that
+// the Session uses.
+func TestPublishFixLeavesTheSessionWithoutAFailure(t *testing.T) {
+	t.Run("the end exposes the minimum duration", func(t *testing.T) {
+		harness := newSessionTypeHarness(t)
+		harness.editDraft(rundown.EditDraftInput{Sessions: []rundown.SessionDraftInput{{
+			ID: harness.targetID, MinimumDuration: time.Hour, UpdateFields: []string{"minimum_duration"},
+		}}})
+		harness.publish()
+		lowered := harness.editDraft(rundown.EditDraftInput{Sessions: []rundown.SessionDraftInput{{
+			ID: harness.targetID, MinimumDuration: 15 * time.Minute, UpdateFields: []string{"minimum_duration"},
+		}}})
+		extended := harness.editDraft(rundown.EditDraftInput{Sessions: []rundown.SessionDraftInput{{
+			ID: harness.targetID, PlannedEnd: factStart.Add(4 * time.Hour), UpdateFields: []string{"planned_end"},
+		}}})
+		moved := harness.editDraft(rundown.EditDraftInput{Sessions: []rundown.SessionDraftInput{{
+			ID: harness.targetID, PlannedStart: factStart.Add(210 * time.Minute), UpdateFields: []string{"planned_start"},
+		}}})
+		minimum, _ := changeOf(t, lowered, "Session", "minimum_duration")
+		end, _ := changeOf(t, extended, "Session", "planned_end")
+		start, _ := changeOf(t, moved, "Session", "planned_start")
+		harness.requireFix([]int{start}, "planned_end must be after planned_start",
+			"Also select together: minimum_duration (change "+strconv.Itoa(minimum)+") + planned_end (change "+strconv.Itoa(end)+").")
+	})
+	t.Run("two Tracks without a Published version", func(t *testing.T) {
+		harness := newSessionTypeHarness(t)
+		creations := map[int]int{}
+		var additions []int
+		for _, name := range []string{"A", "B"} {
+			creation, trackID := changeOf(t, harness.editDraft(rundown.EditDraftInput{
+				Tracks: []rundown.TrackDraftInput{{Ref: "track", Name: "Track " + name}},
+			}), "Track", "entity")
+			creations[trackID] = creation
+		}
+		for trackID := range creations {
+			added, _ := changeOf(t, harness.editDraft(rundown.EditDraftInput{Sessions: []rundown.SessionDraftInput{{
+				ID: harness.targetID, AddTracks: []rundown.TargetRef{{ID: trackID}}, UpdateFields: []string{"add_tracks"},
+			}}}), "Session", "tracks:"+strconv.Itoa(trackID))
+			additions = append(additions, added)
+		}
+		failures := harness.preview(additions...).ValidationFailures
+		if len(failures) != 2 {
+			t.Fatalf("Publish preview failures = %q, want one for each Track", failures)
+		}
+		for _, failure := range failures {
+			fixed := append(slices.Clone(additions), suggested(t, failure)...)
+			if after := harness.preview(fixed...).ValidationFailures; len(after) != 0 {
+				t.Errorf("Preview with the advice of %q = %q, want no failure", failure, after)
+			}
+		}
+		harness.publishSelection(append(slices.Clone(additions), suggested(t, failures[0])...)...)
+	})
 }

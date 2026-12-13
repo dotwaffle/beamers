@@ -224,6 +224,7 @@ var entrypointDeclarations = map[string][]entrypointActor{
 	"SQLite.LoadPublicScheduleBaselineState":              {actorViewer, actorHostMaintenance},
 	"SQLite.LoadPublishImpactDisplays":                    {actorViewer, actorHostMaintenance},
 	"SQLite.LoadPublishState":                             {actorViewer, actorHostMaintenance},
+	"SQLite.LoadDraftHistoryState":                        {actorViewer, actorHostMaintenance},
 	"SQLite.LoadReleasedAttachmentVersion":                {actorViewer, actorPublicVisitor, actorHostMaintenance},
 	"SQLite.LoadReleasedAttachmentVersions":               {actorViewer, actorPublicVisitor, actorHostMaintenance},
 	"SQLite.LoadReopenWindows":                            {actorViewer, actorAccountHolder, actorHostMaintenance},

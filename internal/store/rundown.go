@@ -64,17 +64,17 @@ func (installation *SQLite) LoadPublishState(ctx context.Context, eventID int) (
 		return PublishState{}, err
 	}
 
-	return loadPublishState(
-		ctx,
-		installation.client.Rundown,
-		installation.client.DraftChange,
-		installation.client.DraftChangeDependency,
-		installation.client.Session,
-		installation.client.Lane,
-		installation.client.Location,
-		installation.client.Track,
-		eventID,
-	)
+	return loadPublishState(ctx, installation.client, eventID, true)
+}
+
+// LoadDraftHistoryState returns the Draft Changes and revisions of the
+// Event, without the Session and entity facts that a Publish check reads.
+func (installation *SQLite) LoadDraftHistoryState(ctx context.Context, eventID int) (PublishState, error) {
+	if err := requireActor(ctx, "SQLite.LoadDraftHistoryState"); err != nil {
+		return PublishState{}, err
+	}
+
+	return loadPublishState(ctx, installation.client, eventID, false)
 }
 
 // LoadPublishState returns transaction-consistent Preview inputs.
@@ -83,38 +83,20 @@ func (transaction *CommandTx) LoadPublishState(ctx context.Context, eventID int)
 		return PublishState{}, err
 	}
 
-	return loadPublishState(
-		ctx,
-		transaction.transaction.Rundown,
-		transaction.transaction.DraftChange,
-		transaction.transaction.DraftChangeDependency,
-		transaction.transaction.Session,
-		transaction.transaction.Lane,
-		transaction.transaction.Location,
-		transaction.transaction.Track,
-		eventID,
-	)
+	return loadPublishState(ctx, transaction.transaction.Client(), eventID, true)
 }
 
-func loadPublishState(
-	ctx context.Context,
-	rundowns *ent.RundownClient,
-	changes *ent.DraftChangeClient,
-	dependencies *ent.DraftChangeDependencyClient,
-	sessions *ent.SessionClient,
-	lanes *ent.LaneClient,
-	locations *ent.LocationClient,
-	tracks *ent.TrackClient,
-	eventID int,
-) (PublishState, error) {
-	found, err := rundowns.Query().Where(rundown.EventIDEQ(eventID)).Only(ctx)
+// loadPublishState loads the Draft Changes of the Event. With
+// checkSessions it also loads the facts that the Publish check reads.
+func loadPublishState(ctx context.Context, client *ent.Client, eventID int, checkSessions bool) (PublishState, error) {
+	found, err := client.Rundown.Query().Where(rundown.EventIDEQ(eventID)).Only(ctx)
 	if ent.IsNotFound(err) {
 		return PublishState{}, ErrEventNotFound
 	}
 	if err != nil {
 		return PublishState{}, opaqueError("load Rundown revisions", err)
 	}
-	storedChanges, err := changes.Query().
+	storedChanges, err := client.DraftChange.Query().
 		Where(draftchange.EventIDEQ(eventID)).
 		Order(ent.Asc(draftchange.FieldID)).
 		All(ctx)
@@ -127,7 +109,7 @@ func loadPublishState(
 	}
 	byChange := make(map[int][]int, len(ids))
 	if len(ids) > 0 {
-		storedDependencies, queryErr := dependencies.Query().
+		storedDependencies, queryErr := client.DraftChangeDependency.Query().
 			Where(draftchangedependency.ChangeIDIn(ids...)).
 			All(ctx)
 		if queryErr != nil {
@@ -141,7 +123,7 @@ func loadPublishState(
 		DraftRevision: found.DraftRevision, PublishedRevision: found.PublishedRevision,
 		Changes: make([]PendingDraftChange, 0, len(storedChanges)),
 	}
-	liveSessions, err := sessions.Query().Where(
+	liveSessions, err := client.Session.Query().Where(
 		session.EventIDEQ(eventID), session.LifecycleEQ(session.LifecycleLive),
 	).All(ctx)
 	if err != nil {
@@ -172,13 +154,15 @@ func loadPublishState(
 		state.LiveTargetIDs["Location"] = append(state.LiveTargetIDs["Location"], locationIDs...)
 		state.LiveTargetIDs["Track"] = append(state.LiveTargetIDs["Track"], trackIDs...)
 	}
-	state.sessions, err = loadPublishSessionBaselines(ctx, sessions, storedChanges)
-	if err != nil {
-		return PublishState{}, err
-	}
-	state.entities, err = loadPublishEntities(ctx, lanes, locations, tracks, eventID)
-	if err != nil {
-		return PublishState{}, err
+	if checkSessions {
+		state.sessions, err = loadPublishSessionBaselines(ctx, client, eventID, storedChanges)
+		if err != nil {
+			return PublishState{}, err
+		}
+		state.entities, err = loadPublishEntities(ctx, client, eventID)
+		if err != nil {
+			return PublishState{}, err
+		}
 	}
 	for _, change := range storedChanges {
 		publishedRevision := 0
