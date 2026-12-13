@@ -15,9 +15,10 @@ function loadControl() {
   vm.createContext(context);
   const source = fs.readFileSync(new URL("control.js", import.meta.url), "utf8");
   vm.runInContext(
-    `${source}\nglobalThis.api = {createConsole, classifyAnswer, refKey, sameRef, retryDelay, streamDelay, mintCommandID};`,
+    `${source}\nglobalThis.api = {createConsole, classifyAnswer, refKey, sameRef, retryDelay, streamDelay, mintCommandID, browserEnvironment};`,
     context,
   );
+  context.api.context = context;
   return context.api;
 }
 
@@ -614,6 +615,31 @@ test("a build change on a read reloads once", async () => {
   await started(again);
   assert.equal(again.reloads, 0);
   assert.match(again.node("#program-notice").textContent, /Reload required/);
+});
+
+// A browser that denies storage throws when a script reads
+// window.sessionStorage.
+test("a browser that denies storage starts the console and does not reload", async () => {
+  const {context} = api;
+  context.window = {
+    get sessionStorage() {
+      throw new Error("storage denied");
+    },
+  };
+  context.document = {};
+  let browser;
+  try {
+    browser = api.browserEnvironment();
+  } finally {
+    delete context.window;
+    delete context.document;
+  }
+  const env = fakeEnvironment();
+  env.sessionStorage = browser.sessionStorage;
+  env.readAnswers.push(answer(409, {code: "reload_required", message: "Reload"}, "build-b"));
+  await started(env);
+  assert.equal(env.reloads, 0);
+  assert.match(env.node("#program-notice").textContent, /Reload required/);
 });
 
 test("pending commands live in the memory of the page only", async () => {

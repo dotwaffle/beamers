@@ -841,7 +841,12 @@ function browserEnvironment() {
   return {
     document,
     fetch: (url, options) => fetch(url, options),
-    sessionStorage: window.sessionStorage,
+    // A browser that denies storage throws on access, so each call reads
+    // it inside the guard of reloadOnce.
+    sessionStorage: {
+      getItem: (key) => window.sessionStorage.getItem(key),
+      setItem: (key, value) => window.sessionStorage.setItem(key, value),
+    },
     setTimeout: (callback, delay) => window.setTimeout(callback, delay),
     clearTimeout: (timer) => window.clearTimeout(timer),
     timeoutSignal: (delay) => AbortSignal.timeout(delay),
