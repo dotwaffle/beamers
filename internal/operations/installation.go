@@ -123,7 +123,22 @@ func (installation *Installation) StartTimedReveals(config programcontrol.TimedR
 		if ctx.Err() != nil {
 			return
 		}
-		_ = runTimedReveals(service, ctx, config)
+		err := runTimedReveals(service, ctx, config)
+		if ctx.Err() != nil {
+			return
+		}
+		// The run ended although nothing stopped it. Release its slot, so
+		// that a later start is not blocked.
+		runs.mu.Lock()
+		if runs.done == done && runs.cancel != nil {
+			runs.cancel(err)
+			runs.cancel = nil
+		}
+		runs.mu.Unlock()
+		if config.Logger != nil {
+			config.Logger.Warn("timed Reveal reconciler ended unexpectedly",
+				"component", "program", "error", err)
+		}
 	}()
 }
 

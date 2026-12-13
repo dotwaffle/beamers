@@ -2,6 +2,7 @@ package operations
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -187,6 +188,45 @@ func TestReconcilerRestartChain(t *testing.T) {
 	close(release)
 	if number := <-entered; number != 2 {
 		t.Fatalf("the run after the first = %d, want 2", number)
+	}
+	if err := installation.Close(); err != nil {
+		t.Fatalf("close installation: %v", err)
+	}
+	requireEvents(t, log, "enter 1", "exit 1", "enter 2", "exit 2", "close storage")
+}
+
+// TestStartAfterAnUnexpectedExitRunsAgain makes the first run end with an
+// error that no stop caused. A later start must start a new run.
+func TestStartAfterAnUnexpectedExitRunsAgain(t *testing.T) {
+	entered := make(chan int, 2)
+	log := replaceReconciler(t, func(ctx context.Context, number int) error {
+		entered <- number
+		if number == 1 {
+			return errors.New("instrument refused")
+		}
+		<-ctx.Done()
+		return nil
+	})
+	installation := openTestInstallation(t)
+	installation.StartTimedReveals(programcontrol.TimedRevealConfig{})
+	if number := <-entered; number != 1 {
+		t.Fatalf("first run = %d", number)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		installation.StartTimedReveals(programcontrol.TimedRevealConfig{})
+		select {
+		case number := <-entered:
+			if number != 2 {
+				t.Fatalf("the run after the exit = %d, want 2", number)
+			}
+		case <-time.After(10 * time.Millisecond):
+			if time.Now().Before(deadline) {
+				continue
+			}
+			t.Fatal("no run started after the first run ended")
+		}
+		break
 	}
 	if err := installation.Close(); err != nil {
 		t.Fatalf("close installation: %v", err)
