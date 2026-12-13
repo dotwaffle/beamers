@@ -3405,6 +3405,7 @@ func browserMajor(t *testing.T, version string) int {
 
 func buildBrowserBeamers(t *testing.T, version string) string {
 	t.Helper()
+	trackModuleSources(t)
 	bin := filepath.Join(t.TempDir(), "beamers")
 	command := exec.CommandContext(
 		t.Context(),

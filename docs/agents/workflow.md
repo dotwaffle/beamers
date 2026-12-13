@@ -51,6 +51,9 @@ These mistakes passed a local test run in past changes.
   Compare one field, such as the ID, and run `node --test` under a memory limit (`ulimit -v`).
 - `t.Context()` is canceled before the functions of `t.Cleanup` run.
   Roll back a transaction of a test in the test body, not in a cleanup.
+- The acceptance tests run a binary that `go build` makes in a child process.
+  Their cached result depends on the size and time stamp of each module file, not on its content.
+  Do not edit the tree while they run, and run `go test -count=1 ./acceptance` to get a result that does not come from the cache.
 
 ## Review
 
