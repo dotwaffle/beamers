@@ -631,7 +631,7 @@ func (handlers entryHandlers) submitEntryLiveAction(
 				ControlGeneration: generation,
 			},
 		)
-		return err
+		return programFormOutcome(err)
 	case "defer-entry":
 		generation, err := programFormBinding(request, actor)
 		if err != nil {
@@ -660,7 +660,7 @@ func (handlers entryHandlers) submitEntryLiveAction(
 				ControlGeneration:       generation,
 			},
 		)
-		return err
+		return programFormOutcome(err)
 	default:
 		return competition.ErrInvalidInput
 	}
@@ -889,6 +889,21 @@ func entryFormPositiveInt(request *http.Request, field string) (int, error) {
 // Account than the one that submits it.
 var errProgramFormAccount = errors.New("program form Account mismatch")
 
+// errProgramFormUnrecorded means a Program command failed, and no Command
+// Receipt records a refusal. The command can still apply later, so the
+// page reports no refusal.
+var errProgramFormUnrecorded = errors.New("program form outcome unknown")
+
+// programFormOutcome keeps a refusal of a Program command only when a
+// Command Receipt records it. An invalid command ID depends only on the
+// form, so it stays a refusal.
+func programFormOutcome(err error) error {
+	if err == nil || command.Recorded(err) || errors.Is(err, command.ErrInvalidID) {
+		return err
+	}
+	return errProgramFormUnrecorded
+}
+
 // programFormBinding returns the control generation of a Program form after
 // it checks that the form was rendered for the signed-in Account. Both
 // members are required; the check runs before any service call.
@@ -1115,6 +1130,8 @@ func createReopenWindowFormErrors(values url.Values, targetID int) frontend.Form
 func entryError(err error) (int, string) {
 	var validation *rundown.ValidationError
 	switch {
+	case errors.Is(err, errProgramFormUnrecorded):
+		return http.StatusInternalServerError, "Program control did not answer. Reload and try again."
 	case errors.As(err, &validation):
 		return http.StatusUnprocessableEntity, validation.Error()
 	case errors.Is(err, competition.ErrInvalidInput), errors.Is(err, command.ErrInvalidID):
