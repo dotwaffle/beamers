@@ -23,6 +23,13 @@ function loadControl() {
 
 const api = loadControl();
 
+// The fake environment retains every request and stream. A console that
+// loops passes a cap; the environment then stops answering, and the next
+// flush fails the test with the count.
+const MAX_REQUESTS = 500;
+const MAX_STREAMS = 50;
+let harnessOverflow = null;
+
 class FakeElement {
   constructor(document) {
     this.document = document;
@@ -174,6 +181,10 @@ function fakeEnvironment() {
     },
   };
   env.fetch = async (url, init) => {
+    if (env.requests.length >= MAX_REQUESTS) {
+      harnessOverflow ??= `the console sent more than ${MAX_REQUESTS} requests`;
+      return new Promise(() => {});
+    }
     const request = {url, init};
     env.requests.push(request);
     const queue = init.method === "GET" ? env.readAnswers : env.commandAnswers;
@@ -202,6 +213,10 @@ function fakeEnvironment() {
   };
   env.EventSource = class {
     constructor(url) {
+      if (env.streams.length >= MAX_STREAMS) {
+        harnessOverflow ??= `the console opened more than ${MAX_STREAMS} streams`;
+        throw new Error("stream cap passed");
+      }
       env.requestsBeforeStream ??= env.requests.length;
       this.url = url;
       this.listeners = {};
@@ -245,6 +260,11 @@ function fakeEnvironment() {
 async function flush() {
   for (let index = 0; index < 20; index++) {
     await new Promise((resolve) => setImmediate(resolve));
+  }
+  if (harnessOverflow !== null) {
+    const message = harnessOverflow;
+    harnessOverflow = null;
+    throw new Error(message);
   }
 }
 
