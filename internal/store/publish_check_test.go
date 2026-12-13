@@ -193,3 +193,30 @@ func TestPublishFixSearchRefusesAFixThatBreaksAnotherRule(t *testing.T) {
 		t.Errorf("failure = %q, want only the start as a fix", failure)
 	}
 }
+
+// TestPublishFixSearchAddsCreationsRecursively pins that the fix search
+// adds the creation of each entity that a candidate newly uses, and then
+// the creation of each entity that those creations use: here a Lane
+// without a Published version, and then its Location, which the Lane
+// creation names by ID with no recorded dependency.
+func TestPublishFixSearchAddsCreationsRecursively(t *testing.T) {
+	laneCreation := PendingDraftChange{
+		ID: 3, Kind: "CreateLane", TargetType: draftTargetLane, TargetID: 3, FactKey: draftFactEntity,
+		PayloadJSON: evidence(`{"Name":"Three","Location":{"ID":5}}`), Status: "Effective", DraftRevision: 1,
+	}
+	locationCreation := PendingDraftChange{
+		ID: 4, Kind: "CreateLocation", TargetType: draftTargetLocation, TargetID: 5, FactKey: draftFactEntity,
+		PayloadJSON: evidence(`{"Name":"Five"}`), Status: "Effective", DraftRevision: 1,
+	}
+	state := checkState(
+		sessionUpdate(1, 7, 2, "lanes:1", "false"),
+		sessionUpdate(2, 7, 2, "lanes:3", "true"),
+		laneCreation, locationCreation,
+	)
+	state.entities.names[publishTarget{draftTargetLocation, 5}] = "Five"
+	failure := onlyFailure(t, state, 1)
+	want := `Also select one of: Lane "Three" added (change 2) + creation of Lane "Three" (change 3) + creation of Location "Five" (change 4).`
+	if !strings.HasSuffix(failure, want) {
+		t.Errorf("failure = %q, want the suffix %q", failure, want)
+	}
+}
