@@ -21,7 +21,7 @@ func TestPullForwardReturnsItsTimingAtFullPrecision(t *testing.T) {
 	activateSessionControlEvent(t, storage, producer, eventID)
 	now := time.Date(2026, 8, 20, 12, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return now }
-	publications, err := results.New(storage, clock)
+	publications, err := results.New(storage, clock, nil)
 	if err != nil {
 		t.Fatalf("create Results service: %v", err)
 	}

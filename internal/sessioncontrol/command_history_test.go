@@ -383,7 +383,7 @@ func TestRunHistoryKeepsSubSecondTiming(t *testing.T) {
 	activateSessionControlEvent(t, storage, producer, eventID)
 	primary := sessions["primary"]
 	now := time.Date(2026, 8, 20, 12, 0, 0, 123456789, time.UTC)
-	publications, err := results.New(storage, func() time.Time { return now })
+	publications, err := results.New(storage, func() time.Time { return now }, nil)
 	if err != nil {
 		t.Fatalf("create Results service: %v", err)
 	}

@@ -80,7 +80,7 @@ func (fixture programFixture) reopen(t *testing.T) *store.SQLite {
 // process start does.
 func (fixture programFixture) newService(t *testing.T) *programcontrol.Service {
 	t.Helper()
-	publications, err := results.New(fixture.storage, fixture.now)
+	publications, err := results.New(fixture.storage, fixture.now, nil)
 	if err != nil {
 		t.Fatalf("create Results service: %v", err)
 	}
@@ -113,7 +113,7 @@ func (fixture programFixture) activate(t *testing.T) {
 // Take.
 func (fixture programFixture) start(t *testing.T) {
 	t.Helper()
-	publications, err := results.New(fixture.storage, fixture.now)
+	publications, err := results.New(fixture.storage, fixture.now, nil)
 	if err != nil {
 		t.Fatalf("create Results service: %v", err)
 	}

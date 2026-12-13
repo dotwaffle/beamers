@@ -84,6 +84,7 @@ var table = []Row{
 	{Action: "RevokeAdministrator", Capabilities: []Capability{AdministerAccounts}, Scope: ScopeNone, Code: codeAdministratorRequired, ScopeCode: codeAdministratorRequired},
 	{Action: "HostGrantAdministrator", Host: true, Scope: ScopeNone},
 	{Action: "HostRecoverAccount", Host: true, Scope: ScopeNone},
+	{Action: "CompleteTimedResultReveal", Host: true, Scope: ScopeNone},
 	{Action: "RedeemHostSetupToken", Scope: ScopeNone},
 	{Action: "IssueAccountRecoveryToken", Capabilities: []Capability{AdministerAccounts}, Scope: ScopeNone, Code: codeAdministratorRequired, ScopeCode: codeAdministratorRequired},
 	{Action: "CreateEvent", Capabilities: []Capability{AdministerEvents}, Scope: ScopeNone, Code: codeAdministratorRequired, ScopeCode: codeAdministratorRequired},
@@ -137,7 +138,6 @@ var table = []Row{
 	{Action: "ActOnPrizegivingResultSkipToFinal", Capabilities: []Capability{OperateProgramChannel}, Scope: ScopeDisplayGroups, Code: codeProgramOperatorRequired, ScopeCode: codeProgramOperatorRequired, Note: noteProgramChannelScope},
 	{Action: "ActOnPrizegivingResultSkipFromStage", Capabilities: []Capability{OperateProgramChannel}, Scope: ScopeDisplayGroups, Code: codeProgramOperatorRequired, ScopeCode: codeProgramOperatorRequired, Note: noteProgramChannelScope},
 	{Action: "DeferCompetitionEntry", Capabilities: []Capability{OperateCompetitionEntry}, Scope: ScopeLanes, Code: codeProgramOperatorRequired, ScopeCode: codeProgramOperatorRequired, Note: noteCompetitionEntryScope},
-	{Action: "ReconcileProgressiveResultsPublication", Capabilities: []Capability{OperateProgramChannel}, Scope: ScopeDisplayGroups, Code: codeProgramOperatorRequired, ScopeCode: codeProgramOperatorRequired, Note: noteProgramChannelScope},
 
 	// Display Overrides.
 	{Action: "ConfigureStageMessages", Capabilities: []Capability{ConfigureOverrides}, Scope: ScopeEvent, Code: codeProducerRequired, ScopeCode: codeProducerRequired},

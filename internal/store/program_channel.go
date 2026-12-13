@@ -696,27 +696,11 @@ func loadPrizegivingProgramChannel(
 		len(plan.ItemStates),
 	)
 	for _, value := range plan.ItemStates {
-		if !observedAt.IsZero() {
-			var transitions []prizegivingvalue.RevealCoverageTransition
-			if !value.RevealPausedAt.IsZero() {
-				var coverageErr error
-				transitions, coverageErr = prizegivingRevealCoverageTransitions(
-					ctx,
-					client,
-					found.EventID,
-					found.ID,
-					value.RevealPausedAt,
-					observedAt,
-				)
-				if coverageErr != nil {
-					return ProgramChannelState{}, coverageErr
-				}
-			}
-			value = prizegivingvalue.ReconcileRevealCoverageState(
-				value,
-				transitions,
-				observedAt,
-			)
+		value, err = prizegivingStageStateAt(
+			ctx, client, found.EventID, found.ID, value, observedAt,
+		)
+		if err != nil {
+			return ProgramChannelState{}, err
 		}
 		state := prizegivingStageState(value)
 		states[state.Ref] = state
@@ -814,6 +798,46 @@ func loadPrizegivingProgramChannel(
 	}
 	setProgramContext(&state, found.ProgramCursor)
 	return state, nil
+}
+
+// prizegivingStageStateAt derives one stored Result Item state at
+// observedAt. It applies the Override coverage that the Program Channel
+// applies. A zero observedAt returns the stored state.
+func prizegivingStageStateAt(
+	ctx context.Context,
+	client *ent.Client,
+	eventID, sessionID int,
+	value prizegivingvalue.StageState,
+	observedAt time.Time,
+) (prizegivingvalue.StageState, error) {
+	if observedAt.IsZero() {
+		return value, nil
+	}
+	if stageStateFault != nil {
+		if err := stageStateFault(sessionID); err != nil {
+			return prizegivingvalue.StageState{}, err
+		}
+	}
+	var transitions []prizegivingvalue.RevealCoverageTransition
+	if !value.RevealPausedAt.IsZero() {
+		var coverageErr error
+		transitions, coverageErr = prizegivingRevealCoverageTransitions(
+			ctx,
+			client,
+			eventID,
+			sessionID,
+			value.RevealPausedAt,
+			observedAt,
+		)
+		if coverageErr != nil {
+			return prizegivingvalue.StageState{}, coverageErr
+		}
+	}
+	return prizegivingvalue.ReconcileRevealCoverageState(
+		value,
+		transitions,
+		observedAt,
+	), nil
 }
 
 func loadPrizegivingProgramItem(

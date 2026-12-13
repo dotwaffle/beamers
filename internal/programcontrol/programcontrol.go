@@ -593,10 +593,11 @@ func (service *Service) Current(
 	return service.currentAt(ctx, actor, eventID, sessionID, service.now().UTC())
 }
 
-// ControlView commits elapsed publication, then returns the control View
-// from one store snapshot. The titles, the Entry revisions and the Entry
-// Order fingerprint therefore describe the same Entry rows, and a command
-// that names them is refused when an Entry changed since.
+// ControlView commits elapsed publication through a host pass, then
+// returns the control View from one store snapshot. The titles, the Entry
+// revisions and the Entry Order fingerprint therefore describe the same
+// Entry rows, and a command that names them is refused when an Entry
+// changed since.
 func (service *Service) ControlView(
 	ctx context.Context,
 	actor auth.Account,
@@ -605,12 +606,12 @@ func (service *Service) ControlView(
 	if !authz.Holds(actor.Identity(), eventID, authz.OperateProgramChannel) {
 		return View{}, ErrOperatorRequired
 	}
-	now := service.now().UTC()
-	if err := service.reconcileProgressivePublication(
-		ctx, actor, eventID, sessionID, now,
-	); err != nil {
+	if _, err := service.publications.CompleteTimedReveals(ctx, results.CompleteTimedRevealsInput{
+		EventID: eventID, SessionID: sessionID, Caller: results.CallerChannelRead,
+	}); err != nil {
 		return View{}, err
 	}
+	now := service.now().UTC()
 	owned := service.acquireControl(sessionID)
 	defer service.releaseControl(sessionID, owned)
 	owned.mu.Lock()
@@ -662,138 +663,6 @@ func (service *Service) currentAt(
 		return State{}, err
 	}
 	return service.state(channel, owned.state), nil
-}
-
-func (service *Service) reconcileProgressivePublication(
-	ctx context.Context,
-	actor auth.Account,
-	eventID, sessionID int,
-	now time.Time,
-) error {
-	for range 2 {
-		channel, err := service.storage.LoadProgramChannelAt(
-			actor.Context(ctx), eventID, sessionID, now,
-		)
-		if err != nil {
-			return err
-		}
-		states := results.PrizegivingPublicationStates(channel.Items)
-		if len(states) == 0 {
-			return nil
-		}
-		plan, err := service.storage.LoadPrizegivingPlan(
-			actor.Context(ctx),
-			eventID,
-			sessionID,
-		)
-		if err != nil {
-			return err
-		}
-		if !plan.Locked ||
-			plan.ReleasePolicy != prizegivingvalue.ReleaseProgressiveOnReveal {
-			return nil
-		}
-		ready := false
-		for _, state := range states {
-			if state.Release == results.ResultReleaseReady {
-				ready = true
-				break
-			}
-		}
-		if !ready {
-			return nil
-		}
-		payload, err := progressiveReconciliationPayload(
-			eventID,
-			sessionID,
-			actor.ID,
-			states,
-		)
-		if err != nil {
-			return errors.New("encode Progressive Results reconciliation")
-		}
-		digest := command.PayloadHash(payload)
-		identity := store.CommandIdentity{
-			ActorAccountID: actor.ID,
-			CommandID:      "reconcile-progressive-results-" + digest,
-			PayloadHash:    digest,
-			Action:         "ReconcileProgressiveResultsPublication",
-			TargetType:     "Session",
-			TargetID:       strconv.Itoa(sessionID),
-			Now:            now,
-		}
-		_, err = command.Execute(
-			actor.Context(ctx),
-			command.Plan[results.Publication]{
-				Storage: service.storage, Identity: identity,
-				Authorization: command.Authorization{
-					LoadFacts: func(
-						ctx context.Context,
-						transaction *store.CommandTx,
-					) (authz.Facts, error) {
-						return transaction.ProgramChannelScope(ctx, eventID, sessionID)
-					},
-					EventID:  eventID,
-					Refusals: programRejections,
-				},
-				Replay: func(outcome string) (results.Publication, error) {
-					var publication results.Publication
-					if decodeErr := store.DecodeCommandReceipt(
-						outcome,
-						&publication,
-					); decodeErr != nil {
-						return results.Publication{}, decodeErr
-					}
-					return publication, nil
-				},
-				Apply: func(
-					transaction *store.CommandTx,
-				) (command.Execution[results.Publication], error) {
-					updated, _, advanceErr :=
-						service.publications.ReconcilePrizegivingPublication(
-							actor.Context(ctx),
-							actor,
-							transaction,
-							results.ReconcilePrizegivingPublicationInput{
-								EventID: eventID, CeremonySessionID: sessionID, Now: now,
-							},
-						)
-					if advanceErr != nil {
-						return command.Execution[results.Publication]{}, advanceErr
-					}
-					encoded, encodeErr := json.Marshal(updated)
-					if encodeErr != nil {
-						return command.Execution[results.Publication]{}, errors.New(
-							"encode Progressive Results reconciliation outcome",
-						)
-					}
-					return command.Success(updated, string(encoded)), nil
-				},
-			},
-		)
-		if !errors.Is(err, store.ErrResultsPublicationRevision) {
-			return err
-		}
-	}
-	return store.ErrResultsPublicationRevision
-}
-
-func progressiveReconciliationPayload(
-	eventID, sessionID, actorAccountID int,
-	states []results.ResultItemStageState,
-) (string, error) {
-	payload, err := json.Marshal(progressiveReconciliationIdentity{
-		EventID: eventID, SessionID: sessionID,
-		ActorAccountID: actorAccountID, States: states,
-	})
-	return string(payload), err
-}
-
-type progressiveReconciliationIdentity struct {
-	EventID        int                            `json:"event_id"`
-	SessionID      int                            `json:"session_id"`
-	ActorAccountID int                            `json:"actor_account_id"`
-	States         []results.ResultItemStageState `json:"states"`
 }
 
 // controlCommand is the varying work of one process-local ownership command.

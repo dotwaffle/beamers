@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
@@ -76,10 +77,13 @@ type Capacity = store.Capacity
 
 // OpenConfig identifies an installation's database and Attachment Store roots.
 type OpenConfig struct {
-	DataDir           string
-	AttachmentsDir    string
-	TracerProvider    trace.TracerProvider
-	MeterProvider     metric.MeterProvider
+	DataDir        string
+	AttachmentsDir string
+	TracerProvider trace.TracerProvider
+	MeterProvider  metric.MeterProvider
+	// Logger receives the logs of the server passes that publish timed
+	// Results. It can be nil.
+	Logger            *slog.Logger
 	AllowDemoPassword bool
 	Now               func() time.Time
 	// Projection callbacks are optional freshness hints invoked after successful
@@ -302,9 +306,21 @@ func OpenInstallationWithConfig(
 		return nil, errors.Join(err, installation.Close())
 	}
 	installation.presentation = presentationService
-	resultsService, err := results.New(storage, now)
+	resultsService, err := results.New(storage, now, func() {
+		if config.NotifyDisplays != nil {
+			config.NotifyDisplays()
+		}
+		if config.NotifyProgram != nil {
+			config.NotifyProgram()
+		}
+	})
 	if err != nil {
 		return nil, errors.Join(err, installation.Close())
+	}
+	if telemetryErr := resultsService.SetTimedRevealTelemetry(results.TimedRevealTelemetry{
+		Logger: config.Logger, MeterProvider: config.MeterProvider,
+	}); telemetryErr != nil {
+		return nil, errors.Join(telemetryErr, installation.Close())
 	}
 	installation.results = resultsService
 	programControlService, err := programcontrol.New(

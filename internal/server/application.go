@@ -681,6 +681,7 @@ func (application *application) openConfig() operations.OpenConfig {
 		},
 		NotifyProgram: application.config.ProgramStream.Notify,
 		NotifyVoting:  application.config.VotingStream.Notify,
+		Logger:        application.config.Logger,
 	}
 	if application.config.Telemetry != nil && application.config.Telemetry.Enabled() {
 		config.TracerProvider = application.config.TracerProvider

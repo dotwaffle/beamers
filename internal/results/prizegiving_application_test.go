@@ -40,7 +40,7 @@ func TestPrizegivingPublicCommandsPreflightAndPreview(t *testing.T) {
 		eventID,
 		now,
 	)
-	service, err := results.New(storage, now)
+	service, err := results.New(storage, now, nil)
 	if err != nil {
 		t.Fatalf("create Results service: %v", err)
 	}
@@ -243,7 +243,7 @@ func TestPrizegivingReleaseBlocksOnTemplateRenderFailure(t *testing.T) {
 		eventID,
 		now,
 	)
-	service, err := results.New(storage, now)
+	service, err := results.New(storage, now, nil)
 	if err != nil {
 		t.Fatalf("create Results service: %v", err)
 	}
@@ -470,7 +470,7 @@ func TestStandaloneEventAwardsPublicFormatsSurviveRestart(t *testing.T) {
 		strings.Contains(artifact.JSON, `"key": "jury"`) {
 		t.Fatalf("public standalone Event Awards = %+v, %t, %v", artifact, found, err)
 	}
-	restartedService, err := results.New(fixture.restart(), fixture.now)
+	restartedService, err := results.New(fixture.restart(), fixture.now, nil)
 	if err != nil {
 		t.Fatalf("create restarted Results service: %v", err)
 	}
@@ -527,7 +527,7 @@ func newStandaloneEventAwardsFixture(t *testing.T) standaloneEventAwardsFixture 
 		return time.Date(2026, 8, 21, 14, 0, 0, 0, time.UTC)
 	}
 	ceremonyID, _ := publishPrizegivingSessions(t, storage, actor, eventID, now)
-	service, err := results.New(storage, now)
+	service, err := results.New(storage, now, nil)
 	if err != nil {
 		t.Fatalf("create Results service: %v", err)
 	}
@@ -618,7 +618,7 @@ func TestStandaloneResultsReleaseRequiresReadyUnassignedCompetition(t *testing.T
 		eventID,
 		now,
 	)
-	service, err := results.New(storage, now)
+	service, err := results.New(storage, now, nil)
 	if err != nil {
 		t.Fatalf("create Results service: %v", err)
 	}
@@ -990,7 +990,7 @@ func TestStandaloneNoPublicResultsReleaseDoesNotRequireReadyReview(t *testing.T)
 		eventID,
 		now,
 	)
-	service, err := results.New(storage, now)
+	service, err := results.New(storage, now, nil)
 	if err != nil {
 		t.Fatalf("create Results service: %v", err)
 	}
@@ -1042,7 +1042,7 @@ func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 		eventID,
 		now,
 	)
-	resultsService, err := results.New(storage, now)
+	resultsService, err := results.New(storage, now, nil)
 	if err != nil {
 		t.Fatalf("create Results service: %v", err)
 	}
@@ -1324,7 +1324,8 @@ func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 		t.Fatalf("Publication before elapsed Reveal = %+v, %v", beforeElapsed, err)
 	}
 	nowValue = nowValue.Add(3 * time.Second)
-	// The control View of the channel read publishes the elapsed Reveal.
+	// The control View of the channel read runs the host pass, which
+	// publishes the elapsed Reveal.
 	revealedView, err := programService.ControlView(
 		t.Context(),
 		actor,
@@ -1359,7 +1360,7 @@ func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 	}
 	reconciliations := 0
 	for _, audit := range audits {
-		if audit.Action == "ReconcileProgressiveResultsPublication" {
+		if audit.Action == "CompleteTimedResultReveal" && audit.ActorKind == "Host" {
 			reconciliations++
 		}
 	}
@@ -1380,7 +1381,7 @@ func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 	}
 	reconciliations = 0
 	for _, audit := range audits {
-		if audit.Action == "ReconcileProgressiveResultsPublication" {
+		if audit.Action == "CompleteTimedResultReveal" && audit.ActorKind == "Host" {
 			reconciliations++
 		}
 	}

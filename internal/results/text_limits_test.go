@@ -27,7 +27,7 @@ func TestResultsTextCountsCharacters(t *testing.T) {
 		return time.Date(2026, 8, 21, 8, 0, 0, 0, time.UTC)
 	}
 	_, _, standaloneID := publishWorkspaceSessions(t, storage, actor, eventID, now)
-	service, err := results.New(storage, now)
+	service, err := results.New(storage, now, nil)
 	if err != nil {
 		t.Fatalf("create Results service: %v", err)
 	}

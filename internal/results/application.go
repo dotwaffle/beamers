@@ -44,17 +44,30 @@ var (
 type Service struct {
 	storage *store.SQLite
 	now     func() time.Time
+	// notifyPublication is the freshness hint after a host pass commits a
+	// publication. It notifies the Display hub and the Program hub. It can
+	// be nil.
+	notifyPublication func()
+	// timedReveals records the telemetry of host passes and crew
+	// settlements.
+	timedReveals timedRevealTelemetry
 }
 
 // New creates a Results Service with explicit dependencies.
-func New(storage *store.SQLite, now func() time.Time) (*Service, error) {
+// notifyPublication runs after each host pass that commits a publication,
+// whoever starts the pass. It can be nil.
+func New(
+	storage *store.SQLite,
+	now func() time.Time,
+	notifyPublication func(),
+) (*Service, error) {
 	if storage == nil {
 		return nil, errors.New("results storage is required")
 	}
 	if now == nil {
 		return nil, errors.New("results clock is required")
 	}
-	return &Service{storage: storage, now: now}, nil
+	return &Service{storage: storage, now: now, notifyPublication: notifyPublication}, nil
 }
 
 // Get returns the current Results Draft to explicitly authorized Event crew.
