@@ -1096,6 +1096,10 @@ func backstageResultsError(err error) (int, string) {
 		errors.Is(err, results.ErrScoreRequired),
 		errors.Is(err, results.ErrInvalidScore),
 		errors.Is(err, results.ErrInvalidAward),
+		errors.Is(err, results.ErrEntryOutsideCompetition),
+		errors.Is(err, results.ErrAwardEntryOutsideScope),
+		errors.Is(err, results.ErrEventAwardPath),
+		errors.Is(err, results.ErrPrizegivingSession),
 		errors.Is(err, command.ErrInvalidID):
 		return http.StatusUnprocessableEntity, "Check the Results details and try again."
 	case errors.Is(err, results.ErrRevisionConflict),
