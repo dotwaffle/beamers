@@ -22,6 +22,7 @@ import (
 )
 
 func TestAccountSubmissionBrowserFlowKeepsEntriesPresentationsAndFilesPrivate(t *testing.T) {
+	t.Parallel()
 	application, administratorToken, installation, _ := newDiagnosticsTestApplication(
 		t,
 		&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},

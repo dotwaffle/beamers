@@ -16,6 +16,7 @@ import (
 // one instrumentation path. Each request gets exactly one server span,
 // also on a path that a Connect service used before ADR 0062 removed it.
 func TestInstrumentInboundHTTPRecordsEveryPath(t *testing.T) {
+	t.Parallel()
 	recorder := tracetest.NewSpanRecorder()
 	tracerProvider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
 	t.Cleanup(func() {

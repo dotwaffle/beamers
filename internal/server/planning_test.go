@@ -15,6 +15,7 @@ import (
 )
 
 func TestPlanningLocalTimeRequiresValidExplicitOccurrence(t *testing.T) {
+	t.Parallel()
 	if _, err := rundown.ResolveLocalDateTime(
 		"2026-03-29T02:30",
 		"Europe/Berlin",
@@ -63,6 +64,7 @@ func TestPlanningLocalTimeRequiresValidExplicitOccurrence(t *testing.T) {
 }
 
 func TestDisplaySettingsInputDistinguishesEmptyOverridesFromInheritance(t *testing.T) {
+	t.Parallel()
 	const sessionID = 42
 	draft := rundown.DraftRundown{
 		Sessions: []rundown.CrewSession{{
@@ -216,6 +218,7 @@ func TestDisplaySessionTypesCoverEveryRundownSessionType(t *testing.T) {
 }
 
 func TestSessionFormTargetsOnlyFactsChangedFromViewedDraft(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2026, 7, 26, 10, 0, 0, 0, time.UTC)
 	base := rundown.CrewSession{
 		ID: 1, Title: "Viewed title", Speaker: "Viewed speaker",
@@ -273,6 +276,7 @@ func TestSessionFormTargetsOnlyFactsChangedFromViewedDraft(t *testing.T) {
 }
 
 func TestPlanningFormErrorsTargetSessionRelationships(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		field, target, want string
 	}{
@@ -283,6 +287,7 @@ func TestPlanningFormErrorsTargetSessionRelationships(t *testing.T) {
 		{"sessions.tracks", "42", "session-42-session-track-ids"},
 	} {
 		t.Run(test.field+"/"+test.target, func(t *testing.T) {
+			t.Parallel()
 			values := url.Values{}
 			if test.target != "" {
 				values.Set("session_id", test.target)
@@ -298,8 +303,10 @@ func TestPlanningFormErrorsTargetSessionRelationships(t *testing.T) {
 }
 
 func TestPlanningFormErrorsTargetImportProposals(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"csv-import", "icalendar-import"} {
 		t.Run(action, func(t *testing.T) {
+			t.Parallel()
 			_, formErrors := planningFormErrors(&rundown.ValidationError{
 				Field: "proposal_ids", Message: "must select a proposal",
 			}, url.Values{"action": {action}})

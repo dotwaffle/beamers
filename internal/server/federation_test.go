@@ -22,6 +22,7 @@ import (
 )
 
 func TestSceneIDBrowserFlowNeverMergesMutableProfiles(t *testing.T) {
+	t.Parallel()
 	var providerState struct {
 		sync.Mutex
 		subject       string

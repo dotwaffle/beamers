@@ -24,6 +24,7 @@ import (
 // leaves every result empty so callers fall back to a message-only
 // FormErrors.
 func TestResolveFormErrorFieldPicksFirstMatch(t *testing.T) {
+	t.Parallel()
 	sentinelA := errors.New("sentinel a")
 	sentinelB := errors.New("sentinel b")
 	rules := []formErrorRule{
@@ -33,6 +34,7 @@ func TestResolveFormErrorFieldPicksFirstMatch(t *testing.T) {
 	}
 
 	t.Run("first row matches", func(t *testing.T) {
+		t.Parallel()
 		field, label, message, fieldAction := resolveFormErrorField(rules, sentinelA, "any")
 		if field != "field_a" || label != "Field A" || message != "message a" || fieldAction != "any" {
 			t.Fatalf("got %q %q %q %q", field, label, message, fieldAction)
@@ -40,6 +42,7 @@ func TestResolveFormErrorFieldPicksFirstMatch(t *testing.T) {
 	})
 
 	t.Run("second row requires matching action", func(t *testing.T) {
+		t.Parallel()
 		field, _, message, fieldAction := resolveFormErrorField(rules, sentinelB, "wanted")
 		if field != "field_b" || fieldAction != "other-action" || message != sentinelB.Error() {
 			t.Fatalf("got field %q fieldAction %q message %q", field, fieldAction, message)
@@ -50,6 +53,7 @@ func TestResolveFormErrorFieldPicksFirstMatch(t *testing.T) {
 	})
 
 	t.Run("no rule matches", func(t *testing.T) {
+		t.Parallel()
 		field, label, message, _ := resolveFormErrorField(rules, errors.New("unrelated"), "any")
 		if field != "" || label != "" || message != "" {
 			t.Fatalf("expected empty result, got %q %q %q", field, label, message)
@@ -62,6 +66,7 @@ func TestResolveFormErrorFieldPicksFirstMatch(t *testing.T) {
 // FormErrors, and an empty label/message fall back to the field name and
 // the caller's default message respectively.
 func TestFormErrorResultFallsBackToMessageOnly(t *testing.T) {
+	t.Parallel()
 	buildFieldID := func(field, action string) string { return action + ":" + field }
 
 	noMatch := formErrorResult("", "", "", "action", "default message", buildFieldID)
@@ -91,6 +96,7 @@ func TestFormErrorResultFallsBackToMessageOnly(t *testing.T) {
 // bespoke create-entry/update-entry and resolve-entry multi-field checks
 // that run before the table is consulted.
 func TestEntryFormErrorsClassifiesTailCases(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		err     error
@@ -155,6 +161,7 @@ func TestEntryFormErrorsClassifiesTailCases(t *testing.T) {
 	}
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
 			testCase.values.Set("entry_id", "0")
 			_, formErrors := entryFormErrors(testCase.err, testCase.values)
 			if len(formErrors) != 1 {
@@ -187,6 +194,7 @@ func TestEntryFormErrorsClassifiesTailCases(t *testing.T) {
 // TestEventSettingsErrorsClassifiesTailCases pins the classify-error-to-field
 // table in planning.go's eventSettingsErrors.
 func TestEventSettingsErrorsClassifiesTailCases(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		err     error
@@ -229,6 +237,7 @@ func TestEventSettingsErrorsClassifiesTailCases(t *testing.T) {
 	}
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
 			_, formErrors := eventSettingsErrors(testCase.err, testCase.action)
 			if len(formErrors) != 1 {
 				t.Fatalf("expected exactly one FormError, got %d", len(formErrors))
@@ -250,6 +259,7 @@ func TestEventSettingsErrorsClassifiesTailCases(t *testing.T) {
 // TestPresentationSubmissionFormErrorsClassifiesTailCases pins the
 // classify-error-to-field table in presentations.go.
 func TestPresentationSubmissionFormErrorsClassifiesTailCases(t *testing.T) {
+	t.Parallel()
 	values := url.Values{"action": {"assign-submitter"}}
 	_, formErrors := presentationSubmissionFormErrors(presentation.ErrInvalidInput, values, 5)
 	if len(formErrors) != 1 {
@@ -269,6 +279,7 @@ func TestPresentationSubmissionFormErrorsClassifiesTailCases(t *testing.T) {
 // classify-error-to-field table in administration.go, including its
 // bespoke activate/errInvalidAdministrationInput post-processing.
 func TestAdministrationFormErrorsClassifiesTailCases(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		err    error
@@ -297,6 +308,7 @@ func TestAdministrationFormErrorsClassifiesTailCases(t *testing.T) {
 	}
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
 			status, message, known := administrationError(testCase.err)
 			if status == 0 || !known {
 				message = "fallback"
@@ -323,6 +335,7 @@ func TestAdministrationFormErrorsClassifiesTailCases(t *testing.T) {
 // enroll-display id-zero special case and the assign-display session ID
 // reassignment.
 func TestOperationFormErrorsClassifiesTailCases(t *testing.T) {
+	t.Parallel()
 	values := url.Values{}
 	formErrors := operationFormErrors(
 		displays.ErrInvalidDisplay, "enroll-display", 7, values, "default",
@@ -358,6 +371,7 @@ func TestOperationFormErrorsClassifiesTailCases(t *testing.T) {
 // classify-error-to-field table in results.go, including the fixed
 // "save-results-draft" action override and the err.Error()-derived message.
 func TestResultsFormErrorsClassifiesTailCases(t *testing.T) {
+	t.Parallel()
 	values := url.Values{
 		"action": {"mark-results-ready"}, "competition_session_id": {"9"},
 	}
@@ -387,6 +401,7 @@ func TestResultsFormErrorsClassifiesTailCases(t *testing.T) {
 // TestOperationErrorPresent guards against operationError silently losing
 // its "known" bool wiring if the shared core refactor ever touches it.
 func TestOperationErrorPresent(t *testing.T) {
+	t.Parallel()
 	status, _, known := operationError(errInvalidOperationInput)
 	if !known || status != http.StatusBadRequest {
 		t.Fatalf("got status %d known %v", status, known)

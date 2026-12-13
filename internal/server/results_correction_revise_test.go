@@ -19,6 +19,7 @@ import (
 // supersedes the Ready revision, so a publish of that revision is refused,
 // and the revised correction is the one that is published.
 func TestProducerRevisesAReadyResultsCorrection(t *testing.T) {
+	t.Parallel()
 	fixture := openBackstageFormFixture(t)
 	service := fixture.installation.Results()
 	publication, model := fixture.releaseStandaloneResults(t)

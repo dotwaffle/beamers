@@ -10,6 +10,7 @@ import (
 )
 
 func TestBrowserSessionCookieIsSecureOnHTTPS(t *testing.T) {
+	t.Parallel()
 	response := httptest.NewRecorder()
 	request := httptest.NewRequestWithContext(
 		t.Context(),

@@ -144,6 +144,7 @@ func (fixture backstageFormFixture) postBackstageForm(
 // letters. URL encoding makes that body larger than the earlier Results
 // request limit of 128 KiB.
 func TestResultsDraftFormFitsCharacterLimits(t *testing.T) {
+	t.Parallel()
 	fixture := openBackstageFormFixture(t)
 	status, bodyBytes := fixture.postBackstageForm(
 		t, fmt.Sprintf("/backstage/events/%d/results", fixture.eventID), url.Values{
@@ -183,6 +184,7 @@ func TestResultsDraftFormFitsCharacterLimits(t *testing.T) {
 // cancel-session form accepts its public message and Crew notes at their
 // character limits in four-byte letters.
 func TestCancelSessionFormFitsCharacterLimits(t *testing.T) {
+	t.Parallel()
 	fixture := openBackstageFormFixture(t)
 	preflight, err := fixture.installation.Activation().Preflight(
 		t.Context(), fixture.administrator, fixture.eventID,
@@ -233,6 +235,7 @@ func TestCancelSessionFormFitsCharacterLimits(t *testing.T) {
 // update-entry forms accept the Entry name, public details and Crew notes
 // at their character limits in four-byte letters.
 func TestEntryFormsFitCharacterLimits(t *testing.T) {
+	t.Parallel()
 	fixture := openBackstageFormFixture(t)
 	path := fmt.Sprintf("/backstage/events/%d/competitions/%d/entries", fixture.eventID, fixture.competitionID)
 	full := func(name string) (string, string, string) {
@@ -323,6 +326,7 @@ func (fixture backstageFormFixture) releaseStandaloneResults(
 // save-results-correction form accepts a corrected explanation, a Crew
 // Reason and a public note of 10,000 four-byte letters each.
 func TestResultsCorrectionFormFitsCharacterLimits(t *testing.T) {
+	t.Parallel()
 	fixture := openBackstageFormFixture(t)
 	service := fixture.installation.Results()
 	publication, model := fixture.releaseStandaloneResults(t)
@@ -433,6 +437,7 @@ func (fixture backstageFormFixture) publishSecondFullSizeCorrection(t *testing.T
 // browser's CRLF line breaks as LF, so each line break counts as one
 // character against the limit.
 func TestEntryFormsStoreLFLineBreaks(t *testing.T) {
+	t.Parallel()
 	fixture := openBackstageFormFixture(t)
 	path := fmt.Sprintf("/backstage/events/%d/competitions/%d/entries", fixture.eventID, fixture.competitionID)
 	// 5,000 lines of one letter are 10,000 characters with LF and 15,000

@@ -21,6 +21,7 @@ import (
 )
 
 func TestAdministratorDownloadsFullFidelityBackupAfterReauthentication(t *testing.T) {
+	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), "installation")
 	if err := operations.Initialize(t.Context(), dataDir); err != nil {
 		t.Fatalf("initialize installation: %v", err)
@@ -169,6 +170,7 @@ func TestAdministratorDownloadsFullFidelityBackupAfterReauthentication(t *testin
 }
 
 func TestBackupConfigurationRecordsSelfSignedMode(t *testing.T) {
+	t.Parallel()
 	configuration := backupConfiguration(Config{
 		DataDir:       filepath.Join(t.TempDir(), "data"),
 		TLSSelfSigned: true,

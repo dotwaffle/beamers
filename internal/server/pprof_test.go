@@ -18,6 +18,7 @@ import (
 )
 
 func TestPprofIsLocalOrAdministratorOnly(t *testing.T) {
+	t.Parallel()
 	application, session, _, _ := newDiagnosticsTestApplication(
 		t,
 		&net.TCPAddr{IP: net.ParseIP("192.0.2.1"), Port: 8080},
@@ -51,6 +52,7 @@ func TestPprofIsLocalOrAdministratorOnly(t *testing.T) {
 }
 
 func TestPprofIsUnauthenticatedOnLoopback(t *testing.T) {
+	t.Parallel()
 	application, _, _, _ := newDiagnosticsTestApplication(
 		t,
 		&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
@@ -71,6 +73,7 @@ func TestPprofIsUnauthenticatedOnLoopback(t *testing.T) {
 // loopback listener where the loopback-or-authenticated guard would
 // otherwise allow it.
 func TestPprofIsDisabledByDefault(t *testing.T) {
+	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), "installation")
 	if err := operations.Initialize(t.Context(), dataDir); err != nil {
 		t.Fatalf("initialize installation: %v", err)

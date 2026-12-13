@@ -72,6 +72,7 @@ func TestProgramStreamRefusesForeignRequestsBeforeOpening(t *testing.T) {
 // counts as a mutating read: while a drain refuses mutations, the page is
 // still served.
 func TestProgramPageReadsWithoutMutating(t *testing.T) {
+	t.Parallel()
 	application, token, _, _ := newDiagnosticsTestApplication(
 		t, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
 	)
@@ -90,6 +91,7 @@ func TestProgramPageReadsWithoutMutating(t *testing.T) {
 // TestProgramPageLogsMissingChannelsBelowError keeps a request for a
 // Program Channel that does not exist out of the Error log.
 func TestProgramPageLogsMissingChannelsBelowError(t *testing.T) {
+	t.Parallel()
 	_, token, installation, _ := newDiagnosticsTestApplication(
 		t, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
 	)

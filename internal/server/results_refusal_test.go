@@ -15,6 +15,7 @@ import (
 // Ceremonies of the Event as a refusal of the form, not as a server
 // failure.
 func TestResultsFormsRefuseOutOfScopeTargets(t *testing.T) {
+	t.Parallel()
 	fixture := openBackstageFormFixture(t)
 	path := fmt.Sprintf("/backstage/events/%d/results", fixture.eventID)
 	competition := strconv.Itoa(fixture.competitionID)

@@ -137,6 +137,7 @@ func jsonCode(t *testing.T, response *httptest.ResponseRecorder) string {
 }
 
 func TestDisplayFrameServesTheFrameOfItsOwnDisplay(t *testing.T) {
+	t.Parallel()
 	test := newDisplayFrameTest(t, loopbackListener())
 	response := test.get(t, "/display/frame", test.credentials["left"], nil)
 	if response.Code != http.StatusOK {
@@ -207,6 +208,7 @@ func TestDisplayFrameServesTheFrameOfItsOwnDisplay(t *testing.T) {
 }
 
 func TestDisplayAcknowledgmentRefusesStaleAndForgedProofs(t *testing.T) {
+	t.Parallel()
 	test := newDisplayFrameTest(t, loopbackListener())
 	older := test.frame(t, "left")
 	newer := test.frame(t, "left")
@@ -239,6 +241,7 @@ func TestDisplayAcknowledgmentRefusesStaleAndForgedProofs(t *testing.T) {
 }
 
 func TestDisplayFrameRoutesRefuseUnknownCredentialsWithoutState(t *testing.T) {
+	t.Parallel()
 	test := newDisplayFrameTest(t, loopbackListener())
 	unknown := strings.Repeat("A", 43)
 	for _, credential := range []string{"", unknown} {
@@ -263,6 +266,7 @@ func TestDisplayFrameRoutesRefuseUnknownCredentialsWithoutState(t *testing.T) {
 }
 
 func TestDisplayAcknowledgmentRefusesBadRequestsInJSON(t *testing.T) {
+	t.Parallel()
 	test := newDisplayFrameTest(t, loopbackListener())
 	credential := test.credentials["left"]
 	proof := test.frame(t, "left").AcknowledgmentProof
@@ -304,6 +308,7 @@ func TestDisplayAcknowledgmentRefusesBadRequestsInJSON(t *testing.T) {
 // TestDisplayFrameRoutesAnswerEarlyErrorsInJSON covers an error that the
 // interface protection raises before the handler runs.
 func TestDisplayFrameRoutesAnswerEarlyErrorsInJSON(t *testing.T) {
+	t.Parallel()
 	reached := false
 	handler := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true })
 	protected := protectInterfaces(testRouteMux(handler, map[string]routeContract{
@@ -335,6 +340,7 @@ func TestDisplayFrameRoutesAnswerEarlyErrorsInJSON(t *testing.T) {
 }
 
 func TestDisplayPreflightIsReadOnly(t *testing.T) {
+	t.Parallel()
 	test := newDisplayFrameTest(t, loopbackListener())
 	database, err := sql.Open("sqlite", filepath.Join(test.application.config.DataDir, "beamers.db"))
 	if err != nil {
@@ -374,6 +380,7 @@ func TestDisplayPreflightIsReadOnly(t *testing.T) {
 // checks that a proof issued before it no longer verifies, while the stream
 // keeps its identity.
 func TestRestoreRotatesTheAcknowledgmentEpoch(t *testing.T) {
+	t.Parallel()
 	test := newDisplayFrameTest(t, loopbackListener())
 	before := test.frame(t, "left")
 	cursor := test.stream.Cursor()
@@ -394,6 +401,7 @@ func TestRestoreRotatesTheAcknowledgmentEpoch(t *testing.T) {
 }
 
 func TestDisplayInvalidationNamesTheMarkupVersion(t *testing.T) {
+	t.Parallel()
 	invalidation := newDisplayInvalidation(displaystream.Cursor{StreamID: "s", Position: 2}, displays.Snapshot{})
 	encoded, err := json.Marshal(invalidation)
 	if err != nil {
@@ -405,6 +413,7 @@ func TestDisplayInvalidationNamesTheMarkupVersion(t *testing.T) {
 }
 
 func TestDisplayRefusalLogIsRateLimited(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
 	refusals := newDisplayRefusalLog(func() time.Time { return now })
 	var output bytes.Buffer

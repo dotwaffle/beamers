@@ -12,6 +12,7 @@ import (
 )
 
 func TestHTTPShutdownDrainsActiveRequests(t *testing.T) {
+	t.Parallel()
 	started := make(chan struct{})
 	release := make(chan struct{})
 	handler := http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {

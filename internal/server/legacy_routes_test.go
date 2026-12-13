@@ -8,6 +8,7 @@ import (
 )
 
 func TestLegacyBrowserRoutesAreNotRegistered(t *testing.T) {
+	t.Parallel()
 	routes := newRouteMux()
 	logger := slog.New(slog.DiscardHandler)
 	registerScheduleRoutes(
@@ -58,6 +59,7 @@ func TestLegacyBrowserRoutesAreNotRegistered(t *testing.T) {
 }
 
 func TestCanonicalBrowserAndMachineRoutesRemainRegistered(t *testing.T) {
+	t.Parallel()
 	routes := newRouteMux()
 	logger := slog.New(slog.DiscardHandler)
 	registerScheduleRoutes(

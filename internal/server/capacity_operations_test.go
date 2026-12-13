@@ -238,6 +238,7 @@ func capacityRunTiming(page string) (actualStart, adjustedAt time.Time, err erro
 // readers to the rendered pages. The soak measures Display timer drift
 // against these values, so they must keep the stored sub-second instants.
 func TestCapacityOperationsReadsPageTiming(t *testing.T) {
+	t.Parallel()
 	event := events.Event{ID: 1, Timezone: "Europe/Berlin", EventLocale: "en-GB"}
 	actualStart := time.Date(2099, 8, 21, 8, 0, 0, 123456789, time.UTC)
 	adjustedAt := time.Date(2099, 8, 21, 8, 30, 1, 1000, time.UTC)
@@ -293,6 +294,7 @@ func TestCapacityOperationsReadsPageTiming(t *testing.T) {
 // pages; the latency must end at that refresh, not when the observer
 // starts.
 func TestCapacityFreshnessEndsWhenTheCacheTakesTheETag(t *testing.T) {
+	t.Parallel()
 	origin := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
 		response.Header().Set("ETag", `"after"`)
 		_, _ = response.Write([]byte("schedule"))

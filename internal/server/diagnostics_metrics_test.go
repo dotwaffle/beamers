@@ -6,6 +6,7 @@ import (
 )
 
 func TestSaturatingInt64ClampsAtMaxInt64(t *testing.T) {
+	t.Parallel()
 	if got := saturatingInt64(math.MaxUint64); got != math.MaxInt64 {
 		t.Fatalf("saturatingInt64(MaxUint64) = %d, want %d", got, int64(math.MaxInt64))
 	}
@@ -18,6 +19,7 @@ func TestSaturatingInt64ClampsAtMaxInt64(t *testing.T) {
 }
 
 func TestCollectStorageStatsDefaultsAttachmentsDirFromDataDir(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	stats, err := collectStorageStats(dataDir, "")
 	if err != nil {

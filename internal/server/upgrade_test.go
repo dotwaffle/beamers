@@ -20,6 +20,7 @@ import (
 )
 
 func TestUpgradeMaintenanceRejectsUnregisteredRoutes(t *testing.T) {
+	t.Parallel()
 	application := newTestUpgradeApplication(t, applicationConfig{})
 	paths := append([]string{
 		"/admin/events?event=1",
@@ -45,6 +46,7 @@ func TestUpgradeMaintenanceRejectsUnregisteredRoutes(t *testing.T) {
 }
 
 func TestLogAuthorityOmittedWarnsOnlyWithAReason(t *testing.T) {
+	t.Parallel()
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	logAuthorityOmitted(t.Context(), logger, operations.UpgradeResult{})
@@ -106,6 +108,7 @@ func wantHTMLMaintenance(kind string) maintenanceAnswer {
 // maintenance, so the client keeps its frame and shows Stale. The JSON
 // routes answer in the JSON form.
 func TestUpgradeShellAnswersDisplayRoutesWithMaintenance(t *testing.T) {
+	t.Parallel()
 	application := newTestUpgradeApplication(t, applicationConfig{})
 	for _, probe := range []struct {
 		method, path string
@@ -126,6 +129,7 @@ func TestUpgradeShellAnswersDisplayRoutesWithMaintenance(t *testing.T) {
 // upgrade shell registers every Program JSON route with the contract of the
 // application, and answers it with JSON maintenance.
 func TestUpgradeShellAnswersProgramJSONRoutesWithMaintenance(t *testing.T) {
+	t.Parallel()
 	served := newRouteMux()
 	registerProgramJSONRoutes(served, jsonDependencies{}, programJSONHandlers{})
 	application := newTestUpgradeApplication(t, applicationConfig{})
@@ -153,6 +157,7 @@ func TestUpgradeShellAnswersProgramJSONRoutesWithMaintenance(t *testing.T) {
 // TestEveryMaintenanceKindAnswersDisplayFrameRoutesInJSON covers the
 // Restore and shutdown forms of the Display JSON routes.
 func TestEveryMaintenanceKindAnswersDisplayFrameRoutesInJSON(t *testing.T) {
+	t.Parallel()
 	routes := testRouteMux(http.NotFoundHandler(), map[string]routeContract{
 		"/display/frame":          displayFrameRoute(),
 		"/display/acknowledgment": displayAcknowledgmentRoute(),
@@ -184,6 +189,7 @@ func TestEveryMaintenanceKindAnswersDisplayFrameRoutesInJSON(t *testing.T) {
 // shutdown maintenance. The request stays a read, and other reads still
 // run.
 func TestShutdownDrainRefusesFrameRequests(t *testing.T) {
+	t.Parallel()
 	served := http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
 		response.WriteHeader(http.StatusNoContent)
 	})
@@ -225,6 +231,7 @@ func newTestUpgradeApplication(t *testing.T, config applicationConfig) *applicat
 // TestUpgradeShellCountsJSONMaintenance guards that each JSON maintenance
 // answer of the upgrade shell is counted under its route.
 func TestUpgradeShellCountsJSONMaintenance(t *testing.T) {
+	t.Parallel()
 	reader := sdkmetric.NewManualReader()
 	application := newTestUpgradeApplication(t, applicationConfig{Config: Config{
 		MeterProvider: sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)),
@@ -275,6 +282,7 @@ func TestUpgradeShellCountsJSONMaintenance(t *testing.T) {
 // shell answers its preview and apply routes with a conflict when it holds
 // no prepared upgrade, before it reads a session or a body.
 func TestUpgradeRoutesRefuseWithoutAPreparedUpgrade(t *testing.T) {
+	t.Parallel()
 	application := newTestUpgradeApplication(t, applicationConfig{
 		ListenerAddress: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8080},
 	})
@@ -310,6 +318,7 @@ func (body unreadBody) Read([]byte) (int, error) {
 // application starts no upgrade after a shutdown starts, and none without
 // a prepared upgrade.
 func TestApplyPreparedUpgradeRefusesWithoutAPreparedUpgrade(t *testing.T) {
+	t.Parallel()
 	closing := newTestUpgradeApplication(t, applicationConfig{})
 	closing.closing = true
 	if _, err := closing.applyPreparedUpgrade(t.Context(), operations.UpgradeApproval{}); !errors.Is(err, errApplicationClosing) {

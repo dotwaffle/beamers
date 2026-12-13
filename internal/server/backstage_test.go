@@ -16,6 +16,7 @@ import (
 )
 
 func TestBackstageNavigationReflectsEffectiveAuthority(t *testing.T) {
+	t.Parallel()
 	account := auth.Account{
 		Administrator: true,
 		EventRoles: map[int]viewer.Role{
@@ -109,6 +110,7 @@ func TestBackstageNavigationReflectsEffectiveAuthority(t *testing.T) {
 }
 
 func TestCompetitionAccessRequiresEverySessionLane(t *testing.T) {
+	t.Parallel()
 	account := auth.Account{
 		EventRoles: map[int]viewer.Role{1: viewer.Operator},
 		EventScopes: map[int]viewer.EventScope{
@@ -126,6 +128,7 @@ func TestCompetitionAccessRequiresEverySessionLane(t *testing.T) {
 }
 
 func TestBackstageNavigationRejectsAttendeeAndSeparatesRouteInterfaces(t *testing.T) {
+	t.Parallel()
 	if navigation := backstageNavigation(auth.Account{}, ""); navigation.Administrator ||
 		len(navigation.Events) != 0 {
 		t.Fatalf("attendee navigation = %+v", navigation)
@@ -169,6 +172,7 @@ func TestBackstageNavigationRejectsAttendeeAndSeparatesRouteInterfaces(t *testin
 }
 
 func TestBackstageControlNavigationUsesDedicatedRoute(t *testing.T) {
+	t.Parallel()
 	navigation := backstageNavigation(auth.Account{
 		EventRoles: map[int]viewer.Role{7: viewer.Producer},
 	}, "")
@@ -184,6 +188,7 @@ func TestBackstageControlNavigationUsesDedicatedRoute(t *testing.T) {
 }
 
 func TestBackstageNavigationLinksOwningWorkflows(t *testing.T) {
+	t.Parallel()
 	navigation := backstageNavigation(auth.Account{
 		EventRoles: map[int]viewer.Role{7: viewer.Producer},
 	}, "")
@@ -211,6 +216,7 @@ func TestBackstageNavigationLinksOwningWorkflows(t *testing.T) {
 }
 
 func TestBackstageNavigationRendersEquivalentActiveViewsAndBreadcrumbs(t *testing.T) {
+	t.Parallel()
 	navigation := backstageNavigation(auth.Account{
 		EventRoles: map[int]viewer.Role{7: viewer.Producer},
 		EventNames: map[int]string{7: "Revision"},
@@ -238,6 +244,7 @@ func TestBackstageNavigationRendersEquivalentActiveViewsAndBreadcrumbs(t *testin
 }
 
 func TestBackstageEmergencyNavigationMarksEmergencyTaskCurrent(t *testing.T) {
+	t.Parallel()
 	navigation := backstageNavigation(auth.Account{
 		EventRoles: map[int]viewer.Role{7: viewer.Producer},
 		EventNames: map[int]string{7: "Revision"},
@@ -255,6 +262,7 @@ func TestBackstageEmergencyNavigationMarksEmergencyTaskCurrent(t *testing.T) {
 }
 
 func TestBackstageControlHidesUnavailableActions(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name         string
 		canControl   bool
@@ -265,6 +273,7 @@ func TestBackstageControlHidesUnavailableActions(t *testing.T) {
 		{name: "emergency", canControl: true, canEmergency: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			var rendered bytes.Buffer
 			if err := frontend.Control(frontend.ControlPage{
 				CanControl:        test.canControl,
@@ -294,6 +303,7 @@ func TestBackstageControlHidesUnavailableActions(t *testing.T) {
 }
 
 func TestBackstagePlanningUsesNativeTaskDisclosure(t *testing.T) {
+	t.Parallel()
 	var rendered bytes.Buffer
 	if err := frontend.Planning(frontend.PlanningPage{}).Render(
 		t.Context(),
@@ -314,6 +324,7 @@ func TestBackstagePlanningUsesNativeTaskDisclosure(t *testing.T) {
 }
 
 func TestBackstageSessionsLinksActualCompetitionWorkflowByRole(t *testing.T) {
+	t.Parallel()
 	session := rundown.CrewSession{
 		ID:    9,
 		Title: "Demo Competition",
@@ -327,6 +338,7 @@ func TestBackstageSessionsLinksActualCompetitionWorkflowByRole(t *testing.T) {
 		{name: "Producer", canManage: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			var rendered bytes.Buffer
 			if err := frontend.BackstageSessions(frontend.BackstageSessionsPage{
 				Event:    events.Event{ID: 7},
