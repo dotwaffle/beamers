@@ -24,16 +24,12 @@ import (
 
 	"connectrpc.com/connect"
 
-	"google.golang.org/protobuf/types/known/fieldmaskpb"
-
 	competitionv1 "github.com/dotwaffle/beamers/gen/beamers/competition/v1"
 	"github.com/dotwaffle/beamers/gen/beamers/competition/v1/competitionv1connect"
 	programv1 "github.com/dotwaffle/beamers/gen/beamers/program/v1"
 	"github.com/dotwaffle/beamers/gen/beamers/program/v1/programv1connect"
 	resultsv1 "github.com/dotwaffle/beamers/gen/beamers/results/v1"
 	"github.com/dotwaffle/beamers/gen/beamers/results/v1/resultsv1connect"
-	rundownv1 "github.com/dotwaffle/beamers/gen/beamers/rundown/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/rundown/v1/rundownv1connect"
 	sessionv1 "github.com/dotwaffle/beamers/gen/beamers/session/v1"
 	"github.com/dotwaffle/beamers/gen/beamers/session/v1/sessionv1connect"
 )
@@ -2765,26 +2761,8 @@ func certifyLiveScheduleUpdate(
 	if err != nil || !focused {
 		t.Fatalf("focus live Schedule Session link = %t, %v", focused, err)
 	}
-	client := connectClient(rundownv1connect.NewRundownServiceClient, administrator, server.address)
-	current, err := client.GetCrewRundown(
-		t.Context(),
-		connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("load Rundown before browser Schedule update: %v", err)
-	}
-	edited, err := client.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "browser-live-schedule",
-		ExpectedDraftRevision: current.Msg.GetDraftRevision(),
-		Sessions: []*rundownv1.SessionDraft{{
-			Id: sessionID, Title: "Live Browser Keynote",
-			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"title"}},
-		}},
-	}))
-	if err != nil {
-		t.Fatalf("edit browser Schedule: %v", err)
-	}
-	publishEditedDraft(t, client, edited.Msg, "publish-browser-live-schedule")
+	editPublishedSession(t, administrator, server, "browser-live-schedule", sessionID,
+		url.Values{"session_title": {"Live Browser Keynote"}})
 	if err = driver.waitFor(
 		t.Context(),
 		5*time.Second,

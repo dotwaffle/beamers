@@ -12,11 +12,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"connectrpc.com/connect"
-
-	rundownv1 "github.com/dotwaffle/beamers/gen/beamers/rundown/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/rundown/v1/rundownv1connect"
 )
 
 // sessionHistoryPanel returns the Run history panel of the Session in a
@@ -502,17 +497,13 @@ func TestOperationsCorrectsLiveDetails(t *testing.T) {
 	if answer := postFrontendForm(t, administrator, server.address, liveDetails, long); answer.status != http.StatusSeeOther {
 		t.Fatalf("long correction = %d %q", answer.status, frontendAlerts(answer.body))
 	}
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, administrator, server.address)
-	current, err := rundownClient.GetCrewRundown(
-		t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("load Rundown after the long correction: %v", err)
-	}
-	for _, session := range current.Msg.GetSessions() {
-		if session.GetId() == keynoteID && session.GetPublicDetails() != strings.ReplaceAll(details, "\r\n", "\n") {
-			t.Fatalf("stored public details have %d bytes, want LF line breaks", len(session.GetPublicDetails()))
-		}
+	// The correction form of the Operations page shows the stored details,
+	// and it shows only while the Session is Live.
+	page = getFrontendPage(t, administrator, server.address, operations)
+	stored := frontendFormFields(frontendForm(t, frontendSessionArticle(t, page.body, keynoteID),
+		`name="action" value="correct-live-details"`))
+	if got := stored.Get("public_details"); got != strings.ReplaceAll(details, "\r\n", "\n") {
+		t.Fatalf("stored public details have %d bytes, want LF line breaks", len(got))
 	}
 
 	// The Run history shows each Amendment with its changed field.

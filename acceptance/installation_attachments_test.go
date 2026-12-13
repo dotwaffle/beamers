@@ -22,8 +22,6 @@ import (
 
 	competitionv1 "github.com/dotwaffle/beamers/gen/beamers/competition/v1"
 	"github.com/dotwaffle/beamers/gen/beamers/competition/v1/competitionv1connect"
-	rundownv1 "github.com/dotwaffle/beamers/gen/beamers/rundown/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/rundown/v1/rundownv1connect"
 	sessionv1 "github.com/dotwaffle/beamers/gen/beamers/session/v1"
 	"github.com/dotwaffle/beamers/gen/beamers/session/v1/sessionv1connect"
 )
@@ -109,21 +107,12 @@ func TestFinalAttachmentsReleaseByPolicyAndSurviveRestart(t *testing.T) {
 			staleOverrideRetry.body,
 		)
 	}
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, administrator, server.address)
-	rundown, err := rundownClient.GetCrewRundown(t.Context(), connect.NewRequest(
-		&rundownv1.GetCrewRundownRequest{EventId: 1},
-	))
-	if err != nil {
-		t.Fatalf("load ceremony Session for Attachment Release Cue: %v", err)
-	}
 	var cueSessionID, presentationID int64
-	for _, candidate := range rundown.Msg.GetSessions() {
-		if candidate.GetType() == rundownv1.SessionType_SESSION_TYPE_CEREMONY {
-			cueSessionID = candidate.GetId()
-		}
-		if candidate.GetType() == rundownv1.SessionType_SESSION_TYPE_PRESENTATION {
-			presentationID = candidate.GetId()
-		}
+	if ceremonies := planningSessionsOfType(t, administrator, server.address, "Ceremony"); len(ceremonies) != 0 {
+		cueSessionID = ceremonies[len(ceremonies)-1]
+	}
+	if presentations := planningSessionsOfType(t, administrator, server.address, "Presentation"); len(presentations) != 0 {
+		presentationID = presentations[len(presentations)-1]
 	}
 	if cueSessionID == 0 || presentationID == 0 {
 		t.Fatal("published Ceremony or Presentation missing for bound Attachment Release Cue")
@@ -150,7 +139,7 @@ func TestFinalAttachmentsReleaseByPolicyAndSurviveRestart(t *testing.T) {
 	if bound.status != http.StatusOK {
 		t.Fatalf("bind Attachment Release Cue = %d: %s", bound.status, bound.body)
 	}
-	if _, err = sessionClient.StartSession(t.Context(), connect.NewRequest(&sessionv1.StartSessionRequest{
+	if _, err := sessionClient.StartSession(t.Context(), connect.NewRequest(&sessionv1.StartSessionRequest{
 		EventId: 1, SessionId: cueSessionID, CommandId: "start-attachment-release-cue",
 		ExpectedLiveStateRevision: proto.Int64(0),
 	})); err != nil {
@@ -164,7 +153,7 @@ func TestFinalAttachmentsReleaseByPolicyAndSurviveRestart(t *testing.T) {
 	var releaseImpact struct {
 		Fingerprint string `json:"fingerprint"`
 	}
-	if err = json.Unmarshal([]byte(cuePreview.body), &releaseImpact); err != nil ||
+	if err := json.Unmarshal([]byte(cuePreview.body), &releaseImpact); err != nil ||
 		cuePreview.status != http.StatusOK || releaseImpact.Fingerprint == "" {
 		t.Fatalf("preview Attachment Release Cue = %d: %s (%v)", cuePreview.status, cuePreview.body, err)
 	}

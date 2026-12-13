@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"testing"
@@ -15,14 +16,7 @@ import (
 
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/durationpb"
-	"google.golang.org/protobuf/types/known/fieldmaskpb"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
-	activationv1 "github.com/dotwaffle/beamers/gen/beamers/activation/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/activation/v1/activationv1connect"
-	rundownv1 "github.com/dotwaffle/beamers/gen/beamers/rundown/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/rundown/v1/rundownv1connect"
 	sessionv1 "github.com/dotwaffle/beamers/gen/beamers/session/v1"
 	"github.com/dotwaffle/beamers/gen/beamers/session/v1/sessionv1connect"
 )
@@ -67,81 +61,37 @@ func TestAdministratorActivatesPublishedEventAcrossRestart(t *testing.T) {
 		http.StatusCreated, "{\"event_id\":1,\"account_id\":1,\"role\":\"Producer\"}\n",
 	)
 
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, client, server.address)
+	eventID := int64(created.ID)
 	plannedStart := time.Date(2026, 8, 21, 8, 0, 0, 0, time.UTC)
-	edited, err := rundownClient.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: int64(created.ID), CommandId: "activation-draft", ExpectedDraftRevision: 0,
-		Locations: []*rundownv1.LocationDraft{{Ref: "main", Name: "Main Hall"}},
-		Lanes: []*rundownv1.LaneDraft{{
-			Ref: "main-lane", Name: "Main Lane",
-			Location: &rundownv1.TargetRef{Target: &rundownv1.TargetRef_Ref{Ref: "main"}},
-		}},
-		Sessions: []*rundownv1.SessionDraft{{
-			Ref: "opening", Title: "Opening", Type: rundownv1.SessionType_SESSION_TYPE_CEREMONY,
-			AudienceVisibility: rundownv1.AudienceVisibility_AUDIENCE_VISIBILITY_PUBLIC,
-			PlannedStart:       timestamppb.New(plannedStart), PlannedEnd: timestamppb.New(plannedStart.Add(time.Hour)),
-			TimingPolicy:    rundownv1.TimingPolicy_TIMING_POLICY_FIXED_END,
-			MinimumDuration: durationpb.New(30 * time.Minute),
-			StartBoundary:   rundownv1.Boundary_BOUNDARY_HARD, EndBoundary: rundownv1.Boundary_BOUNDARY_SOFT,
-			Lanes: []*rundownv1.TargetRef{{Target: &rundownv1.TargetRef_Ref{Ref: "main-lane"}}},
-		}},
-	}))
-	if err != nil {
-		t.Fatalf("Edit Draft RPC: %v", err)
-	}
-	changeIDs := make([]int64, 0, len(edited.Msg.GetChanges()))
-	for _, change := range edited.Msg.GetChanges() {
-		changeIDs = append(changeIDs, change.GetId())
-	}
-	preview, err := rundownClient.PublishPreview(t.Context(), connect.NewRequest(&rundownv1.PublishPreviewRequest{
-		EventId: int64(created.ID), ChangeIds: changeIDs,
-	}))
-	if err != nil {
-		t.Fatalf("Publish Preview RPC: %v", err)
-	}
-	if _, publishErr := rundownClient.Publish(t.Context(), connect.NewRequest(&rundownv1.PublishRequest{
-		EventId: int64(created.ID), CommandId: "activation-publish",
-		Confirmation: &rundownv1.PublishConfirmation{
-			DraftRevision: preview.Msg.GetDraftRevision(), PublishedRevision: preview.Msg.GetPublishedRevision(),
-			ChangeIds: preview.Msg.GetChangeIds(), Fingerprint: preview.Msg.GetFingerprint(),
-		},
-	})); publishErr != nil {
-		t.Fatalf("Publish RPC: %v", publishErr)
-	}
+	opening := planningSession{
+		Title: "Opening", Type: "Ceremony", Visibility: "Public",
+		Start: plannedStart, End: plannedStart.Add(time.Hour),
+		TimingPolicy: "FixedEnd", MinimumDuration: 30 * time.Minute,
+		StartBoundary: "Hard", EndBoundary: "Soft", Timezone: "Europe/Berlin",
+	}.values(t)
+	opening.Set("location_name", "Main Hall")
+	opening.Set("lane_name", "Main Lane")
+	planningDraft(t, client, server.address, eventID, "activation-draft", opening)
+	planningPublishAll(t, client, server.address, eventID, "activation-publish")
 
-	activationClient := connectClient(activationv1connect.NewActivationServiceClient, client, server.address)
-	preflight, err := activationClient.Preflight(t.Context(), connect.NewRequest(&activationv1.PreflightRequest{
-		EventId: int64(created.ID),
-	}))
-	if err != nil {
-		t.Fatalf("Activation Preflight RPC: %v", err)
+	preflight := activationPreflight(t, client, server.address, eventID)
+	if blockers := frontendAlerts(preflight.body); len(blockers) != 0 ||
+		!strings.Contains(preflight.body, `name="action" value="activate"`) {
+		t.Fatalf("Activation Preflight blockers = %q, want a confirmation without blockers", blockers)
 	}
-	if len(preflight.Msg.GetBlockers()) != 0 || preflight.Msg.GetConfirmation() == nil {
-		t.Fatalf("Activation Preflight = %+v, want confirmation without blockers", preflight.Msg)
-	}
-	activated, err := activationClient.Activate(t.Context(), connect.NewRequest(&activationv1.ActivateRequest{
-		EventId: int64(created.ID), CommandId: "activate-event-1",
-		Confirmation: preflight.Msg.GetConfirmation(),
-	}))
-	if err != nil {
-		t.Fatalf("Activate RPC: %v", err)
-	}
-	if activated.Msg.GetEventId() != int64(created.ID) || activated.Msg.GetGeneration() != 1 {
-		t.Fatalf("Activate response = %+v, want Event %d generation 1", activated.Msg, created.ID)
+	activateEvent(t, client, server.address, eventID, "activate-event-1")
+	wantActive := fmt.Sprintf("Active Event #%d", eventID)
+	if page := getFrontendPage(t, client, server.address, "/backstage/administration"); !strings.Contains(page.body, wantActive) ||
+		!strings.Contains(page.body, "generation 1") {
+		t.Fatalf("activated Event = %d, want Event %d generation 1", page.status, eventID)
 	}
 
 	dataDir := server.dataDir
 	server.stop(t)
 	restarted := startBeamers(t, server.bin, dataDir)
-	restartedClient := connectClient(activationv1connect.NewActivationServiceClient, client, restarted.address)
-	active, err := restartedClient.GetActiveEvent(
-		t.Context(), connect.NewRequest(&activationv1.GetActiveEventRequest{}),
-	)
-	if err != nil {
-		t.Fatalf("Get Active Event after restart: %v", err)
-	}
-	if active.Msg.EventId == nil || active.Msg.GetEventId() != int64(created.ID) || active.Msg.GetGeneration() != 1 {
-		t.Fatalf("Active Event after restart = %+v, want Event %d generation 1", active.Msg, created.ID)
+	if page := getFrontendPage(t, client, restarted.address, "/backstage/administration"); !strings.Contains(page.body, wantActive) ||
+		!strings.Contains(page.body, "generation 1") {
+		t.Fatalf("Active Event after restart = %d, want Event %d generation 1", page.status, eventID)
 	}
 	restarted.stop(t)
 }
@@ -242,30 +192,11 @@ func TestPublicScheduleSessionHidesCrewOnlyAndUnknownIdentically(t *testing.T) {
 func TestPublicScheduleDeepLinkSurvivesPublishedChanges(t *testing.T) {
 	administrator, server := startAuthenticatedAdministrator(t)
 	sessionID := prepareActiveSchedule(t, administrator, server)
-	client := connectClient(rundownv1connect.NewRundownServiceClient, administrator, server.address)
-	current, err := client.GetCrewRundown(
-		t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("load Rundown before stable-link changes: %v", err)
-	}
-	retimedStart := time.Date(2099, 8, 21, 8, 30, 0, 0, time.UTC)
-	edited, err := client.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "rename-retime-public-session",
-		ExpectedDraftRevision: current.Msg.GetDraftRevision(),
-		Sessions: []*rundownv1.SessionDraft{{
-			Id: sessionID, Title: "Renamed Keynote",
-			PlannedStart: timestamppb.New(retimedStart),
-			PlannedEnd:   timestamppb.New(retimedStart.Add(time.Hour)),
-			UpdateMask: &fieldmaskpb.FieldMask{
-				Paths: []string{"title", "planned_start", "planned_end"},
-			},
-		}},
-	}))
-	if err != nil {
-		t.Fatalf("rename and retime public Session: %v", err)
-	}
-	publishEditedDraft(t, client, edited.Msg, "publish-renamed-retimed-session")
+	// 08:30 UTC is 10:30 in Europe/Berlin.
+	editPublishedSession(t, administrator, server, "rename-retime-public-session", sessionID, url.Values{
+		"session_title": {"Renamed Keynote"},
+		"planned_start": {"2099-08-21T10:30"}, "planned_end": {"2099-08-21T11:30"},
+	})
 	path := fmt.Sprintf("/events/beamconf-2099/schedule/sessions/%d", sessionID)
 	changed := get(t, authenticatedClient(t), server.address, path)
 	changedBody, readErr := io.ReadAll(changed.Body)
@@ -279,23 +210,8 @@ func TestPublicScheduleDeepLinkSurvivesPublishedChanges(t *testing.T) {
 		t.Errorf("changed stable deep link = %d %q", changed.StatusCode, changedBody)
 	}
 
-	current, err = client.GetCrewRundown(
-		t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("load Rundown before hiding stable link: %v", err)
-	}
-	hidden, err := client.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "hide-public-session", ExpectedDraftRevision: current.Msg.GetDraftRevision(),
-		Sessions: []*rundownv1.SessionDraft{{
-			Id: sessionID, AudienceVisibility: rundownv1.AudienceVisibility_AUDIENCE_VISIBILITY_CREW_ONLY,
-			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"audience_visibility"}},
-		}},
-	}))
-	if err != nil {
-		t.Fatalf("hide public Session: %v", err)
-	}
-	publishEditedDraft(t, client, hidden.Msg, "publish-hidden-session")
+	editPublishedSession(t, administrator, server, "hide-public-session", sessionID,
+		url.Values{"audience_visibility": {"CrewOnly"}})
 	private := get(t, authenticatedClient(t), server.address, path)
 	privateBody, readErr := io.ReadAll(private.Body)
 	closeErr = private.Body.Close()
@@ -315,23 +231,8 @@ func TestPublicScheduleDeepLinkSurvivesPublishedChanges(t *testing.T) {
 			private.StatusCode, privateBody, unknown.StatusCode, unknownBody,
 		)
 	}
-	current, err = client.GetCrewRundown(
-		t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("load Rundown before restoring public visibility: %v", err)
-	}
-	restored, err := client.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "restore-public-session", ExpectedDraftRevision: current.Msg.GetDraftRevision(),
-		Sessions: []*rundownv1.SessionDraft{{
-			Id: sessionID, AudienceVisibility: rundownv1.AudienceVisibility_AUDIENCE_VISIBILITY_PUBLIC,
-			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"audience_visibility"}},
-		}},
-	}))
-	if err != nil {
-		t.Fatalf("restore public Session visibility: %v", err)
-	}
-	publishEditedDraft(t, client, restored.Msg, "publish-restored-session")
+	editPublishedSession(t, administrator, server, "restore-public-session", sessionID,
+		url.Values{"audience_visibility": {"Public"}})
 	publicAgain := get(t, authenticatedClient(t), server.address, path)
 	publicAgainBody, readErr := io.ReadAll(publicAgain.Body)
 	closeErr = publicAgain.Body.Close()
@@ -343,34 +244,6 @@ func TestPublicScheduleDeepLinkSurvivesPublishedChanges(t *testing.T) {
 		t.Errorf("restored stable deep link = %d %q", publicAgain.StatusCode, publicAgainBody)
 	}
 	server.stop(t)
-}
-
-func publishEditedDraft(
-	t *testing.T,
-	client rundownv1connect.RundownServiceClient,
-	edited *rundownv1.EditDraftResponse,
-	commandID string,
-) {
-	t.Helper()
-	changeIDs := make([]int64, 0, len(edited.GetChanges()))
-	for _, change := range edited.GetChanges() {
-		changeIDs = append(changeIDs, change.GetId())
-	}
-	preview, err := client.PublishPreview(t.Context(), connect.NewRequest(
-		&rundownv1.PublishPreviewRequest{EventId: 1, ChangeIds: changeIDs},
-	))
-	if err != nil {
-		t.Fatalf("preview edited Draft Publish: %v", err)
-	}
-	if _, err := client.Publish(t.Context(), connect.NewRequest(&rundownv1.PublishRequest{
-		EventId: 1, CommandId: commandID,
-		Confirmation: &rundownv1.PublishConfirmation{
-			DraftRevision: preview.Msg.GetDraftRevision(), PublishedRevision: preview.Msg.GetPublishedRevision(),
-			ChangeIds: preview.Msg.GetChangeIds(), Fingerprint: preview.Msg.GetFingerprint(),
-		},
-	})); err != nil {
-		t.Fatalf("publish edited Draft: %v", err)
-	}
 }
 
 func TestPublicScheduleSupportsCacheableSnapshotsAndLiveInvalidation(t *testing.T) {
@@ -437,25 +310,8 @@ func TestPublicScheduleSupportsCacheableSnapshotsAndLiveInvalidation(t *testing.
 		server.address,
 		streamPath,
 	)
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, client, server.address)
-	current, err := rundownClient.GetCrewRundown(
-		t.Context(), connect.NewRequest(&rundownv1.GetCrewRundownRequest{EventId: 1}),
-	)
-	if err != nil {
-		t.Fatalf("load Rundown before Schedule invalidation: %v", err)
-	}
-	edited, err := rundownClient.EditDraft(t.Context(), connect.NewRequest(&rundownv1.EditDraftRequest{
-		EventId: 1, CommandId: "edit-live-schedule",
-		ExpectedDraftRevision: current.Msg.GetDraftRevision(),
-		Sessions: []*rundownv1.SessionDraft{{
-			Id: publicSessionID, Title: "Live Schedule Keynote",
-			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"title"}},
-		}},
-	}))
-	if err != nil {
-		t.Fatalf("edit live Schedule: %v", err)
-	}
-	publishEditedDraft(t, rundownClient, edited.Msg, "publish-live-schedule")
+	editPublishedSession(t, client, server, "edit-live-schedule", publicSessionID,
+		url.Values{"session_title": {"Live Schedule Keynote"}})
 	if eventID := readPublicScheduleInvalidation(t, streamReader); eventID == "" {
 		t.Fatal("live Schedule invalidation has no Event ID")
 	}

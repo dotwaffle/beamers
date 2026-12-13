@@ -17,8 +17,6 @@ import (
 
 	competitionv1 "github.com/dotwaffle/beamers/gen/beamers/competition/v1"
 	"github.com/dotwaffle/beamers/gen/beamers/competition/v1/competitionv1connect"
-	rundownv1 "github.com/dotwaffle/beamers/gen/beamers/rundown/v1"
-	"github.com/dotwaffle/beamers/gen/beamers/rundown/v1/rundownv1connect"
 	sessionv1 "github.com/dotwaffle/beamers/gen/beamers/session/v1"
 	"github.com/dotwaffle/beamers/gen/beamers/session/v1/sessionv1connect"
 	"github.com/dotwaffle/beamers/internal/store/storetest"
@@ -1085,19 +1083,9 @@ func TestBrowserControlsEventAttachmentRelease(t *testing.T) {
 	administrator.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
-	rundownClient := connectClient(rundownv1connect.NewRundownServiceClient, administrator, server.address)
-	rundown, err := rundownClient.GetCrewRundown(t.Context(), connect.NewRequest(
-		&rundownv1.GetCrewRundownRequest{EventId: 1},
-	))
-	if err != nil {
-		t.Fatalf("load release cue Ceremony: %v", err)
-	}
 	var ceremonyID int64
-	for _, session := range rundown.Msg.GetSessions() {
-		if session.GetType() == rundownv1.SessionType_SESSION_TYPE_CEREMONY {
-			ceremonyID = session.GetId()
-			break
-		}
+	if ceremonies := planningSessionsOfType(t, administrator, server.address, "Ceremony"); len(ceremonies) != 0 {
+		ceremonyID = ceremonies[0]
 	}
 	if ceremonyID == 0 {
 		t.Fatal("release cue Ceremony not found")

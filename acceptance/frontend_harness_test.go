@@ -806,6 +806,32 @@ func planningEditSession(
 	)
 }
 
+// planningPreview posts a Publish Preview of the Draft changes. It returns
+// the preview section, from its heading to the Draft change history, so
+// the alerts of the section are the preview's own.
+func planningPreview(
+	t *testing.T,
+	client *http.Client,
+	address string,
+	eventID int64,
+	changeIDs []int64,
+) string {
+	t.Helper()
+	path := planningPagePath(eventID)
+	page := getFrontendPage(t, client, address, path)
+	request := url.Values{"csrf_token": {requireFrontendCSRF(t, page)}, "action": {"publish-preview"}}
+	for _, id := range changeIDs {
+		request.Add("change_id", strconv.FormatInt(id, 10))
+	}
+	preview := postFrontendForm(t, withoutRedirects(client), address, path, request)
+	start := strings.Index(preview.body, "<h3>Confirm publish</h3>")
+	end := strings.Index(preview.body, `id="draft-history"`)
+	if preview.status != http.StatusOK || start == -1 || end < start {
+		t.Fatalf("Publish Preview of %v = %d %q", changeIDs, preview.status, preview.body)
+	}
+	return preview.body[start:end]
+}
+
 // planningPublish previews the Publish of the Draft changes, then confirms
 // the preview. The confirmation also publishes each change that the
 // preview includes automatically.
@@ -818,19 +844,50 @@ func planningPublish(
 	changeIDs []int64,
 ) {
 	t.Helper()
-	path := planningPagePath(eventID)
-	page := getFrontendPage(t, client, address, path)
-	request := url.Values{"csrf_token": {requireFrontendCSRF(t, page)}, "action": {"publish-preview"}}
-	for _, id := range changeIDs {
-		request.Add("change_id", strconv.FormatInt(id, 10))
-	}
-	preview := postFrontendForm(t, withoutRedirects(client), address, path, request)
-	if preview.status != http.StatusOK {
-		t.Fatalf("Publish Preview of %v = %d %q", changeIDs, preview.status, preview.body)
-	}
-	confirmation := frontendFormFields(frontendForm(t, preview.body, `name="action" value="publish"`))
+	section := planningPreview(t, client, address, eventID, changeIDs)
+	confirmation := frontendFormFields(frontendForm(t, section, `name="action" value="publish"`))
 	confirmation.Set("command_id", commandID)
-	postFrontendCommand(t, client, address, path, "Publish "+commandID, confirmation)
+	postFrontendCommand(t, client, address, planningPagePath(eventID), "Publish "+commandID, confirmation)
+}
+
+// planningDraftRevision returns the Draft revision that the first Draft
+// revision metric of a Planning page shows.
+func planningDraftRevision(t *testing.T, body string) int {
+	t.Helper()
+	match := regexp.MustCompile(`<dt>Draft revision</dt><dd>(\d+)</dd>`).FindStringSubmatch(body)
+	if match == nil {
+		t.Fatalf("Planning page shows no Draft revision: %q", body)
+	}
+	revision, err := strconv.Atoi(match[1])
+	if err != nil {
+		t.Fatalf("parse Draft revision %q: %v", match[1], err)
+	}
+	return revision
+}
+
+// planningSessionsOfType returns the IDs of the Published Sessions of
+// Event 1 of one type, in the order of their Planning editors. The type
+// comes from the Draft editor of each Session.
+func planningSessionsOfType(t *testing.T, client *http.Client, address, sessionType string) []int64 {
+	t.Helper()
+	page := getFrontendPage(t, client, address, planningPagePath(1))
+	published := planningPublishedSessions(t, page.body)
+	var ids []int64
+	for _, form := range frontendFormTag.FindAllString(page.body, -1) {
+		fields := frontendFormFields(form)
+		if fields.Get("action") != "draft" || fields.Get("session_id") == "" ||
+			fields.Get("session_type") != sessionType {
+			continue
+		}
+		id, err := strconv.ParseInt(fields.Get("session_id"), 10, 64)
+		if err != nil {
+			t.Fatalf("parse Session editor ID %q: %v", fields.Get("session_id"), err)
+		}
+		if _, ok := published[id]; ok {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // planningPublishAll publishes every Effective Draft change of the Event.
@@ -926,9 +983,9 @@ func planningSessionID(t *testing.T, client *http.Client, address, title string)
 	return id
 }
 
-// activateEvent activates an Event through the Administration preflight
-// and activation forms.
-func activateEvent(t *testing.T, client *http.Client, address string, eventID int64, commandID string) {
+// activationPreflight runs the Administration Activation Preflight of an
+// Event and returns the page that shows its findings.
+func activationPreflight(t *testing.T, client *http.Client, address string, eventID int64) frontendResponse {
 	t.Helper()
 	const path = "/backstage/administration"
 	page := getFrontendPage(t, client, address, path)
@@ -940,7 +997,36 @@ func activateEvent(t *testing.T, client *http.Client, address string, eventID in
 	if preflight.status != http.StatusOK {
 		t.Fatalf("Activation Preflight of Event %d = %d %q", eventID, preflight.status, preflight.body)
 	}
+	return preflight
+}
+
+// activateEvent activates an Event through the Administration preflight
+// and activation forms. The page offers the activation form only for a
+// Preflight without blockers.
+func activateEvent(t *testing.T, client *http.Client, address string, eventID int64, commandID string) {
+	t.Helper()
+	preflight := activationPreflight(t, client, address, eventID)
 	confirmation := frontendFormFields(frontendForm(t, preflight.body, `name="action" value="activate"`))
 	confirmation.Set("command_id", commandID)
-	postFrontendCommand(t, client, address, path, "activation "+commandID, confirmation)
+	postFrontendCommand(t, client, address, "/backstage/administration", "activation "+commandID, confirmation)
+}
+
+// planningPublishedSessions returns the Session titles of the Published
+// Rundown section of a Planning page by Session ID.
+func planningPublishedSessions(t *testing.T, body string) map[int64]string {
+	t.Helper()
+	start := strings.Index(body, "<h2>Published Rundown</h2>")
+	if start == -1 {
+		t.Fatalf("Planning page has no Published Rundown: %q", body)
+	}
+	section, _, _ := strings.Cut(body[start:], "</ul>")
+	titles := make(map[int64]string)
+	for _, match := range regexp.MustCompile(`<li>Session #(\d+): ([^<]*)</li>`).FindAllStringSubmatch(section, -1) {
+		id, err := strconv.ParseInt(match[1], 10, 64)
+		if err != nil {
+			t.Fatalf("parse Published Session ID %q: %v", match[1], err)
+		}
+		titles[id] = html.UnescapeString(match[2])
+	}
+	return titles
 }
