@@ -43,8 +43,6 @@ const (
 	CallerEnd TimedRevealCaller = "end"
 	// CallerCancel is a crew Cancel.
 	CallerCancel TimedRevealCaller = "cancel"
-	// CallerChannelRead is the Program Channel read.
-	CallerChannelRead TimedRevealCaller = "channel_read"
 )
 
 // CompleteTimedRevealsInput names the Ceremony of one host pass.

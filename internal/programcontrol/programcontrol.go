@@ -600,11 +600,11 @@ func (service *Service) Current(
 	return service.currentAt(ctx, actor, eventID, sessionID, service.now().UTC())
 }
 
-// ControlView commits elapsed publication through a host pass, then
-// returns the control View from one store snapshot. The titles, the Entry
-// revisions and the Entry Order fingerprint therefore describe the same
-// Entry rows, and a command that names them is refused when an Entry
-// changed since.
+// ControlView returns the control View from one store snapshot. The
+// titles, the Entry revisions and the Entry Order fingerprint therefore
+// describe the same Entry rows, and a command that names them is refused
+// when an Entry changed since. The read commits nothing. The timed Reveal
+// reconciler publishes a completed Result.
 func (service *Service) ControlView(
 	ctx context.Context,
 	actor auth.Account,
@@ -612,11 +612,6 @@ func (service *Service) ControlView(
 ) (View, error) {
 	if !authz.Holds(actor.Identity(), eventID, authz.OperateProgramChannel) {
 		return View{}, ErrOperatorRequired
-	}
-	if _, err := service.publications.CompleteTimedReveals(ctx, results.CompleteTimedRevealsInput{
-		EventID: eventID, SessionID: sessionID, Caller: results.CallerChannelRead,
-	}); err != nil {
-		return View{}, err
 	}
 	now := service.now().UTC()
 	owned := service.acquireControl(sessionID)

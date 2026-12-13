@@ -276,3 +276,16 @@ func TestAdmissionDuringDrainStartsNoReconciler(t *testing.T) {
 		requireNoStart(t, calls)
 	})
 }
+
+// TestChannelReadIsServedDuringTheDrain checks that the in-flight drain
+// does not refuse the Program channel read, because the read commits
+// nothing. The request has no session, so the route refuses it for that
+// reason and not for the drain.
+func TestChannelReadIsServedDuringTheDrain(t *testing.T) {
+	application := newReconcilerTestApplication(t)
+	application.beginInFlightDrain()
+	answer := serveMaintenanceProbe(t, application, http.MethodGet, "/crew/program/7/channel?event_id=1")
+	if answer.maintenance != "" || answer.status == http.StatusServiceUnavailable {
+		t.Fatalf("channel read during the drain = %+v, want no maintenance answer", answer)
+	}
+}

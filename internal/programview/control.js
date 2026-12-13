@@ -56,7 +56,6 @@ const ATTEMPT_TIMEOUT_MS = 15000;
 const BACKOFF_BASE_MS = 1000;
 const READ_RETRY_MAX_MS = 10000;
 const STREAM_RETRY_MAX_MS = 30000;
-const REVEALING_READ_MS = 1000;
 const EVENT_SOURCE_CLOSED = 2;
 const RELOAD_KEY = "beamers-program-reload";
 const UNKNOWN_OUTCOME = "outcome unknown: check Program Output";
@@ -173,7 +172,6 @@ function createConsole(env) {
     readAgain: false,
     readFailures: 0,
     retryTimer: null,
-    revealTimer: null,
     stream: null,
     streamTimer: null,
     streamFailures: 0,
@@ -412,19 +410,6 @@ function createConsole(env) {
     if (changed) renderChannel();
     renderControls();
     renderPending();
-    scheduleRevealRead();
-  }
-
-  // A Reveal completes by server time, and no notification marks it. While
-  // Program Output is Revealing and the page is visible, the page reads
-  // once a second.
-  function scheduleRevealRead() {
-    const revealing = state.channel?.program_output?.result?.status === "Revealing";
-    if (!revealing || document.hidden || state.revealTimer !== null) return;
-    state.revealTimer = env.setTimeout(() => {
-      state.revealTimer = null;
-      if (!document.hidden) requestRead();
-    }, REVEALING_READ_MS);
   }
 
   // ---- Stream ----

@@ -488,29 +488,30 @@ func TestProgramJSONChannelAnswerIsWrapped(t *testing.T) {
 }
 
 // TestProgramJSONRouteContracts pins the contracts of the Program routes:
-// the channel read commits elapsed publication, so a drain refuses it,
-// and every route answers in the JSON error form.
+// no route commits on a read, so a drain serves the channel read, and every
+// route answers in the JSON error form.
 func TestProgramJSONRouteContracts(t *testing.T) {
 	t.Parallel()
 	mux := newRouteMux()
 	registerProgramJSONRoutes(mux, jsonDependencies{}, programJSONHandlers{})
+	// Each route maps to whether it is a command.
 	routes := map[string]bool{
-		"/crew/program/{sessionID}/channel":        true,
-		"/crew/program/{sessionID}/control":        false,
-		"/crew/program/{sessionID}/select-preview": false,
-		"/crew/program/{sessionID}/take":           false,
-		"/crew/program/{sessionID}/defer-entry":    false,
-		"/crew/program/{sessionID}/result-action":  false,
+		"/crew/program/{sessionID}/channel":        false,
+		"/crew/program/{sessionID}/control":        true,
+		"/crew/program/{sessionID}/select-preview": true,
+		"/crew/program/{sessionID}/take":           true,
+		"/crew/program/{sessionID}/defer-entry":    true,
+		"/crew/program/{sessionID}/result-action":  true,
 	}
 	if len(mux.contracts) != len(routes) {
 		t.Fatalf("Program JSON routes = %d, want %d", len(mux.contracts), len(routes))
 	}
-	for pattern, read := range routes {
+	for pattern, isCommand := range routes {
 		contract, ok := mux.contracts[pattern]
-		if !ok || contract.kind != crewInterface || !contract.jsonErrors || contract.mutatesOnRead != read {
+		if !ok || contract.kind != crewInterface || !contract.jsonErrors || contract.mutatesOnRead {
 			t.Errorf("%s contract = %+v", pattern, contract)
 		}
-		if !read && contract.maxBodyBytes != maxProgramCommandBodyBytes {
+		if isCommand && contract.maxBodyBytes != maxProgramCommandBodyBytes {
 			t.Errorf("%s body limit = %d", pattern, contract.maxBodyBytes)
 		}
 	}

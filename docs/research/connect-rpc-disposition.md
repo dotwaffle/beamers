@@ -27,7 +27,7 @@ File and line references are to commit f10b763.
 | 13 | CompetitionService.PreviewEntryOrder | json | #260 | No route of its own. The channel response carries `entry_order` with `revision` and `fingerprint` for a Competition channel, from the read transaction of the channel. |
 | 18 | DisplayService.GetSnapshot | json | #259 | `GET /display/frame` (ADR 0064). |
 | 19 | DisplayService.Acknowledge | json | #259 | `POST /display/acknowledgment` (ADR 0064). |
-| 20 | ProgramControlService.GetProgramChannel | json | #260 | `GET /crew/program/{sessionID}/channel?event_id=N`. The read commits elapsed progressive publication, so it requires the current client build and a first-party request. |
+| 20 | ProgramControlService.GetProgramChannel | json | #260 | `GET /crew/program/{sessionID}/channel?event_id=N`. It requires the current client build and a first-party request. |
 | 21 | ProgramControlService.ChangeControl | json | #260 | `POST /crew/program/{sessionID}/control`. A Disconnect button on the Program control page also uses this route. |
 | 22 | ProgramControlService.SelectPreview | json | #260 | `POST /crew/program/{sessionID}/select-preview`. |
 | 23 | ProgramControlService.Take | json | #260 | `POST /crew/program/{sessionID}/take`. |

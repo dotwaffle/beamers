@@ -7,25 +7,33 @@ import (
 	"github.com/dotwaffle/beamers/internal/prizegivingtest"
 )
 
-// TestChannelReadPublishesAsTheHost guards the transitional channel read:
-// it publishes an elapsed Reveal through the host pass, so the publication
-// records no Account, and a second read adds nothing.
-func TestChannelReadPublishesAsTheHost(t *testing.T) {
+// TestControlViewCommitsNothing reads the control View after a timed
+// Reveal completed, with no reconciler. The read publishes nothing and
+// writes no receipt, no Audit Entry, no stage state, and no revision.
+func TestControlViewCommitsNothing(t *testing.T) {
 	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
 	fixture.TakeAndReveal(t, 0)
 	fixture.Clock.Add(3 * time.Second)
-	for range 2 {
-		if _, err := fixture.Program.ControlView(t.Context(), fixture.Actor, fixture.EventID, fixture.Ceremonies[0].ID); err != nil {
-			t.Fatalf("read the control View: %v", err)
+	counts := func() [4]int {
+		return [4]int{
+			fixture.Count(t, `SELECT count(*) FROM command_receipts`),
+			fixture.Count(t, `SELECT count(*) FROM audit_entries`),
+			fixture.Count(t, `SELECT count(*) FROM results_publications`),
+			fixture.Count(t, `SELECT program_output_revision FROM sessions WHERE id = ?`, fixture.Ceremonies[0].ID),
 		}
 	}
-	if publication := fixture.Publication(t, 0); publication.Revision != 1 || publication.CreatedByAccountID != 0 {
-		t.Fatalf("publication = revision %d, creator %d, want revision 1 with no Account", publication.Revision, publication.CreatedByAccountID)
+	before, stored := counts(), fixture.StoredStates(t, 0)
+	view, err := fixture.Program.ControlView(t.Context(), fixture.Actor, fixture.EventID, fixture.Ceremonies[0].ID)
+	if err != nil {
+		t.Fatalf("read the control View: %v", err)
 	}
-	if got := fixture.HostReceipts(t); got != 1 {
-		t.Fatalf("host receipts = %d, want 1", got)
+	if output := view.Channel.Output.Result; output == nil || output.Status != "Revealed" {
+		t.Fatalf("Program Output = %+v, want Revealed", output)
 	}
-	if got := fixture.Count(t, `SELECT count(*) FROM command_receipts WHERE action = 'CompleteTimedResultReveal' AND actor_kind != 'Host'`); got != 0 {
-		t.Fatalf("Account receipts of the pass = %d, want 0", got)
+	if after := counts(); after != before {
+		t.Fatalf("receipts, Audit Entries, publications, revision = %v, want %v", after, before)
+	}
+	if after := fixture.StoredStates(t, 0); len(after) != len(stored) || after[0] != stored[0] {
+		t.Fatalf("stored states = %+v, want %+v", after, stored)
 	}
 }

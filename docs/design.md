@@ -393,13 +393,13 @@ A command sent before then names the earlier Account, the server refuses it befo
 The page promises nothing beyond that.
 Each event of the Program stream (`GET /crew/program/{sessionID}/events`) names the Account that the stream is bound to.
 The page closes a stream of a different Account and reads the channel again.
-A channel read by a signed-in console publishes a timed Result that is already due.
-For this reason, the channel read accepts only a same-origin request from the current client build.
-Two limits apply until the server owns timed publication:
-
-- A page on another origin can open the Program control page for a signed-in operator.
-  The page then reads the channel and publishes a Result that was already due.
-- When no console is open, a timed Result is not published until the next channel read, the next Result command, or the end of the Ceremony.
+The server publishes a timed Result when its Reveal completes, also when no console is open.
+A host pass of the server makes each such publication, and its Command Receipt and Audit Entry name the host, not an Account.
+A channel read commits nothing.
+A Result action, a Ceremony End, or a Cancel that finds a completed Result first lets the host publish it.
+If the host cannot publish it, a Result action or an End fails with no receipt and can be sent again.
+A Cancel then cancels and logs each completed Result that it leaves unpublished.
+The channel read accepts only a same-origin request from the current client build.
 
 ### Overrides
 

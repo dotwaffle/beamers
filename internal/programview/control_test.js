@@ -1542,7 +1542,7 @@ test("a closed stream is recreated once with backoff", async () => {
   assert.equal(env.due().map((timer) => timer.delay).join(","), "1000");
 });
 
-test("a Revealing Result is read every second while the page is visible", async () => {
+test("a Revealing Result schedules no read", async () => {
   const env = fakeEnvironment();
   env.channel = channel({
     program_output: {
@@ -1551,26 +1551,16 @@ test("a Revealing Result is read every second while the page is visible", async 
     },
   });
   await started(env);
-  assert.equal(env.due().map((timer) => timer.delay).join(","), "1000");
-  env.fire(env.due()[0]);
-  await flush();
-  assert.equal(env.reads().length, 2);
-  assert.equal(env.due().length, 1);
-  env.document.hidden = true;
-  env.fire(env.due()[0]);
-  await flush();
-  assert.equal(env.reads().length, 2);
+  // The server publishes the Result when the Reveal completes and notifies
+  // the Program stream, so the visible page sets no timer to read again.
   assert.equal(env.due().length, 0);
-  // A hidden page schedules no Revealing read.
+  await flush();
+  assert.equal(env.reads().length, 1);
+  // A Program stream event after the completion causes one read.
+  env.channel = channel();
   env.streams[0].emit("invalidate");
   await flush();
-  assert.equal(env.reads().length, 3);
-  assert.equal(env.due().length, 0);
-  env.document.hidden = false;
-  env.channel = channel();
-  env.visibility();
-  await flush();
-  assert.equal(env.reads().length, 4);
+  assert.equal(env.reads().length, 2);
   assert.equal(env.due().length, 0);
 });
 

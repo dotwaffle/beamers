@@ -273,7 +273,7 @@ type programJSONHandlers struct {
 func programJSONRouteContracts() map[string]routeContract {
 	commands := accountJSONContract(routeContract{maxBodyBytes: maxProgramCommandBodyBytes})
 	return map[string]routeContract{
-		"/crew/program/{sessionID}/channel":        accountJSONContract(routeContract{mutatesOnRead: true}),
+		"/crew/program/{sessionID}/channel":        accountJSONContract(routeContract{}),
 		"/crew/program/{sessionID}/control":        commands,
 		"/crew/program/{sessionID}/select-preview": commands,
 		"/crew/program/{sessionID}/take":           commands,

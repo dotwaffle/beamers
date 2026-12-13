@@ -1324,8 +1324,8 @@ func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 		t.Fatalf("Publication before elapsed Reveal = %+v, %v", beforeElapsed, err)
 	}
 	nowValue = nowValue.Add(3 * time.Second)
-	// The control View of the channel read runs the host pass, which
-	// publishes the elapsed Reveal.
+	// The control View of the channel read commits nothing. The host pass
+	// of the reconciler publishes the elapsed Reveal.
 	revealedView, err := programService.ControlView(
 		t.Context(),
 		actor,
@@ -1340,6 +1340,20 @@ func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 		revealed.Channel.Output.Result.Release != "Ready" ||
 		revealed.Channel.Output.Result.CompetitionResults.ID != draft.ID {
 		t.Fatalf("restored Program Result = %+v", revealed)
+	}
+	afterRead, err := storage.LoadResultsPublication(
+		systemactor.NewContext(t.Context(), systemactor.HostMaintenance),
+		eventID,
+		store.ResultsPublicationPrizegiving,
+		ceremonyID,
+	)
+	if err != nil || afterRead.Revision != 0 {
+		t.Fatalf("Publication after the channel read = %+v, %v", afterRead, err)
+	}
+	if outcome, passErr := resultsService.CompleteTimedReveals(t.Context(), results.CompleteTimedRevealsInput{
+		EventID: eventID, SessionID: ceremonyID, Caller: results.CallerReconciler,
+	}); passErr != nil || outcome != results.TimedRevealPublished {
+		t.Fatalf("host pass = %q, %v", outcome, passErr)
 	}
 	progressive, err := storage.LoadResultsPublication(
 		systemactor.NewContext(t.Context(), systemactor.HostMaintenance),
@@ -1367,6 +1381,9 @@ func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 	if reconciliations != 1 {
 		t.Fatalf("Progressive Publication Audit Entries = %d, want 1", reconciliations)
 	}
+	if receipts := control.hostReceipts(); receipts != 1 {
+		t.Fatalf("host receipts after the pass = %d, want 1", receipts)
+	}
 	if _, err = programService.ControlView(
 		t.Context(),
 		actor,
@@ -1374,6 +1391,11 @@ func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 		ceremonyID,
 	); err != nil {
 		t.Fatalf("repeat current Program state: %v", err)
+	}
+	if outcome, passErr := resultsService.CompleteTimedReveals(t.Context(), results.CompleteTimedRevealsInput{
+		EventID: eventID, SessionID: ceremonyID, Caller: results.CallerReconciler,
+	}); passErr != nil || outcome != results.TimedRevealNothing {
+		t.Fatalf("second host pass = %q, %v", outcome, passErr)
 	}
 	audits, err = storage.ListAuditEntries(actor.Context(t.Context()))
 	if err != nil {
@@ -1387,6 +1409,9 @@ func TestPrizegivingPublicProgramControlRevealsLockedResult(t *testing.T) {
 	}
 	if reconciliations != 1 {
 		t.Fatalf("replayed Progressive Publication Audit Entries = %d, want 1", reconciliations)
+	}
+	if receipts := control.hostReceipts(); receipts != 1 {
+		t.Fatalf("host receipts after the second pass = %d, want 1", receipts)
 	}
 	replayed, err := programService.ActOnResult(
 		t.Context(),
@@ -1582,6 +1607,9 @@ type prizegivingApplicationTestControl struct {
 	restart func() *store.SQLite
 	// setActiveEvent sets the Active Event in the database file directly.
 	setActiveEvent func(eventID any)
+	// hostReceipts counts the Command Receipts of host passes in the
+	// database file directly.
+	hostReceipts func() int
 }
 
 func openPrizegivingApplicationTest(
@@ -1671,7 +1699,7 @@ func openPrizegivingApplicationTest(
 		t.Fatalf("grant Producer: %v", err)
 	}
 	administrator.EventRoles = map[int]viewer.Role{event.ID: viewer.Producer}
-	setActiveEvent := func(eventID any) {
+	withDatabase := func(use func(*sql.DB)) {
 		t.Helper()
 		database, openErr := sql.Open(
 			"sqlite",
@@ -1685,14 +1713,33 @@ func openPrizegivingApplicationTest(
 				t.Errorf("close raw SQLite database: %v", closeErr)
 			}
 		}()
-		if _, execErr := database.ExecContext(
-			t.Context(), `UPDATE installations SET active_event_id = ?`, eventID,
-		); execErr != nil {
-			t.Fatalf("set Active Event: %v", execErr)
-		}
+		use(database)
+	}
+	setActiveEvent := func(eventID any) {
+		t.Helper()
+		withDatabase(func(database *sql.DB) {
+			if _, execErr := database.ExecContext(
+				t.Context(), `UPDATE installations SET active_event_id = ?`, eventID,
+			); execErr != nil {
+				t.Fatalf("set Active Event: %v", execErr)
+			}
+		})
+	}
+	hostReceipts := func() int {
+		t.Helper()
+		var count int
+		withDatabase(func(database *sql.DB) {
+			if scanErr := database.QueryRowContext(t.Context(),
+				`SELECT count(*) FROM command_receipts WHERE action = 'CompleteTimedResultReveal'
+				 AND actor_kind = 'Host' AND actor_host_user = 'server'`,
+			).Scan(&count); scanErr != nil {
+				t.Fatalf("count host receipts: %v", scanErr)
+			}
+		})
+		return count
 	}
 	return storage, administrator, event.ID, prizegivingApplicationTestControl{
-		restart: restart, setActiveEvent: setActiveEvent,
+		restart: restart, setActiveEvent: setActiveEvent, hostReceipts: hostReceipts,
 	}
 }
 
