@@ -204,7 +204,7 @@ templ Administration(page AdministrationPage) {
 																	id={ AdministrationFieldID("issue-recovery-token", account.ID, "reason") }
 																	name="reason"
 																	value={ page.value("issue-recovery-token", account.ID, "reason", "") }
-																	maxlength="1000"
+																	maxlength="2000"
 																	required
 																	{ page.Errors.Attributes(AdministrationFieldID("issue-recovery-token", account.ID, "reason"))... }
 																/>
