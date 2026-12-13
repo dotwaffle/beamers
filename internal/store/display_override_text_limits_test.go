@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -107,5 +108,69 @@ func TestDisplayOverrideTextCountsCharacters(t *testing.T) {
 				t.Errorf("stored %s text has %d characters, want %d", kind.name, count, MaxDisplayOverrideTextCharacters)
 			}
 		})
+	}
+}
+
+// TestStageMessagePresetsFitTheirField proves that a Stage Message
+// configuration with more presets than the limit, or with presets whose
+// encoded form does not fit the Event field, is refused as invalid input,
+// not as an internal error.
+func TestStageMessagePresetsFitTheirField(t *testing.T) {
+	client := openEntTestClient(t)
+	installationStore := &SQLite{client: client}
+	event := createSchemaTestEvent(t, client)
+	producerContext := viewer.NewContext(hostMaintenanceContext(t.Context()), viewer.Identity{
+		AccountID: 1, EventRoles: map[int]viewer.Role{event.ID: viewer.Producer},
+	})
+	revision := 0
+	configure := func(presets []StageMessagePreset) error {
+		transaction := beginCommand(t, installationStore, producerContext)
+		configuration, err := transaction.ConfigureStageMessages(producerContext, ConfigureStageMessagesParams{
+			EventID: event.ID, ExpectedRevision: revision, DefaultDurationSeconds: 10, Presets: presets,
+		})
+		if err != nil {
+			if rollbackErr := transaction.Rollback(); rollbackErr != nil {
+				t.Fatalf("roll back refused Stage Message configuration: %v", rollbackErr)
+			}
+			return err
+		}
+		if err = transaction.Commit(); err != nil {
+			t.Fatalf("commit Stage Message configuration: %v", err)
+		}
+		revision = configuration.Revision
+		return nil
+	}
+	// The encoder writes each "<" as "\u003c", six bytes for one character.
+	presets := func(count int, text string) []StageMessagePreset {
+		result := make([]StageMessagePreset, count)
+		for index := range result {
+			result[index] = StageMessagePreset{
+				Key: "preset-" + strconv.Itoa(index), Text: text, TargetGroupKey: "venue",
+			}
+		}
+		return result
+	}
+	escaped := strings.Repeat("<", MaxDisplayOverrideTextCharacters)
+	for _, refusal := range []struct {
+		name    string
+		presets []StageMessagePreset
+	}{
+		{name: "too many presets", presets: presets(MaxStageMessagePresets+1, "Wrap up")},
+		{name: "encoded presets larger than the field", presets: presets(6, escaped)},
+	} {
+		if err := configure(refusal.presets); !errors.Is(err, ErrDisplayOverrideInput) {
+			t.Errorf("configure %s: error = %v, want %v", refusal.name, err, ErrDisplayOverrideInput)
+		}
+	}
+	for _, accepted := range []struct {
+		name    string
+		presets []StageMessagePreset
+	}{
+		{name: "the most presets", presets: presets(MaxStageMessagePresets, "Wrap up")},
+		{name: "encoded presets that fit the field", presets: presets(5, escaped)},
+	} {
+		if err := configure(accepted.presets); err != nil {
+			t.Errorf("configure %s: %v", accepted.name, err)
+		}
 	}
 }

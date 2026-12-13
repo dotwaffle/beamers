@@ -126,6 +126,15 @@ const (
 // a Display Override or a Stage Message Preset can have.
 const MaxDisplayOverrideTextCharacters = 2000
 
+// MaxStageMessagePresets is the most Stage Message Presets that one Event
+// can have. No page configures presets, so no page can send more. 65,536
+// bytes hold about 31 presets with 2,000 ASCII characters each.
+const MaxStageMessagePresets = 32
+
+// maxStageMessagePresetsBytes is the size of the Event field that holds the
+// encoded presets.
+const maxStageMessagePresetsBytes = 65536
+
 // StageMessagePreset contains Event-configured activation defaults.
 type StageMessagePreset struct {
 	Key             string               `json:"key"`
@@ -598,7 +607,8 @@ func (transaction *CommandTx) ConfigureStageMessages(
 		return StageMessageConfiguration{}, err
 	}
 
-	if params.DefaultDurationSeconds <= 0 || params.DefaultDurationSeconds > 24*60*60 {
+	if params.DefaultDurationSeconds <= 0 || params.DefaultDurationSeconds > 24*60*60 ||
+		len(params.Presets) > MaxStageMessagePresets {
 		return StageMessageConfiguration{}, ErrDisplayOverrideInput
 	}
 	presets := slices.Clone(params.Presets)
@@ -611,6 +621,15 @@ func (transaction *CommandTx) ConfigureStageMessages(
 			(index > 0 && presets[index-1].Key == presets[index].Key) {
 			return StageMessageConfiguration{}, ErrDisplayOverrideInput
 		}
+	}
+	// The encoder escapes some characters, so the size of the encoded
+	// presets, not their character count, must fit the field.
+	encoded, err := json.Marshal(presets)
+	if err != nil {
+		return StageMessageConfiguration{}, opaqueError("encode Stage Message presets", err)
+	}
+	if len(encoded) > maxStageMessagePresetsBytes {
+		return StageMessageConfiguration{}, ErrDisplayOverrideInput
 	}
 	found, err := transaction.transaction.Event.Query().
 		Where(event.IDEQ(params.EventID)).
@@ -627,10 +646,6 @@ func (transaction *CommandTx) ConfigureStageMessages(
 			return StageMessageConfiguration{}, decodeErr
 		}
 		return configuration, ErrStageMessageConfigurationRevision
-	}
-	encoded, err := json.Marshal(presets)
-	if err != nil {
-		return StageMessageConfiguration{}, opaqueError("encode Stage Message presets", err)
 	}
 	updated, err := found.Update().
 		SetStageMessagePresets(string(encoded)).

@@ -27,6 +27,14 @@ import (
 const maxDisplayOverrideBodyBytes = maxEncodedCharacterBytes*store.MaxDisplayOverrideTextCharacters +
 	maxAuthBodyBytes
 
+// maxStageMessageConfigurationBodyBytes bounds one Stage Message
+// configuration request. Each of at most 32 presets has text of 2,000
+// characters and two keys of 100 characters. At 12 bytes for each
+// character that is 12 x 32 x 2,200 = 844,800 bytes. The 8 KiB JSON limit
+// stays as the allowance for the other fields.
+const maxStageMessageConfigurationBodyBytes = maxEncodedCharacterBytes*store.MaxStageMessagePresets*
+	(store.MaxDisplayOverrideTextCharacters+100+100) + maxAuthBodyBytes
+
 type overrideHandlers struct {
 	authentication     *auth.Service
 	service            *overrides.Service
@@ -646,7 +654,7 @@ func (handlers overrideHandlers) configureStageMessages(
 		return
 	}
 	var input overrides.ConfigureInput
-	if err := decodeAuthJSONLimit(response, request, &input, maxDisplayOverrideBodyBytes); err != nil {
+	if err := decodeAuthJSONLimit(response, request, &input, maxStageMessageConfigurationBodyBytes); err != nil {
 		http.Error(response, "invalid request", http.StatusBadRequest)
 		return
 	}

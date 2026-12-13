@@ -3,11 +3,13 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/dotwaffle/beamers/internal/activation"
@@ -29,6 +31,13 @@ func (fixture backstageFormFixture) sendEscapedJSON(
 		t.Fatalf("encode %s request: %v", path, err)
 	}
 	encoded = bytes.ReplaceAll(encoded, []byte("\U00020000"), []byte(`\ud840\udc00`))
+	return fixture.sendJSON(t, method, path, encoded), len(encoded)
+}
+
+// sendJSON sends encoded as a JSON request and returns the status.
+func (fixture backstageFormFixture) sendJSON(t *testing.T, method, path string, encoded []byte) int {
+	t.Helper()
+
 	request, err := http.NewRequestWithContext(t.Context(), method, fixture.baseURL+path, bytes.NewReader(encoded))
 	if err != nil {
 		t.Fatalf("create %s request: %v", path, err)
@@ -40,7 +49,7 @@ func (fixture backstageFormFixture) sendEscapedJSON(
 	}
 	_, _ = io.Copy(io.Discard, response.Body)
 	_ = response.Body.Close()
-	return response.StatusCode, len(encoded)
+	return response.StatusCode
 }
 
 // TestDisplayOverrideRoutesFitCharacterLimits proves that each Display
@@ -140,5 +149,38 @@ func TestEmergencyQueryCountsTextCharacters(t *testing.T) {
 			t.Errorf("Emergency message of %d characters: field = %q (%s), want %q",
 				test.count, field, message, test.wantField)
 		}
+	}
+}
+
+// TestStageMessageConfigurationRouteFitsMostPresets proves that the Stage
+// Message configuration route reads a request with the most presets, each
+// at its character limits, with every character escaped. Such presets do
+// not fit the Event field, so the service refuses them as invalid input
+// after the route reads the whole request.
+func TestStageMessageConfigurationRouteFitsMostPresets(t *testing.T) {
+	fixture := openBackstageFormFixture(t)
+	presets := make([]map[string]any, store.MaxStageMessagePresets)
+	for index := range presets {
+		key := fmt.Sprintf("%03d", index) + strings.Repeat("k", 97)
+		presets[index] = map[string]any{
+			"key": key, "target_group_key": key,
+			"text": fourByteText(store.MaxDisplayOverrideTextCharacters),
+		}
+	}
+	encoded, err := json.Marshal(map[string]any{
+		"default_duration_seconds": 60, "expected_revision": 0,
+		"command_id": "override-limit-most-presets", "presets": presets,
+	})
+	if err != nil {
+		t.Fatalf("encode Stage Message configuration: %v", err)
+	}
+	// JSON names may be escaped too, so every "k" becomes six bytes.
+	encoded = bytes.ReplaceAll(encoded, []byte("\U00020000"), []byte(`\ud840\udc00`))
+	encoded = bytes.ReplaceAll(encoded, []byte("k"), []byte(`\u006b`))
+	status := fixture.sendJSON(t, http.MethodPatch,
+		"/crew/events/"+strconv.Itoa(fixture.eventID)+"/stage-message-configuration", encoded)
+	if status != http.StatusUnprocessableEntity {
+		t.Fatalf("Stage Message configuration of %d bytes: status = %d, want %d",
+			len(encoded), status, http.StatusUnprocessableEntity)
 	}
 }
