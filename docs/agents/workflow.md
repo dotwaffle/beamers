@@ -8,8 +8,11 @@ Run `mise run check` before each commit.
 It runs the browser tests, the linters, the migration check, the race tests, the vulnerability check, and the build.
 Each commit must pass the gate on its own.
 
-The gate takes about 80 seconds when its steps run at the same time.
+The gate takes about 100 to 140 seconds when its steps run at the same time.
 The race tests are the longest step.
+
+CI also checks that `go generate ./...` changes no file, and the gate does not.
+Run `go generate ./...` and `git status --short` before you push.
 
 ## Tests that need a Unix socket
 
@@ -27,6 +30,24 @@ A mutation that does not compile proves nothing.
 
 Give a test that starts the server a context with a time limit.
 A mutation that removes a refusal can make the server run until the test times out.
+
+## Traps
+
+These mistakes passed a local test run in past changes.
+
+- A command that records a refusal commits it in the same transaction as every write before it.
+  Run each store check before the first write of a command.
+  An error that `Apply` returns rolls the command back and records no receipt.
+- Generate templ code with `go generate ./<package>`.
+  A `templ generate -f` from the repository root writes another source path into the generated file, and the CI check then fails.
+- Schema text limits count characters (`MaxRuneLen`), not bytes.
+  The Display Override text still counts bytes (`MaxLen`) until issue #272 changes it.
+  A route body limit allows `maxEncodedCharacterBytes` (12) bytes for each character of its text fields.
+- In JavaScript tests, do not pass fake DOM nodes to `assert.equal` or `assert.deepEqual`.
+  A failure prints the whole linked graph of nodes and can use all memory.
+  Compare one field, such as the ID, and run `node --test` under a memory limit (`ulimit -v`).
+- `t.Context()` is canceled before the functions of `t.Cleanup` run.
+  Roll back a transaction of a test in the test body, not in a cleanup.
 
 ## Review
 
