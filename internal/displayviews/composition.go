@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"unicode/utf8"
 )
 
 const (
@@ -258,7 +259,7 @@ func ValidateConfiguration(configuration Configuration) error {
 	if configuration.RotationSeconds < 5 || configuration.RotationSeconds > 300 {
 		return invalid("rotation_seconds", "must be between 5 and 300")
 	}
-	if len(configuration.Theme.Branding) > 200 {
+	if utf8.RuneCountInString(configuration.Theme.Branding) > 200 {
 		return invalid("theme.branding", "must not exceed 200 characters")
 	}
 	switch configuration.Theme.BrandAsset {

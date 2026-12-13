@@ -3,6 +3,7 @@ package displayviews
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -186,6 +187,24 @@ func TestValidateConfigurationAcceptsControlledTheme(t *testing.T) {
 	}
 	if err := ValidateConfiguration(configuration); err != nil {
 		t.Fatalf("ValidateConfiguration() error = %v", err)
+	}
+}
+
+// TestValidateConfigurationCountsBrandingCharacters proves that the
+// branding text accepts 200 four-byte characters and refuses one more.
+func TestValidateConfigurationCountsBrandingCharacters(t *testing.T) {
+	t.Parallel()
+
+	configuration := DefaultConfiguration()
+	configuration.Theme.Branding = strings.Repeat("\U00020000", 200)
+	if err := ValidateConfiguration(configuration); err != nil {
+		t.Fatalf("branding of 200 characters: error = %v", err)
+	}
+	configuration.Theme.Branding += "\U00020000"
+	var validation *ValidationError
+	if err := ValidateConfiguration(configuration); !errors.As(err, &validation) ||
+		validation.Field != "theme.branding" {
+		t.Fatalf("branding of 201 characters: error = %v, want a theme.branding ValidationError", err)
 	}
 }
 
