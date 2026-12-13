@@ -217,7 +217,7 @@ func TestCompetitionDeadlineClosesEntryHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Entry creation: %v", err)
 	}
-	entry, err := beforeDeadline.CreateCompetitionEntry(producerContext, CreateCompetitionEntryParams{
+	entry, err := beforeDeadline.Competition().CreateCompetitionEntry(producerContext, CreateCompetitionEntryParams{
 		EventID: event.ID, SessionID: competition.ID, Name: "Aurora",
 		PublicDetails: "Public", CrewNotes: "Crew", Now: deadline.Add(-time.Nanosecond),
 	})
@@ -235,18 +235,18 @@ func TestCompetitionDeadlineClosesEntryHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin closed Entry commands: %v", err)
 	}
-	if _, createErr := atDeadline.CreateCompetitionEntry(producerContext, CreateCompetitionEntryParams{
+	if _, createErr := atDeadline.Competition().CreateCompetitionEntry(producerContext, CreateCompetitionEntryParams{
 		EventID: event.ID, SessionID: competition.ID, Name: "Late", Now: deadline,
 	}); !errors.Is(createErr, ErrCompetitionSubmissionClosed) {
 		t.Errorf("create at Deadline error = %v", createErr)
 	}
-	if _, updateErr := atDeadline.UpdateCompetitionEntry(producerContext, UpdateCompetitionEntryParams{
+	if _, updateErr := atDeadline.Competition().UpdateCompetitionEntry(producerContext, UpdateCompetitionEntryParams{
 		EventID: event.ID, SessionID: competition.ID, EntryID: entry.ID,
 		ExpectedRevision: entry.Revision, Name: "Changed", Now: deadline,
 	}); !errors.Is(updateErr, ErrCompetitionSubmissionClosed) {
 		t.Errorf("update at Deadline error = %v", updateErr)
 	}
-	if _, dispositionErr := atDeadline.ChangeCompetitionEntryDisposition(producerContext, ChangeCompetitionEntryDispositionParams{
+	if _, dispositionErr := atDeadline.Competition().ChangeCompetitionEntryDisposition(producerContext, ChangeCompetitionEntryDispositionParams{
 		EventID: event.ID, SessionID: competition.ID, EntryID: entry.ID,
 		ExpectedRevision: entry.Revision, Disposition: "Rejected", Now: deadline,
 	}); !errors.Is(dispositionErr, ErrCompetitionSubmissionClosed) {
@@ -324,7 +324,7 @@ func TestTakeCompetitionEntrySlideLocksRunOrderAndPresentation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin first Entry Slide Take: %v", err)
 	}
-	locked, err := take.TakeCompetitionEntrySlide(producerContext, TakeEntrySlideParams{
+	locked, err := take.Competition().TakeCompetitionEntrySlide(producerContext, TakeEntrySlideParams{
 		EventID: event.ID, SessionID: competition.ID, EntryID: second.ID,
 		ExpectedRevision: preview.Revision, PreviewFingerprint: fingerprint, Now: now,
 	})
@@ -359,7 +359,7 @@ func TestTakeCompetitionEntrySlideLocksRunOrderAndPresentation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin second Entry Slide Take: %v", err)
 	}
-	if _, err = secondTake.TakeCompetitionEntrySlide(producerContext, TakeEntrySlideParams{
+	if _, err = secondTake.Competition().TakeCompetitionEntrySlide(producerContext, TakeEntrySlideParams{
 		EventID: event.ID, SessionID: competition.ID, EntryID: first.ID,
 		ExpectedRevision: lockedPreview.Revision, PreviewFingerprint: lockedFingerprint,
 		Now: now.Add(time.Minute),
@@ -378,7 +378,7 @@ func TestTakeCompetitionEntrySlideLocksRunOrderAndPresentation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin presented Entry disposition: %v", err)
 	}
-	_, err = disposition.ChangeCompetitionEntryDisposition(
+	_, err = disposition.Competition().ChangeCompetitionEntryDisposition(
 		producerContext,
 		ChangeCompetitionEntryDispositionParams{
 			EventID: event.ID, SessionID: competition.ID, EntryID: first.ID,

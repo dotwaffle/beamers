@@ -695,7 +695,7 @@ func (service *Service) runControlCommand(
 		return State{}, err
 	}
 	scope := func(ctx context.Context, transaction *store.CommandTx) (authz.Facts, error) {
-		return transaction.ProgramChannelScope(
+		return transaction.Program().ProgramChannelScope(
 			ctx, channelCommand.eventID, channelCommand.sessionID,
 		)
 	}
@@ -1078,7 +1078,7 @@ func (service *Service) runChannelCommand(
 	scope := durableCommand.scope
 	if scope == nil {
 		scope = func(ctx context.Context, transaction *store.CommandTx) (authz.Facts, error) {
-			return transaction.ProgramChannelScope(
+			return transaction.Program().ProgramChannelScope(
 				ctx, durableCommand.eventID, durableCommand.sessionID,
 			)
 		}
@@ -1244,12 +1244,12 @@ func applyTake(
 	}
 	// The check runs every store guard before the first write, so its
 	// refusal commits with the Command Receipt and no partial work.
-	if checkErr := application.transaction.CheckTakeProgramItem(
+	if checkErr := application.transaction.Program().CheckTakeProgramItem(
 		actor.Context(ctx), params,
 	); checkErr != nil {
 		return checkedRejection(current, control, checkErr)
 	}
-	taken, takeErr := application.transaction.TakeProgramItem(actor.Context(ctx), params)
+	taken, takeErr := application.transaction.Program().TakeProgramItem(actor.Context(ctx), params)
 	if takeErr != nil {
 		return command.Execution[takeReceipt]{}, takeErr
 	}
@@ -1346,12 +1346,12 @@ func applyDeferEntry(
 		ExpectedProgramRevision: input.ExpectedProgramRevision,
 		Now:                     application.now,
 	}
-	if checkErr := application.transaction.CheckDeferCompetitionEntry(
+	if checkErr := application.transaction.Program().CheckDeferCompetitionEntry(
 		actor.Context(ctx), params,
 	); checkErr != nil {
 		return checkedRejection(current, control, checkErr)
 	}
-	if _, deferErr := application.transaction.DeferCompetitionEntry(
+	if _, deferErr := application.transaction.Program().DeferCompetitionEntry(
 		actor.Context(ctx), params,
 	); deferErr != nil {
 		return command.Execution[takeReceipt]{}, deferErr
@@ -1570,7 +1570,7 @@ func persistResultAction(
 ) (store.ProgramChannelState, error) {
 	input := persistence.input
 	if input.Action == ResultSkipFromStage {
-		return persistence.transaction.SkipPrizegivingResultFromStage(
+		return persistence.transaction.Program().SkipPrizegivingResultFromStage(
 			actor.Context(ctx),
 			store.SkipPrizegivingResultFromStageParams{
 				EventID: input.EventID, SessionID: input.SessionID,
@@ -1580,7 +1580,7 @@ func persistResultAction(
 			},
 		)
 	}
-	return persistence.transaction.ApplyPrizegivingResultAction(
+	return persistence.transaction.Program().ApplyPrizegivingResultAction(
 		actor.Context(ctx),
 		store.PrizegivingResultActionParams{
 			EventID: input.EventID, SessionID: input.SessionID,

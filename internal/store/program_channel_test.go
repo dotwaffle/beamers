@@ -101,7 +101,7 @@ func TestTakeProgramItemCommitsOutputAndEntryLockTogether(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Take: %v", err)
 	}
-	taken, err := command.TakeProgramItem(producerContext, TakeProgramItemParams{
+	taken, err := command.Program().TakeProgramItem(producerContext, TakeProgramItemParams{
 		EventID: event.ID, SessionID: competition.ID,
 		ExpectedRevision: 0, Item: ProgramItem{Kind: ProgramItemEntry, EntryID: entry.ID},
 		ExpectedEntryOrderRevision: 0, EntryOrderFingerprint: orderFingerprint,
@@ -125,7 +125,7 @@ func TestTakeProgramItemCommitsOutputAndEntryLockTogether(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin stale Take: %v", err)
 	}
-	_, err = stale.TakeProgramItem(producerContext, TakeProgramItemParams{
+	_, err = stale.Program().TakeProgramItem(producerContext, TakeProgramItemParams{
 		EventID: event.ID, SessionID: competition.ID,
 		ExpectedRevision: 0, Item: ProgramItem{Kind: ProgramItemEnding},
 		Now: time.Date(2026, 8, 21, 12, 3, 0, 0, time.UTC),
@@ -236,7 +236,7 @@ func TestTakePrizegivingResultCommitsUnrevealedProgramOutput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Prizegiving Take: %v", err)
 	}
-	taken, err := command.TakeProgramItem(
+	taken, err := command.Program().TakeProgramItem(
 		producerContext,
 		TakeProgramItemParams{
 			EventID: event.ID, SessionID: ceremony.ID,
@@ -286,7 +286,7 @@ func TestTakePrizegivingResultCommitsUnrevealedProgramOutput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Prizegiving Reveal: %v", err)
 	}
-	revealing, err := revealTransaction.ApplyPrizegivingResultAction(
+	revealing, err := revealTransaction.Program().ApplyPrizegivingResultAction(
 		producerContext,
 		PrizegivingResultActionParams{
 			EventID: event.ID, SessionID: ceremony.ID,
@@ -335,7 +335,7 @@ func TestTakePrizegivingResultCommitsUnrevealedProgramOutput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Prizegiving Reveal completion: %v", err)
 	}
-	revealed, err := completeTransaction.ApplyPrizegivingResultAction(
+	revealed, err := completeTransaction.Program().ApplyPrizegivingResultAction(
 		producerContext,
 		PrizegivingResultActionParams{
 			EventID: event.ID, SessionID: ceremony.ID,
@@ -363,7 +363,7 @@ func TestTakePrizegivingResultCommitsUnrevealedProgramOutput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin Prizegiving Replay: %v", err)
 	}
-	replayed, err := replayTransaction.ApplyPrizegivingResultAction(
+	replayed, err := replayTransaction.Program().ApplyPrizegivingResultAction(
 		producerContext,
 		PrizegivingResultActionParams{
 			EventID: event.ID, SessionID: ceremony.ID,

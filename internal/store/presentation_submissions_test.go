@@ -150,7 +150,7 @@ func TestPresentationSubmitterAssignmentReplacementAndAccess(t *testing.T) {
 
 	for index := 1; index <= 2; index++ {
 		upload := beginSubmissionTestCommand(t, installation, ctx)
-		version, uploadErr := upload.SaveAttachmentVersion(
+		version, uploadErr := upload.Competition().SaveAttachmentVersion(
 			ctx,
 			SaveAttachmentVersionParams{
 				Authorization: UploadAuthorization{
@@ -171,7 +171,7 @@ func TestPresentationSubmitterAssignmentReplacementAndAccess(t *testing.T) {
 	}
 
 	wrongUpload := beginSubmissionTestCommand(t, installation, ctx)
-	_, err = wrongUpload.SaveAttachmentVersion(
+	_, err = wrongUpload.Competition().SaveAttachmentVersion(
 		ctx,
 		SaveAttachmentVersionParams{
 			Authorization: UploadAuthorization{

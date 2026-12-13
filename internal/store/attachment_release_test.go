@@ -135,7 +135,7 @@ func TestAttachmentReleasePolicyEligibilityHoldAndCue(t *testing.T) {
 		SaveX(fixtureContext)
 
 	configure := beginCommand(t, installationStore, producerContext)
-	configured, err := configure.ConfigureCompetitionAttachmentRelease(
+	configured, err := configure.Competition().ConfigureCompetitionAttachmentRelease(
 		producerContext,
 		ConfigureCompetitionAttachmentReleaseParams{
 			EventID: event.ID, SessionID: competition.ID,
@@ -166,7 +166,7 @@ func TestAttachmentReleasePolicyEligibilityHoldAndCue(t *testing.T) {
 		t.Fatalf("Event Release Cue preview = %+v", preview)
 	}
 	blocked := beginCommand(t, installationStore, producerContext)
-	if _, err = blocked.FireEventAttachmentReleaseCue(
+	if _, err = blocked.Competition().FireEventAttachmentReleaseCue(
 		producerContext, event.ID, 0, preview.Fingerprint, now,
 	); !errors.Is(err, ErrAttachmentReleaseCueBlocked) {
 		t.Fatalf("blocked Event Release Cue error = %v", err)
@@ -176,7 +176,7 @@ func TestAttachmentReleasePolicyEligibilityHoldAndCue(t *testing.T) {
 	}
 	unresolved.Update().SetResolutionRequired(false).SaveX(fixtureContext)
 	stale := beginCommand(t, installationStore, producerContext)
-	if _, err = stale.FireEventAttachmentReleaseCue(
+	if _, err = stale.Competition().FireEventAttachmentReleaseCue(
 		producerContext, event.ID, 0, preview.Fingerprint, now,
 	); !errors.Is(err, ErrAttachmentReleaseCuePreviewChanged) {
 		t.Fatalf("changed Event Release Cue preview error = %v", err)
@@ -191,7 +191,7 @@ func TestAttachmentReleasePolicyEligibilityHoldAndCue(t *testing.T) {
 		t.Fatalf("refreshed Event Release Cue preview = %+v, %v", preview, err)
 	}
 	cue := beginCommand(t, installationStore, producerContext)
-	fired, err := cue.FireEventAttachmentReleaseCue(
+	fired, err := cue.Competition().FireEventAttachmentReleaseCue(
 		producerContext, event.ID, 0, preview.Fingerprint, now,
 	)
 	if err != nil {
@@ -210,7 +210,7 @@ func TestAttachmentReleasePolicyEligibilityHoldAndCue(t *testing.T) {
 		t.Fatalf("preview repeated Event Release Cue: %v", err)
 	}
 	repeated := beginCommand(t, installationStore, producerContext)
-	replayed, err := repeated.FireEventAttachmentReleaseCue(
+	replayed, err := repeated.Competition().FireEventAttachmentReleaseCue(
 		producerContext, event.ID, 1, repeatedPreview.Fingerprint, now.Add(time.Minute),
 	)
 	if err != nil || replayed.Revision != fired.Revision || !replayed.CueAt.Equal(fired.CueAt) {
@@ -224,7 +224,7 @@ func TestAttachmentReleasePolicyEligibilityHoldAndCue(t *testing.T) {
 	}
 
 	hold := beginCommand(t, installationStore, producerContext)
-	held, err := hold.SetAttachmentVersionRelease(
+	held, err := hold.Competition().SetAttachmentVersionRelease(
 		producerContext,
 		SetAttachmentVersionReleaseParams{
 			EventID: event.ID, VersionID: publicVersion.ID,
@@ -241,7 +241,7 @@ func TestAttachmentReleasePolicyEligibilityHoldAndCue(t *testing.T) {
 		t.Fatalf("Version Release Hold did not disable public access: %+v", held)
 	}
 	lift := beginCommand(t, installationStore, producerContext)
-	if _, err = lift.SetAttachmentVersionRelease(
+	if _, err = lift.Competition().SetAttachmentVersionRelease(
 		producerContext,
 		SetAttachmentVersionReleaseParams{
 			EventID: event.ID, VersionID: publicVersion.ID,
@@ -254,7 +254,7 @@ func TestAttachmentReleasePolicyEligibilityHoldAndCue(t *testing.T) {
 		t.Fatalf("commit lifted Version Release Hold: %v", err)
 	}
 	entryLift := beginCommand(t, installationStore, producerContext)
-	if _, err = entryLift.SetCompetitionEntryReleaseHold(
+	if _, err = entryLift.Competition().SetCompetitionEntryReleaseHold(
 		producerContext,
 		SetCompetitionEntryReleaseHoldParams{
 			EventID: event.ID, SessionID: competition.ID, EntryID: disqualified.ID,

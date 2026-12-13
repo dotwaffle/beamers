@@ -105,7 +105,7 @@ func (installation *SQLite) LoadCompetitionEntryOrder(
 }
 
 // ConfigureCompetitionEntryOrder changes and previews the pre-live sequence.
-func (transaction *CommandTx) ConfigureCompetitionEntryOrder(
+func (view CompetitionTx) ConfigureCompetitionEntryOrder(
 	ctx context.Context,
 	params ConfigureEntryOrderParams,
 ) (EntryOrderState, error) {
@@ -113,7 +113,7 @@ func (transaction *CommandTx) ConfigureCompetitionEntryOrder(
 		return EntryOrderState{}, err
 	}
 
-	_, found, err := transaction.competitionConfiguration(ctx, params.EventID, params.SessionID)
+	_, found, err := view.tx.competitionConfiguration(ctx, params.EventID, params.SessionID)
 	if err != nil {
 		return EntryOrderState{}, err
 	}
@@ -123,7 +123,7 @@ func (transaction *CommandTx) ConfigureCompetitionEntryOrder(
 	if found.Lifecycle != session.LifecycleScheduled || !found.EntryOrderLockedAt.IsZero() {
 		return EntryOrderState{}, ErrEntryOrderLocked
 	}
-	entries, err := transaction.includedCompetitionEntries(ctx, params.SessionID)
+	entries, err := view.tx.includedCompetitionEntries(ctx, params.SessionID)
 	if err != nil {
 		return EntryOrderState{}, err
 	}
@@ -139,7 +139,7 @@ func (transaction *CommandTx) ConfigureCompetitionEntryOrder(
 	if err != nil {
 		return EntryOrderState{}, opaqueError("configure Competition Entry Order", err)
 	}
-	if supersedeErr := transaction.SupersedeCompetitionResultsDraft(
+	if supersedeErr := view.SupersedeCompetitionResultsDraft(
 		ctx, params.EventID, params.SessionID, params.Now,
 	); supersedeErr != nil {
 		return EntryOrderState{}, supersedeErr
@@ -149,15 +149,15 @@ func (transaction *CommandTx) ConfigureCompetitionEntryOrder(
 }
 
 // TakeCompetitionEntrySlide records presentation and freezes the first exact preview.
-func (transaction *CommandTx) TakeCompetitionEntrySlide(
+func (view CompetitionTx) TakeCompetitionEntrySlide(
 	ctx context.Context,
 	params TakeEntrySlideParams,
 ) (EntryOrderState, error) {
-	plan, err := transaction.planTakeCompetitionEntrySlide(ctx, params)
+	plan, err := view.tx.planTakeCompetitionEntrySlide(ctx, params)
 	if err != nil {
 		return EntryOrderState{}, err
 	}
-	return transaction.takeCompetitionEntrySlide(ctx, plan)
+	return view.tx.takeCompetitionEntrySlide(ctx, plan)
 }
 
 // entrySlidePlan is an Entry slide Take that passed every guard.
@@ -233,7 +233,7 @@ func (transaction *CommandTx) takeCompetitionEntrySlide(
 			Save(ctx); runErr != nil {
 			return EntryOrderState{}, opaqueError("capture Run Snapshot Entry Order", runErr)
 		}
-		if supersedeErr := transaction.SupersedeCompetitionResultsDraft(
+		if supersedeErr := transaction.Competition().SupersedeCompetitionResultsDraft(
 			ctx, params.EventID, params.SessionID, params.Now,
 		); supersedeErr != nil {
 			return EntryOrderState{}, supersedeErr

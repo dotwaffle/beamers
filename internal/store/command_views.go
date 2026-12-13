@@ -47,3 +47,15 @@ type SessionsTx struct{ tx *CommandTx }
 
 // Sessions returns the Sessions view of the command transaction.
 func (transaction *CommandTx) Sessions() SessionsTx { return SessionsTx{tx: transaction} }
+
+// CompetitionTx groups the commands that write Competitions, Entries, and Attachments.
+type CompetitionTx struct{ tx *CommandTx }
+
+// Competition returns the Competition view of the command transaction.
+func (transaction *CommandTx) Competition() CompetitionTx { return CompetitionTx{tx: transaction} }
+
+// ProgramTx groups the commands that write the Program channel and its items.
+type ProgramTx struct{ tx *CommandTx }
+
+// Program returns the Program view of the command transaction.
+func (transaction *CommandTx) Program() ProgramTx { return ProgramTx{tx: transaction} }

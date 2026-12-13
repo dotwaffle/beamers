@@ -390,7 +390,7 @@ func DisplayOverrideTargetScope(
 // repointing a Program Channel to different consuming Displays changes who may
 // operate it. A channel feeding no keyed Display resolves to no keys, which
 // only the Producer shortcut passes.
-func (transaction *CommandTx) ProgramChannelScope(
+func (view ProgramTx) ProgramChannelScope(
 	ctx context.Context,
 	eventID, sessionID int,
 ) (authz.Facts, error) {
@@ -399,7 +399,7 @@ func (transaction *CommandTx) ProgramChannelScope(
 	}
 
 	groupKeys, err := programChannelConsumingDisplayGroupKeys(
-		ctx, transaction.transaction.Client(), eventID, sessionID,
+		ctx, view.tx.transaction.Client(), eventID, sessionID,
 	)
 	if err != nil {
 		return authz.Facts{}, err

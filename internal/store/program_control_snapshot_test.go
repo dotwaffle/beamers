@@ -98,13 +98,13 @@ func TestProgramControlSnapshotGivesTheGuardsThatATakeAccepts(t *testing.T) {
 		EntryOrderFingerprint:      snapshot.EntryOrder.Fingerprint, Now: now,
 	}
 	err = checkInCommittedCommand(t, installation, ctx, func(command *CommandTx) error {
-		return command.CheckTakeProgramItem(ctx, take)
+		return command.Program().CheckTakeProgramItem(ctx, take)
 	})
 	if !errors.Is(err, ErrEntryOrderPreviewStale) {
 		t.Fatalf("Take with the guards of an older snapshot = %v, want %v", err, ErrEntryOrderPreviewStale)
 	}
 	err = checkInCommittedCommand(t, installation, ctx, func(command *CommandTx) error {
-		return command.CheckDeferCompetitionEntry(ctx, DeferCompetitionEntryParams{
+		return command.Program().CheckDeferCompetitionEntry(ctx, DeferCompetitionEntryParams{
 			EventID: event.ID, SessionID: competition.ID, EntryID: second.ID,
 			ExpectedEntryRevision:   snapshot.EntryRevisions[second.ID],
 			ExpectedProgramRevision: snapshot.Channel.Revision, Now: now,

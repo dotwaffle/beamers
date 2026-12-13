@@ -112,7 +112,7 @@ type SetAttachmentVersionReleaseParams struct {
 }
 
 // ConfigureEventAttachmentRelease changes the default release trigger.
-func (transaction *CommandTx) ConfigureEventAttachmentRelease(
+func (view CompetitionTx) ConfigureEventAttachmentRelease(
 	ctx context.Context,
 	params ConfigureEventAttachmentReleaseParams,
 ) (AttachmentReleaseConfiguration, error) {
@@ -126,7 +126,7 @@ func (transaction *CommandTx) ConfigureEventAttachmentRelease(
 	if params.CueSessionID > 0 && params.Policy != AttachmentReleaseOnEventCue {
 		return AttachmentReleaseConfiguration{}, ErrAttachmentReleasePolicy
 	}
-	found, err := transaction.transaction.Event.Query().
+	found, err := view.tx.transaction.Event.Query().
 		Where(event.IDEQ(params.EventID)).
 		Only(ctx)
 	if ent.IsNotFound(err) {
@@ -139,7 +139,7 @@ func (transaction *CommandTx) ConfigureEventAttachmentRelease(
 		return eventAttachmentRelease(found), ErrAttachmentReleaseRevision
 	}
 	if params.CueSessionID > 0 {
-		cueSession, queryErr := transaction.transaction.Session.Query().
+		cueSession, queryErr := view.tx.transaction.Session.Query().
 			Where(
 				session.IDEQ(params.CueSessionID),
 				session.EventIDEQ(params.EventID),
@@ -182,7 +182,7 @@ func (transaction *CommandTx) ConfigureEventAttachmentRelease(
 }
 
 // ConfigureCompetitionAttachmentRelease changes one Competition override.
-func (transaction *CommandTx) ConfigureCompetitionAttachmentRelease(
+func (view CompetitionTx) ConfigureCompetitionAttachmentRelease(
 	ctx context.Context,
 	params ConfigureCompetitionAttachmentReleaseParams,
 ) (CompetitionAttachmentReleaseConfiguration, error) {
@@ -193,7 +193,7 @@ func (transaction *CommandTx) ConfigureCompetitionAttachmentRelease(
 	if params.Override && !validAttachmentReleasePolicy(params.Policy) {
 		return CompetitionAttachmentReleaseConfiguration{}, ErrAttachmentReleasePolicy
 	}
-	found, err := transaction.transaction.Session.Query().
+	found, err := view.tx.transaction.Session.Query().
 		Where(session.IDEQ(params.SessionID), session.EventIDEQ(params.EventID)).
 		Only(ctx)
 	if ent.IsNotFound(err) {
@@ -236,7 +236,7 @@ func (transaction *CommandTx) ConfigureCompetitionAttachmentRelease(
 }
 
 // FireEventAttachmentReleaseCue releases cue-governed files after resolution.
-func (transaction *CommandTx) FireEventAttachmentReleaseCue(
+func (view CompetitionTx) FireEventAttachmentReleaseCue(
 	ctx context.Context,
 	eventID, expectedRevision int,
 	previewFingerprint string,
@@ -246,7 +246,7 @@ func (transaction *CommandTx) FireEventAttachmentReleaseCue(
 		return AttachmentReleaseConfiguration{}, err
 	}
 
-	found, err := transaction.transaction.Event.Query().Where(event.IDEQ(eventID)).Only(ctx)
+	found, err := view.tx.transaction.Event.Query().Where(event.IDEQ(eventID)).Only(ctx)
 	if ent.IsNotFound(err) {
 		return AttachmentReleaseConfiguration{}, ErrUploadTargetNotFound
 	}
@@ -257,7 +257,7 @@ func (transaction *CommandTx) FireEventAttachmentReleaseCue(
 		return eventAttachmentRelease(found), ErrAttachmentReleaseRevision
 	}
 	preview, err := attachmentReleaseCuePreview(
-		ctx, transaction.transaction.Client(), eventID,
+		ctx, view.tx.transaction.Client(), eventID,
 	)
 	if err != nil {
 		return AttachmentReleaseConfiguration{}, err
@@ -433,7 +433,7 @@ func (transaction *CommandTx) fireBoundAttachmentReleaseCue(
 }
 
 // SetAttachmentVersionRelease changes a hold without changing eligibility or Final.
-func (transaction *CommandTx) SetAttachmentVersionRelease(
+func (view CompetitionTx) SetAttachmentVersionRelease(
 	ctx context.Context,
 	params SetAttachmentVersionReleaseParams,
 ) (AttachmentVersion, error) {
@@ -441,7 +441,7 @@ func (transaction *CommandTx) SetAttachmentVersionRelease(
 		return AttachmentVersion{}, err
 	}
 
-	version, err := transaction.transaction.AttachmentVersion.Query().
+	version, err := view.tx.transaction.AttachmentVersion.Query().
 		Where(attachmentversion.IDEQ(params.VersionID)).
 		WithAttachment().
 		Only(ctx)

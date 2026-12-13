@@ -696,12 +696,12 @@ func (transaction *CommandTx) LoadCompetitionResultsReviewState(
 
 // SupersedeCompetitionResultsDraft clones the current Draft into a new,
 // non-Ready revision after a relevant Competition fact changes.
-func (transaction *CommandTx) SupersedeCompetitionResultsDraft(
+func (view CompetitionTx) SupersedeCompetitionResultsDraft(
 	ctx context.Context,
 	eventID, sessionID int,
 	now time.Time,
 ) error {
-	client := transaction.transaction.Client()
+	client := view.tx.transaction.Client()
 	current, err := client.CompetitionResultsDraft.Query().
 		Where(
 			competitionresultsdraft.EventIDEQ(eventID),
@@ -732,7 +732,7 @@ func (transaction *CommandTx) SupersedeCompetitionResultsDraft(
 		standings = append(standings, CompetitionResultStandingInput(standing))
 	}
 	awards := append([]CompetitionAwardInput(nil), found.Awards...)
-	_, err = transaction.SaveCompetitionResultsDraft(
+	_, err = view.tx.SaveCompetitionResultsDraft(
 		ctx,
 		SaveCompetitionResultsDraftParams{
 			EventID: eventID, SessionID: sessionID,

@@ -121,7 +121,7 @@ func TestCompetitionEntryReplayDeferAndResolution(t *testing.T) {
 
 	third = client.CompetitionEntry.GetX(fixtureContext, third.ID)
 	failure := beginCommand(t, installation, operatorContext)
-	thirdFailure, err := failure.RecordCompetitionTechnicalFailure(
+	thirdFailure, err := failure.Competition().RecordCompetitionTechnicalFailure(
 		operatorContext,
 		TechnicalFailureParams{
 			EventID: event.ID, SessionID: competition.ID, EntryID: third.ID,
@@ -274,7 +274,7 @@ func takeProgramItem(
 ) ProgramChannelState {
 	t.Helper()
 	command := beginCommand(t, installation, ctx)
-	state, err := command.TakeProgramItem(ctx, params)
+	state, err := command.Program().TakeProgramItem(ctx, params)
 	if err != nil {
 		t.Fatalf("Take Program Item: %v", err)
 	}
@@ -292,7 +292,7 @@ func deferCompetitionEntry(
 ) CompetitionEntry {
 	t.Helper()
 	command := beginCommand(t, installation, ctx)
-	entry, err := command.DeferCompetitionEntry(ctx, params)
+	entry, err := command.Program().DeferCompetitionEntry(ctx, params)
 	if err != nil {
 		t.Fatalf("Defer Competition Entry: %v", err)
 	}
@@ -310,7 +310,7 @@ func resolveCompetitionEntry(
 ) CompetitionEntry {
 	t.Helper()
 	command := beginCommand(t, installation, ctx)
-	entry, err := command.ResolveCompetitionEntry(ctx, params)
+	entry, err := command.Competition().ResolveCompetitionEntry(ctx, params)
 	if err != nil {
 		t.Fatalf("Resolve Competition Entry: %v", err)
 	}
