@@ -367,3 +367,15 @@ func TestDiscardRestoresATimeFactAcrossPublishCycles(t *testing.T) {
 	harness.publish()
 	harness.check("Publish after Discard T4", "T3", "T3")
 }
+
+// TestRevertRequiresCurrentEvidence pins that Revert refuses a change whose
+// fact has no Effective or Published change, and leaves the Draft as it is.
+func TestRevertRequiresCurrentEvidence(t *testing.T) {
+	harness := newLocationNameHarness(t)
+	changeB := harness.set("B")
+	harness.discard(changeB)
+	if _, err := harness.history("revert", changeB); err == nil {
+		t.Fatal("Revert of a change without current evidence succeeded")
+	}
+	harness.check("refused Revert", "A", "A")
+}

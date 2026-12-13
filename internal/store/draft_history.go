@@ -96,7 +96,12 @@ func (transaction *CommandTx) changeDraftHistory(ctx context.Context, params Dra
 		if err = json.Unmarshal([]byte(change.PayloadJSON), &evidence); err != nil || len(evidence.Before) == 0 || string(evidence.Before) == "null" {
 			return EditDraftResult{}, ErrDraftChangeIrreversible
 		}
-		currentFact, currentErr := transaction.currentDraftFact(ctx, change)
+		if currentErr := transaction.requireCurrentDraftEvidence(ctx, change); currentErr != nil {
+			return EditDraftResult{}, currentErr
+		}
+		// The inverse records the value that the Draft holds now, which a
+		// Live Detail Correction can have set without Effective evidence.
+		currentFact, currentErr := transaction.draftFacts().value(ctx, change.TargetType, change.TargetID, change.FactKey)
 		if currentErr != nil {
 			return EditDraftResult{}, currentErr
 		}
@@ -381,25 +386,135 @@ func (facts rundownDraftFacts) creationValue(creation *ent.DraftChange, factKey 
 	return encoded, nil
 }
 
-func (transaction *CommandTx) currentDraftFact(ctx context.Context, selected *ent.DraftChange) (json.RawMessage, error) {
-	current, err := transaction.transaction.DraftChange.Query().Where(
+// requireCurrentDraftEvidence refuses a history operation on a fact that
+// has no Effective or Published change.
+func (transaction *CommandTx) requireCurrentDraftEvidence(ctx context.Context, selected *ent.DraftChange) error {
+	exists, err := transaction.transaction.DraftChange.Query().Where(
 		draftchange.EventIDEQ(selected.EventID), draftchange.TargetTypeEQ(selected.TargetType),
 		draftchange.TargetIDEQ(selected.TargetID), draftchange.FactKeyEQ(selected.FactKey),
 		draftchange.StatusIn(draftchange.StatusEffective, draftchange.StatusPublished),
-	).Order(ent.Desc(draftchange.FieldRevision), ent.Desc(draftchange.FieldID)).First(ctx)
-	if ent.IsNotFound(err) {
-		return nil, errors.New("draft fact has no current evidence")
+	).Exist(ctx)
+	if err != nil {
+		return opaqueError("load current Draft fact evidence", err)
+	}
+	if !exists {
+		return errors.New("draft fact has no current evidence")
+	}
+	return nil
+}
+
+// value returns the materialized Draft value of one fact, encoded as a
+// Draft edit records it.
+func (facts rundownDraftFacts) value(ctx context.Context, targetType string, targetID int, factKey string) (json.RawMessage, error) {
+	if err := facts.validate(targetType, factKey); err != nil {
+		return nil, err
+	}
+	client := facts.transaction.transaction
+	var value any
+	switch targetType {
+	case draftTargetLocation:
+		state, err := client.Location.Query().Where(location.IDEQ(targetID)).QueryDraft().Only(ctx)
+		if err != nil {
+			return nil, ErrDraftReference
+		}
+		value = state.Name
+	case draftTargetTrack:
+		state, err := client.Track.Query().Where(track.IDEQ(targetID)).QueryDraft().Only(ctx)
+		if err != nil {
+			return nil, ErrDraftReference
+		}
+		value = state.Name
+	case draftTargetLane:
+		state, err := client.Lane.Query().Where(lane.IDEQ(targetID)).QueryDraft().Only(ctx)
+		if err != nil {
+			return nil, ErrDraftReference
+		}
+		switch factKey {
+		case draftFactName:
+			value = state.Name
+		case draftFactLocation:
+			value = state.LocationID
+		}
+	case draftTargetSession:
+		state, err := client.Session.Query().Where(session.IDEQ(targetID)).QueryDraft().Only(ctx)
+		if err != nil {
+			return nil, ErrDraftReference
+		}
+		value, err = sessionDraftValue(ctx, state, factKey)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if value == nil {
+		return nil, errors.New("unsupported current Draft fact")
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return nil, errors.New("encode current Draft fact")
+	}
+	return encoded, nil
+}
+
+// sessionDraftValue returns one fact of a Session Draft with the Go type
+// that a Draft edit records for it.
+func sessionDraftValue(ctx context.Context, state *ent.SessionDraft, factKey string) (any, error) {
+	family, encodedID, membership := strings.Cut(factKey, ":")
+	var ids []int
+	var err error
+	switch family {
+	case draftFactLanes:
+		ids, err = state.QueryLanes().IDs(ctx)
+	case draftFactLocations:
+		ids, err = state.QueryLocations().IDs(ctx)
+	case draftFactTracks:
+		ids, err = state.QueryTracks().IDs(ctx)
 	}
 	if err != nil {
-		return nil, opaqueError("load current Draft fact evidence", err)
+		return nil, opaqueError("load Session Draft memberships", err)
 	}
-	var evidence struct {
-		After json.RawMessage `json:"after"`
+	if membership {
+		id, parseErr := strconv.Atoi(encodedID)
+		if parseErr != nil {
+			return nil, errors.New("decode Draft membership fact key")
+		}
+		return slices.Contains(ids, id), nil
 	}
-	if err = json.Unmarshal([]byte(current.PayloadJSON), &evidence); err != nil {
-		return nil, errors.New("decode current Draft fact evidence")
+	switch factKey {
+	case draftFactLanes, draftFactLocations, draftFactTracks:
+		return ids, nil
+	case draftFactTitle:
+		return state.Title, nil
+	case draftFactSpeaker:
+		return state.Speaker, nil
+	case draftFactType:
+		return string(state.Type), nil
+	case draftFactAudienceVisibility:
+		return string(state.AudienceVisibility), nil
+	case draftFactPublicDetails:
+		return state.PublicDetails, nil
+	case draftFactCrewNotes:
+		return state.CrewNotes, nil
+	case draftFactPlannedStart:
+		return state.PlannedStart, nil
+	case draftFactPlannedEnd:
+		return state.PlannedEnd, nil
+	case draftFactTimingPolicy:
+		return string(state.TimingPolicy), nil
+	case draftFactMinimumDuration:
+		return state.MinimumDurationSeconds, nil
+	case draftFactStartBoundary:
+		return string(state.StartBoundary), nil
+	case draftFactEndBoundary:
+		return string(state.EndBoundary), nil
+	case "upload_deadline":
+		return state.UploadDeadline, nil
+	case "submission_deadline":
+		return state.SubmissionDeadline, nil
+	case "entry_default_disposition":
+		return string(state.EntryDefaultDisposition), nil
+	default:
+		return nil, errors.New("unsupported current Session Draft fact")
 	}
-	return evidence.After, nil
 }
 
 func (facts rundownDraftFacts) apply(ctx context.Context, targetType string, targetID int, factKey string, encoded json.RawMessage) error {
