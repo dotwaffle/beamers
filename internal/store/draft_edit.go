@@ -342,38 +342,68 @@ func (transaction *CommandTx) validateSessionDraftConfigurations(
 		if err != nil {
 			return opaqueError("validate Session Draft configuration", err)
 		}
-		prospectiveType := string(state.Type)
-		prospectiveUploadDeadline := state.UploadDeadline
-		prospectiveDeadline := state.SubmissionDeadline
-		prospectiveDefault := string(state.EntryDefaultDisposition)
+		prospective := sessionDraftConfigurationOf(state)
 		for _, selected := range input.UpdateFields {
 			switch selected {
 			case "type":
-				prospectiveType = input.Type
+				prospective.sessionType = input.Type
 			case "upload_deadline":
-				prospectiveUploadDeadline = input.UploadDeadline
+				prospective.uploadDeadline = input.UploadDeadline
 			case "submission_deadline":
-				prospectiveDeadline = input.SubmissionDeadline
+				prospective.submissionDeadline = input.SubmissionDeadline
 			case "entry_default_disposition":
-				prospectiveDefault = input.EntryDefaultDisposition
+				prospective.entryDefaultDisposition = input.EntryDefaultDisposition
 			}
 		}
-		if prospectiveType == "Presentation" {
-			if !prospectiveDeadline.IsZero() || prospectiveDefault != "" {
-				return ErrDraftReference
-			}
-		} else if !prospectiveUploadDeadline.IsZero() {
+		if err := prospective.validate(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sessionDraftConfiguration holds the Session Draft facts that the Session
+// type constrains.
+type sessionDraftConfiguration struct {
+	sessionType                        string
+	uploadDeadline, submissionDeadline time.Time
+	entryDefaultDisposition            string
+}
+
+func sessionDraftConfigurationOf(state *ent.SessionDraft) sessionDraftConfiguration {
+	return sessionDraftConfiguration{
+		sessionType:    string(state.Type),
+		uploadDeadline: state.UploadDeadline, submissionDeadline: state.SubmissionDeadline,
+		entryDefaultDisposition: string(state.EntryDefaultDisposition),
+	}
+}
+
+// validate refuses a configuration that the Session type does not allow:
+// only a Presentation has an upload deadline, and only a Competition has a
+// submission deadline, which it requires, and an Entry default.
+func (configuration sessionDraftConfiguration) validate() error {
+	deadline, entryDefault := configuration.submissionDeadline, configuration.entryDefaultDisposition
+	if configuration.sessionType == "Presentation" {
+		if !deadline.IsZero() || entryDefault != "" {
 			return ErrDraftReference
 		}
-		if prospectiveType == "Competition" {
-			if prospectiveDeadline.IsZero() ||
-				(prospectiveDefault != "" && prospectiveDefault != "Pending" && prospectiveDefault != "Included") {
-				return ErrDraftReference
-			}
-		} else if prospectiveType != "Presentation" &&
-			(!prospectiveDeadline.IsZero() || prospectiveDefault != "") {
+	} else if !configuration.uploadDeadline.IsZero() {
+		return ErrDraftReference
+	}
+	if configuration.sessionType == "Competition" {
+		if deadline.IsZero() || (entryDefault != "" && entryDefault != "Pending" && entryDefault != "Included") {
 			return ErrDraftReference
 		}
+	} else if configuration.sessionType != "Presentation" && (!deadline.IsZero() || entryDefault != "") {
+		return ErrDraftReference
+	}
+	return nil
+}
+
+// requireSessionDraftLane refuses a Session Draft without a Lane.
+func requireSessionDraftLane(laneCount int) error {
+	if laneCount == 0 {
+		return ErrDraftReference
 	}
 	return nil
 }
@@ -891,8 +921,8 @@ func (transaction *CommandTx) updateSessionMemberships(
 			results = append(results, draftChangeResult(change))
 		}
 	}
-	if laneCount == 0 {
-		return nil, ErrDraftReference
+	if err := requireSessionDraftLane(laneCount); err != nil {
+		return nil, err
 	}
 	return results, nil
 }

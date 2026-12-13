@@ -89,7 +89,11 @@ func (transaction *CommandTx) changeDraftHistory(ctx context.Context, params Dra
 		return EditDraftResult{}, opaqueError("record Draft history edit", err)
 	}
 	result := EditDraftResult{DraftRevision: nextRevision}
+	sessionIDs := make(map[int]struct{})
 	for _, change := range changes {
+		if change.TargetType == draftTargetSession {
+			sessionIDs[change.TargetID] = struct{}{}
+		}
 		var evidence struct {
 			Before json.RawMessage `json:"before"`
 			After  json.RawMessage `json:"after"`
@@ -143,7 +147,29 @@ func (transaction *CommandTx) changeDraftHistory(ctx context.Context, params Dra
 		}
 		result.Changes = append(result.Changes, draftChangeResult(inverse))
 	}
+	for sessionID := range sessionIDs {
+		if validationErr := transaction.validateSessionDraft(ctx, sessionID); validationErr != nil {
+			return EditDraftResult{}, validationErr
+		}
+	}
 	return result, nil
+}
+
+// validateSessionDraft refuses a Session Draft that a Draft edit would
+// refuse to make, with the error that the edit gives.
+func (transaction *CommandTx) validateSessionDraft(ctx context.Context, sessionID int) error {
+	state, err := transaction.transaction.SessionDraft.Query().Where(sessiondraft.SessionIDEQ(sessionID)).Only(ctx)
+	if err != nil {
+		return opaqueError("load restored Session Draft", err)
+	}
+	if configurationErr := sessionDraftConfigurationOf(state).validate(); configurationErr != nil {
+		return configurationErr
+	}
+	laneCount, err := state.QueryLanes().Count(ctx)
+	if err != nil {
+		return opaqueError("count restored Session Draft Lanes", err)
+	}
+	return requireSessionDraftLane(laneCount)
 }
 
 func (transaction *CommandTx) restoreMembershipDependency(ctx context.Context, inverse *ent.DraftChange, restored json.RawMessage) error {

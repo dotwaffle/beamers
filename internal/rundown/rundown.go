@@ -305,9 +305,7 @@ func (commands *Commands) EditDraft(
 			}
 			stored, editErr := transaction.EditDraft(actor.Context(ctx), EditDraftParams(actor.ID, normalized, identity.Now))
 			if errors.Is(editErr, store.ErrDraftReference) {
-				return editDraftRejection(rejection{
-					Code: "validation", Field: "references", Message: "must identify Draft structure in this Event",
-				})
+				return editDraftRejection(draftReferenceRejection)
 			}
 			if errors.Is(editErr, ErrDraftRevisionConflict) {
 				var conflict *store.DraftRevisionConflictError
@@ -330,6 +328,12 @@ func (commands *Commands) EditDraft(
 			return command.Success(result, string(encoded)), nil
 		},
 	})
+}
+
+// draftReferenceRejection is the refusal of a Draft that references
+// unknown structure or that the Session type does not allow.
+var draftReferenceRejection = rejection{
+	Code: "validation", Field: "references", Message: "must identify Draft structure in this Event",
 }
 
 func editDraftRejection(rejected rejection) (command.Execution[EditDraftResult], error) {
