@@ -15,6 +15,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/authz"
 	"github.com/dotwaffle/beamers/internal/command"
+	"github.com/dotwaffle/beamers/internal/sessionrules"
 	"github.com/dotwaffle/beamers/internal/store"
 )
 
@@ -419,6 +420,9 @@ func ValidateEditDraft(input EditDraftInput) (EditDraftInput, error) {
 	}
 	for index := range input.Lanes {
 		input.Lanes[index].Name = strings.TrimSpace(input.Lanes[index].Name)
+		if input.Lanes[index].Location.ID < 0 {
+			return EditDraftInput{}, invalid("lanes.location", "must contain exactly one stable ID or batch-local reference")
+		}
 		if err := validateUpdateFields("lanes", input.Lanes[index].ID, input.Lanes[index].UpdateFields, store.RundownDraftUpdateFields("Lane")...); err != nil {
 			return EditDraftInput{}, err
 		}
@@ -437,6 +441,9 @@ func ValidateEditDraft(input EditDraftInput) (EditDraftInput, error) {
 	sessionRefs := make(map[string]struct{}, len(input.Sessions))
 	for index := range input.Sessions {
 		item := &input.Sessions[index]
+		if item.ID < 0 {
+			return EditDraftInput{}, invalid("sessions.id", "must not be negative")
+		}
 		if item.ID == 0 {
 			if err := validateRef("sessions.ref", item.Ref, sessionRefs); err != nil {
 				return EditDraftInput{}, err
@@ -452,45 +459,12 @@ func ValidateEditDraft(input EditDraftInput) (EditDraftInput, error) {
 		item.Title = strings.TrimSpace(item.Title)
 		item.Speaker = strings.TrimSpace(item.Speaker)
 		if item.ID == 0 {
-			if err := ValidateSessionScalars(*item); err != nil {
+			if err := validateSessionCreation(*item, input.Lanes); err != nil {
 				return EditDraftInput{}, err
 			}
-		} else if contains(item.UpdateFields, "title") && !validText(item.Title, 200) {
-			return EditDraftInput{}, invalid("sessions.title", "must be 1 to 200 characters without control characters")
 		}
-		if (item.ID == 0 || contains(item.UpdateFields, "speaker")) && utf8.RuneCountInString(item.Speaker) > 200 {
-			return EditDraftInput{}, invalid("sessions.speaker", "must not exceed 200 characters")
-		}
-		if item.ID > 0 && contains(item.UpdateFields, "public_details") && utf8.RuneCountInString(item.PublicDetails) > 10000 {
-			return EditDraftInput{}, invalid("sessions.public_details", "must not exceed 10000 characters")
-		}
-		if item.ID > 0 && contains(item.UpdateFields, "crew_notes") && utf8.RuneCountInString(item.CrewNotes) > 10000 {
-			return EditDraftInput{}, invalid("sessions.crew_notes", "must not exceed 10000 characters")
-		}
-		if item.ID > 0 && contains(item.UpdateFields, "type") && !validSessionType(item.Type) {
-			return EditDraftInput{}, invalid("sessions.type", "must be a supported version-one Session type")
-		}
-		if item.ID > 0 && contains(item.UpdateFields, "audience_visibility") && item.AudienceVisibility != AudiencePublic && item.AudienceVisibility != AudienceCrewOnly {
-			return EditDraftInput{}, invalid("sessions.audience_visibility", "must be Public or CrewOnly")
-		}
-		if item.ID > 0 && contains(item.UpdateFields, "timing_policy") && item.TimingPolicy != TimingFixedEnd && item.TimingPolicy != TimingFixedDuration && item.TimingPolicy != TimingManualEnd {
-			return EditDraftInput{}, invalid("sessions.timing_policy", "must be FixedEnd, FixedDuration, or ManualEnd")
-		}
-		if item.ID > 0 && contains(item.UpdateFields, "start_boundary") && !validBoundary(item.StartBoundary) {
-			return EditDraftInput{}, invalid("sessions.start_boundary", "must be Hard or Soft")
-		}
-		if item.ID > 0 && contains(item.UpdateFields, "end_boundary") && !validBoundary(item.EndBoundary) {
-			return EditDraftInput{}, invalid("sessions.end_boundary", "must be Hard or Soft")
-		}
-		if item.ID > 0 && contains(item.UpdateFields, "minimum_duration") && item.MinimumDuration < 0 {
-			return EditDraftInput{}, invalid("sessions.minimum_duration", "must not be negative")
-		}
-		if item.ID > 0 && contains(item.UpdateFields, "entry_default_disposition") &&
-			item.EntryDefault != "" && !validEntryDefault(item.EntryDefault) {
-			return EditDraftInput{}, invalid("sessions.entry_default_disposition", "must be Pending or Included")
-		}
-		if item.ID == 0 && len(item.Lanes) == 0 {
-			return EditDraftInput{}, invalid("sessions.lanes", "must include at least one Lane")
+		if err := validateSessionUpdateFields(*item); err != nil {
+			return EditDraftInput{}, err
 		}
 		for _, target := range item.Lanes {
 			if err := validateTarget("sessions.lanes", target, laneRefs); err != nil {
@@ -555,53 +529,140 @@ func validateMembershipOperations(field string, additions, removals []TargetRef)
 	return nil
 }
 
-// ValidateSessionScalars applies the authoritative invariants shared by Draft
-// input and persisted Published Session state.
+// ValidateSessionScalars applies the scalar Session rules to one Session
+// and returns the first violation as a ValidationError. Import previews
+// and Draft creations use it, so their answers name the same field as
+// before the rules moved to package sessionrules.
 func ValidateSessionScalars(item SessionDraftInput) error {
-	if !validText(item.Title, 200) {
-		return invalid("sessions.title", "must be 1 to 200 characters without control characters")
-	}
-	if !validSessionType(item.Type) {
-		return invalid("sessions.type", "must be a supported version-one Session type")
-	}
-	if item.AudienceVisibility != AudiencePublic && item.AudienceVisibility != AudienceCrewOnly {
-		return invalid("sessions.audience_visibility", "must be Public or CrewOnly")
-	}
-	if item.PlannedStart.IsZero() || !item.PlannedEnd.After(item.PlannedStart) {
-		return invalid("sessions.planned_end", "must be after planned_start")
-	}
-	if item.TimingPolicy != TimingFixedEnd && item.TimingPolicy != TimingFixedDuration && item.TimingPolicy != TimingManualEnd {
-		return invalid("sessions.timing_policy", "must be FixedEnd, FixedDuration, or ManualEnd")
-	}
-	if item.MinimumDuration < 0 || item.MinimumDuration > item.PlannedEnd.Sub(item.PlannedStart) {
-		return invalid("sessions.minimum_duration", "must fit within Planned Time")
-	}
-	if !validBoundary(item.StartBoundary) || !validBoundary(item.EndBoundary) {
-		return invalid("sessions.boundary", "must be Hard or Soft")
-	}
-	if item.Type == SessionPresentation {
-		if !item.SubmissionDeadline.IsZero() || item.EntryDefault != "" {
-			return invalid("sessions.submission_deadline", "is only valid for a Competition")
-		}
-	} else if !item.UploadDeadline.IsZero() {
-		return invalid("sessions.upload_deadline", "is only valid for a Presentation")
-	}
-	if item.Type == SessionCompetition {
-		if item.SubmissionDeadline.IsZero() {
-			return invalid("sessions.submission_deadline", "is required for a Competition")
-		}
-		if item.EntryDefault != "" && !validEntryDefault(item.EntryDefault) {
-			return invalid("sessions.entry_default_disposition", "must be Pending or Included")
-		}
-	} else if item.Type != SessionPresentation &&
-		(!item.SubmissionDeadline.IsZero() || item.EntryDefault != "") {
-		return invalid("sessions.submission_deadline", "is only valid for a Competition")
+	if violations := sessionrules.ValidateScalars(sessionRulesInput(item)); len(violations) > 0 {
+		return violationError(violations[0])
 	}
 	return nil
 }
 
-func validEntryDefault(value EntryDisposition) bool {
-	return value == EntryPending || value == EntryIncluded
+// sessionRulesInput converts a Session Draft input to the facts that the
+// rules read, without memberships.
+func sessionRulesInput(item SessionDraftInput) sessionrules.Session {
+	return sessionrules.Session{
+		Title: item.Title, Speaker: item.Speaker, Type: string(item.Type),
+		AudienceVisibility: string(item.AudienceVisibility),
+		PublicDetails:      item.PublicDetails, CrewNotes: item.CrewNotes,
+		PlannedStart: item.PlannedStart, PlannedEnd: item.PlannedEnd,
+		TimingPolicy:    string(item.TimingPolicy),
+		MinimumDuration: item.MinimumDuration,
+		StartBoundary:   string(item.StartBoundary), EndBoundary: string(item.EndBoundary),
+		UploadDeadline: item.UploadDeadline, SubmissionDeadline: item.SubmissionDeadline,
+		EntryDefault: string(item.EntryDefault),
+	}
+}
+
+// validateSessionCreation applies every Session rule to a creation. The
+// Lane count is the number of distinct Lanes. Without an explicit
+// Location the store infers one from each Lane, and every Lane has a
+// Location, so each distinct Lane Location counts once.
+func validateSessionCreation(item SessionDraftInput, lanes []LaneDraftInput) error {
+	session := sessionRulesInput(item)
+	session.LaneCount = len(distinctTargets(item.Lanes))
+	session.LocationCount = len(distinctTargets(item.Locations))
+	if session.LocationCount == 0 {
+		session.LocationCount = len(inferredLocations(item.Lanes, lanes))
+	}
+	if violations := sessionrules.Validate(session); len(violations) > 0 {
+		return violationError(violations[0])
+	}
+	return nil
+}
+
+// inferredLocations returns a key for the Location of each Lane. A Lane
+// that the edit creates names its Location target. An existing Lane names
+// itself, because only the store knows its Location.
+func inferredLocations(targets []TargetRef, lanes []LaneDraftInput) map[string]struct{} {
+	created := make(map[string]TargetRef, len(lanes))
+	for _, lane := range lanes {
+		if lane.ID == 0 {
+			created[lane.Ref] = lane.Location
+		}
+	}
+	keys := make(map[string]struct{}, len(targets))
+	for _, target := range targets {
+		if location, exists := created[target.Ref]; target.Ref != "" && exists {
+			keys["location:"+targetKey(location)] = struct{}{}
+			continue
+		}
+		keys["lane:"+targetKey(target)] = struct{}{}
+	}
+	return keys
+}
+
+func distinctTargets(targets []TargetRef) map[string]struct{} {
+	keys := make(map[string]struct{}, len(targets))
+	for _, target := range targets {
+		keys[targetKey(target)] = struct{}{}
+	}
+	return keys
+}
+
+func targetKey(target TargetRef) string {
+	if target.ID != 0 {
+		return strconv.Itoa(target.ID)
+	}
+	return "ref:" + target.Ref
+}
+
+// validateSessionUpdateFields applies the single-field rules to each fact
+// that an update selects. The store applies the whole rule set to the
+// Session that the update makes.
+func validateSessionUpdateFields(item SessionDraftInput) error {
+	if item.ID <= 0 {
+		return nil
+	}
+	checks := []struct {
+		field, name, message string
+		valid                bool
+	}{
+		{"title", "sessions.title", "must be 1 to 200 characters without control characters", sessionrules.ValidTitle(item.Title)},
+		{"speaker", "sessions.speaker", "must not exceed 200 characters", sessionrules.ValidSpeaker(item.Speaker)},
+		{"public_details", "sessions.public_details", "must not exceed 10000 characters", sessionrules.ValidPublicDetails(item.PublicDetails)},
+		{"crew_notes", "sessions.crew_notes", "must not exceed 10000 characters", sessionrules.ValidCrewNotes(item.CrewNotes)},
+		{"type", "sessions.type", "must be a supported version-one Session type", sessionrules.ValidType(string(item.Type))},
+		{"audience_visibility", "sessions.audience_visibility", "must be Public or CrewOnly", sessionrules.ValidAudienceVisibility(string(item.AudienceVisibility))},
+		{"timing_policy", "sessions.timing_policy", "must be FixedEnd, FixedDuration, or ManualEnd", sessionrules.ValidTimingPolicy(string(item.TimingPolicy))},
+		{"start_boundary", "sessions.start_boundary", "must be Hard or Soft", sessionrules.ValidBoundary(string(item.StartBoundary))},
+		{"end_boundary", "sessions.end_boundary", "must be Hard or Soft", sessionrules.ValidBoundary(string(item.EndBoundary))},
+		{"minimum_duration", "sessions.minimum_duration", "must not be negative", item.MinimumDuration >= 0},
+		{
+			"entry_default_disposition", "sessions.entry_default_disposition", "must be Pending or Included",
+			item.EntryDefault == "" || sessionrules.ValidEntryDefault(string(item.EntryDefault)),
+		},
+	}
+	for _, check := range checks {
+		if contains(item.UpdateFields, check.field) && !check.valid {
+			return invalid(check.name, check.message)
+		}
+	}
+	return nil
+}
+
+// ruleFields names the input field of each rule whose field is not its
+// first fact.
+var ruleFields = map[string]string{
+	sessionrules.RuleBoundary:         "sessions.boundary",
+	sessionrules.RuleCompetitionFacts: "sessions.submission_deadline",
+}
+
+// violationField returns the input field that a violation names.
+func violationField(violation sessionrules.Violation) string {
+	if field, named := ruleFields[violation.Rule]; named {
+		return field
+	}
+	if len(violation.Facts) == 0 {
+		return "sessions"
+	}
+	return "sessions." + violation.Facts[0]
+}
+
+func violationError(violation sessionrules.Violation) error {
+	return &ValidationError{Field: violationField(violation), Message: violation.Message}
 }
 
 func validateNamedRefs[T any](
@@ -612,6 +673,9 @@ func validateNamedRefs[T any](
 	refs := make(map[string]struct{}, len(items))
 	for _, item := range items {
 		id, ref, name, updateFields := values(item)
+		if id < 0 {
+			return nil, invalid(field+".id", "must not be negative")
+		}
 		if id == 0 {
 			if err := validateRef(field+".ref", ref, refs); err != nil {
 				return nil, err
@@ -665,7 +729,7 @@ func validateRef(field, ref string, seen map[string]struct{}) error {
 }
 
 func validateTarget(field string, target TargetRef, local map[string]struct{}) error {
-	if (target.ID > 0) == (target.Ref != "") {
+	if target.ID < 0 || (target.ID > 0) == (target.Ref != "") {
 		return invalid(field, "must contain exactly one stable ID or batch-local reference")
 	}
 	if target.Ref != "" {
@@ -686,20 +750,6 @@ func validText(value string, maximum int) bool {
 		}
 	}
 	return true
-}
-
-func validSessionType(value SessionType) bool {
-	switch value {
-	case SessionPresentation, SessionCompetition, SessionBreak, SessionActivity,
-		SessionCeremony, SessionPerformance, SessionHold:
-		return true
-	default:
-		return false
-	}
-}
-
-func validBoundary(value Boundary) bool {
-	return value == BoundaryHard || value == BoundarySoft
 }
 
 func invalid(field, message string) error {

@@ -15,6 +15,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/authz"
 	"github.com/dotwaffle/beamers/internal/command"
 	"github.com/dotwaffle/beamers/internal/results"
+	"github.com/dotwaffle/beamers/internal/sessionrules"
 	"github.com/dotwaffle/beamers/internal/sessiontarget"
 	"github.com/dotwaffle/beamers/internal/store"
 	"github.com/dotwaffle/beamers/internal/timingripple"
@@ -896,13 +897,13 @@ func validateLiveDetailFields(input CorrectLiveDetailsInput) error {
 		}
 		seen[field] = struct{}{}
 	}
-	if slices.Contains(input.UpdateFields, "title") && (input.Title == "" || utf8.RuneCountInString(input.Title) > 200) {
+	if slices.Contains(input.UpdateFields, "title") && !sessionrules.ValidTitle(input.Title) {
 		return ErrLiveDetailFields
 	}
-	if slices.Contains(input.UpdateFields, "speaker") && utf8.RuneCountInString(input.Speaker) > 200 {
+	if slices.Contains(input.UpdateFields, "speaker") && !sessionrules.ValidSpeaker(input.Speaker) {
 		return ErrLiveDetailFields
 	}
-	if slices.Contains(input.UpdateFields, "public_details") && utf8.RuneCountInString(input.PublicDetails) > 10000 {
+	if slices.Contains(input.UpdateFields, "public_details") && !sessionrules.ValidPublicDetails(input.PublicDetails) {
 		return ErrLiveDetailFields
 	}
 	return nil

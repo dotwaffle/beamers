@@ -39,6 +39,12 @@ func TestValidateLiveDetailFieldsGuardsEveryCorrectableFact(t *testing.T) {
 			},
 		},
 		{
+			name: "title with a control character",
+			input: CorrectLiveDetailsInput{
+				Title: "Opening\nTalk", UpdateFields: []string{"title"},
+			},
+		},
+		{
 			name: "overlong speaker",
 			input: CorrectLiveDetailsInput{
 				Speaker: strings.Repeat("s", 201), UpdateFields: []string{"speaker"},
