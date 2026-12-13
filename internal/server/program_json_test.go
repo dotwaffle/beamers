@@ -650,3 +650,83 @@ func TestProgramJSONChannelSendsEntryOrderRevisionZero(t *testing.T) {
 		t.Fatalf("channel at Entry Order revision 0 = %s", encoded)
 	}
 }
+
+// TestProgramJSONNarrowsConsumingDeliveryStates pins that the Program
+// Channel reports only the delivery states that an Operator acts on. Each
+// other state, and a missing state, reads as Lagging.
+func TestProgramJSONNarrowsConsumingDeliveryStates(t *testing.T) {
+	t.Parallel()
+	for state, want := range map[string]string{
+		displays.DeliveryApplied:           displays.DeliveryApplied,
+		displays.DeliveryOffline:           displays.DeliveryOffline,
+		displays.DeliveryLagging:           displays.DeliveryLagging,
+		displays.DeliveryUnstable:          displays.DeliveryLagging,
+		displays.DeliveryExcessivelySkewed: displays.DeliveryLagging,
+		"":                                 displays.DeliveryLagging,
+	} {
+		if got := consumingDeliveryState(state); got != want {
+			t.Errorf("consumingDeliveryState(%q) = %q, want %q", state, got, want)
+		}
+	}
+}
+
+// TestProgramJSONDeferEntryNeedsAnEntry pins that a Defer command without
+// a positive entry_id is refused before the service runs.
+func TestProgramJSONDeferEntryNeedsAnEntry(t *testing.T) {
+	t.Parallel()
+	const valid = `{"event_id":1,"command_id":"program-defer-1","expected_account_id":1,` +
+		`"expected_control_state_revision":2,"control_generation":"g",` +
+		`"entry_id":4,"expected_entry_revision":1,"expected_program_revision":3}`
+	decode := func(body string) *jsonFailure {
+		request := httptest.NewRequestWithContext(
+			t.Context(), http.MethodPost, "/crew/program/5/defer-entry", strings.NewReader(body),
+		)
+		request.SetPathValue("sessionID", "5")
+		var decoded programJSONCommand[programJSONDeferEntry]
+		return decodeProgramJSONCommand(validateProgramJSONDeferEntry)(request, &decoded)
+	}
+	if failure := decode(valid); failure != nil {
+		t.Fatalf("valid Defer = %+v", failure.body)
+	}
+	for name, testCase := range map[string]struct{ old, replacement, message string }{
+		"missing Entry":  {`"entry_id":4,`, ``, "entry_id is required"},
+		"zero Entry":     {`"entry_id":4`, `"entry_id":0`, "entry_id is invalid"},
+		"negative Entry": {`"entry_id":4`, `"entry_id":-4`, "entry_id is invalid"},
+	} {
+		if !strings.Contains(valid, testCase.old) {
+			t.Fatalf("%s: test body lacks %q", name, testCase.old)
+		}
+		failure := decode(strings.Replace(valid, testCase.old, testCase.replacement, 1))
+		if failure == nil || failure.status != http.StatusBadRequest ||
+			failure.body.Code != jsonCodeInvalidArgument || failure.body.Message != testCase.message {
+			t.Errorf("%s: failure = %+v, want message %q", name, failure, testCase.message)
+		}
+	}
+}
+
+// TestProgramJSONAnswersRecordedRefusals pins, from a table that does not
+// come from the route rules, the answer to each refusal that a store check
+// records and to a second Reveal of one Result.
+func TestProgramJSONAnswersRecordedRefusals(t *testing.T) {
+	t.Parallel()
+	route := accountJSONRoute[struct{}, struct{}]{errors: programJSONCommandErrors}
+	for _, testCase := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{programcontrol.ErrEventNotActive, http.StatusConflict, "failed_precondition"},
+		{programcontrol.ErrPrizegivingNotLive, http.StatusConflict, "failed_precondition"},
+		{programcontrol.ErrEntryOrderLocked, http.StatusConflict, "failed_precondition"},
+		{programcontrol.ErrEntryOrderInvalid, http.StatusBadRequest, "invalid_argument"},
+		{programcontrol.ErrEntryNotFound, http.StatusNotFound, "not_found"},
+		{programcontrol.ErrSessionNotFound, http.StatusNotFound, "not_found"},
+		{programcontrol.ErrResultTransition, http.StatusConflict, "failed_precondition"},
+	} {
+		failure := route.failure(&command.RecordedError{Err: testCase.err})
+		if failure.status != testCase.status || failure.body.Code != testCase.code || !failure.body.Recorded {
+			t.Errorf("recorded %v = %d %+v, want %d %s recorded",
+				testCase.err, failure.status, failure.body, testCase.status, testCase.code)
+		}
+	}
+}
