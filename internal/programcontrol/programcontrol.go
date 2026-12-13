@@ -214,6 +214,8 @@ type channelControl struct {
 	mu          sync.Mutex
 	state       controlState
 	connections map[int]int
+	// users counts the calls that hold this value. Service.mu guards it.
+	users int
 }
 
 type rejectionCode string
@@ -320,15 +322,35 @@ func (service *Service) staleGeneration(generation string) bool {
 	return generation != "" && generation != service.generation
 }
 
-func (service *Service) controlFor(sessionID int) *channelControl {
+// acquireControl returns the ownership state of a Program Channel and
+// counts one user of it. Each call needs one releaseControl after the
+// user unlocks the value.
+func (service *Service) acquireControl(sessionID int) *channelControl {
 	service.mu.Lock()
 	defer service.mu.Unlock()
-	if found := service.controls[sessionID]; found != nil {
-		return found
+	owned := service.controls[sessionID]
+	if owned == nil {
+		owned = &channelControl{connections: make(map[int]int)}
+		service.controls[sessionID] = owned
 	}
-	created := &channelControl{connections: make(map[int]int)}
-	service.controls[sessionID] = created
-	return created
+	owned.users++
+	return owned
+}
+
+// releaseControl removes the ownership state of a Program Channel when no
+// call holds it and it is still empty. A Session that does not exist
+// therefore keeps no state. A removed value is empty, so it is equal to the
+// value that the next call creates.
+func (service *Service) releaseControl(sessionID int, owned *channelControl) {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	owned.users--
+	// No other call holds the value, and service.mu orders its earlier
+	// changes before this read. An open stream holds the value until its
+	// release.
+	if owned.users == 0 && owned.state == (controlState{}) {
+		delete(service.controls, sessionID)
+	}
 }
 
 // OpenConnection tracks one live control View and publishes presence transitions.
@@ -340,18 +362,14 @@ func (service *Service) OpenConnection(
 	if !authz.Holds(actor.Identity(), eventID, authz.OperateProgramChannel) {
 		return State{}, nil, ErrOperatorRequired
 	}
-	if _, err := service.storage.LoadProgramChannelAt(
-		actor.Context(ctx), eventID, sessionID, service.now().UTC(),
-	); err != nil {
-		return State{}, nil, err
-	}
-	owned := service.controlFor(sessionID)
+	owned := service.acquireControl(sessionID)
 	owned.mu.Lock()
 	channel, err := service.storage.LoadProgramChannelAt(
 		actor.Context(ctx), eventID, sessionID, service.now().UTC(),
 	)
 	if err != nil {
 		owned.mu.Unlock()
+		service.releaseControl(sessionID, owned)
 		return State{}, nil, err
 	}
 	owned.connections[actor.ID]++
@@ -404,6 +422,7 @@ func (service *Service) OpenConnection(
 				}
 			}
 			owned.mu.Unlock()
+			service.releaseControl(sessionID, owned)
 			if disconnected && service.notifyProgram != nil {
 				service.notifyProgram()
 			}
@@ -610,7 +629,8 @@ func (service *Service) ControlView(
 	); err != nil {
 		return View{}, err
 	}
-	owned := service.controlFor(sessionID)
+	owned := service.acquireControl(sessionID)
+	defer service.releaseControl(sessionID, owned)
 	owned.mu.Lock()
 	defer owned.mu.Unlock()
 	snapshot, err := service.storage.LoadProgramControlSnapshot(
@@ -649,7 +669,8 @@ func (service *Service) currentAt(
 	eventID, sessionID int,
 	now time.Time,
 ) (State, error) {
-	owned := service.controlFor(sessionID)
+	owned := service.acquireControl(sessionID)
+	defer service.releaseControl(sessionID, owned)
 	owned.mu.Lock()
 	defer owned.mu.Unlock()
 	channel, err := service.storage.LoadProgramChannelAt(
@@ -835,7 +856,8 @@ func (service *Service) runControlCommand(
 			scope:    scope,
 		})
 	}
-	owned := service.controlFor(channelCommand.sessionID)
+	owned := service.acquireControl(channelCommand.sessionID)
+	defer service.releaseControl(channelCommand.sessionID, owned)
 	owned.mu.Lock()
 	defer owned.mu.Unlock()
 	current := owned.state
@@ -1218,7 +1240,8 @@ func (service *Service) runChannelCommand(
 			scope:    scope,
 		})
 	}
-	owned := service.controlFor(durableCommand.sessionID)
+	owned := service.acquireControl(durableCommand.sessionID)
+	defer service.releaseControl(durableCommand.sessionID, owned)
 	owned.mu.Lock()
 	defer owned.mu.Unlock()
 	control := owned.state

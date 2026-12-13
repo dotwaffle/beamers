@@ -233,7 +233,9 @@ func (handlers programViewHandlers) view(response http.ResponseWriter, request *
 		request.Context(), actor, eventID, sessionID,
 	)
 	if err != nil {
-		handlers.logger.ErrorContext(request.Context(), "load Program control View", "error", err)
+		handlers.logger.Log(
+			request.Context(), programPageLogLevel(err), "load Program control View", "error", err,
+		)
 		http.Error(response, "Program control unavailable", http.StatusForbidden)
 		return
 	}
@@ -244,6 +246,15 @@ func (handlers programViewHandlers) view(response http.ResponseWriter, request *
 	).Render(request.Context(), response); err != nil {
 		handlers.logger.ErrorContext(request.Context(), "render Program control View", "error", err)
 	}
+}
+
+// programPageLogLevel logs a request for a Program Channel that does not
+// exist below Error: any operator can send one, and it needs no action.
+func programPageLogLevel(err error) slog.Level {
+	if errors.Is(err, programcontrol.ErrProgramItem) {
+		return slog.LevelDebug
+	}
+	return slog.LevelError
 }
 
 func (handlers programViewHandlers) clientJavaScript(
