@@ -20,6 +20,7 @@ See `docs/agents/domain.md`.
 ### Workflow
 
 Run `mise run check` before each commit, prove each guard test by mutation, and get one independent review per pull request.
+Read the "Traps" section before you change a command, generated code, a text limit, or a JavaScript test.
 See `docs/agents/workflow.md`.
 
 ### Pre-v1 schema changes

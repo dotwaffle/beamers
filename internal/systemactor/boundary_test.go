@@ -4,7 +4,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -12,6 +11,11 @@ import (
 // bypassProven names the one file allowed to mint an Ent allow decision: the
 // tripwire test proves the decision no longer buys access.
 const bypassProven = "internal/store/privacy_tripwire_test.go"
+
+// self names this file, which lists the forbidden calls. The path is
+// relative to the module root, so the test does not depend on the source
+// path in the binary, which -trimpath changes.
+const self = "internal/systemactor/boundary_test.go"
 
 // forbidden lists the ways a caller used to reach storage without saying who
 // is acting. Both are replaced by systemactor.NewContext at the boundary.
@@ -26,10 +30,6 @@ var forbidden = []string{
 func TestNoUnnamedStorageAccess(t *testing.T) {
 	t.Parallel()
 	root := moduleRoot(t)
-	_, self, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("no source path for this test")
-	}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -47,7 +47,7 @@ func TestNoUnnamedStorageAccess(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if filepath.ToSlash(relative) == bypassProven || path == self {
+		if slashed := filepath.ToSlash(relative); slashed == bypassProven || slashed == self {
 			return nil
 		}
 		return assertNamed(t, path, relative)
