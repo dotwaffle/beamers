@@ -2,6 +2,7 @@ package command
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/dotwaffle/beamers/internal/authz"
@@ -410,11 +411,20 @@ func markRecorded(err error, replayed bool) error {
 
 // replayedRejection reports whether a replay failed because the receipt
 // records a rejection. A receipt that fails to decode is not a rejection.
+// The common envelope records a rejection under "rejected", and the
+// domain envelopes of RejectEncoded record it under "rejection".
 func replayedRejection(original string, replayErr error) bool {
 	var rejected *store.RejectedCommandError
 	if errors.As(replayErr, &rejected) {
 		return true
 	}
 	var ignored struct{}
-	return errors.As(store.DecodeCommandReceipt(original, &ignored), &rejected)
+	if errors.As(store.DecodeCommandReceipt(original, &ignored), &rejected) {
+		return true
+	}
+	var domain struct {
+		Rejection json.RawMessage `json:"rejection"`
+	}
+	return json.Unmarshal([]byte(original), &domain) == nil &&
+		len(domain.Rejection) > 0 && string(domain.Rejection) != "null"
 }

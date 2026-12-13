@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dotwaffle/beamers/internal/command"
 	"github.com/dotwaffle/beamers/internal/rundown"
 	"github.com/dotwaffle/beamers/internal/store"
 	"github.com/dotwaffle/beamers/internal/store/storetest"
@@ -323,6 +324,10 @@ func TestHistoryChecksTheSessionRulesBeforeItWrites(t *testing.T) {
 			}
 			requireRule := func(step string, err error) {
 				t.Helper()
+				if replayed := step == "replayed"; !command.Recorded(err) || command.Replayed(err) != replayed {
+					t.Errorf("%s %s: Recorded = %t, Replayed = %t, want true, %t",
+						step, name, command.Recorded(err), command.Replayed(err), replayed)
+				}
 				var invalid *rundown.ValidationError
 				if !errors.As(err, &invalid) || invalid.Field != "sessions.planned_end" || invalid.Rule != "planned_time" ||
 					invalid.SessionID != harness.targetID || invalid.Message != "must be after planned_start" {
