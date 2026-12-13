@@ -21,7 +21,11 @@ import (
 // comes from an actor without Event authority, so a second decision would
 // fail. It also pins that a reused Command ID with other input is refused,
 // that a Run keeps the Published snapshot of the Session after a
-// correction, and that a Cancellation links to the Run it ends.
+// correction, and that a Cancellation links to the Run it ends. The
+// Operations forms answer with a redirect, so it also pins the results
+// that no page shows: the Forecast End and changes of Adjust Target, the
+// current and proposed placement and changes of a Reinstate preview, and
+// the previous Forecast Start of Reinstate.
 func TestSessionCommandsReplayExactRetriesAndKeepRunHistory(t *testing.T) {
 	storage, producer, eventID := openSessionControlTest(t)
 	sessions := publishSessionControlRundown(t, storage, producer, eventID)
@@ -84,6 +88,14 @@ func TestSessionCommandsReplayExactRetriesAndKeepRunHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Adjust Target: %v", err)
 	}
+	if !adjusted.ForecastEnd.Equal(targetPreview.ProposedTarget) ||
+		len(adjusted.Changes) != len(targetPreview.Effects)+1 ||
+		!slices.ContainsFunc(adjusted.Changes, func(change sessioncontrol.ForecastChange) bool {
+			return change.SessionID == primary && change.ForecastEnd.Equal(targetPreview.ProposedTarget)
+		}) {
+		t.Errorf("Adjust Target = Forecast End %v, changes %+v, want the proposed target %v and one change per effect and the Session",
+			adjusted.ForecastEnd, adjusted.Changes, targetPreview.ProposedTarget)
+	}
 	retriedAdjustment, err := service.AdjustTarget(t.Context(), revoked, adjustInput)
 	requireReplay("Adjust Target", adjusted, retriedAdjustment, err)
 
@@ -103,7 +115,7 @@ func TestSessionCommandsReplayExactRetriesAndKeepRunHistory(t *testing.T) {
 	reinstateInput := sessioncontrol.ReinstateInput{
 		EventID: eventID, SessionID: primary, CommandID: "reinstate-primary",
 		ExpectedLiveStateRevision: canceled.LiveStateRevision, ForecastStart: forecastStart,
-		LaneIDs: []int{lanes["A"]}, LocationIDs: []int{lanes["hall-a"]}, Confirmed: true,
+		LaneIDs: []int{lanes["B"]}, LocationIDs: []int{lanes["hall-b"]}, Confirmed: true,
 	}
 	emptyFingerprint := reinstateInput
 	emptyFingerprint.CommandID = "reinstate-without-preview"
@@ -117,11 +129,24 @@ func TestSessionCommandsReplayExactRetriesAndKeepRunHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("preview Reinstate: %v", err)
 	}
+	if !slices.Equal(reinstatePreview.CurrentLaneIDs, []int{lanes["A"]}) ||
+		!slices.Equal(reinstatePreview.ProposedLaneIDs, []int{lanes["B"]}) ||
+		!slices.Equal(reinstatePreview.CurrentLocationIDs, []int{lanes["hall-a"]}) ||
+		!slices.Equal(reinstatePreview.ProposedLocationIDs, []int{lanes["hall-b"]}) ||
+		len(reinstatePreview.Changes) != 1 || reinstatePreview.Changes[0].SessionID != primary ||
+		!reinstatePreview.Changes[0].ForecastStart.Equal(forecastStart) {
+		t.Errorf("Reinstate preview = %+v, want the move from Lane A in Hall A to Lane B in Hall B at %v",
+			reinstatePreview, forecastStart)
+	}
 	reinstateInput.PreviewFingerprint = reinstatePreview.Fingerprint
 	reinstateInput.HardBoundaryConfirmed = reinstatePreview.RequiresHardBoundaryConfirmation
 	reinstated, err := service.Reinstate(t.Context(), producer, reinstateInput)
 	if err != nil {
 		t.Fatalf("Reinstate: %v", err)
+	}
+	if reinstated.State.Lifecycle != "Scheduled" || !reinstated.PreviousForecastStart.Equal(started.ActualStart) {
+		t.Errorf("Reinstate = %+v, want a Scheduled Session whose previous Forecast Start is the Actual Start %v",
+			reinstated, started.ActualStart)
 	}
 	retriedReinstate, err := service.Reinstate(t.Context(), revoked, reinstateInput)
 	requireReplay("Reinstate", reinstated, retriedReinstate, err)
