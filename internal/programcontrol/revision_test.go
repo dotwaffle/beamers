@@ -2,7 +2,9 @@ package programcontrol_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/dotwaffle/beamers/internal/competition"
 	"github.com/dotwaffle/beamers/internal/programcontrol"
@@ -12,31 +14,58 @@ import (
 // Preview and Take from an old control revision are refused with
 // ErrControlRevision and change nothing, and that the Entry Order stays
 // unlocked until the first Entry Take: at first, when the Competition is
-// Live, after a new Program control service starts, and after a refused
-// Take.
+// Live, after the store is opened again with new services, and after a
+// refused Take. A manual Entry Order stays as configured throughout.
 func TestStaleControlRevisionsAndTheEntryOrderLock(t *testing.T) {
 	fixture := openProgramFixture(t)
-	entries, err := competition.New(fixture.storage, fixture.now, nil, nil)
+	beforeDeadline := func() time.Time { return time.Date(2026, 8, 21, 10, 0, 0, 0, time.UTC) }
+	entries, err := competition.New(fixture.storage, beforeDeadline, nil, nil)
 	if err != nil {
 		t.Fatalf("create Competition service: %v", err)
 	}
-	requireLock := func(step string, want bool) {
+	second, err := entries.CreateEntry(t.Context(), fixture.producer, competition.CreateEntryInput{
+		EventID: fixture.eventID, SessionID: fixture.sessionID, CommandID: "create-second-entry", Name: "Borealis",
+	})
+	if err != nil {
+		t.Fatalf("create the second Entry: %v", err)
+	}
+	// The manual order is the reverse of the submission order.
+	manualIDs := []int{second.ID, fixture.entryID}
+	current, err := entries.Get(t.Context(), fixture.producer, fixture.eventID, fixture.sessionID)
+	if err != nil {
+		t.Fatalf("read the Competition: %v", err)
+	}
+	configured, err := entries.ConfigureEntryOrder(t.Context(), fixture.producer, competition.ConfigureEntryOrderInput{
+		EventID: fixture.eventID, SessionID: fixture.sessionID, CommandID: "configure-manual-order",
+		ExpectedRevision: current.EntryOrder.Revision, Policy: competition.EntryOrderManual,
+		ManualEntryIDs: manualIDs,
+	})
+	if err != nil {
+		t.Fatalf("configure the manual Entry Order: %v", err)
+	}
+	requireOrder := func(step string, locked bool) {
 		t.Helper()
 		state, getErr := entries.Get(t.Context(), fixture.producer, fixture.eventID, fixture.sessionID)
 		if getErr != nil {
 			t.Fatalf("%s: read the Competition: %v", step, getErr)
 		}
-		if state.EntryOrder.Locked != want {
-			t.Errorf("%s: Entry Order locked = %t, want %t", step, state.EntryOrder.Locked, want)
+		if state.EntryOrder.Locked != locked || !slices.Equal(state.EntryOrder.EntryIDs, manualIDs) {
+			t.Errorf("%s: Entry Order %v locked = %t, want %v locked = %t",
+				step, state.EntryOrder.EntryIDs, state.EntryOrder.Locked, manualIDs, locked)
 		}
 	}
-	requireLock("before Start", false)
+	requireOrder("before Start", false)
 	fixture.activate(t)
 	fixture.start(t)
-	requireLock("Live", false)
+	requireOrder("Live", false)
 
+	fixture.storage = fixture.reopen(t)
+	entries, err = competition.New(fixture.storage, fixture.now, nil, nil)
+	if err != nil {
+		t.Fatalf("create Competition service after the reopen: %v", err)
+	}
 	service := fixture.newService(t)
-	requireLock("after a new Program control service", false)
+	requireOrder("after the store is opened again", false)
 	state := fixture.claim(t, service, "claim-after-restart")
 	stale := state.ControlRevision - 1
 	requireStale := func(name string, commandErr error) {
@@ -69,16 +98,17 @@ func TestStaleControlRevisionsAndTheEntryOrderLock(t *testing.T) {
 		EventID: fixture.eventID, SessionID: fixture.sessionID,
 		CommandID: "stale-take", ExpectedRevision: selected.Channel.Revision,
 		ExpectedControlRevision: selected.ControlRevision - 1, Item: selected.Preview,
-		EntryOrderFingerprint: fixture.entryOrderFingerprint(t),
+		ExpectedEntryOrderRevision: configured.Revision,
+		EntryOrderFingerprint:      fixture.entryOrderFingerprint(t),
 	}
 	_, err = service.Take(t.Context(), fixture.producer, take)
 	requireStale("Take", err)
-	requireLock("after a refused Take", false)
+	requireOrder("after a refused Take", false)
 
 	take.CommandID, take.ExpectedControlRevision = "take-entry", selected.ControlRevision
 	taken, err := service.Take(t.Context(), fixture.producer, take)
 	if err != nil || taken.State.Channel.Output.Kind != programcontrol.ItemEntry {
 		t.Fatalf("take the Entry = %+v, %v", taken, err)
 	}
-	requireLock("after the first Entry Take", true)
+	requireOrder("after the first Entry Take", true)
 }
