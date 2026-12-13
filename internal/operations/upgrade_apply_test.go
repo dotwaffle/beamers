@@ -1,0 +1,382 @@
+package operations
+
+import (
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/dotwaffle/beamers/internal/backup"
+	"github.com/dotwaffle/beamers/internal/store"
+	"github.com/dotwaffle/beamers/internal/systemactor"
+)
+
+// Before the first version-one release the committed history holds only
+// 0001_baseline.sql (ADR 0034). PrepareUpgrade then refuses each database:
+// the current schema needs no migration, and no older prefix is managed.
+// Apply is not reachable through PrepareUpgrade, so these tests build the
+// coordinator around a current installation with its empty plan. Apply
+// then runs its real Backup, verification, Audit Entry, snapshot, staged
+// migration check, cutover, and validation. No migration SQL runs.
+
+// currentSchemaUpgrade holds exclusive access to an installation at the
+// current schema and opens it as the source of an upgrade with an empty
+// plan, as PrepareUpgrade would do for a plan with steps.
+func currentSchemaUpgrade(
+	t *testing.T,
+	dataDir string,
+	requiresApproval bool,
+	blockers []string,
+) *Upgrade {
+	t.Helper()
+	ctx := systemactor.NewContext(t.Context(), systemactor.Migration)
+	config := OpenConfig{DataDir: dataDir, AttachmentsDir: filepath.Join(dataDir, "attachments")}
+	releaseAccess, err := store.HoldExclusiveAccess(configuredAccessRoots(config)...)
+	if err != nil {
+		t.Fatalf("hold exclusive access: %v", err)
+	}
+	source, err := store.Open(ctx, dataDir)
+	if err != nil {
+		_ = releaseAccess()
+		t.Fatalf("open upgrade source: %v", err)
+	}
+	migration, err := store.PlanMigrations(ctx, filepath.Join(dataDir, "beamers.db"))
+	if err != nil {
+		_ = source.Close()
+		_ = releaseAccess()
+		t.Fatalf("plan migrations: %v", err)
+	}
+	plan := UpgradePlan{
+		Migration:        migration,
+		LiveBlockers:     blockers,
+		RequiresApproval: requiresApproval,
+		Consequences:     []string{"version one provides no down migrations"},
+	}
+	plan.PreviewDigest, err = upgradePlanDigest(plan)
+	if err != nil {
+		_ = source.Close()
+		_ = releaseAccess()
+		t.Fatalf("digest upgrade plan: %v", err)
+	}
+	return &Upgrade{config: config, plan: plan, source: source, releaseAccess: releaseAccess}
+}
+
+// upgradeLeftovers returns the names that an upgrade left next to the data
+// directory, apart from the rollback Backup. It includes the upgrade
+// journal, which a reopen would recover and remove.
+func upgradeLeftovers(t *testing.T, dataDir string) []string {
+	t.Helper()
+	found, err := filepath.Glob(filepath.Join(
+		filepath.Dir(dataDir),
+		"."+filepath.Base(dataDir)+".beamers-upgrade*",
+	))
+	if err != nil {
+		t.Fatalf("list upgrade files: %v", err)
+	}
+	leftovers := make([]string, 0, len(found)+1)
+	for _, path := range found {
+		if !strings.Contains(filepath.Base(path), ".beamers-upgrade-backup-") {
+			leftovers = append(leftovers, filepath.Base(path))
+		}
+	}
+	journal := upgradeJournalPath(dataDir)
+	if _, err = os.Lstat(journal); err == nil {
+		leftovers = append(leftovers, filepath.Base(journal))
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("inspect upgrade journal: %v", err)
+	}
+	return leftovers
+}
+
+func upgradeBackupRoots(t *testing.T, dataDir string) []string {
+	t.Helper()
+	found, err := filepath.Glob(filepath.Join(
+		filepath.Dir(dataDir),
+		"."+filepath.Base(dataDir)+".beamers-upgrade-backup-*",
+	))
+	if err != nil {
+		t.Fatalf("list upgrade Backups: %v", err)
+	}
+	return found
+}
+
+// requireVerifiedRollbackBackup proves that the rollback Backup of result
+// exists outside the data directory and verifies to its manifest.
+func requireVerifiedRollbackBackup(t *testing.T, dataDir string, result UpgradeResult) {
+	t.Helper()
+	if result.BackupPath == "" {
+		t.Fatal("upgrade result names no rollback Backup")
+	}
+	if strings.HasPrefix(result.BackupPath, dataDir+string(filepath.Separator)) {
+		t.Fatalf("rollback Backup %s is inside the data directory", result.BackupPath)
+	}
+	verified, err := backup.Verify(t.Context(), result.BackupPath)
+	if err != nil {
+		t.Fatalf("verify rollback Backup: %v", err)
+	}
+	if !reflect.DeepEqual(verified, result.Manifest) {
+		t.Fatalf("verified rollback Backup manifest = %+v, want %+v", verified, result.Manifest)
+	}
+	if result.Manifest.SchemaVersion != result.FromVersion {
+		t.Fatalf("rollback Backup schema = %d, want %d", result.Manifest.SchemaVersion, result.FromVersion)
+	}
+}
+
+// TestApplyUpgradeKeepsARestorableRollbackBackup guards the success path:
+// a Sanitized rollback Backup of the original data is kept outside the
+// data directory, the cutover leaves no state behind, the installation
+// opens with its data, and the Backup restores that data.
+func TestApplyUpgradeKeepsARestorableRollbackBackup(t *testing.T) {
+	dataDir := initializeUpgradeInstallation(t)
+	addStagedEvent(t, filepath.Join(dataDir, "beamers.db"))
+	upgrade := currentSchemaUpgrade(t, dataDir, false, nil)
+	result, err := upgrade.Apply(t.Context(), UpgradeApproval{})
+	if err != nil {
+		t.Fatalf("apply upgrade: %v", err)
+	}
+	requireVerifiedRollbackBackup(t, dataDir, result)
+	if result.Manifest.Mode != backup.Sanitized {
+		t.Errorf("rollback Backup mode = %q, want %q", result.Manifest.Mode, backup.Sanitized)
+	}
+	if leftovers := upgradeLeftovers(t, dataDir); len(leftovers) != 0 {
+		t.Errorf("upgrade left %q", leftovers)
+	}
+	requireAbsent(t, upgradeJournalPath(dataDir), "upgrade journal")
+	requireInstallationOpens(t, dataDir)
+	if got := countEvents(t, filepath.Join(dataDir, "beamers.db")); got != 1 {
+		t.Errorf("Events after the upgrade = %d, want 1", got)
+	}
+
+	restoredDir := filepath.Join(t.TempDir(), "restored")
+	configuration, err := backup.LoadConfiguration(restoredDir, "")
+	if err != nil {
+		t.Fatalf("load Restore configuration: %v", err)
+	}
+	if _, err = backup.Restore(t.Context(), backup.RestoreInput{
+		InputPath:                           result.BackupPath,
+		DataDir:                             restoredDir,
+		Configuration:                       configuration,
+		AcknowledgeConfigurationDifferences: true,
+	}); err != nil {
+		t.Fatalf("restore rollback Backup: %v", err)
+	}
+	requireInstallationOpens(t, restoredDir)
+	if got := countEvents(t, filepath.Join(restoredDir, "beamers.db")); got != 1 {
+		t.Errorf("Events of the restored rollback Backup = %d, want 1", got)
+	}
+}
+
+// TestApplyApprovedUpgradeRecordsItsAuditEntry guards that an upgrade that
+// requires approval keeps a Full-Fidelity rollback Backup and records the
+// approval in an Audit Entry that the installed database keeps. A
+// force-live upgrade records its own action.
+func TestApplyApprovedUpgradeRecordsItsAuditEntry(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		blockers   []string
+		forceLive  bool
+		wantAction string
+	}{
+		{name: "approval", wantAction: "ApproveStorageUpgrade"},
+		{
+			name:     "force-live approval",
+			blockers: []string{"Live Session"}, forceLive: true,
+			wantAction: "ForceLiveStorageUpgrade",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dataDir := initializeUpgradeInstallation(t)
+			upgrade := currentSchemaUpgrade(t, dataDir, true, test.blockers)
+			result, err := upgrade.Apply(t.Context(), UpgradeApproval{
+				ApproveConsequences: true, AcknowledgeNoDownMigration: true,
+				ForceLive: test.forceLive, Reason: "  planned maintenance  ",
+				HostAuthority: true, PreviewDigest: upgrade.Plan().PreviewDigest,
+			})
+			if err != nil {
+				t.Fatalf("apply approved upgrade: %v", err)
+			}
+			requireVerifiedRollbackBackup(t, dataDir, result)
+			if result.Manifest.Mode != backup.FullFidelity {
+				t.Errorf("rollback Backup mode = %q, want %q", result.Manifest.Mode, backup.FullFidelity)
+			}
+			database, err := sql.Open("sqlite", filepath.Join(dataDir, "beamers.db"))
+			if err != nil {
+				t.Fatalf("open installed database: %v", err)
+			}
+			var action, actorKind, reason, note string
+			err = database.QueryRowContext(
+				t.Context(),
+				"SELECT action, actor_kind, reason, note FROM audit_entries "+
+					"WHERE action LIKE '%StorageUpgrade'",
+			).Scan(&action, &actorKind, &reason, &note)
+			if closeErr := database.Close(); closeErr != nil {
+				t.Fatalf("close installed database: %v", closeErr)
+			}
+			if err != nil {
+				t.Fatalf("read upgrade Audit Entry: %v", err)
+			}
+			if action != test.wantAction || actorKind != "Host" ||
+				reason != "planned maintenance" ||
+				!strings.Contains(note, "verified Backup "+filepath.Base(result.BackupPath)) {
+				t.Errorf("upgrade Audit Entry = %q/%q/%q/%q, want action %q",
+					action, actorKind, reason, note, test.wantAction)
+			}
+		})
+	}
+}
+
+// TestApplyRefusesAnIncompleteApprovalBeforeTheBackup guards that a
+// refused approval takes no Backup, changes nothing, and releases the
+// installation.
+func TestApplyRefusesAnIncompleteApprovalBeforeTheBackup(t *testing.T) {
+	dataDir := initializeUpgradeInstallation(t)
+	upgrade := currentSchemaUpgrade(t, dataDir, true, nil)
+	_, err := upgrade.Apply(t.Context(), UpgradeApproval{
+		ApproveConsequences: true, HostAuthority: true,
+		PreviewDigest: upgrade.Plan().PreviewDigest,
+	})
+	if err == nil || !strings.Contains(err.Error(), "no down migration") {
+		t.Fatalf("apply with an incomplete approval: error = %v", err)
+	}
+	if roots := upgradeBackupRoots(t, dataDir); len(roots) != 0 {
+		t.Errorf("refused upgrade took a Backup: %q", roots)
+	}
+	if leftovers := upgradeLeftovers(t, dataDir); len(leftovers) != 0 {
+		t.Errorf("refused upgrade left %q", leftovers)
+	}
+	requireInstallationOpens(t, dataDir)
+}
+
+// TestApplyKeepsTheOriginalWhenTheStagedMigrationFails guards a failure
+// after the Backup and before the cutover: the staged migration refuses a
+// plan that changed after the preview. The original database file stays
+// in place, the rollback Backup is kept and named, and no staging state
+// stays.
+func TestApplyKeepsTheOriginalWhenTheStagedMigrationFails(t *testing.T) {
+	dataDir := initializeUpgradeInstallation(t)
+	databasePath := filepath.Join(dataDir, "beamers.db")
+	addStagedEvent(t, databasePath)
+	original, err := os.Stat(databasePath)
+	if err != nil {
+		t.Fatalf("inspect original database: %v", err)
+	}
+	upgrade := currentSchemaUpgrade(t, dataDir, false, nil)
+	upgrade.plan.Migration.Safety = store.MigrationUnclassified
+	result, err := upgrade.Apply(t.Context(), UpgradeApproval{})
+	if err == nil || !strings.Contains(err.Error(), "no longer matches its preview") {
+		t.Fatalf("apply with a changed plan: error = %v", err)
+	}
+	if installed, statErr := os.Stat(databasePath); statErr != nil || !os.SameFile(installed, original) {
+		t.Errorf("database file after the failed upgrade is not the original file: %v", statErr)
+	}
+	requireVerifiedRollbackBackup(t, dataDir, result)
+	if leftovers := upgradeLeftovers(t, dataDir); len(leftovers) != 0 {
+		t.Errorf("failed upgrade left %q", leftovers)
+	}
+	requireInstallationOpens(t, dataDir)
+	if got := countEvents(t, databasePath); got != 1 {
+		t.Errorf("Events after the failed upgrade = %d, want 1", got)
+	}
+}
+
+// TestApplyRemovesAFailedBackup guards that a Backup that fails stops the
+// upgrade before the snapshot, removes its partial output, and leaves the
+// installation as it was. The Backup fails because the database names an
+// Attachment that the Attachment Store does not hold.
+func TestApplyRemovesAFailedBackup(t *testing.T) {
+	dataDir := initializeUpgradeInstallation(t)
+	databasePath := filepath.Join(dataDir, "beamers.db")
+	addMissingAttachment(t, databasePath)
+	upgrade := currentSchemaUpgrade(t, dataDir, false, nil)
+	result, err := upgrade.Apply(t.Context(), UpgradeApproval{})
+	if err == nil || !strings.Contains(err.Error(), "open referenced Attachment") {
+		t.Fatalf("apply with a missing Attachment: error = %v, want a Backup failure", err)
+	}
+	if result.BackupPath != "" {
+		t.Errorf("failed Backup is named as the rollback Backup: %s", result.BackupPath)
+	}
+	if roots := upgradeBackupRoots(t, dataDir); len(roots) != 0 {
+		t.Errorf("failed Backup left %q", roots)
+	}
+	if leftovers := upgradeLeftovers(t, dataDir); len(leftovers) != 0 {
+		t.Errorf("failed upgrade left %q", leftovers)
+	}
+	requireInstallationOpens(t, dataDir)
+}
+
+func addMissingAttachment(t *testing.T, path string) {
+	t.Helper()
+	database, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	// The connection does not enforce foreign keys, so the version needs no
+	// Attachment row.
+	if _, err = database.ExecContext(
+		t.Context(),
+		"INSERT INTO attachment_versions (version, original_filename, size_bytes, "+
+			"sha256, storage_key, uploader_type, uploader_id, created_at, attachment_id) "+
+			"VALUES (1, 'slides.pdf', 4, ?, ?, 'Account', 1, CURRENT_TIMESTAMP, 1)",
+		strings.Repeat("a", 64),
+		"sha256/"+strings.Repeat("a", 64),
+	); err != nil {
+		_ = database.Close()
+		t.Fatalf("add missing Attachment: %v", err)
+	}
+	if err = database.Close(); err != nil {
+		t.Fatalf("close database: %v", err)
+	}
+}
+
+// TestApplyRollsBackWhenTheInstalledDatabaseFailsValidation guards a
+// failure after the cutover. The source gets a second installation
+// identity after it opens, so the installed database fails the startup
+// validation. The upgrade must put the original database file back, keep
+// the failed database for inspection, remove the journal, and keep the
+// rollback Backup.
+func TestApplyRollsBackWhenTheInstalledDatabaseFailsValidation(t *testing.T) {
+	dataDir := initializeUpgradeInstallation(t)
+	databasePath := filepath.Join(dataDir, "beamers.db")
+	upgrade := currentSchemaUpgrade(t, dataDir, false, nil)
+	original, err := os.Stat(databasePath)
+	if err != nil {
+		_ = upgrade.Close()
+		t.Fatalf("inspect original database: %v", err)
+	}
+	database, err := sql.Open("sqlite", databasePath)
+	if err != nil {
+		_ = upgrade.Close()
+		t.Fatalf("open database: %v", err)
+	}
+	_, err = database.ExecContext(
+		t.Context(),
+		"INSERT INTO installations (created_at) VALUES (CURRENT_TIMESTAMP)",
+	)
+	if closeErr := database.Close(); closeErr != nil || err != nil {
+		_ = upgrade.Close()
+		t.Fatalf("add second installation identity: %v, %v", err, closeErr)
+	}
+
+	result, err := upgrade.Apply(t.Context(), UpgradeApproval{})
+	if err == nil || !strings.Contains(err.Error(), "installation identity records") {
+		t.Fatalf("apply with an invalid installed database: error = %v", err)
+	}
+	requireVerifiedRollbackBackup(t, dataDir, result)
+	if installed, statErr := os.Stat(databasePath); statErr != nil || !os.SameFile(installed, original) {
+		t.Errorf("database file after the rollback is not the original file: %v", statErr)
+	}
+	requireAbsent(t, upgradeJournalPath(dataDir), "upgrade journal")
+	quarantines, err := filepath.Glob(filepath.Join(
+		filepath.Dir(dataDir),
+		"."+filepath.Base(dataDir)+".beamers-upgrade-quarantine-*",
+	))
+	if err != nil || len(quarantines) != 1 {
+		t.Fatalf("quarantines after the rollback = %q, %v; want one", quarantines, err)
+	}
+	if _, err = os.Stat(filepath.Join(quarantines[0], "failed.db")); err != nil {
+		t.Errorf("failed database after the rollback: %v", err)
+	}
+}
