@@ -280,12 +280,13 @@ func affects(preview rundown.PublishPreview, displayID int) bool {
 	return slices.Contains(preview.AffectedDisplayIDs, displayID)
 }
 
-// retitle previews the Publish of a new title for a Session in Hall A.
-func (fixture *publishDisplayFixture) retitle(name string) rundown.PublishPreview {
+// retitle previews the Publish of a new title for the "cancelable"
+// Session, which is in Hall A.
+func (fixture *publishDisplayFixture) retitle() rundown.PublishPreview {
 	fixture.t.Helper()
-	return fixture.preview(fixture.edit("retitle-"+name, rundown.EditDraftInput{
+	return fixture.preview(fixture.edit("retitle-cancelable", rundown.EditDraftInput{
 		Sessions: []rundown.SessionDraftInput{{
-			ID: fixture.sessions[name], Title: "Retitled " + name, UpdateFields: []string{"title"},
+			ID: fixture.sessions["cancelable"], Title: "Retitled", UpdateFields: []string{"title"},
 		}},
 	}))
 }
@@ -300,7 +301,7 @@ func TestPublishRefusesAPreviewThatAReinstateOutgrew(t *testing.T) {
 	hallB, _ := fixture.display("Hall B Signage", fixture.places["hall-b"])
 	activateSessionControlEvent(t, fixture.storage, fixture.producer, fixture.eventID)
 	revision := fixture.cancel("cancelable")
-	preview := fixture.retitle("cancelable")
+	preview := fixture.retitle()
 	if affects(preview, hallB) {
 		t.Fatalf("Publish impact before the Reinstate = %v, want no Display in Hall B", preview.AffectedDisplays)
 	}
@@ -322,7 +323,7 @@ func TestPublishRefusesAPreviewThatAReinstateOutgrew(t *testing.T) {
 func TestPublishRefusesAPreviewThatADisplayReassignmentOutgrew(t *testing.T) {
 	fixture := openPublishDisplayFixture(t)
 	moved, _ := fixture.display("Roaming Signage", fixture.places["hall-b"])
-	preview := fixture.retitle("cancelable")
+	preview := fixture.retitle()
 	if affects(preview, moved) {
 		t.Fatalf("Publish impact in Hall B = %v, want no Display", preview.AffectedDisplays)
 	}
@@ -340,7 +341,7 @@ func TestPublishRefusesAPreviewThatADisplayReassignmentOutgrew(t *testing.T) {
 func TestPublishAcceptsAPreviewWhoseImpactShrank(t *testing.T) {
 	fixture := openPublishDisplayFixture(t)
 	moved, _ := fixture.display("Roaming Signage", fixture.places["hall-a"])
-	preview := fixture.retitle("cancelable")
+	preview := fixture.retitle()
 	if !affects(preview, moved) {
 		t.Fatalf("Publish impact in Hall A = %v, want the Display", preview.AffectedDisplays)
 	}
@@ -359,7 +360,7 @@ func TestPublishRefusesAPreviewWhoseDisplaysWereSwapped(t *testing.T) {
 	fixture := openPublishDisplayFixture(t)
 	first, _ := fixture.display("Display A", fixture.places["hall-a"])
 	second, _ := fixture.display("Display B", fixture.places["hall-b"])
-	preview := fixture.retitle("cancelable")
+	preview := fixture.retitle()
 	if !affects(preview, first) || affects(preview, second) {
 		t.Fatalf("Publish impact = %v, want Display A and not Display B", preview.AffectedDisplays)
 	}
