@@ -361,6 +361,7 @@ The built-in catalog is:
 Location Signage does not disclose a Crew Only Session; it shows only that the Location is unavailable and until when.
 Lanes in one Location share it, so during an overrun more than one Session there can be Live.
 Location Signage and Crew Overview then show each Live Session as Now, ordered by Actual Start, with its Lane name.
+On Location Signage, a Crew Only Live Session keeps its place in that order, but shows only the neutral unavailable notice.
 The Timeline Now/Next summary covers the whole Event, so it keeps the first two Sessions.
 Version one guarantees landscape 16:9 Layouts from 720p through 4K and safe degradation on 16:10.
 

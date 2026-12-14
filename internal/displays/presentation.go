@@ -486,14 +486,15 @@ type nowNextCard struct {
 // one Location share it, so during an overrun more than one Session there
 // can be Live. A View that follows its Location then shows each Live Session
 // as Now, in the order of liveOrder and with its Lane name, and then the
-// next Session that is not Live. Timeline is an Event-wide View, so its
-// Region keeps the first two Sessions.
+// next Session that is not Live. A suppressed Session counts as Live by
+// its private state, and shows only its notice. Timeline is an Event-wide
+// View, so its Region keeps the first two Sessions.
 func displayNowNextCards(snapshot Snapshot) []nowNextCard {
 	candidates := displayNowNext(snapshot.Sessions, snapshot.At)
 	var live []Session
 	if snapshot.ViewKey == displayviews.LocationSignage || snapshot.ViewKey == displayviews.CrewOverview {
 		for _, session := range candidates {
-			if session.Lifecycle == "Live" {
+			if session.live {
 				live = append(live, session)
 			}
 		}
@@ -510,7 +511,7 @@ func displayNowNextCards(snapshot Snapshot) []nowNextCard {
 		return cards
 	}
 	slices.SortFunc(live, func(first, second Session) int {
-		return liveOrder(first.ActualStart, first.ID, second.ActualStart, second.ID)
+		return liveOrder(first.liveStart, first.liveID, second.liveStart, second.liveID)
 	})
 	cards := make([]nowNextCard, 0, len(live)+1)
 	for _, session := range live {
@@ -519,7 +520,7 @@ func displayNowNextCards(snapshot Snapshot) []nowNextCard {
 		})
 	}
 	for _, session := range candidates {
-		if session.Lifecycle != "Live" {
+		if !session.live {
 			cards = append(cards, nowNextCard{Session: session, Slot: "next"})
 			break
 		}
@@ -533,7 +534,7 @@ func displayNowNext(sessions []Session, now time.Time) []Session {
 		if session.Lifecycle == "Canceled" || session.Lifecycle == "Ended" {
 			continue
 		}
-		if session.Lifecycle != "Live" &&
+		if !session.live &&
 			!session.ForecastEnd.IsZero() &&
 			!session.ForecastEnd.After(now) {
 			continue

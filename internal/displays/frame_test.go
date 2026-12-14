@@ -48,8 +48,10 @@ type frameFixtureState struct {
 	captured capturedState
 }
 
-func liveDisplaySession(id int, title string, start, end time.Time, locationID int) store.DisplaySessionState {
-	session := scheduledDisplaySession(id, title, start, end, locationID)
+// liveDisplaySession is a Live Session in Location 7, the Location of the
+// fixture Displays.
+func liveDisplaySession(id int, title string, start, end time.Time) store.DisplaySessionState {
+	session := scheduledDisplaySession(id, title, start, end, 7)
 	session.Lifecycle = "Live"
 	session.LiveStateRevision = 4
 	session.ActualStart = start
@@ -69,7 +71,7 @@ func liveDisplaySession(id int, title string, start, end time.Time, locationID i
 // Together they carry every row of the binding contract.
 func frameFixtureStates() []frameFixtureState {
 	at := frameFixtureAt
-	live := liveDisplaySession(41, "Opening Keynote", at.Add(-30*time.Minute), at.Add(45*time.Minute), 7)
+	live := liveDisplaySession(41, "Opening Keynote", at.Add(-30*time.Minute), at.Add(45*time.Minute))
 	live.TimerTitle = "Keynote"
 	live.TargetAdjustmentSeconds = 300
 	live.TargetAdjustedAt = at.Add(-2 * time.Second)
@@ -96,7 +98,7 @@ func frameFixtureStates() []frameFixtureState {
 	elapsed.Sessions[0].TimingPolicy = "ManualEnd"
 	// Lanes in one Location share it, so during an overrun a second Session
 	// there is Live as well. It started later, so its timer comes second.
-	overrun := liveDisplaySession(45, "Lightning Talks", at.Add(-10*time.Minute), at.Add(20*time.Minute), 7)
+	overrun := liveDisplaySession(45, "Lightning Talks", at.Add(-10*time.Minute), at.Add(20*time.Minute))
 	overrun.TimerTitle = "Lightning Talks"
 	overrun.LaneNames = []string{"Side Stage"}
 	twoLive := view(displayviews.StageTimer)
@@ -358,7 +360,7 @@ func TestLayoutWidgetsFindSessionWidgets(t *testing.T) {
 // at its Forecast End, which must be a boundary.
 func TestFrameRedactedLiveSessionSetsItsForecastEnd(t *testing.T) {
 	at := frameFixtureAt
-	live := liveDisplaySession(41, "Rehearsal", at.Add(-30*time.Minute), at.Add(10*time.Minute), 7)
+	live := liveDisplaySession(41, "Rehearsal", at.Add(-30*time.Minute), at.Add(10*time.Minute))
 	live.AudienceVisibility = "CrewOnly"
 	for _, viewKey := range []string{displayviews.LocationSignage, displayviews.Timeline} {
 		captured := capturedState{found: store.DisplaySnapshotState{

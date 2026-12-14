@@ -3,6 +3,7 @@ package displays
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/displayviews"
 	"github.com/dotwaffle/beamers/internal/publictime"
 	"github.com/dotwaffle/beamers/internal/stagetimer"
+	"github.com/dotwaffle/beamers/internal/store"
 	"github.com/dotwaffle/beamers/internal/themevalue"
 )
 
@@ -175,7 +177,7 @@ func TestDisplayNowNextExcludesInactiveSessions(t *testing.T) {
 			Title: "Past", Lifecycle: "Scheduled",
 			ForecastEnd: now.Add(-time.Minute),
 		},
-		{Title: "Current", Lifecycle: "Live", ForecastEnd: now.Add(time.Hour)},
+		{Title: "Current", Lifecycle: "Live", ForecastEnd: now.Add(time.Hour), live: true},
 		{Title: "Next", Lifecycle: "Scheduled", ForecastEnd: now.Add(2 * time.Hour)},
 	}
 	got := displayNowNext(sessions, now)
@@ -201,6 +203,7 @@ func TestDisplayNowNextShowsEveryLiveSessionInTheLocation(t *testing.T) {
 		return Session{
 			ID: id, Title: lane + " talk", Lifecycle: "Live", LaneNames: []string{lane},
 			ActualStart: actualStart, ForecastEnd: now.Add(time.Hour),
+			live: true, liveStart: actualStart, liveID: id,
 		}
 	}
 	scheduled := Session{ID: 3, Title: "Workshop", Lifecycle: "Scheduled", ForecastEnd: now.Add(3 * time.Hour)}
@@ -230,6 +233,134 @@ func TestDisplayNowNextShowsEveryLiveSessionInTheLocation(t *testing.T) {
 	single := []Session{scheduled, live(9, "Lane A", now.Add(-time.Hour))}
 	if got := cards(displayviews.LocationSignage, single...); got != "3:now: 9:next:" {
 		t.Errorf("Now / Next cards with one Live Session = %q, want the first two Sessions", got)
+	}
+}
+
+// TestLocationSignagePlacesASuppressedLiveSessionWithoutItsDetails pins a
+// Crew Only Session that is Live beside a public Live Session on Location
+// Signage. The public View suppresses its details, but it still counts as
+// Live: its neutral notice takes a Now card in the order of Actual Start
+// and then Session ID, and it stays after its Forecast End while it
+// overruns. The frame holds no title, speaker, Lane name, ID, Actual Start
+// or lifecycle text of it, and no Forecast End after that has passed.
+func TestLocationSignagePlacesASuppressedLiveSessionWithoutItsDetails(t *testing.T) {
+	t.Parallel()
+
+	at := frameFixtureAt
+	zone, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := liveDisplaySession(41, "Opening Keynote", at.Add(-30*time.Minute), at.Add(45*time.Minute))
+	public.LaneNames = []string{"Main Stage"}
+	workshop := scheduledDisplaySession(42, "Workshop", at.Add(time.Hour), at.Add(2*time.Hour), 7)
+	nowNext := regexp.MustCompile(`(?s)<section[^>]*data-widget="now-next"[^>]*>(.*?)</section>`)
+	card := regexp.MustCompile(`(?s)<article[^>]*data-slot="(\w+)"[^>]*data-session-id="([^"]*)"[^>]*>(.*?)</article>`)
+	overrun := at.Add(-5 * time.Minute)
+	for _, test := range []struct {
+		name        string
+		id          int
+		actualStart time.Time
+		forecastEnd time.Time
+		want        string
+		notice      string
+	}{
+		{"earlier start", 46, at.Add(-40 * time.Minute), overrun, "now:suppressed now:41 next:42", "Location unavailable"},
+		{"later start", 46, at.Add(-20 * time.Minute), overrun, "now:41 now:suppressed next:42", "Location unavailable"},
+		{"tie, higher ID", 46, at.Add(-30 * time.Minute), overrun, "now:41 now:suppressed next:42", "Location unavailable"},
+		{"tie, lower ID", 40, at.Add(-30 * time.Minute), overrun, "now:suppressed now:41 next:42", "Location unavailable"},
+		// Before its Forecast End, the notice says until when the Location
+		// is in use, as before.
+		{
+			"before its Forecast End", 46, at.Add(-40 * time.Minute), at.Add(10 * time.Minute),
+			"now:suppressed now:41 next:42", "Location unavailable until 2026-08-21 11:40",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			private := liveDisplaySession(test.id, "Secret Soundcheck", test.actualStart, test.forecastEnd)
+			private.AudienceVisibility = "CrewOnly"
+			private.Speaker = "Hidden Speaker"
+			private.LaneNames = []string{"Side Stage"}
+			state := store.DisplaySnapshotState{
+				Display:       store.Display{ID: 3, Name: "Main Hall Left"},
+				ActiveEventID: 1, EventName: "Beamers Conference", EventTimezone: "Europe/Berlin",
+				EventDayBoundary: "06:00", ActivationGeneration: 2, PublishedRevision: 5,
+				LocationID: 7, LocationName: "Main Hall", ViewKey: displayviews.LocationSignage,
+				Sessions: []store.DisplaySessionState{workshop, private, public},
+			}
+			frame := renderFixtureFrame(t, capturedState{found: state}, at)
+			region := nowNext.FindStringSubmatch(frame.Main)
+			if region == nil {
+				t.Fatal("frame has no Now / Next Region")
+			}
+			var got []string
+			for _, found := range card.FindAllStringSubmatch(region[1], -1) {
+				slot, id, body := found[1], found[2], found[3]
+				if !strings.HasPrefix(id, "unavailable-") {
+					got = append(got, slot+":"+id)
+					continue
+				}
+				got = append(got, slot+":suppressed")
+				if tag, _, _ := strings.Cut(found[0], ">"); strings.Contains(tag, "Live") {
+					t.Errorf("suppressed card tag %q names its lifecycle", tag)
+				}
+				if text := strings.TrimSpace(body); text != "<p>"+test.notice+"</p>" {
+					t.Errorf("suppressed card = %q, want only the neutral notice %q", text, test.notice)
+				}
+			}
+			if strings.Join(got, " ") != test.want {
+				t.Errorf("Now / Next cards = %q, want %q", strings.Join(got, " "), test.want)
+			}
+			markup := frame.Main + frame.Overlays
+			details := []string{
+				"Secret Soundcheck", "Hidden Speaker", "Side Stage",
+				fmt.Sprintf(`data-session-id="%d"`, test.id),
+			}
+			// The notice states a Forecast End only while it is ahead.
+			if test.forecastEnd.Before(at) {
+				details = append(details,
+					bindTime(test.forecastEnd),
+					publictime.FormatDisplayDateTime(test.forecastEnd, zone),
+				)
+			}
+			// On a tie, the public Session shows the same Actual Start.
+			if !test.actualStart.Equal(public.ActualStart) {
+				details = append(details,
+					bindTime(test.actualStart),
+					publictime.FormatDisplayDateTime(test.actualStart, zone),
+				)
+			}
+			for _, detail := range details {
+				if strings.Contains(markup, detail) {
+					t.Errorf("public frame holds the suppressed detail %q", detail)
+				}
+			}
+		})
+	}
+}
+
+// TestTimelineKeepsTheEndOfAPastSuppressedSession pins the notice of a
+// suppressed Session that is not Live after its Forecast End. Only Timeline
+// shows such a Session. Its notice keeps the Forecast End, because only a
+// Live Session can overrun it.
+func TestTimelineKeepsTheEndOfAPastSuppressedSession(t *testing.T) {
+	t.Parallel()
+
+	at := frameFixtureAt
+	for _, lifecycle := range []string{"Scheduled", "Ended", "Canceled"} {
+		found := scheduledDisplaySession(46, "Secret Soundcheck", at.Add(-time.Hour), at.Add(-5*time.Minute), 7)
+		found.AudienceVisibility = "CrewOnly"
+		found.Lifecycle = lifecycle
+		session, ok, err := displaySession(
+			store.DisplaySnapshotState{ViewKey: displayviews.Timeline, LocationID: 7}, found, at, time.UTC,
+		)
+		if err != nil || !ok {
+			t.Fatalf("%s suppressed Session on Timeline = %t, %v, want it shown", lifecycle, ok, err)
+		}
+		if want := "Location unavailable until 2026-08-21 09:25"; session.AvailabilityMessage != want {
+			t.Errorf("%s suppressed notice = %q, want %q", lifecycle, session.AvailabilityMessage, want)
+		}
 	}
 }
 

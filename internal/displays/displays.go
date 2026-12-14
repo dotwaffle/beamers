@@ -235,6 +235,13 @@ type Session struct {
 	DisplayPresentedEnd   string
 	Timeline              TimelineGeometry
 	orderAt               time.Time
+	// live, liveStart and liveID place a Live Session among the other Live
+	// Sessions of the Location. A suppressed Session keeps them, although
+	// it has no ID, lifecycle or Actual Start, so that its notice keeps its
+	// place. No View renders them.
+	live      bool
+	liveStart time.Time
+	liveID    int
 }
 
 // TimelineGeometry positions one Session block on its Event-day axis. Offset
@@ -1174,20 +1181,28 @@ func displaySession(
 	// Live without appearing on public Views, and the crew still has to see it.
 	// Every other View reports only that the span is taken and until when.
 	if found.AudienceVisibility != "Public" && snapshot.ViewKey != displayviews.CrewOverview {
+		message := "Location unavailable until " + publictime.FormatDisplayDateTime(found.ForecastEnd, zone)
+		if found.Lifecycle == "Live" && !found.ForecastEnd.After(now) {
+			// A Live Session can overrun its Forecast End, and a time in
+			// the past is not true.
+			message = "Location unavailable"
+		}
 		return Session{
 			// ID stays the zero value: a suppressed Session's real ID is
 			// redacted along with its title and speaker (see
 			// SessionRotationKey for the distinct, non-leaking identity a
 			// rotation-widget View uses instead).
-			Unavailable: true,
-			AvailabilityMessage: "Location unavailable until " +
-				publictime.FormatDisplayDateTime(found.ForecastEnd, zone),
+			Unavailable:         true,
+			AvailabilityMessage: message,
 			// The span's edges size a Timeline block. They reveal nothing the
 			// message does not already state, and without them a suppressed
 			// Session would collapse to no width at all.
 			ForecastStart: found.ForecastStart,
 			ForecastEnd:   found.ForecastEnd,
 			orderAt:       found.ForecastStart,
+			live:          found.Lifecycle == "Live",
+			liveStart:     found.ActualStart,
+			liveID:        found.ID,
 		}, true, nil
 	}
 	presentation, err := publictime.Present(found.PublicTime)
@@ -1206,6 +1221,9 @@ func displaySession(
 		DisplayPresentedStart: publictime.FormatDisplayDateTime(presentation.Start.Time, zone),
 		DisplayPresentedEnd:   publictime.FormatDisplayDateTime(presentation.End.Time, zone),
 		orderAt:               found.ForecastStart,
+		live:                  found.Lifecycle == "Live",
+		liveStart:             found.ActualStart,
+		liveID:                found.ID,
 	}, true, nil
 }
 
