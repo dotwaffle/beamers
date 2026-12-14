@@ -302,6 +302,24 @@ body {
 	font-size: var(--display-text-lead);
 }
 
+/* Lanes in one Location share it, so during an overrun Now / Next holds a Now
+ * card for each Live Session. The Lane name tells the cards apart. The titles
+ * of those cards step down one level, so that the cards fit the Region. Each
+ * of those cards holds its own progress bar along its bottom edge, so the
+ * bars do not overlap at the bottom of the Region. */
+.display-session-lane {
+	margin-block: 0 0.2em;
+	font-size: var(--display-text-lead);
+	font-weight: 700;
+}
+.display-region[data-widget="now-next"]:has(.display-session-lane) [data-slot="now"] {
+	position: relative;
+	padding-block-end: calc(var(--display-progress-size) + clamp(0.5rem, 1vw, 1rem));
+}
+.display-region[data-widget="now-next"]:has(.display-session-lane) [data-slot="now"] h3 {
+	font-size: var(--display-text-h3);
+}
+
 /* Kicker: NOW only claims a card that is actually Live; a card can hold the
  * next upcoming Session before it starts, and UP NEXT plus its start time
  * says so instead of implying it is already running. */

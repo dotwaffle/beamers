@@ -102,6 +102,8 @@ func frameFixtureStates() []frameFixtureState {
 	twoLive := view(displayviews.StageTimer)
 	twoLive.Sessions = append(twoLive.Sessions, overrun)
 	twoLive.Sessions[0].LaneNames = []string{"Main Stage"}
+	crewTwoLive := twoLive
+	crewTwoLive.ViewKey = displayviews.CrewOverview
 	program := view(displayviews.CompetitionOutput)
 	program.ProgramChannelID = 2
 	program.ProgramOutputRevision = 9
@@ -148,6 +150,7 @@ func frameFixtureStates() []frameFixtureState {
 		{name: "technical-difficulties", captured: capturedState{found: difficulties}},
 		{name: "overlays", captured: capturedState{found: overlays}},
 		{name: "stage-timer-two-live", captured: capturedState{found: twoLive}},
+		{name: "crew-overview-two-live", captured: capturedState{found: crewTwoLive}},
 	}
 }
 
@@ -228,9 +231,11 @@ func TestFrameNextRefreshNamesTheNearestRenderedBoundary(t *testing.T) {
 		"event-overview": at.Add(15 * time.Minute),
 		"timeline":       at.Add(15 * time.Minute),
 		// A Stage Timer has no Session widget, and its text is bound.
-		"stage-timer":            {},
-		"stage-timer-elapsed":    {},
-		"stage-timer-two-live":   {},
+		"stage-timer":          {},
+		"stage-timer-elapsed":  {},
+		"stage-timer-two-live": {},
+		// The overrunning Session at the Side Stage ends first.
+		"crew-overview-two-live": at.Add(20 * time.Minute),
 		"crew-overview":          at.Add(45 * time.Minute),
 		"competition-output":     {},
 		"standby":                {},

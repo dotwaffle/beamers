@@ -355,10 +355,13 @@ The built-in catalog is:
 - Stage Timer with live target, countdown or elapsed time, overtime, Emphasis, and adjustment notices for each Live Session in the Location, and Stage Messages.
 - Competition Output for Competition and Results Program Output.
 - Timeline for the Event day as proportional blocks with a persistent Now/Next summary and clock.
-- Crew Overview for current Session timing and progress, the next Session, and a compact Schedule, without controls.
+- Crew Overview for the timing and progress of each Live Session in the Location, the next Session, and a compact Schedule, without controls.
 - Standby for an enrolled but unassigned or idle Display.
 
 Location Signage does not disclose a Crew Only Session; it shows only that the Location is unavailable and until when.
+Lanes in one Location share it, so during an overrun more than one Session there can be Live.
+Location Signage and Crew Overview then show each Live Session as Now, ordered by Actual Start, with its Lane name.
+The Timeline Now/Next summary covers the whole Event, so it keeps the first two Sessions.
 Version one guarantees landscape 16:9 Layouts from 720p through 4K and safe degradation on 16:10.
 
 Displays run in borderless browser or kiosk mode, with Chromium as the reference implementation.

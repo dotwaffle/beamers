@@ -668,6 +668,7 @@ _Avoid_: Location Signage
 
 **Location Signage**: A public View that keeps its Location, Now/Next information, and clock visible around a rotating content Region.
 It shows a neutral room-unavailable notice instead of details for an occupying Crew Only Session.
+When more than one Session in its Location is Live, its Now/Next information shows each of them as Now, with its Lane name.
 _Avoid_: Event Overview
 
 **Stage Timer**: A crew View showing a countdown and status for each Live Session in its Location, and Stage Messages.
@@ -689,7 +690,7 @@ _Avoid_: Competition control View
 It conveys compression and slippage rather than order alone, and suppresses Crew Only Session details like Location Signage.
 _Avoid_: Event Overview, Schedule
 
-**Crew Overview**: A crew View combining current Session timing and progress, the next Session, and a compact Schedule, without controls.
+**Crew Overview**: A crew View combining the timing and progress of each Live Session in its Location, the next Session, and a compact Schedule, without controls.
 _Avoid_: Stage Timer, Program control
 
 **Favorite Session**: An Account's private bookmark of one Public Session, used only to construct My Schedule.

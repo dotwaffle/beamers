@@ -209,18 +209,21 @@ type DisplayOverride struct {
 
 // Session is one Display-safe committed Schedule item.
 type Session struct {
-	ID                    int
-	Title                 string
-	Speaker               string
-	PublicDetails         string
-	ForecastStart         time.Time
-	ForecastEnd           time.Time
-	Lifecycle             string
-	LiveStateRevision     int
-	ActualStart           time.Time
-	ActualEnd             *time.Time
-	LocationIDs           []int
-	LaneIDs               []int
+	ID                int
+	Title             string
+	Speaker           string
+	PublicDetails     string
+	ForecastStart     time.Time
+	ForecastEnd       time.Time
+	Lifecycle         string
+	LiveStateRevision int
+	ActualStart       time.Time
+	ActualEnd         *time.Time
+	LocationIDs       []int
+	LaneIDs           []int
+	// LaneNames names the Lanes of the Session in the Location of the
+	// Display.
+	LaneNames             []string
 	TrackIDs              []int
 	Unavailable           bool
 	AvailabilityMessage   string
@@ -714,10 +717,15 @@ func projectStageTimers(
 // liveSessionOrder orders the Live Sessions of one Location by Actual Start,
 // and by Session ID when two start at the same instant.
 func liveSessionOrder(first, second store.DisplaySessionState) int {
-	if order := first.ActualStart.Compare(second.ActualStart); order != 0 {
+	return liveOrder(first.ActualStart, first.ID, second.ActualStart, second.ID)
+}
+
+// liveOrder is the order of liveSessionOrder for any Session projection.
+func liveOrder(firstStart time.Time, firstID int, secondStart time.Time, secondID int) int {
+	if order := firstStart.Compare(secondStart); order != 0 {
 		return order
 	}
-	return cmp.Compare(first.ID, second.ID)
+	return cmp.Compare(firstID, secondID)
 }
 
 // projectStageTimerSpan bounds the Session a Stage Timer is counting. A
@@ -1192,6 +1200,7 @@ func displaySession(
 		Lifecycle: found.Lifecycle, LiveStateRevision: found.LiveStateRevision,
 		ActualStart: found.ActualStart, ActualEnd: found.ActualEnd,
 		LocationIDs: found.LocationIDs, LaneIDs: found.LaneIDs, TrackIDs: found.TrackIDs,
+		LaneNames:      found.LaneNames,
 		PresentedStart: presentation.Start.Time, PresentedEnd: presentation.End.Time,
 		PresentedStartLabel: presentation.Start.Label, PresentedEndLabel: presentation.End.Label,
 		DisplayPresentedStart: publictime.FormatDisplayDateTime(presentation.Start.Time, zone),

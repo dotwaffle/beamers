@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -420,7 +421,7 @@ func displayProgressAttributes(start, end, bindAt time.Time) templ.Attributes {
 	}
 }
 
-// displaySessionKicker labels a Now / Next card the same way client.js does:
+// displaySessionKicker labels a Now / Next card the same way client.js did:
 // NOW only claims a Session that is actually Live, otherwise the card names
 // when the Session is expected instead of implying it is already running.
 func displaySessionKicker(session Session) string {
@@ -468,14 +469,62 @@ func displayLifecycleBadge(session Session) bool {
 	return session.Lifecycle == "Live" || session.Lifecycle == "Canceled"
 }
 
-// displayNowNextSlot ranks the two Sessions a Now / Next Region shows. The rank
-// drives presentation only: read from across a room, two equally weighted
-// Sessions leave the viewer working out which one is actually running.
-func displayNowNextSlot(index int) string {
-	if index == 0 {
-		return "now"
+// nowNextCard is one card of a Now / Next Region. Lane is set only when
+// more than one Session in the Location is Live, to tell the cards apart.
+type nowNextCard struct {
+	Session Session
+	Slot    string
+	Lane    string
+}
+
+// displayNowNextCards picks the cards of a Now / Next Region. The slot ranks
+// the cards. It drives presentation only: read from across a room, two
+// equally weighted Sessions leave the viewer working out which one is
+// actually running.
+//
+// Usually the Region shows the first two Sessions, as Now and Next. Lanes in
+// one Location share it, so during an overrun more than one Session there
+// can be Live. A View that follows its Location then shows each Live Session
+// as Now, in the order of liveOrder and with its Lane name, and then the
+// next Session that is not Live. Timeline is an Event-wide View, so its
+// Region keeps the first two Sessions.
+func displayNowNextCards(snapshot Snapshot) []nowNextCard {
+	candidates := displayNowNext(snapshot.Sessions, snapshot.At)
+	var live []Session
+	if snapshot.ViewKey == displayviews.LocationSignage || snapshot.ViewKey == displayviews.CrewOverview {
+		for _, session := range candidates {
+			if session.Lifecycle == "Live" {
+				live = append(live, session)
+			}
+		}
 	}
-	return "next"
+	if len(live) < 2 {
+		cards := make([]nowNextCard, 0, 2)
+		for index, session := range candidates[:min(2, len(candidates))] {
+			slot := "next"
+			if index == 0 {
+				slot = "now"
+			}
+			cards = append(cards, nowNextCard{Session: session, Slot: slot})
+		}
+		return cards
+	}
+	slices.SortFunc(live, func(first, second Session) int {
+		return liveOrder(first.ActualStart, first.ID, second.ActualStart, second.ID)
+	})
+	cards := make([]nowNextCard, 0, len(live)+1)
+	for _, session := range live {
+		cards = append(cards, nowNextCard{
+			Session: session, Slot: "now", Lane: strings.Join(session.LaneNames, ", "),
+		})
+	}
+	for _, session := range candidates {
+		if session.Lifecycle != "Live" {
+			cards = append(cards, nowNextCard{Session: session, Slot: "next"})
+			break
+		}
+	}
+	return cards
 }
 
 func displayNowNext(sessions []Session, now time.Time) []Session {

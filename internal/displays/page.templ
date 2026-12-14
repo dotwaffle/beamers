@@ -306,14 +306,12 @@ templ displayRegion(snapshot Snapshot, bindAt time.Time, name string, widget str
 			<p>Location Signage</p>
 		} else if widget == "now-next" {
 			<h2>Now / Next</h2>
-			for index, session := range displayNowNext(snapshot.Sessions, snapshot.At) {
-				if index < 2 {
-					@displaySessionRegion(session, bindAt, false, false, displayNowNextSlot(index))
-				}
+			for _, card := range displayNowNextCards(snapshot) {
+				@displaySessionRegion(card.Session, bindAt, false, false, card.Slot, card.Lane)
 			}
 		} else if widget == "rotation" {
 			for index, session := range snapshot.Sessions {
-				@displaySessionRegion(session, bindAt, true, index > 0, "rotation")
+				@displaySessionRegion(session, bindAt, true, index > 0, "rotation", "")
 			}
 			if len(snapshot.Sessions) == 0 {
 				<p>No public Event information is currently scheduled.</p>
@@ -442,6 +440,7 @@ templ displaySessionRegion(
 	rotationPage bool,
 	collapsed bool,
 	slot string,
+	lane string,
 ) {
 	<article data-rotation-page?={ rotationPage } hidden?={ collapsed } data-slot={ slot } data-lifecycle={ session.Lifecycle } data-session-id={ displaySessionID(session) } { displayRotationKeyAttributes(session, rotationPage)... }>
 		if session.Unavailable {
@@ -449,6 +448,9 @@ templ displaySessionRegion(
 		} else {
 			if slot == "now" || slot == "next" {
 				<p class="display-kicker">{ displaySessionKicker(session) }</p>
+			}
+			if lane != "" {
+				<p class="display-session-lane">{ lane }</p>
 			}
 			<h3>{ session.Title }</h3>
 			if displayLifecycleBadge(session) {

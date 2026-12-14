@@ -1185,6 +1185,22 @@ test("each Live Session in the Location gets its own Stage Timer", async () => {
   );
 });
 
+test("Crew Overview binds a Stage Timer and a Now card for each Live Session", async () => {
+  const browser = await startBrowser({entry: "standby", frames: [{fixture: "crew-overview-two-live"}]});
+  const main = browser.document.querySelector("main");
+  const sections = main.querySelectorAll("section[data-widget=stage-timer]");
+  assert.deepEqual(
+    sections.map((section) => section.querySelector("time[data-stage-timer-clock]").textContent),
+    ["45:00", "20:00"],
+  );
+  const now = main.querySelectorAll("article[data-slot=now]");
+  assert.deepEqual(now.map((card) => card.getAttribute("data-session-id")), ["41", "45"]);
+  assert.deepEqual(
+    now.map((card) => card.querySelector("div.display-progress").style.properties.get("--display-progress")),
+    ["0.4", "0.3333333333333333"],
+  );
+});
+
 test("one Live Session keeps one Stage Timer", async () => {
   const browser = await startBrowser({entry: "standby", frames: [{fixture: "stage-timer"}]});
   const main = browser.document.querySelector("main");

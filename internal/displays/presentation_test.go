@@ -187,6 +187,52 @@ func TestDisplayNowNextExcludesInactiveSessions(t *testing.T) {
 	}
 }
 
+// TestDisplayNowNextShowsEveryLiveSessionInTheLocation pins the Now / Next
+// cards during an overrun. Lanes in one Location share it, so two Sessions
+// there can be Live. A View that follows its Location shows each one as Now,
+// by Actual Start and then Session ID, with its Lane name, and then the next
+// Session. With one Live Session the cards stay the first two Sessions. The
+// Event-wide Timeline also keeps the first two.
+func TestDisplayNowNextShowsEveryLiveSessionInTheLocation(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2099, 8, 21, 9, 0, 0, 0, time.UTC)
+	live := func(id int, lane string, actualStart time.Time) Session {
+		return Session{
+			ID: id, Title: lane + " talk", Lifecycle: "Live", LaneNames: []string{lane},
+			ActualStart: actualStart, ForecastEnd: now.Add(time.Hour),
+		}
+	}
+	scheduled := Session{ID: 3, Title: "Workshop", Lifecycle: "Scheduled", ForecastEnd: now.Add(3 * time.Hour)}
+	cards := func(viewKey string, sessions ...Session) string {
+		var parts []string
+		for _, card := range displayNowNextCards(Snapshot{ViewKey: viewKey, At: now, Sessions: sessions}) {
+			parts = append(parts, fmt.Sprintf("%d:%s:%s", card.Session.ID, card.Slot, card.Lane))
+		}
+		return strings.Join(parts, " ")
+	}
+
+	overrun := []Session{
+		live(9, "Lane A", now.Add(-time.Hour)),
+		live(4, "Lane B", now.Add(-10*time.Minute)),
+		live(7, "Lane C", now.Add(-10*time.Minute)),
+		scheduled,
+	}
+	want := "9:now:Lane A 4:now:Lane B 7:now:Lane C 3:next:"
+	for _, viewKey := range []string{displayviews.LocationSignage, displayviews.CrewOverview} {
+		if got := cards(viewKey, overrun...); got != want {
+			t.Errorf("%s Now / Next cards = %q, want %q", viewKey, got, want)
+		}
+	}
+	if got := cards(displayviews.Timeline, overrun...); got != "9:now: 4:next:" {
+		t.Errorf("Timeline Now / Next cards = %q, want the first two Sessions", got)
+	}
+	single := []Session{scheduled, live(9, "Lane A", now.Add(-time.Hour))}
+	if got := cards(displayviews.LocationSignage, single...); got != "3:now: 9:next:" {
+		t.Errorf("Now / Next cards with one Live Session = %q, want the first two Sessions", got)
+	}
+}
+
 func TestDisplayPageServerRendersStageTimerState(t *testing.T) {
 	t.Parallel()
 
