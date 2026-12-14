@@ -1,8 +1,10 @@
 package operations
 
 import (
+	"bytes"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -155,6 +157,45 @@ func TestOpenInstallationRecoversAnInterruptedUpgrade(t *testing.T) {
 				}
 			case upgradeCommitted:
 				requireAbsent(t, stopped.journal.QuarantineRoot, "quarantine root")
+			}
+		})
+	}
+}
+
+// TestOpenInstallationLogsAKeptFailedDatabase guards that the recovery at
+// startup logs the path of a failed database that the rollback kept. A
+// rollback that kept no failed database logs nothing.
+func TestOpenInstallationLogsAKeptFailedDatabase(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		phase   upgradePhase
+		wantLog bool
+	}{
+		{phase: upgradePrepared, wantLog: false},
+		{phase: upgradeInstalled, wantLog: true},
+	} {
+		t.Run(string(test.phase), func(t *testing.T) {
+			t.Parallel()
+			stopped := stopUpgradeCutover(t, test.phase)
+			var logs bytes.Buffer
+			installation, err := OpenInstallationWithConfig(t.Context(), OpenConfig{
+				DataDir: stopped.dataDir,
+				Logger:  slog.New(slog.NewTextHandler(&logs, nil)),
+			})
+			if err != nil {
+				t.Fatalf("open installation: %v", err)
+			}
+			startupErr := installation.StartupError()
+			if closeErr := installation.Close(); closeErr != nil {
+				t.Fatalf("close installation: %v", closeErr)
+			}
+			if startupErr != nil {
+				t.Fatalf("startup error after the recovery: %v", startupErr)
+			}
+			logged := strings.Contains(logs.String(), "kept the failed database") &&
+				strings.Contains(logs.String(), stopped.journal.FailedDatabase)
+			if logged != test.wantLog {
+				t.Errorf("recovery log = %q, want the failed database logged: %t", logs.String(), test.wantLog)
 			}
 		})
 	}

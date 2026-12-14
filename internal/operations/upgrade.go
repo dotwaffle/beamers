@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -63,6 +64,9 @@ type UpgradeResult struct {
 	// holds no local certificate authority although the host has authority
 	// files. It is empty in each other case.
 	AuthorityOmitted string `json:"authority_omitted,omitempty"`
+	// FailedDatabase is the path of the failed database that a rollback
+	// kept for inspection. It is empty when the rollback kept none.
+	FailedDatabase string `json:"failed_database,omitempty"`
 }
 
 // Upgrade owns exclusive access to one migration source.
@@ -113,7 +117,7 @@ func PrepareUpgrade(
 		}
 		config.AttachmentsDir = absoluteAttachments
 	}
-	if recoverErr := RecoverUpgrade(config.DataDir); recoverErr != nil {
+	if recoverErr := RecoverUpgrade(config.DataDir, config.Logger); recoverErr != nil {
 		return nil, fmt.Errorf("recover interrupted upgrade: %w", recoverErr)
 	}
 	releaseAccess, err := store.HoldExclusiveAccess(configuredAccessRoots(config)...)
@@ -367,6 +371,11 @@ func (upgrade *Upgrade) Apply(
 		FailedDatabase:   filepath.Join(quarantineRoot, "failed.db"),
 	}
 	journalPath := upgradeJournalPath(upgrade.config.DataDir)
+	rollback := func(cause error) (UpgradeResult, error) {
+		failedDatabase, rollbackErr := rollbackUpgrade(journalPath, journal, cause)
+		result.FailedDatabase = failedDatabase
+		return result, rollbackErr
+	}
 	if err = createUpgradeJournal(journalPath, journal); err != nil {
 		return result, errors.Join(
 			err,
@@ -384,25 +393,25 @@ func (upgrade *Upgrade) Apply(
 		filepath.Join(upgrade.config.DataDir, "beamers.db"),
 		journal.OriginalDatabase,
 	); err != nil {
-		return result, rollbackUpgrade(journalPath, journal, err)
+		return rollback(err)
 	}
 	if err = advanceUpgradeJournal(journalPath, &journal, upgradeOriginalQuarantined); err != nil {
-		return result, rollbackUpgrade(journalPath, journal, err)
+		return rollback(err)
 	}
 	if err = renameUpgradePath(journal.StagedDatabase, filepath.Join(
 		upgrade.config.DataDir,
 		"beamers.db",
 	)); err != nil {
-		return result, rollbackUpgrade(journalPath, journal, err)
+		return rollback(err)
 	}
 	if err = advanceUpgradeJournal(journalPath, &journal, upgradeInstalled); err != nil {
-		return result, rollbackUpgrade(journalPath, journal, err)
+		return rollback(err)
 	}
 	if err = validateInstalledUpgrade(ctx, upgrade.config, backupPath); err != nil {
-		return result, rollbackUpgrade(journalPath, journal, err)
+		return rollback(err)
 	}
 	if err = advanceUpgradeJournal(journalPath, &journal, upgradeCommitted); err != nil {
-		return result, rollbackUpgrade(journalPath, journal, err)
+		return rollback(err)
 	}
 	if cleanupErr := cleanupCommittedUpgrade(journalPath, journal); cleanupErr != nil {
 		return result, cleanupErr
@@ -620,7 +629,9 @@ func readUpgradeJournal(path string) (upgradeJournal, error) {
 }
 
 // RecoverUpgrade rolls back an interrupted database cutover before startup.
-func RecoverUpgrade(dataDir string) (returnErr error) {
+// When the rollback keeps the failed database, RecoverUpgrade logs its path
+// to logger. The logger can be nil.
+func RecoverUpgrade(dataDir string, logger *slog.Logger) (returnErr error) {
 	absoluteDataDir, err := filepath.Abs(dataDir)
 	if err != nil {
 		return fmt.Errorf("resolve upgrade recovery path: %w", err)
@@ -650,53 +661,80 @@ func RecoverUpgrade(dataDir string) (returnErr error) {
 	if journal.Phase == upgradeCommitted {
 		return cleanupCommittedUpgrade(journalPath, journal)
 	}
-	return rollbackUpgrade(journalPath, journal, nil)
+	failedDatabase, err := rollbackUpgrade(journalPath, journal, nil)
+	logKeptFailedDatabase(logger, failedDatabase)
+	return err
 }
 
-func rollbackUpgrade(path string, journal upgradeJournal, cause error) error {
+// logKeptFailedDatabase warns where a rollback kept the failed database. It
+// logs only the path.
+func logKeptFailedDatabase(logger *slog.Logger, path string) {
+	if logger == nil || path == "" {
+		return
+	}
+	logger.Warn(
+		"upgrade rollback kept the failed database for inspection",
+		slog.String("component", "upgrade"),
+		slog.String("path", path),
+	)
+}
+
+// rollbackUpgrade puts the original database back and removes the state of
+// the cutover. A database that the cutover installed moves to the failed
+// database path in the quarantine root, which stays for inspection.
+// rollbackUpgrade returns that path, or an empty path when it kept no
+// failed database.
+func rollbackUpgrade(path string, journal upgradeJournal, cause error) (string, error) {
 	databasePath := filepath.Join(journal.DataDir, "beamers.db")
 	originalExists, err := upgradePathExists(journal.OriginalDatabase)
 	if err != nil {
-		return errors.Join(cause, err)
+		return "", errors.Join(cause, err)
 	}
 	databaseExists, err := upgradePathExists(databasePath)
 	if err != nil {
-		return errors.Join(cause, err)
+		return "", errors.Join(cause, err)
 	}
 	if originalExists {
 		if databaseExists {
 			if err = renameUpgradePath(databasePath, journal.FailedDatabase); err != nil {
-				return errors.Join(cause, err)
+				return "", errors.Join(cause, err)
 			}
 		}
 		if err = renameUpgradePath(journal.OriginalDatabase, databasePath); err != nil {
-			return errors.Join(cause, err)
+			return "", errors.Join(cause, err)
 		}
+	}
+	failedKept, err := upgradePathExists(journal.FailedDatabase)
+	if err != nil {
+		return "", errors.Join(cause, err)
+	}
+	var failedDatabase string
+	var quarantineErr error
+	if failedKept {
+		failedDatabase = journal.FailedDatabase
+	} else {
+		quarantineErr = removeEmptyUpgradeQuarantine(journal)
 	}
 	cleanupErr := errors.Join(
 		os.RemoveAll(journal.StagingRoot),
-		removeEmptyUpgradeQuarantine(journal),
+		quarantineErr,
 		os.Remove(path),
 	)
 	if syncErr := syncUpgradeDirectory(filepath.Dir(path)); syncErr != nil {
 		cleanupErr = errors.Join(cleanupErr, syncErr)
 	}
-	return errors.Join(cause, cleanupErr)
+	return failedDatabase, errors.Join(cause, cleanupErr)
 }
 
 // removeEmptyUpgradeQuarantine removes the quarantine root after a rollback
-// that put the original database back and kept no failed database. A root
-// that keeps the failed database stays. The root is removed only when it is
-// empty, so this function never removes a database.
+// that put the original database back and kept no failed database. The
+// root is removed only when it is empty, so this function never removes a
+// database.
 func removeEmptyUpgradeQuarantine(journal upgradeJournal) error {
 	if journal.QuarantineRoot == "" {
 		return nil
 	}
-	failedExists, err := upgradePathExists(journal.FailedDatabase)
-	if err != nil || failedExists {
-		return err
-	}
-	if err = os.Remove(journal.QuarantineRoot); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(journal.QuarantineRoot); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove upgrade quarantine: %w", err)
 	}
 	return nil

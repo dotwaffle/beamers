@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -154,6 +155,53 @@ func TestRefusedUpgradeDuringAShutdownClosesTheUpgrade(t *testing.T) {
 	}
 	if err = installation.Close(); err != nil {
 		t.Fatalf("close installation: %v", err)
+	}
+}
+
+// TestFailedUpgradeReportsTheKeptFailedDatabase guards that an apply whose
+// installed database fails validation names the kept failed database in
+// its result and logs the path. The source gets a second installation
+// identity after it opens, so the installed database fails the startup
+// validation and the upgrade rolls back.
+func TestFailedUpgradeReportsTheKeptFailedDatabase(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	application, token := newPreparedUpgradeApplication(t, nil)
+	var logs bytes.Buffer
+	application.config.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	database, err := sql.Open("sqlite", filepath.Join(application.config.DataDir, "beamers.db"))
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	_, err = database.ExecContext(ctx, "INSERT INTO installations (created_at) VALUES (CURRENT_TIMESTAMP)")
+	if closeErr := database.Close(); err != nil || closeErr != nil {
+		t.Fatalf("add second installation identity: %v, %v", err, closeErr)
+	}
+	preview := serveUpgradeRoute(ctx, t, application, http.MethodGet, "/admin/upgrade", token, nil)
+	var plan operations.UpgradePlan
+	if err = json.Unmarshal(preview.Body.Bytes(), &plan); err != nil {
+		t.Fatalf("preview body = %q: %v", preview.Body.String(), err)
+	}
+
+	failed := serveUpgradeRoute(ctx, t, application, http.MethodPost, "/admin/upgrade/apply",
+		token, upgradeApproval(plan.PreviewDigest, nil))
+	var body struct {
+		Error  string                   `json:"error"`
+		Result operations.UpgradeResult `json:"result"`
+	}
+	if err = json.Unmarshal(failed.Body.Bytes(), &body); err != nil || failed.Code != http.StatusConflict {
+		t.Fatalf("failed apply = %d %q, %v; want 409 JSON", failed.Code, failed.Body.String(), err)
+	}
+	kept := body.Result.FailedDatabase
+	if filepath.Base(kept) != "failed.db" {
+		t.Fatalf("failed apply result names failed database %q, want a failed.db path", kept)
+	}
+	if _, err = os.Stat(kept); err != nil {
+		t.Errorf("kept failed database: %v", err)
+	}
+	if !strings.Contains(logs.String(), "kept the failed database") || !strings.Contains(logs.String(), kept) {
+		t.Errorf("log = %q, want the path of the kept failed database", logs.String())
 	}
 }
 

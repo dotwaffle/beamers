@@ -447,8 +447,8 @@ func countLinkedAttachmentVersions(t *testing.T, path, storageKey string) int {
 // failure after the cutover. The source gets a second installation
 // identity after it opens, so the installed database fails the startup
 // validation. The upgrade must put the original database file back, keep
-// the failed database for inspection, remove the journal, and keep the
-// rollback Backup.
+// the failed database for inspection and name it in the result, remove the
+// journal, and keep the rollback Backup.
 func TestApplyRollsBackWhenTheInstalledDatabaseFailsValidation(t *testing.T) {
 	t.Parallel()
 	dataDir := initializeUpgradeInstallation(t)
@@ -489,7 +489,11 @@ func TestApplyRollsBackWhenTheInstalledDatabaseFailsValidation(t *testing.T) {
 	if err != nil || len(quarantines) != 1 {
 		t.Fatalf("quarantines after the rollback = %q, %v; want one", quarantines, err)
 	}
-	if _, err = os.Stat(filepath.Join(quarantines[0], "failed.db")); err != nil {
+	failedDatabase := filepath.Join(quarantines[0], "failed.db")
+	if _, err = os.Stat(failedDatabase); err != nil {
 		t.Errorf("failed database after the rollback: %v", err)
+	}
+	if result.FailedDatabase != failedDatabase {
+		t.Errorf("result names failed database %q, want %q", result.FailedDatabase, failedDatabase)
 	}
 }

@@ -312,6 +312,13 @@ func runUpgradeApply(
 				result.BackupPath,
 			)
 		}
+		if result.FailedDatabase != "" {
+			_, _ = fmt.Fprintf(
+				stderr,
+				"failed database kept for inspection at %s\n",
+				result.FailedDatabase,
+			)
+		}
 		return err
 	}
 	return json.NewEncoder(stdout).Encode(result)

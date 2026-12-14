@@ -97,6 +97,7 @@ func (application *application) upgradeApply(
 	// A failed upgrade can keep its rollback Backup, so the warning comes
 	// before the error.
 	logAuthorityOmitted(request.Context(), application.config.Logger, result)
+	logFailedDatabaseKept(request.Context(), application.config.Logger, result)
 	if err != nil {
 		application.config.Logger.ErrorContext(
 			request.Context(),
@@ -183,5 +184,19 @@ func logAuthorityOmitted(ctx context.Context, logger *slog.Logger, result operat
 		"upgrade rollback Backup holds no local certificate authority",
 		slog.String("component", "upgrade"),
 		slog.String("reason", result.AuthorityOmitted),
+	)
+}
+
+// logFailedDatabaseKept warns when the rollback of a failed upgrade kept
+// the failed database for inspection. It logs only the path.
+func logFailedDatabaseKept(ctx context.Context, logger *slog.Logger, result operations.UpgradeResult) {
+	if result.FailedDatabase == "" {
+		return
+	}
+	logger.WarnContext(
+		ctx,
+		"upgrade rollback kept the failed database for inspection",
+		slog.String("component", "upgrade"),
+		slog.String("path", result.FailedDatabase),
 	)
 }
