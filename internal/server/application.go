@@ -975,11 +975,6 @@ func (application *application) buildHandler(
 		authenticationLimiter,
 		application.config.Logger,
 	)
-	var sceneID *federation.PublicProvider
-	if provider, found := application.config.Federation.Provider("sceneid"); found {
-		public := provider.Public()
-		sceneID = &public
-	}
 	if err := registerFrontendRoutes(
 		mux,
 		installation.Authentication(),
@@ -987,7 +982,7 @@ func (application *application) buildHandler(
 		installation.RundownQueries(),
 		installation.Events(),
 		application.config.Logger,
-		sceneID,
+		application.config.Federation,
 	); err != nil {
 		return nil, err
 	}
@@ -1016,6 +1011,7 @@ func (application *application) buildHandler(
 		installation.RundownQueries(),
 		application.config.Logger,
 		authenticationLimiter,
+		application.config.Federation,
 	)
 	registerVotingRoutes(
 		mux,

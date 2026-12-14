@@ -43,7 +43,21 @@ type frontendHandlers struct {
 	random         io.Reader
 	rundown        *rundown.Queries
 	events         *events.Service
-	sceneID        *federation.PublicProvider
+	// federation holds the configured identity providers. It is nil when
+	// none is configured.
+	federation *federation.Registry
+}
+
+// creationProviders returns the providers that may create an Account. The
+// installation Registration Policy still applies when the flow returns.
+func (handlers frontendHandlers) creationProviders() []federation.PublicProvider {
+	var providers []federation.PublicProvider
+	for _, provider := range handlers.federation.Public() {
+		if provider.AllowAccountCreation {
+			providers = append(providers, provider)
+		}
+	}
+	return providers
 }
 
 func registerFrontendRoutes(
@@ -53,7 +67,7 @@ func registerFrontendRoutes(
 	rundownQueries *rundown.Queries,
 	eventService *events.Service,
 	logger *slog.Logger,
-	sceneID *federation.PublicProvider,
+	providers *federation.Registry,
 ) error {
 	handlers := frontendHandlers{
 		authentication: authentication,
@@ -62,7 +76,7 @@ func registerFrontendRoutes(
 		random:         rand.Reader,
 		rundown:        rundownQueries,
 		events:         eventService,
-		sceneID:        sceneID,
+		federation:     providers,
 	}
 	formRoute := browserPageRoute()
 	formRoute.maxBodyBytes = maxAuthBodyBytes
@@ -137,7 +151,7 @@ func (handlers frontendHandlers) register(response http.ResponseWriter, request 
 				"",
 				nil,
 				open,
-				handlers.sceneID != nil && handlers.sceneID.AllowAccountCreation,
+				handlers.creationProviders(),
 				reducedEffectsCookie(request),
 			),
 		)
@@ -199,7 +213,7 @@ func (handlers frontendHandlers) register(response http.ResponseWriter, request 
 			response, request, status,
 			frontend.Register(
 				csrfToken, handle, displayName, formErrors, renderOpen,
-				handlers.sceneID != nil && handlers.sceneID.AllowAccountCreation,
+				handlers.creationProviders(),
 				reducedEffectsCookie(request),
 			),
 		)
@@ -512,7 +526,7 @@ func (handlers frontendHandlers) renderProfile(
 			passwordActive,
 			canRemovePassword,
 			credentials,
-			handlers.sceneID != nil,
+			handlers.federation.Public(),
 			recoveryCodes,
 			recoveryCommandID,
 			credentialCommandID,
@@ -1489,7 +1503,7 @@ func (handlers frontendHandlers) signIn(response http.ResponseWriter, request *h
 				"",
 				safeFrontendReturnTo(request.URL.Query().Get("return_to"), "/"),
 				nil,
-				handlers.sceneID != nil,
+				handlers.federation.Public(),
 				reducedEffectsCookie(request),
 			),
 		)
@@ -1539,7 +1553,7 @@ func (handlers frontendHandlers) signIn(response http.ResponseWriter, request *h
 						Message: "Sign-in failed.",
 					},
 				},
-				handlers.sceneID != nil,
+				handlers.federation.Public(),
 				reducedEffectsCookie(request),
 			),
 		)

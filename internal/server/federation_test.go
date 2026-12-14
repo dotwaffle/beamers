@@ -407,7 +407,7 @@ func doFederationRequest(
 	}
 	if body != "" {
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		request.Header.Set("Origin", strings.TrimSuffix(target, "/auth/federation/sceneid/begin"))
+		request.Header.Set("Origin", request.URL.Scheme+"://"+request.URL.Host)
 	}
 	response, err := client.Do(request)
 	if err != nil {

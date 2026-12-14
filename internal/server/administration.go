@@ -15,6 +15,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/command"
 	"github.com/dotwaffle/beamers/internal/events"
+	"github.com/dotwaffle/beamers/internal/federation"
 	"github.com/dotwaffle/beamers/internal/frontend"
 	"github.com/dotwaffle/beamers/internal/rundown"
 )
@@ -45,6 +46,7 @@ func registerAdministrationRoutes(
 	rundownQueries *rundown.Queries,
 	logger *slog.Logger,
 	limiter *authFailureLimiter,
+	providers *federation.Registry,
 ) {
 	handlers := administrationHandlers{
 		browser: frontendHandlers{
@@ -52,6 +54,7 @@ func registerAdministrationRoutes(
 			limiter:        limiter,
 			logger:         logger,
 			random:         rand.Reader,
+			federation:     providers,
 		},
 		events:     eventService,
 		activation: activationService,

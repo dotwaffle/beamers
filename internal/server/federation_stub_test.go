@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -23,6 +24,7 @@ import (
 // returns the identity that the test sets.
 type stubFederationProvider struct {
 	id, issuer    string
+	label         string
 	allowCreation bool
 
 	mu       sync.Mutex
@@ -51,7 +53,7 @@ func (provider *stubFederationProvider) CallbackPath() string {
 
 func (provider *stubFederationProvider) Public() federation.PublicProvider {
 	return federation.PublicProvider{
-		ID: provider.id, Label: "Stub " + provider.id, AllowAccountCreation: provider.allowCreation,
+		ID: provider.id, Label: cmp.Or(provider.label, "Stub "+provider.id), AllowAccountCreation: provider.allowCreation,
 	}
 }
 
@@ -127,7 +129,12 @@ func newFederationTestServer(t *testing.T, providers ...federation.Provider) fed
 	}
 	limiter := newAuthFailureLimiter(time.Now, nil)
 	mux := newRouteMux()
-	registerFederationRoutes(mux, installation.Authentication(), registry, limiter, slog.New(slog.DiscardHandler))
+	logger := slog.New(slog.DiscardHandler)
+	registerFederationRoutes(mux, installation.Authentication(), registry, limiter, logger)
+	if err = registerFrontendRoutes(mux, installation.Authentication(), limiter, nil, nil, logger, registry); err != nil {
+		t.Fatalf("register frontend routes: %v", err)
+	}
+	registerAdministrationRoutes(mux, installation.Authentication(), nil, nil, nil, logger, limiter, registry)
 	beamers := httptest.NewServer(protectInterfaces(mux, interfacePolicy{
 		listenerAddress: &net.TCPAddr{IP: net.ParseIP("127.0.0.1")},
 	}))

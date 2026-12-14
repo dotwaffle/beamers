@@ -100,11 +100,26 @@ func (service *Service) takeProof(key proofKey) bool {
 // HasFreshProof reports whether an unexpired proof waits for this action. It
 // does not consume the proof.
 func (view ProofsService) HasFreshProof(sessionToken string, change AuthorityChange, accountID int) bool {
+	_, found := view.FreshProofExpiry(sessionToken, change, accountID)
+	return found
+}
+
+// FreshProofExpiry returns the expiry of the unexpired proof that waits for
+// this action. A federated proof can expire before the full proof lifetime.
+// It does not consume the proof.
+func (view ProofsService) FreshProofExpiry(
+	sessionToken string,
+	change AuthorityChange,
+	accountID int,
+) (time.Time, bool) {
 	view.s.proofMu.Lock()
 	defer view.s.proofMu.Unlock()
 	now := view.s.now().UTC()
 	expiresAt, found := view.s.proofs[newProofKey(sessionToken, change, accountID)]
-	return found && expiresAt.After(now)
+	if !found || !expiresAt.After(now) {
+		return time.Time{}, false
+	}
+	return expiresAt, true
 }
 
 // ProveWithPassword records a fresh proof for one change of Administrator
