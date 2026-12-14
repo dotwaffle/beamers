@@ -287,6 +287,75 @@ Without it, previously linked identities may sign in and authenticated Accounts 
 SceneID requires HTTPS except on a loopback listener.
 The client secret is not stored in browser configuration or Backups.
 
+## Configure PeeringDB
+
+Create a confidential PeeringDB OAuth application with this redirect URI:
+
+```text
+https://BEAMERS-HOST/auth/federation/peeringdb/callback
+```
+
+Store its secret in a host-readable file, then add:
+
+```sh
+--peeringdb-client-id=CLIENT-ID \
+--peeringdb-client-secret-file=/etc/beamers/peeringdb-secret \
+--peeringdb-callback-url=https://BEAMERS-HOST/auth/federation/peeringdb/callback
+```
+
+Add `--peeringdb-allow-account-creation` to let new PeeringDB identities create Accounts while the installation Registration Policy is open.
+Beamers uses the issuer `https://auth.peeringdb.com/oauth2` and asks for the scopes `openid` and `profile`.
+
+## Configure an OpenID Connect provider
+
+Beamers can use other OpenID Connect providers.
+A provider must publish a discovery document, support the authorization code flow with PKCE (S256), and sign ID Tokens with RS256, ES256 or EdDSA.
+
+1. Choose a provider ID of lowercase letters, digits and hyphens, for example `conference`.
+   Do not use `sceneid` or `peeringdb`.
+
+2. Register a confidential client at the provider with this redirect URI:
+
+   ```text
+   https://BEAMERS-HOST/auth/federation/conference/callback
+   ```
+
+3. Store the client secret in a host-readable file, for example `/etc/beamers/conference-secret`.
+
+4. Write a provider file, for example `/etc/beamers/conference.json`:
+
+   ```json
+   {
+     "id": "conference",
+     "label": "Conference Login",
+     "issuer": "https://login.conference.example",
+     "client_id": "CLIENT-ID",
+     "client_secret_file": "/etc/beamers/conference-secret",
+     "callback_url": "https://BEAMERS-HOST/auth/federation/conference/callback",
+     "allow_account_creation": false
+   }
+   ```
+
+5. Add `--oidc-provider=/etc/beamers/conference.json` to the service command.
+   Give the flag one time for each provider.
+
+The `issuer` value must be the issuer of the discovery document, character for character.
+The path of `client_secret_file` must be absolute.
+The server does not start when a file has an unknown member, or when two providers have the same ID or the same issuer.
+The label shows on the sign-in page, for example "Sign in with Conference Login".
+
+Beamers keys each Federated Identity by the issuer and the subject.
+A change of the provider ID keeps the linked identities.
+A change of the issuer makes a new set of identities, and the old links no longer sign in.
+
+An Administrator can use a provider for the fresh proof before a change of Administrator authority.
+The provider must send the `auth_time` claim, and Beamers asks the person to sign in again with `prompt=login`.
+A proof is valid for five minutes after the time of authentication.
+
+Beamers contacts a provider when a person first uses it, and not at startup.
+When the provider is unavailable, its sign-in gives an error, and Beamers tries again after a delay of 5 seconds to 5 minutes.
+The other providers continue to work.
+
 ## Remove the replication flag
 
 Beamers no longer replicates the database with Litestream, and the server refuses `--replica-url` as an unknown flag.

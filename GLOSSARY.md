@@ -56,7 +56,7 @@ _Avoid_: Account record, Crew directory
 An enabled Account retains at least one Credential.
 _Avoid_: Account, Event Grant
 
-**Federated Identity**: A Credential identified only by its configured provider and immutable provider subject.
+**Federated Identity**: A Credential identified only by the issuer of its identity provider and the exact subject that the issuer gives.
 It is linked after authenticating the Account and never matched by handle, display name, or email.
 _Avoid_: Display Name, Account Handle
 
