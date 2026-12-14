@@ -59,39 +59,52 @@ func (transaction *CommandTx) reconcilePrizegivingRevealPauses(
 	return nil
 }
 
+// swallowedText returns the text of a swallowed reconcile failure, or an
+// empty string when there is none.
+func swallowedText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
 // revealCoverageSavepoint names the savepoint of an Emergency Alert
 // reconcile.
 const revealCoverageSavepoint = "reveal_coverage"
 
 // reconcileOverrideRevealPauses reconciles the Reveal coverage after a
 // write of a Replace Override of kind. An Emergency Alert reconciles in a
-// savepoint, so a reconcile failure does not fail the alert.
+// savepoint, so a reconcile failure does not fail the alert. The first
+// result is that swallowed failure, and the second result fails the
+// command.
 func (transaction *CommandTx) reconcileOverrideRevealPauses(
 	ctx context.Context,
 	eventID int,
 	now time.Time,
 	kind DisplayOverrideKind,
-) error {
+) (swallowed, fatal error) {
 	if kind == DisplayOverrideEmergencyAlert {
 		return transaction.reconcileEmergencyRevealPauses(ctx, eventID, now)
 	}
-	return transaction.reconcilePrizegivingRevealPauses(ctx, eventID, now)
+	return nil, transaction.reconcilePrizegivingRevealPauses(ctx, eventID, now)
 }
 
 // reconcileEmergencyRevealPauses runs the reconcile for an Emergency Alert
 // write in a savepoint. A failed reconcile rolls back to the savepoint, so
 // the Prizegiving and Session revisions stay equal, and the Emergency
 // Alert write continues. The next write that reconciles stores the pause.
-// A failure of the savepoint itself fails the command.
+// A failure of the savepoint itself fails the command. The first result
+// is the reconcile failure that the rollback swallowed. The store does
+// not log it, so the caller records it.
 func (transaction *CommandTx) reconcileEmergencyRevealPauses(
 	ctx context.Context,
 	eventID int,
 	now time.Time,
-) error {
+) (swallowed, fatal error) {
 	if _, err := transaction.transaction.ExecContext(
 		ctx, "SAVEPOINT "+revealCoverageSavepoint,
 	); err != nil {
-		return opaqueError("open the Reveal coverage savepoint", err)
+		return nil, opaqueError("open the Reveal coverage savepoint", err)
 	}
 	if reconcileErr := transaction.reconcilePrizegivingRevealPauses(
 		ctx, eventID, now,
@@ -99,15 +112,16 @@ func (transaction *CommandTx) reconcileEmergencyRevealPauses(
 		if _, err := transaction.transaction.ExecContext(
 			ctx, "ROLLBACK TO "+revealCoverageSavepoint,
 		); err != nil {
-			return opaqueError("roll back the Reveal coverage savepoint", err)
+			return nil, opaqueError("roll back the Reveal coverage savepoint", err)
 		}
+		swallowed = reconcileErr
 	}
 	if _, err := transaction.transaction.ExecContext(
 		ctx, "RELEASE "+revealCoverageSavepoint,
 	); err != nil {
-		return opaqueError("release the Reveal coverage savepoint", err)
+		return nil, opaqueError("release the Reveal coverage savepoint", err)
 	}
-	return nil
+	return swallowed, nil
 }
 
 func (transaction *CommandTx) reconcilePrizegivingRevealPause(

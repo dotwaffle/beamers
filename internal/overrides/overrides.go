@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"go.opentelemetry.io/otel/metric"
 
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/authz"
@@ -43,6 +46,9 @@ type Service struct {
 	storage        *store.SQLite
 	now            func() time.Time
 	notifyDisplays func()
+	logger         *slog.Logger
+	meterProvider  metric.MeterProvider
+	telemetry      overridesTelemetry
 
 	recoveryMu        sync.Mutex
 	degradedMu        sync.Mutex
@@ -159,6 +165,7 @@ func New(
 	storage *store.SQLite,
 	now func() time.Time,
 	notifyDisplays func(),
+	options ...Option,
 ) (*Service, error) {
 	if storage == nil {
 		return nil, errors.New("override storage is required")
@@ -175,7 +182,7 @@ func New(
 	if nextDegradedID == math.MaxInt {
 		return nil, errors.New("degraded Emergency Alert identity space is exhausted")
 	}
-	return &Service{
+	service := &Service{
 		storage:           storage,
 		now:               now,
 		notifyDisplays:    notifyDisplays,
@@ -183,7 +190,15 @@ func New(
 		degradedReceipts:  make(map[degradedReceiptKey]degradedReceipt),
 		degradedConflicts: make(map[degradedConflictKey]struct{}),
 		nextDegradedID:    nextDegradedID,
-	}, nil
+	}
+	for _, option := range options {
+		option(service)
+	}
+	service.telemetry, err = newOverridesTelemetry(service.logger, service.meterProvider)
+	if err != nil {
+		return nil, err
+	}
+	return service, nil
 }
 
 // ListActive returns current Overrides with continuously resolved Displays.
@@ -399,7 +414,7 @@ func (service *Service) activatePriority(
 		return Override{}, validationErr
 	}
 	return service.activateDurably(func() (Override, error) {
-		return execute(
+		activated, err := execute(
 			ctx, service, actor, input.EventID, input.CommandID,
 			"Activate"+string(kind), string(input.Target.Type), displayTargetID(input.Target), input,
 			func(ctx context.Context, transaction *store.CommandTx) (authz.Facts, error) {
@@ -419,6 +434,10 @@ func (service *Service) activatePriority(
 				return transaction.Displays().ActivatePriorityOverride(actor.Context(ctx), activation)
 			},
 		)
+		if err == nil {
+			service.telemetry.revealReconcileFailed(ctx, operationActivate, activated)
+		}
+		return activated, err
 	})
 }
 
@@ -502,6 +521,9 @@ func (service *Service) Clear(
 			)
 		},
 	)
+	if err == nil {
+		service.telemetry.revealReconcileFailed(ctx, operationClear, cleared)
+	}
 	if err == nil || knownOverrideError(err) {
 		return cleared, err
 	}

@@ -198,6 +198,11 @@ type DisplayOverride struct {
 	CreatedByAccountID int                         `json:"created_by_account_id"`
 	CreatedAt          time.Time                   `json:"created_at"`
 	Nondurable         bool                        `json:"nondurable,omitempty"`
+	// RevealReconcileError is the text of the failure of the Reveal coverage reconcile
+	// that an Emergency Alert write swallowed. The alert committed anyway.
+	// It is set only on the result of that write, and the Command Receipt
+	// does not hold it. The caller records it.
+	RevealReconcileError string `json:"-"`
 }
 
 // DisplayOverrideResolvedDisplay is one currently resolved target member.
@@ -825,14 +830,17 @@ func (view DisplaysTx) ActivatePriorityOverride(
 	if err != nil {
 		return DisplayOverride{}, opaqueError("activate priority Display Override", err)
 	}
+	activated := displayOverride(created)
 	if params.Presentation == DisplayOverrideReplace {
-		if err := view.tx.reconcileOverrideRevealPauses(
+		swallowed, err := view.tx.reconcileOverrideRevealPauses(
 			ctx, params.EventID, params.WriterAt, params.Kind,
-		); err != nil {
+		)
+		if err != nil {
 			return DisplayOverride{}, err
 		}
+		activated.RevealReconcileError = swallowedText(swallowed)
 	}
-	return displayOverride(created), nil
+	return activated, nil
 }
 
 func normalizePriorityOverride(
@@ -1070,14 +1078,17 @@ func (view DisplaysTx) ClearDisplayOverride(
 			return DisplayOverride{}, opaqueError("clear current Display Override selections", err)
 		}
 	}
+	cleared := displayOverride(updated)
 	if DisplayOverridePresentation(found.Presentation.String()) == DisplayOverrideReplace {
-		if err := view.tx.reconcileOverrideRevealPauses(
+		swallowed, err := view.tx.reconcileOverrideRevealPauses(
 			ctx, eventID, writerAt, DisplayOverrideKind(found.Kind.String()),
-		); err != nil {
+		)
+		if err != nil {
 			return DisplayOverride{}, err
 		}
+		cleared.RevealReconcileError = swallowedText(swallowed)
 	}
-	return displayOverride(updated), nil
+	return cleared, nil
 }
 
 // PersistDegradedEmergencyAlertParams is one degraded Emergency Alert
@@ -1122,11 +1133,13 @@ func (view DisplaysTx) PersistDegradedEmergencyAlert(
 	if err != nil {
 		return DisplayOverride{}, err
 	}
-	if pauseErr := view.tx.reconcileEmergencyRevealPauses(
+	swallowed, pauseErr := view.tx.reconcileEmergencyRevealPauses(
 		ctx, outcome.EventID, params.WriterAt,
-	); pauseErr != nil {
+	)
+	if pauseErr != nil {
 		return DisplayOverride{}, pauseErr
 	}
+	persisted.RevealReconcileError = swallowedText(swallowed)
 	return persisted, nil
 }
 
