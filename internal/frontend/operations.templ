@@ -633,7 +633,7 @@ templ cancelSessionForm(page OperationsPage, session rundown.CrewSession) {
 		<input
 			id={ OperationFieldID("cancel-session", session.ID, "public_cancellation_message") }
 			name="public_cancellation_message"
-			maxlength="10000"
+			maxlength="20000"
 			value={ page.value("cancel-session", session.ID, "public_cancellation_message", "") }
 			{ page.Errors.Attributes(OperationFieldID("cancel-session", session.ID, "public_cancellation_message"))... }
 		/>
@@ -642,7 +642,7 @@ templ cancelSessionForm(page OperationsPage, session rundown.CrewSession) {
 		<textarea
 			id={ OperationFieldID("cancel-session", session.ID, "crew_notes") }
 			name="crew_notes"
-			maxlength="10000"
+			maxlength="20000"
 			{ page.Errors.Attributes(OperationFieldID("cancel-session", session.ID, "crew_notes"))... }
 		>{ page.value("cancel-session", session.ID, "crew_notes", "") }</textarea>
 		@FieldError(page.Errors, OperationFieldID("cancel-session", session.ID, "crew_notes"))
