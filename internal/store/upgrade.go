@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"time"
@@ -21,6 +22,16 @@ func OpenMigrationSource(
 	ctx context.Context,
 	dataDir string,
 ) (*SQLite, MigrationPlan, error) {
+	return openMigrationSource(ctx, committedMigrationFiles, dataDir)
+}
+
+// openMigrationSource opens against source, the migration files that the
+// caller applies. Production passes the committed set; a test passes its own.
+func openMigrationSource(
+	ctx context.Context,
+	source fs.FS,
+	dataDir string,
+) (*SQLite, MigrationPlan, error) {
 	if err := requireDataDirectory(dataDir); err != nil {
 		return nil, MigrationPlan{}, err
 	}
@@ -32,7 +43,7 @@ func OpenMigrationSource(
 	if err != nil {
 		return nil, MigrationPlan{}, err
 	}
-	plan, err := PlanMigrations(ctx, databasePath)
+	plan, err := planMigrations(ctx, source, databasePath)
 	if err != nil {
 		return nil, MigrationPlan{}, errors.Join(err, lock.close())
 	}
@@ -42,7 +53,7 @@ func OpenMigrationSource(
 			lock.close(),
 		)
 	}
-	migrations, err := loadMigrations()
+	migrations, err := loadMigrations(source)
 	if err != nil {
 		return nil, MigrationPlan{}, errors.Join(err, lock.close())
 	}

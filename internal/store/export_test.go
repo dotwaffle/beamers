@@ -7,10 +7,10 @@ import (
 	"testing/fstest"
 )
 
-// useMigrations replaces the migrations of the binary with the committed
-// set plus pending, a map from file name to SQL, until the test ends. A
-// test that calls it must not run in parallel.
-func useMigrations(t *testing.T, pending map[string]string) {
+// migrationsWith returns the committed migrations plus pending, a map from
+// file name to SQL. A test passes it to the unexported migrate functions;
+// no global changes, so the test can run in parallel.
+func migrationsWith(t *testing.T, pending map[string]string) fs.FS {
 	t.Helper()
 	files := fstest.MapFS{}
 	committed, err := fs.ReadDir(committedMigrationFiles, "migrations")
@@ -27,11 +27,7 @@ func useMigrations(t *testing.T, pending map[string]string) {
 	for name, sql := range pending {
 		files["migrations/"+name] = &fstest.MapFile{Data: []byte(sql)}
 	}
-	previous := migrationFiles
-	migrationFiles = files
-	t.Cleanup(func() {
-		migrationFiles = previous
-	})
+	return files
 }
 
 // setStageStateFault sets the derivation fault seam until the test ends. A

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -96,7 +97,7 @@ func Initialize(ctx context.Context, dataDir string) (returnErr error) {
 		return ErrAlreadyInitialized
 	}
 
-	migrations, err := loadMigrations()
+	migrations, err := loadMigrations(committedMigrationFiles)
 	if err != nil {
 		return fmt.Errorf("load committed migrations: %w", err)
 	}
@@ -141,7 +142,7 @@ func Initialize(ctx context.Context, dataDir string) (returnErr error) {
 // storage is retained under an exclusive lock and exposed through StartupError
 // so the caller can enter local-only recovery mode.
 func Open(ctx context.Context, dataDir string) (*SQLite, error) {
-	return open(ctx, dataDir, nil, nil)
+	return open(ctx, committedMigrationFiles, dataDir, nil, nil)
 }
 
 // OpenWithTelemetry opens an installation with bounded database instrumentation.
@@ -154,11 +155,14 @@ func OpenWithTelemetry(
 	if tracerProvider == nil || meterProvider == nil {
 		return nil, errors.New("database telemetry providers are required")
 	}
-	return open(ctx, dataDir, tracerProvider, meterProvider)
+	return open(ctx, committedMigrationFiles, dataDir, tracerProvider, meterProvider)
 }
 
+// open opens against source, the migration files that the caller applies.
+// Production passes the committed set; a test passes its own.
 func open(
 	ctx context.Context,
+	source fs.FS,
 	dataDir string,
 	tracerProvider trace.TracerProvider,
 	meterProvider otelmetric.MeterProvider,
@@ -183,7 +187,7 @@ func open(
 		return installation.withStartupError(validationErr)
 	}
 
-	migrations, err := loadMigrations()
+	migrations, err := loadMigrations(source)
 	if err != nil {
 		return installation.withStartupError(fmt.Errorf("load committed migrations: %w", err))
 	}

@@ -31,6 +31,7 @@ func programEntryRequest(t *testing.T, path, token string, headers map[string]st
 // Control Owner connected, so the refusal comes before the stream opens:
 // its plain body differs from the refusal of an unknown channel.
 func TestProgramStreamRefusesForeignRequestsBeforeOpening(t *testing.T) {
+	t.Parallel()
 	application, token, _, _ := newDiagnosticsTestApplication(
 		t, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
 	)
@@ -51,6 +52,7 @@ func TestProgramStreamRefusesForeignRequestsBeforeOpening(t *testing.T) {
 	}
 	for name, testCase := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			recorder := httptest.NewRecorder()
 			application.ServeHTTP(recorder, programEntryRequest(t, path, token, testCase.headers))
 			body := strings.TrimSpace(recorder.Body.String())

@@ -22,36 +22,18 @@ import (
 // makes retrying it return the same answer, and a Rejected Audit Entry naming
 // the same code the imperative check used.
 func TestRefusedResultsCommandsLeaveEvidence(t *testing.T) {
-	storage, producer, eventID, _ := openPrizegivingApplicationTest(t)
-	now := func() time.Time {
-		return time.Date(2026, 8, 21, 9, 0, 0, 0, time.UTC)
-	}
-	_, competitionID := publishPrizegivingSessions(t, storage, producer, eventID, now)
-	service, err := results.New(storage, now, nil)
-	if err != nil {
-		t.Fatalf("create Results service: %v", err)
-	}
-
-	// A Crew Member of this Event who may read unreleased Results but was
-	// never granted the authority to change them.
-	crew := producer
-	crew.Administrator = false
-	crew.EventRoles = map[int]viewer.Role{eventID: viewer.Observer}
-	crew.EventScopes = map[int]viewer.EventScope{
-		eventID: {
-			Capabilities: map[viewer.Capability]struct{}{viewer.ViewResults: {}},
-		},
-	}
-
+	t.Parallel()
+	// Each case builds its own storage, so the Audit Entries that one case
+	// counts are its own.
 	refusals := []struct {
 		action string
-		refuse func() error
+		refuse func(*refusedResultsFixture) error
 	}{
 		{
 			action: "SaveCompetitionResultsDraft",
-			refuse: func() error {
-				_, err := service.Save(t.Context(), crew, results.SaveInput{
-					EventID: eventID, SessionID: competitionID,
+			refuse: func(f *refusedResultsFixture) error {
+				_, err := f.service.Save(t.Context(), f.crew, results.SaveInput{
+					EventID: f.eventID, SessionID: f.competitionID,
 					CommandID: "refused-results-draft", Disposition: results.Publish,
 					Score: results.ScorePolicy{Type: results.None},
 				})
@@ -60,10 +42,10 @@ func TestRefusedResultsCommandsLeaveEvidence(t *testing.T) {
 		},
 		{
 			action: "SaveCompetitionAwards",
-			refuse: func() error {
-				_, err := service.SaveCompetitionAwards(
-					t.Context(), crew, results.SaveCompetitionAwardsInput{
-						EventID: eventID, SessionID: competitionID,
+			refuse: func(f *refusedResultsFixture) error {
+				_, err := f.service.SaveCompetitionAwards(
+					t.Context(), f.crew, results.SaveCompetitionAwardsInput{
+						EventID: f.eventID, SessionID: f.competitionID,
 						CommandID: "refused-competition-awards",
 						Awards: []results.Award{{
 							Key: "spirit", Name: "Spirit Award", DisplayOrder: 1,
@@ -76,10 +58,10 @@ func TestRefusedResultsCommandsLeaveEvidence(t *testing.T) {
 		},
 		{
 			action: "SaveEventAwardsDraft",
-			refuse: func() error {
-				_, err := service.SaveEventAwards(
-					t.Context(), crew, results.SaveEventAwardsInput{
-						EventID: eventID, CommandID: "refused-event-awards",
+			refuse: func(f *refusedResultsFixture) error {
+				_, err := f.service.SaveEventAwards(
+					t.Context(), f.crew, results.SaveEventAwardsInput{
+						EventID: f.eventID, CommandID: "refused-event-awards",
 						Awards: []results.EventAward{{
 							Award: results.Award{
 								Key: "community", Name: "Community Award", DisplayOrder: 1,
@@ -98,19 +80,21 @@ func TestRefusedResultsCommandsLeaveEvidence(t *testing.T) {
 
 	for _, refusal := range refusals {
 		t.Run(refusal.action, func(t *testing.T) {
-			if err := refusal.refuse(); !errors.Is(err, results.ErrManageRequired) {
+			t.Parallel()
+			f := newRefusedResultsFixture(t)
+			if err := refusal.refuse(f); !errors.Is(err, results.ErrManageRequired) {
 				t.Fatalf(
 					"refused %s = %v, want %v",
 					refusal.action, err, results.ErrManageRequired,
 				)
 			}
-			if err := refusal.refuse(); !errors.Is(err, results.ErrManageRequired) {
+			if err := refusal.refuse(f); !errors.Is(err, results.ErrManageRequired) {
 				t.Fatalf(
 					"retry of refused %s = %v, want the recorded refusal %v",
 					refusal.action, err, results.ErrManageRequired,
 				)
 			}
-			entries := rejectedResultsAudits(t, storage, producer, refusal.action)
+			entries := rejectedResultsAudits(t, f.storage, f.producer, refusal.action)
 			if len(entries) != 1 {
 				t.Fatalf(
 					"Rejected Audit Entries for %s = %d, want exactly one recorded refusal "+
@@ -126,6 +110,43 @@ func TestRefusedResultsCommandsLeaveEvidence(t *testing.T) {
 				)
 			}
 		})
+	}
+}
+
+// refusedResultsFixture is one Event with a Competition Session, a Results
+// service, and a Crew Member who may read unreleased Results but was never
+// granted the authority to change them.
+type refusedResultsFixture struct {
+	storage       *store.SQLite
+	service       *results.Service
+	producer      auth.Account
+	crew          auth.Account
+	eventID       int
+	competitionID int
+}
+
+func newRefusedResultsFixture(t *testing.T) *refusedResultsFixture {
+	t.Helper()
+	storage, producer, eventID, _ := openPrizegivingApplicationTest(t)
+	now := func() time.Time {
+		return time.Date(2026, 8, 21, 9, 0, 0, 0, time.UTC)
+	}
+	_, competitionID := publishPrizegivingSessions(t, storage, producer, eventID, now)
+	service, err := results.New(storage, now, nil)
+	if err != nil {
+		t.Fatalf("create Results service: %v", err)
+	}
+	crew := producer
+	crew.Administrator = false
+	crew.EventRoles = map[int]viewer.Role{eventID: viewer.Observer}
+	crew.EventScopes = map[int]viewer.EventScope{
+		eventID: {
+			Capabilities: map[viewer.Capability]struct{}{viewer.ViewResults: {}},
+		},
+	}
+	return &refusedResultsFixture{
+		storage: storage, service: service, producer: producer, crew: crew,
+		eventID: eventID, competitionID: competitionID,
 	}
 }
 
