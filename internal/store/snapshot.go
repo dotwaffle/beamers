@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"sort"
 )
@@ -113,8 +114,14 @@ func eraseSnapshotRows(ctx context.Context, path string, deletes []string) (retu
 }
 
 // ValidateSnapshot proves that a closed database matches the committed schema.
-func ValidateSnapshot(ctx context.Context, path string) (returnErr error) {
-	migrations, err := loadMigrations()
+func ValidateSnapshot(ctx context.Context, path string) error {
+	return validateSnapshot(ctx, committedMigrationFiles, path)
+}
+
+// validateSnapshot validates against source, the migration files that the
+// caller applies.
+func validateSnapshot(ctx context.Context, source fs.FS, path string) (returnErr error) {
+	migrations, err := loadMigrations(source)
 	if err != nil {
 		return fmt.Errorf("load committed migrations: %w", err)
 	}
@@ -239,7 +246,7 @@ func InspectUnsupportedSnapshot(
 		return UnsupportedSnapshotInspection{}, err
 	}
 
-	migrations, err := loadMigrations()
+	migrations, err := loadMigrations(committedMigrationFiles)
 	if err != nil {
 		return UnsupportedSnapshotInspection{}, fmt.Errorf("load committed migrations: %w", err)
 	}

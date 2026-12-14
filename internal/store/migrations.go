@@ -21,11 +21,6 @@ const minimumManagedUpgradeVersion = 1
 //go:embed migrations/*.sql
 var committedMigrationFiles embed.FS
 
-// migrationFiles holds the migrations that this binary applies. It is the
-// committed set. A store test can replace it to plan and apply a migration
-// that is not committed.
-var migrationFiles fs.FS = committedMigrationFiles
-
 type migration struct {
 	version  int
 	name     string
@@ -74,7 +69,7 @@ func (installation *SQLite) SchemaVersion() int {
 
 // CurrentSchemaVersion returns the latest committed schema understood by this binary.
 func CurrentSchemaVersion() (int, error) {
-	migrations, err := loadMigrations()
+	migrations, err := loadMigrations(committedMigrationFiles)
 	if err != nil {
 		return 0, fmt.Errorf("load committed migrations: %w", err)
 	}
@@ -89,8 +84,18 @@ func CurrentSchemaVersion() (int, error) {
 func PlanMigrations(
 	ctx context.Context,
 	databasePath string,
+) (MigrationPlan, error) {
+	return planMigrations(ctx, committedMigrationFiles, databasePath)
+}
+
+// planMigrations plans against source, the migration files that the caller
+// applies. Production passes the committed set; a test passes its own.
+func planMigrations(
+	ctx context.Context,
+	source fs.FS,
+	databasePath string,
 ) (_ MigrationPlan, returnErr error) {
-	migrations, err := loadMigrations()
+	migrations, err := loadMigrations(source)
 	if err != nil {
 		return MigrationPlan{}, fmt.Errorf("load committed migrations: %w", err)
 	}
@@ -147,7 +152,18 @@ func PlanMigrations(
 
 // MigrateSnapshot applies one exact plan to a closed staged database.
 func MigrateSnapshot(ctx context.Context, databasePath string, plan MigrationPlan) error {
-	found, err := PlanMigrations(ctx, databasePath)
+	return migrateSnapshot(ctx, committedMigrationFiles, databasePath, plan)
+}
+
+// migrateSnapshot applies plan from source. Production passes the committed
+// set; a test passes its own.
+func migrateSnapshot(
+	ctx context.Context,
+	source fs.FS,
+	databasePath string,
+	plan MigrationPlan,
+) error {
+	found, err := planMigrations(ctx, source, databasePath)
 	if err != nil {
 		return err
 	}
@@ -157,7 +173,7 @@ func MigrateSnapshot(ctx context.Context, databasePath string, plan MigrationPla
 	if len(plan.Migrations) == 0 {
 		return nil
 	}
-	migrations, err := loadMigrations()
+	migrations, err := loadMigrations(source)
 	if err != nil {
 		return fmt.Errorf("load committed migrations: %w", err)
 	}
@@ -201,11 +217,11 @@ func MigrateSnapshot(ctx context.Context, databasePath string, plan MigrationPla
 	if err = database.Close(); err != nil {
 		return fmt.Errorf("close migrated database: %w", err)
 	}
-	return ValidateSnapshot(ctx, databasePath)
+	return validateSnapshot(ctx, source, databasePath)
 }
 
-func loadMigrations() ([]migration, error) {
-	entries, err := fs.ReadDir(migrationFiles, "migrations")
+func loadMigrations(source fs.FS) ([]migration, error) {
+	entries, err := fs.ReadDir(source, "migrations")
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +234,7 @@ func loadMigrations() ([]migration, error) {
 		if entry.IsDir() || filepath.Ext(entry.Name()) != ".sql" {
 			continue
 		}
-		loaded, err := readMigration(entry.Name())
+		loaded, err := readMigration(source, entry.Name())
 		if err != nil {
 			return nil, err
 		}
@@ -234,7 +250,7 @@ func loadMigrations() ([]migration, error) {
 	return migrations, nil
 }
 
-func readMigration(filename string) (migration, error) {
+func readMigration(source fs.FS, filename string) (migration, error) {
 	stem := strings.TrimSuffix(filename, filepath.Ext(filename))
 	versionText, name, found := strings.Cut(stem, "_")
 	if !found || name == "" {
@@ -244,7 +260,7 @@ func readMigration(filename string) (migration, error) {
 	if err != nil {
 		return migration{}, fmt.Errorf("parse migration version %q: %w", filename, err)
 	}
-	contents, err := fs.ReadFile(migrationFiles, path.Join("migrations", filename))
+	contents, err := fs.ReadFile(source, path.Join("migrations", filename))
 	if err != nil {
 		return migration{}, fmt.Errorf("read migration %q: %w", filename, err)
 	}
