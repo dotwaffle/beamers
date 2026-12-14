@@ -3,11 +3,14 @@ package results_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
 	"github.com/dotwaffle/beamers/internal/command"
 	"github.com/dotwaffle/beamers/internal/prizegivingtest"
@@ -121,4 +124,44 @@ func TestPassRecordsNothingBeforeItsCommit(t *testing.T) {
 	if got := fixture.HostReceipts(t); got != 0 {
 		t.Fatalf("host receipts = %d, want 0", got)
 	}
+}
+
+// refusedHistogramProvider refuses each histogram and creates every other
+// instrument.
+type refusedHistogramProvider struct{ metric.MeterProvider }
+
+func (provider refusedHistogramProvider) Meter(name string, options ...metric.MeterOption) metric.Meter {
+	return refusedHistogramMeter{provider.MeterProvider.Meter(name, options...)}
+}
+
+type refusedHistogramMeter struct{ metric.Meter }
+
+func (refusedHistogramMeter) Float64Histogram(
+	string, ...metric.Float64HistogramOption,
+) (metric.Float64Histogram, error) {
+	return nil, errors.New("histogram refused")
+}
+
+// TestPassesRunWhenTheDelayHistogramIsRefused gives the Results service a
+// meter provider that refuses the delay histogram. The telemetry setup
+// succeeds with a warning, and a pass publishes and is counted.
+func TestPassesRunWhenTheDelayHistogramIsRefused(t *testing.T) {
+	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
+	observed := &observedTelemetry{reader: sdkmetric.NewManualReader()}
+	if err := fixture.Results.SetTimedRevealTelemetry(results.TimedRevealTelemetry{
+		Logger: slog.New(slog.NewJSONHandler(observed, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		MeterProvider: refusedHistogramProvider{
+			sdkmetric.NewMeterProvider(sdkmetric.WithReader(observed.reader)),
+		},
+	}); err != nil {
+		t.Fatalf("set telemetry with a refused histogram: %v", err)
+	}
+	fixture.TakeAndReveal(t, 0)
+	fixture.Clock.Add(revealDuration)
+	requirePass(t, fixture, results.TimedRevealPublished)
+	if got := observed.sum(t, "beamers.program.timed_reveal.passes",
+		attribute.String("outcome", "published")); got != 1 {
+		t.Fatalf("published passes = %d, want 1", got)
+	}
+	requireLog(t, observed, "timed Reveal delay metric unavailable", publishedLog)
 }

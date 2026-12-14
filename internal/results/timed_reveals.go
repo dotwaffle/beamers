@@ -306,12 +306,18 @@ func (service *Service) SetTimedRevealTelemetry(config TimedRevealTelemetry) err
 		); err != nil {
 			return err
 		}
+		// A refused delay histogram does not stop the passes, as before the
+		// delay moved here from the reconciler: the passes run without it.
 		if telemetry.delay, err = meter.Float64Histogram(
 			"beamers.program.timed_reveal.delay",
 			metric.WithDescription("Time from the completion of a timed Reveal to its publication by a host pass."),
 			metric.WithUnit("s"),
 		); err != nil {
-			return err
+			telemetry.delay = nil
+			if config.Logger != nil {
+				config.Logger.Warn("timed Reveal delay metric unavailable; the passes run without it",
+					slog.String("component", "program"), slog.String("error", err.Error()))
+			}
 		}
 		if telemetry.settlements, err = meter.Int64Counter(
 			"beamers.program.timed_reveal.crew_settlements",
