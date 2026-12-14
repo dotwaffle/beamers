@@ -2464,28 +2464,16 @@ func certifyDisplayThemePreview(t *testing.T, driver *webDriver, origin string) 
 // served Display stylesheet and fonts under the Crew page policy.
 func certifyCrewOverviewFitsTwoLiveSessions(t *testing.T, driver *webDriver, origin string) {
 	t.Helper()
-	encoded, err := os.ReadFile(filepath.Join(
-		"..", "internal", "displays", "testdata", "frames", "crew-overview-two-live.json",
-	))
-	if err != nil {
-		t.Fatalf("read Crew Overview fixture: %v", err)
-	}
-	var fixture struct {
-		Main     string `json:"main"`
-		Overlays string `json:"overlays"`
-	}
-	if err = json.Unmarshal(encoded, &fixture); err != nil {
-		t.Fatalf("decode Crew Overview fixture: %v", err)
-	}
+	fixture := readDisplayFrameFixture(t, "crew-overview-two-live")
 	document := `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">` +
 		`<link rel="stylesheet" href="` + displayui.StylesheetPath() + `"></head><body>` +
 		fixture.Main + fixture.Overlays + `</body></html>`
-	if err = driver.navigate(t.Context(), origin+"/events/beamconf-2099/schedule"); err != nil {
+	if err := driver.navigate(t.Context(), origin+"/events/beamconf-2099/schedule"); err != nil {
 		t.Fatalf("navigate to the Crew Overview fit page: %v", err)
 	}
 	const frame = `const frame = document.querySelector("iframe[data-display-fit]");`
 	for _, size := range []struct{ width, height int }{{1280, 720}, {1920, 1080}} {
-		if err = driver.execute(
+		if err := driver.execute(
 			t.Context(),
 			`document.querySelector("iframe[data-display-fit]")?.remove();`+
 				`const frame = document.createElement("iframe");`+
@@ -2498,7 +2486,7 @@ func certifyCrewOverviewFitsTwoLiveSessions(t *testing.T, driver *webDriver, ori
 		); err != nil {
 			t.Fatalf("open the %dx%d Crew Overview: %v", size.width, size.height, err)
 		}
-		if err = driver.waitFor(
+		if err := driver.waitFor(
 			t.Context(),
 			15*time.Second,
 			frame+`const page = frame?.contentDocument;`+
