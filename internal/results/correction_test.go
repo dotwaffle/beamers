@@ -177,6 +177,7 @@ func TestBuildCorrectedResultsPublicationRejectsRetraction(t *testing.T) {
 }
 
 func TestBuildCorrectedResultsPublicationKeepsPublishedPositions(t *testing.T) {
+	t.Parallel()
 	published := correctionTestPublication()
 	award := ResultItemRef{
 		Kind: ResultItemEventAward, AwardKey: "community", DisplayOrder: 2,
@@ -218,6 +219,7 @@ func TestBuildCorrectedResultsPublicationKeepsPublishedPositions(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			_, err := BuildCorrectedResultsPublication(
 				current,
 				order,
