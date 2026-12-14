@@ -702,15 +702,28 @@ func (service *Service) canOperateDegradedEmergencyLocked(
 }
 
 // degradedTargetScopeLocked mirrors DisplayOverrideTargetScope from in-memory
-// snapshot state: a Lane target is judged by Lane grant, a Program Channel
-// target by the Display Group keys of the snapshots currently consuming it
-// (collapsing to none when any consuming snapshot carries no key, exactly as
-// the durable resolution fails closed) and every other target by the same
-// literal or synthetic key the durable rule builds.
+// snapshot state: a Lane target is judged by a grant on the target Lane and
+// on every Lane that a snapshot it reaches shows, a Program Channel target by
+// the Display Group keys of the snapshots currently consuming it (collapsing
+// to none when any consuming snapshot carries no key, exactly as the durable
+// resolution fails closed) and every other target by the same literal or
+// synthetic key the durable rule builds.
+//
+// A snapshot shows every Lane in its Location, so the Lanes of the snapshots
+// that a Lane target reaches are the Lanes in the Location of that Lane. When
+// no snapshot is in that Location, the target reaches no Display, and only the
+// grant on the target Lane is judged.
 func (service *Service) degradedTargetScopeLocked(eventID int, target Target) authz.Facts {
 	switch target.Type {
 	case store.DisplayOverrideTargetLane:
-		return authz.DisplayGroupsOfLane(eventID, target.ID)
+		laneIDs := []int{target.ID}
+		for _, snapshot := range service.displaySnapshots {
+			if degradedTargetMatches(snapshot, eventID, target) {
+				laneIDs = append(laneIDs, snapshot.TargetLaneIDs...)
+			}
+		}
+		slices.Sort(laneIDs)
+		return authz.DisplayGroupsOfLanes(eventID, slices.Compact(laneIDs))
 	case store.DisplayOverrideTargetProgramChannel:
 		keys := make(map[string]struct{})
 		for _, snapshot := range service.displaySnapshots {

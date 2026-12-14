@@ -198,6 +198,14 @@ func TestEvaluateAppliesScopeDimensions(t *testing.T) {
 			},
 		},
 		{
+			name: "a Lane-typed Override target needs every Lane in its Location",
+			request: authz.Request{
+				Identity: laneOperator, Authenticated: true, Action: "ActivateUrgentNotice",
+				Facts: authz.DisplayGroupsOfLanes(testEventID, []int{4, 5}),
+			},
+			wantCode: "override_scope_denied",
+		},
+		{
 			name: "an Event-wide row needs an Event",
 			request: authz.Request{
 				Identity: producer(), Authenticated: true, Action: "Publish",

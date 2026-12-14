@@ -15,6 +15,7 @@ import (
 	"github.com/dotwaffle/beamers/ent/sessionrun"
 	"github.com/dotwaffle/beamers/internal/authz"
 	"github.com/dotwaffle/beamers/internal/sessiontarget"
+	"github.com/dotwaffle/beamers/internal/viewer"
 )
 
 // Scope loaders are the plan phase the Capability Table's scoped rows are
@@ -309,7 +310,7 @@ func (view DisplaysTx) PriorityOverrideScope(
 	if err != nil {
 		return authz.Facts{}, err
 	}
-	return DisplayOverrideTargetScope(
+	return displayOverrideCommandScope(
 		ctx, view.tx.transaction.Client(), params.EventID, normalized.Target,
 	)
 }
@@ -338,7 +339,7 @@ func (view DisplaysTx) ClearDisplayOverrideScope(
 		return authz.Facts{}, opaqueError("load Display Override", err)
 	}
 	projected := displayOverride(found)
-	facts, err := DisplayOverrideTargetScope(
+	facts, err := displayOverrideCommandScope(
 		ctx, view.tx.transaction.Client(), eventID, projected.Target,
 	)
 	if err != nil {
@@ -351,10 +352,18 @@ func (view DisplaysTx) ClearDisplayOverrideScope(
 }
 
 // DisplayOverrideTargetScope states the DisplayGroups-of-target facts one
-// Override target resolves to: a Lane target is judged by Lane grant, a
-// Program Channel target by the Display Group keys of the Displays currently
-// consuming it, and every other target by the literal or synthetic key
-// displayOverrideTargetKey builds.
+// Override target resolves to: a Lane target is judged by a grant on every
+// Lane in the Location of the Lane, a Program Channel target by the Display
+// Group keys of the Displays currently consuming it, and every other target
+// by the literal or synthetic key displayOverrideTargetKey builds.
+//
+// A Lane target reaches every Display in the Location of the Lane. When that
+// Location holds more than one Lane, those Displays also show the other
+// Lanes, so a grant on the target Lane alone is not sufficient. A Lane that
+// the Published Rundown does not place in a Location (unknown, retired, or
+// of another Event) is judged by the grant on that Lane only. Such a target
+// reaches no Display, and its refusal looks the same as the refusal of a
+// Lane that exists.
 //
 // D6 resolved a Program Channel target to the real Display Groups of the
 // Displays it feeds, rather than the synthetic key displayOverrideTargetKey
@@ -369,7 +378,11 @@ func DisplayOverrideTargetScope(
 ) (authz.Facts, error) {
 	switch target.Type {
 	case DisplayOverrideTargetLane:
-		return authz.DisplayGroupsOfLane(eventID, target.ID), nil
+		reach, err := loadLaneOverrideReach(ctx, client, eventID, target.ID)
+		if err != nil {
+			return authz.Facts{}, err
+		}
+		return reach.facts(eventID), nil
 	case DisplayOverrideTargetProgramChannel:
 		groupKeys, err := programChannelConsumingDisplayGroupKeys(ctx, client, eventID, target.ID)
 		if err != nil {
@@ -379,6 +392,101 @@ func DisplayOverrideTargetScope(
 	default:
 		return authz.DisplayGroups(eventID, []string{displayOverrideTargetKey(target)}), nil
 	}
+}
+
+// displayOverrideCommandScope is DisplayOverrideTargetScope for a command,
+// or for the preview of a command. For an actor who holds the target Lane of
+// a Lane-targeted Override, but not every other Lane in its Location, it
+// returns DisplayOverrideLocationScopeError, which names the Location. The
+// refusal then tells the actor why. For every other actor it returns the
+// facts, and the Capability Table refuses or allows as before, so a refusal
+// for a Lane that the actor does not hold stays the same.
+//
+// The list of active Overrides does not use this function: there, an
+// Override that the actor cannot operate is left out, not refused.
+func displayOverrideCommandScope(
+	ctx context.Context,
+	client *ent.Client,
+	eventID int,
+	target DisplayOverrideTarget,
+) (authz.Facts, error) {
+	if target.Type != DisplayOverrideTargetLane {
+		return DisplayOverrideTargetScope(ctx, client, eventID, target)
+	}
+	reach, err := loadLaneOverrideReach(ctx, client, eventID, target.ID)
+	if err != nil {
+		return authz.Facts{}, err
+	}
+	facts := reach.facts(eventID)
+	identity, authenticated := viewer.FromContext(ctx)
+	if authenticated && reach.locationID != 0 &&
+		authz.InScope(identity, authz.DisplayGroupsOfLane(eventID, target.ID)) &&
+		!authz.InScope(identity, facts) {
+		return authz.Facts{}, &DisplayOverrideLocationScopeError{
+			LocationName: reach.locationName,
+		}
+	}
+	return facts, nil
+}
+
+// laneOverrideReach is the Location that a Lane-targeted Override reaches,
+// and the Lanes that the Displays in that Location show.
+type laneOverrideReach struct {
+	targetLaneID int
+	// locationID is zero when the Published Rundown does not place the
+	// target Lane in a Location.
+	locationID   int
+	locationName string
+	// laneIDs are the non-retired Published Lanes in the Location, the
+	// target Lane included, in ascending order.
+	laneIDs []int
+}
+
+// loadLaneOverrideReach resolves the reach of a Lane target from the
+// Published Rundown. The scope loaders and the target resolution of the
+// command use this one lookup, so the Lanes that the scope judges and the
+// Displays that the command reaches cannot come from different data.
+func loadLaneOverrideReach(
+	ctx context.Context,
+	client *ent.Client,
+	eventID, laneID int,
+) (laneOverrideReach, error) {
+	published, err := loadCrewRundown(ctx, client, eventID)
+	if err != nil {
+		return laneOverrideReach{}, err
+	}
+	reach := laneOverrideReach{targetLaneID: laneID}
+	for _, lane := range published.Lanes {
+		if lane.ID == laneID {
+			reach.locationID = lane.LocationID
+			break
+		}
+	}
+	if reach.locationID == 0 {
+		return reach, nil
+	}
+	for _, lane := range published.Lanes {
+		if lane.LocationID == reach.locationID {
+			reach.laneIDs = append(reach.laneIDs, lane.ID)
+		}
+	}
+	slices.Sort(reach.laneIDs)
+	for _, location := range published.Locations {
+		if location.ID == reach.locationID {
+			reach.locationName = location.Name
+			break
+		}
+	}
+	return reach, nil
+}
+
+// facts returns the scope facts of the reach: every Lane in the Location, or
+// the target Lane alone when no Location holds it.
+func (reach laneOverrideReach) facts(eventID int) authz.Facts {
+	if reach.locationID == 0 {
+		return authz.DisplayGroupsOfLane(eventID, reach.targetLaneID)
+	}
+	return authz.DisplayGroupsOfLanes(eventID, reach.laneIDs)
 }
 
 // ProgramChannelScope states the DisplayGroups facts one Program Channel

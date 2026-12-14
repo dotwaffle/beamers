@@ -728,6 +728,8 @@ _Avoid_: Program Output
 
 **Override**: A temporary, prioritized presentation that supersedes the normal View on its target Displays and restores that View when cleared.
 A Program Channel may be a target, resolving to its consuming Displays.
+A Lane may be a target, resolving to every Display in the Location of the Lane.
+Those Displays also show the other Lanes in that Location, so a Lane target needs a grant on every Lane there.
 _Avoid_: View
 
 **Override Stack**: The active Overrides ordered by priority and presentation mode for a Display.
