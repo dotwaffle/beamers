@@ -59,6 +59,12 @@ type Config struct {
 	Demo            bool
 	EnablePprof     bool
 	SceneID         *federation.Config
+	// PeeringDB configures the PeeringDB preset of OpenID Connect. Nil
+	// turns it off.
+	PeeringDB *federation.Config
+	// OIDCProviders are the generic OpenID Connect providers, in the order
+	// of the sign-in page.
+	OIDCProviders []federation.OIDCConfig
 	// Backup holds the settings of the scheduled Backup. A zero Dir turns
 	// it off.
 	Backup scheduledbackup.Settings
@@ -81,7 +87,7 @@ func Run(ctx context.Context, config Config) error {
 	if len(config.TLSNames) != 0 && !config.TLSSelfSigned {
 		return errors.New("TLS names apply only to the self-signed mode")
 	}
-	providers, err := federationRegistry(config)
+	providers, err := federationRegistry(config, time.Now)
 	if err != nil {
 		return err
 	}

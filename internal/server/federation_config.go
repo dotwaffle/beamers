@@ -16,14 +16,34 @@ const federationClientTimeout = 5 * time.Second
 // federationRegistry builds and validates every configured identity
 // provider before a route registers. An adapter makes no request here, so
 // startup does not depend on a provider.
-func federationRegistry(config Config) (*federation.Registry, error) {
+//
+// The order is SceneID, PeeringDB, then the generic providers in their
+// configured order. The registry refuses a duplicate ID, a duplicate
+// callback path and a shared issuer. The OpenID Connect adapters read the
+// time from now.
+func federationRegistry(config Config, now func() time.Time) (*federation.Registry, error) {
 	var providers []federation.Provider
+	client := federationHTTPClient(config)
 	if config.SceneID != nil {
-		sceneID, err := federation.NewSceneID(*config.SceneID, federationHTTPClient(config))
+		sceneID, err := federation.NewSceneID(*config.SceneID, client)
 		if err != nil {
 			return nil, err
 		}
 		providers = append(providers, sceneID)
+	}
+	if config.PeeringDB != nil {
+		peeringDB, err := federation.NewPeeringDB(*config.PeeringDB, client, now)
+		if err != nil {
+			return nil, err
+		}
+		providers = append(providers, peeringDB)
+	}
+	for _, provider := range config.OIDCProviders {
+		adapter, err := federation.NewOIDC(provider, client, now)
+		if err != nil {
+			return nil, err
+		}
+		providers = append(providers, adapter)
 	}
 	return federation.NewRegistry(providers...)
 }
