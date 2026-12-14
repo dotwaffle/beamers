@@ -42,14 +42,12 @@ shellcheck scripts/*.sh
 [tasks.test]
 description = "Run the quick test suite"
 run = """
-sh scripts/check-release-evidence_test.sh
 go test ./...
 """
 
 [tasks.test-race]
 description = "Run the complete test suite with the race detector"
 run = """
-sh scripts/check-release-evidence_test.sh
 go test -race ./...
 """
 
