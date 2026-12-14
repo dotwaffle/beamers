@@ -47,6 +47,61 @@ func TestUpgradeRequestAfterTheShutdownBudgetAnswersAnError(t *testing.T) {
 	}
 }
 
+// TestShutdownWaitsForAnUpgradeRequest guards that the upgrade shell
+// tracks its requests. A shutdown cancels a running upgrade request and
+// waits for it before it closes the prepared upgrade. The request that the
+// cancel woke still finds the upgrade open, and answers with the error of
+// the cancel. The test replaces holdUpgradeRequest, so it does not run in
+// parallel.
+func TestShutdownWaitsForAnUpgradeRequest(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	application, token := newPreparedUpgradeApplication(t, true, nil)
+	reached, woke, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseOnce)
+	shutdownDone := make(chan struct{})
+	holdUpgradeRequests(t, func(request context.Context) {
+		close(reached)
+		// Only a tracked request sees the cancel of the shutdown.
+		select {
+		case <-request.Done():
+		case <-shutdownDone:
+		case <-ctx.Done():
+		}
+		close(woke)
+		waitClosed(ctx, release)
+	})
+	answer := serveHeldUpgradeRequest(ctx, application, http.MethodGet, "/admin/upgrade", token)
+	requireClosedWithin(ctx, t, reached, "the upgrade request reaches the hold")
+
+	var shutdownErr error
+	go func() {
+		defer close(shutdownDone)
+		shutdownErr = application.shutdown(ctx)
+	}()
+	requireClosedWithin(ctx, t, woke, "the shutdown wakes the upgrade request")
+	select {
+	case <-shutdownDone:
+		t.Fatal("the shutdown ended while an upgrade request held the prepared upgrade")
+	default:
+	}
+	requireUpgradeLocksHeld(ctx, t, application.config.DataDir)
+	releaseOnce()
+	got := receiveUpgradeAnswer(ctx, t, answer)
+	if got.panicked != nil {
+		t.Fatalf("upgrade request during the shutdown panicked: %v", got.panicked)
+	}
+	if got.code != http.StatusInternalServerError || !strings.Contains(got.body, "authentication unavailable") {
+		t.Fatalf("upgrade request during the shutdown = %d %q, want 500 %q",
+			got.code, got.body, "authentication unavailable")
+	}
+	requireClosedWithin(ctx, t, shutdownDone, "the shutdown ends after the upgrade request")
+	if shutdownErr != nil {
+		t.Fatalf("shutdown: %v", shutdownErr)
+	}
+}
+
 // heldUpgradeRequestKey marks the context of the one upgrade request that
 // holdUpgradeRequests holds.
 type heldUpgradeRequestKey struct{}

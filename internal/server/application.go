@@ -225,18 +225,18 @@ func (application *application) ServeHTTP(
 		application.serveMaintenanceFor(response, request, contract, "shutdown")
 		return
 	}
+	persistent := contract.persistent
 	if application.maintenance {
-		kind := application.maintenanceKind
-		application.mu.Unlock()
-		if kind == "upgrade" {
-			handler.ServeHTTP(response, request)
+		// The upgrade shell serves its routes in maintenance, also during a
+		// drain. Its requests are tracked like each other request, so that a
+		// shutdown cancels them and waits for them before it closes the
+		// prepared upgrade that they can hold.
+		if kind := application.maintenanceKind; kind != "upgrade" {
+			application.mu.Unlock()
+			application.serveMaintenanceFor(response, request, contract, kind)
 			return
 		}
-		application.serveMaintenanceFor(response, request, contract, kind)
-		return
-	}
-	persistent := contract.persistent
-	if (application.rejectMutations && (requestMutates(request, contract) || contract.rejectDuringDrain)) ||
+	} else if (application.rejectMutations && (requestMutates(request, contract) || contract.rejectDuringDrain)) ||
 		(application.rejectStreams && persistent) {
 		application.mu.Unlock()
 		application.serveMaintenanceFor(response, request, contract, "shutdown")
