@@ -17,7 +17,9 @@ const (
 	// be judged, so it is refused rather than allowed.
 	ScopeLanes
 	// ScopeDisplayGroups requires every Display Group key the Override target
-	// resolves to to be granted, or, for a Lane-typed target, the Lane.
+	// resolves to to be granted. For a Lane-typed target, it requires every
+	// Lane in the Location of that Lane to be granted, because the Override
+	// reaches every Display in the Location.
 	ScopeDisplayGroups
 )
 
@@ -104,13 +106,24 @@ func DisplayGroups(eventID int, groupKeys []string) Facts {
 }
 
 // DisplayGroupsOfLane returns the facts a DisplayGroups-of-target row is judged
-// against when the Override target is a Lane, which the current rule judges by
-// Lane grant rather than by Display Group key.
+// against when the Override target is a Lane that the Published Rundown does
+// not place in a Location. Such a target reaches no Display, so only the
+// grant on the Lane itself is judged.
 func DisplayGroupsOfLane(eventID, laneID int) Facts {
+	return DisplayGroupsOfLanes(eventID, []int{laneID})
+}
+
+// DisplayGroupsOfLanes returns the facts a DisplayGroups-of-target row is
+// judged against when the Override target is a Lane: every Lane in the
+// Location of the target Lane. A Lane target reaches every Display in that
+// Location, and those Displays also show the other Lanes there, so every one
+// of those Lanes must be granted. Lane grants judge the target, not Display
+// Group keys.
+func DisplayGroupsOfLanes(eventID int, laneIDs []int) Facts {
 	return Facts{
 		scope:    ScopeDisplayGroups,
 		eventID:  eventID,
-		laneIDs:  []int{laneID},
+		laneIDs:  slices.Clone(laneIDs),
 		supplied: true,
 	}
 }

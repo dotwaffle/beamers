@@ -585,6 +585,10 @@ func (handlers overrideHandlers) writePriorityPreview(
 	result any,
 	err error,
 ) {
+	if message, refused := overrideLocationScopeMessage(err); refused {
+		http.Error(response, message, http.StatusForbidden)
+		return
+	}
 	switch {
 	case errors.Is(err, overrides.ErrScopeDenied):
 		http.Error(response, "Display Group access denied", http.StatusForbidden)
@@ -604,6 +608,20 @@ func (handlers overrideHandlers) writePriorityPreview(
 			handlers.logger.ErrorContext(request.Context(), "write Display Override preview", "error", encodeErr)
 		}
 	}
+}
+
+// overrideLocationScopeMessage returns the crew message for the refusal of
+// a Lane-targeted Override to an actor who holds the Lane but not every
+// other Lane in its Location. It returns false for every other error, which
+// keeps its usual message. The Location name goes between literal quotation
+// marks without escapes.
+func overrideLocationScopeMessage(err error) (string, bool) {
+	var refusal *store.DisplayOverrideLocationScopeError
+	if !errors.As(err, &refusal) {
+		return "", false
+	}
+	return "This Override reaches every Display in Location \"" + refusal.LocationName +
+		"\". It needs a grant on every Lane there.", true
 }
 
 func (handlers overrideHandlers) listActiveOverrides(
@@ -843,6 +861,10 @@ func (handlers overrideHandlers) writeResult(
 	result any,
 	err error,
 ) {
+	if message, refused := overrideLocationScopeMessage(err); refused {
+		http.Error(response, message, http.StatusForbidden)
+		return
+	}
 	switch {
 	case errors.Is(err, overrides.ErrProducerRequired),
 		errors.Is(err, overrides.ErrScopeDenied):

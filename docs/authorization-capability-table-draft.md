@@ -198,6 +198,7 @@ Four dimensions cover every enforced rule, as ADR 0061 anticipated:
 - `Event-wide`: the Event Grant must name the Event; no Lane or Display Group facts needed.
 - `Lanes-of-target`: every Lane the target Session occupies must be granted, and a target with no Lanes refuses.
 - `DisplayGroups-of-target`: the Display Group keys the Override target resolves to must be granted.
+  A Lane target is the exception: it needs a grant on every non-retired Published Lane in the Location of the Lane (see the note after the Display Overrides table).
 
 The empty-Lane refusal in `requireSessionLaneScope` is a real rule, not an accident: a Session with no Lane placement cannot be judged, so it is refused rather than allowed.
 The table must preserve it, and the type-enforced pairing ADR 0061 describes makes it expressible as "scoped row with an empty fact set refuses".
@@ -407,6 +408,19 @@ It reaches the right outcome by a route the table makes unnecessary: once the ev
 | `ClearDisplayOverride` | `OperateDisplayOverride`, plus `EmergencyAlert` when clearing an Emergency Alert | DisplayGroups-of-target | resolved target, `internal/store/display_overrides.go:972` | store `canOperateOverrideTarget` and `hasEmergencyAlertCapability` | receipt |
 | `ActivateEmergencyAlert` (degraded replay) | `EmergencyAlert` | DisplayGroups-of-target | decided in memory at capture time; the replay re-persists a fixed outcome | `canOperateDegradedEmergency`, `internal/overrides/degraded.go:631` | receipt at persist, **none** at refusal |
 | `ClearDisplayOverride` (degraded replay) | `EmergencyAlert` | DisplayGroups-of-target | as above | `canOperateDegradedEmergency` | receipt at persist, **none** at refusal |
+
+This note records a change made after a Location could hold more than one Lane (ADR 0005).
+A Lane target reaches every Display in the Location of the Lane, and those Displays also show the other Lanes in that Location.
+Thus a Lane target needs a grant on every non-retired Published Lane in that Location, not only on the target Lane.
+The rule applies to `ActivateUrgentNotice`, `ActivateEmergencyAlert`, `ClearDisplayOverride`, and their previews.
+It also applies to the list of active Overrides and to the degraded Emergency Alert path.
+The plan of a command loads the Lanes of the Location in `displayOverrideCommandScope` (`internal/store/authorization_scope.go`), before the first write of the command.
+The list of active Overrides uses `DisplayOverrideTargetScope`, which loads the same Lanes.
+An actor who holds the target Lane, but not every other Lane in its Location, gets the `override_scope_denied` code with a message that names the Location.
+The message does not name the other Lanes.
+An actor who does not hold the target Lane gets the same refusal as before.
+A Lane that the Published Rundown does not place in a Location is judged by the grant on that Lane only, because such a target reaches no Display.
+An Event-wide Producer passes, as before.
 
 ### Competition
 
@@ -661,6 +675,7 @@ An Operator granted the Display Group that a Program Channel feeds still cannot 
 The plan resolves indirect targets to the consuming Displays' Display Group keys and supplies those as the scope facts, which is what the `DisplayGroups-of-target` dimension means.
 This both widens authority (a Display Group grant starts covering the Channels feeding it) and narrows it (a synthetic-key grant stops meaning anything), so it needs an explicit decision and a migration note for any installation that granted synthetic keys.
 The Lane target type is already handled correctly and separately by `CanOperateLane`.
+That changed when a Location could hold more than one Lane: a Lane target now needs a grant on every Lane in its Location (see the note after the Display Overrides table).
 
 ### D7: Two rules for one class of Override
 

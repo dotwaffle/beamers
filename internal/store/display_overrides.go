@@ -36,6 +36,34 @@ var (
 	ErrStageMessageConfigurationRevision = errors.New("stage message configuration revision conflict")
 )
 
+// DisplayOverrideLocationScopeError refuses a Lane-targeted Override to an
+// actor who holds the target Lane but not every other Lane in its Location.
+// The Override reaches every Display in that Location, and those Displays
+// also show the other Lanes there.
+//
+// The error names the Location, which the actor sees through the target
+// Lane. It does not name the other Lanes, which the actor may not see. It
+// wraps ErrDisplayOverrideScope, so it records the same rejection code.
+type DisplayOverrideLocationScopeError struct {
+	LocationName string
+}
+
+// Error implements error. A refused command records this text in its
+// Command Receipt. The Location name goes between literal quotation marks
+// without escapes, so a name that holds a quotation mark shows as written.
+func (err *DisplayOverrideLocationScopeError) Error() string {
+	return fmt.Sprintf(
+		"%s: an Override on a Lane reaches every Display in Location \"%s\", "+
+			"so it needs a grant on every Lane in that Location",
+		ErrDisplayOverrideScope, err.LocationName,
+	)
+}
+
+// Unwrap returns ErrDisplayOverrideScope.
+func (err *DisplayOverrideLocationScopeError) Unwrap() error {
+	return ErrDisplayOverrideScope
+}
+
 // DisplayOverrideKind is the closed initial Override vocabulary.
 type DisplayOverrideKind string
 
@@ -382,7 +410,7 @@ func (view DisplaysReader) PreviewPriorityOverride(
 	if !authenticated {
 		return DisplayOverridePreview{}, ErrDisplayOverrideScope
 	}
-	scope, err := DisplayOverrideTargetScope(
+	scope, err := displayOverrideCommandScope(
 		ctx, view.s.client, params.EventID, params.Target,
 	)
 	if err != nil {
@@ -520,19 +548,14 @@ func resolveOverrideTargets(
 	}
 	laneLocationID := 0
 	if target.Type == DisplayOverrideTargetLane {
-		published, rundownErr := loadCrewRundown(ctx, client, eventID)
-		if rundownErr != nil {
-			return nil, rundownErr
+		reach, reachErr := loadLaneOverrideReach(ctx, client, eventID, target.ID)
+		if reachErr != nil {
+			return nil, reachErr
 		}
-		for _, lane := range published.Lanes {
-			if lane.ID == target.ID {
-				laneLocationID = lane.LocationID
-				break
-			}
-		}
-		if laneLocationID == 0 {
+		if reach.locationID == 0 {
 			return nil, ErrDisplayOverrideInput
 		}
+		laneLocationID = reach.locationID
 	}
 	result := make([]DisplayOverrideResolvedDisplay, 0, len(assignments))
 	for _, assignment := range assignments {

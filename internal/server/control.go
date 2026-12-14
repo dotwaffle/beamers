@@ -570,6 +570,9 @@ func (handlers controlHandlers) clearOverride(
 }
 
 func controlError(err error) (int, string, bool) {
+	if message, refused := overrideLocationScopeMessage(err); refused {
+		return http.StatusForbidden, message, true
+	}
 	switch {
 	case errors.Is(err, overrides.ErrProducerRequired),
 		errors.Is(err, overrides.ErrScopeDenied):
