@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/dotwaffle/beamers/internal/displayviews"
 	"github.com/dotwaffle/beamers/internal/store"
 )
 
@@ -267,12 +268,19 @@ func TestPublishImpactLeavesOutAnUnselectedLaneCreation(t *testing.T) {
 }
 
 // addTestImpact forms the impact of a Rundown in which each Published
-// Session is shown in its Published Locations.
+// Session is shown in its Published Locations. A Display without a View
+// shows Location Signage.
 func addTestImpact(
 	preview *PublishPreview,
 	published store.CrewRundownState,
 	displays []store.PublishImpactDisplay,
 ) error {
+	displays = slices.Clone(displays)
+	for index := range displays {
+		if displays[index].ViewKey == "" {
+			displays[index].ViewKey = displayviews.LocationSignage
+		}
+	}
 	return addPublishImpact(preview, store.PublishImpactState{Published: published, Displays: displays})
 }
 
@@ -317,9 +325,9 @@ func TestPublishImpactRoutesASessionByItsShownLocations(t *testing.T) {
 			Sessions: []store.PublishedSession{{ID: 9, LocationIDs: []int{10}}},
 		},
 		Displays: []store.PublishImpactDisplay{
-			{ID: 1, Name: "Published", LocationID: 10},
-			{ID: 2, Name: "Shown", LocationID: 20},
-			{ID: 3, Name: "Other", LocationID: 30},
+			{ID: 1, Name: "Published", LocationID: 10, ViewKey: displayviews.LocationSignage},
+			{ID: 2, Name: "Shown", LocationID: 20, ViewKey: displayviews.LocationSignage},
+			{ID: 3, Name: "Other", LocationID: 30, ViewKey: displayviews.LocationSignage},
 		},
 		ShownLocationIDs: map[int][]int{9: {20}},
 	})
@@ -329,5 +337,99 @@ func TestPublishImpactRoutesASessionByItsShownLocations(t *testing.T) {
 	if !slices.Contains(preview.AffectedDisplays, "Display #2 Shown") ||
 		slices.Contains(preview.AffectedDisplays, "Display #3 Other") {
 		t.Fatalf("shown Location impact = %+v", preview)
+	}
+}
+
+// TestPublishImpactCountsEventWideViews pins that a Display of a View that
+// shows Sessions of the whole Event changes with a Session in another
+// Location. A Timeline shows each Session, and an Event Overview shows
+// each Public Session. A View that filters by Location does not change.
+func TestPublishImpactCountsEventWideViews(t *testing.T) {
+	displays := []store.PublishImpactDisplay{
+		{ID: 1, Name: "Timeline", LocationID: 20, ViewKey: displayviews.Timeline},
+		{ID: 2, Name: "Overview", LocationID: 20, ViewKey: displayviews.EventOverview},
+		{ID: 3, Name: "Signage", LocationID: 20, ViewKey: displayviews.LocationSignage},
+		{ID: 4, Name: "Unknown", LocationID: 20, ViewKey: "retired-view"},
+	}
+	for _, test := range []struct {
+		visibility string
+		want       []string
+	}{
+		{"Public", []string{"Display #1 Timeline", "Display #2 Overview", "Display #4 Unknown"}},
+		{"CrewOnly", []string{"Display #1 Timeline", "Display #4 Unknown"}},
+	} {
+		preview := PublishPreview{
+			ChangeIDs: []int{4},
+			Changes:   []DraftChange{{ID: 4, TargetType: "Session", TargetID: 9, FactKey: "title"}},
+		}
+		err := addPublishImpact(&preview, store.PublishImpactState{
+			Published: store.CrewRundownState{Sessions: []store.PublishedSession{{
+				ID: 9, AudienceVisibility: test.visibility, LocationIDs: []int{10},
+			}}},
+			Displays: displays,
+		})
+		if err != nil {
+			t.Fatalf("form Event-wide impact: %v", err)
+		}
+		if !slices.Equal(preview.AffectedDisplays, test.want) {
+			t.Errorf("impact of a %s Session = %v, want %v", test.visibility, preview.AffectedDisplays, test.want)
+		}
+	}
+}
+
+// TestPublishImpactCountsTheEventOverviewOfAVisibilityChange pins that a
+// Session that becomes Public or stops being Public changes the Event
+// Overview, and that a created Session is Public when its creation says so
+// or names no visibility.
+func TestPublishImpactCountsTheEventOverviewOfAVisibilityChange(t *testing.T) {
+	overview := []store.PublishImpactDisplay{
+		{ID: 1, Name: "Overview", LocationID: 20, ViewKey: displayviews.EventOverview},
+	}
+	published := store.CrewRundownState{Sessions: []store.PublishedSession{{
+		ID: 9, AudienceVisibility: "CrewOnly", LocationIDs: []int{10},
+	}}}
+	for name, test := range map[string]struct {
+		change DraftChange
+		want   int
+	}{
+		"to Public": {DraftChange{
+			ID: 4, TargetType: "Session", TargetID: 9, FactKey: "audience_visibility",
+			PreviousValueJSON: `"CrewOnly"`, CurrentValueJSON: `"Public"`,
+		}, 1},
+		"from Public": {DraftChange{
+			ID: 4, TargetType: "Session", TargetID: 9, FactKey: "audience_visibility",
+			PreviousValueJSON: `"Public"`, CurrentValueJSON: `"CrewOnly"`,
+		}, 1},
+		"a Crew Only creation": {DraftChange{
+			ID: 4, TargetType: "Session", TargetID: 11, FactKey: "entity",
+			CurrentValueJSON: `{"AudienceVisibility":"CrewOnly","Locations":[{"ID":10}]}`,
+		}, 0},
+		"a Public creation": {DraftChange{
+			ID: 4, TargetType: "Session", TargetID: 11, FactKey: "entity",
+			CurrentValueJSON: `{"AudienceVisibility":"Public","Locations":[{"ID":10}]}`,
+		}, 1},
+		"a creation without a visibility": {DraftChange{
+			ID: 4, TargetType: "Session", TargetID: 11, FactKey: "entity",
+			CurrentValueJSON: `{"Locations":[{"ID":10}]}`,
+		}, 1},
+	} {
+		preview := PublishPreview{ChangeIDs: []int{4}, Changes: []DraftChange{test.change}}
+		err := addPublishImpact(&preview, store.PublishImpactState{Published: published, Displays: overview})
+		if err != nil {
+			t.Fatalf("form %s impact: %v", name, err)
+		}
+		if len(preview.AffectedDisplays) != test.want {
+			t.Errorf("impact of %s = %v, want %d Displays", name, preview.AffectedDisplays, test.want)
+		}
+	}
+}
+
+// TestPublishImpactClassifiesEachView pins that the impact knows which
+// Sessions each built-in View shows. A new View must be classified here.
+func TestPublishImpactClassifiesEachView(t *testing.T) {
+	for _, view := range displayviews.Normal() {
+		if _, ok := viewSessionScopes[view]; !ok {
+			t.Errorf("View %q has no Session scope in the Publish impact", view)
+		}
 	}
 }

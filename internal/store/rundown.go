@@ -768,11 +768,12 @@ type DraftRundownState struct {
 	Sessions          []PublishedSession
 }
 
-// PublishImpactDisplay is one Display routed through an Event Location.
+// PublishImpactDisplay is one Display Assignment of an Event.
 type PublishImpactDisplay struct {
 	ID         int
 	Name       string
 	LocationID int
+	ViewKey    string
 }
 
 // PublishImpactState is what the Publish Preview impact reads.
@@ -841,7 +842,7 @@ func loadPublishImpactDisplays(
 		}
 		result = append(result, PublishImpactDisplay{
 			ID: assignment.DisplayID, Name: assignment.Edges.Display.Name,
-			LocationID: assignment.LocationID,
+			LocationID: assignment.LocationID, ViewKey: assignment.ViewKey,
 		})
 	}
 	return result, nil
