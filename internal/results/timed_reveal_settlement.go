@@ -178,7 +178,8 @@ func SettleDue[T any](
 			outcome = "exhausted"
 			break
 		}
-		passDeadline, reserved := request.passDeadline(ctx)
+		requestDeadline, limited := ctx.Deadline()
+		passDeadline, reserved := request.passDeadline(requestDeadline, limited, time.Now())
 		if !reserved {
 			outcome = "reserve_reached"
 			break
@@ -218,15 +219,15 @@ func requestEnded(ctx context.Context) error {
 	return nil
 }
 
-// passDeadline returns the deadline of the next host pass. It reports false
+// passDeadline returns the deadline of the next host pass at now, for a
+// request whose deadline is deadline when limited is true. It reports false
 // when the time to the request deadline is less than the reserve and one
 // minimum pass.
-func (request SettleRequest) passDeadline(ctx context.Context) (time.Time, bool) {
-	deadline, ok := ctx.Deadline()
-	if !ok || request.Reserve == 0 {
+func (request SettleRequest) passDeadline(deadline time.Time, limited bool, now time.Time) (time.Time, bool) {
+	if !limited || request.Reserve == 0 {
 		return time.Time{}, true
 	}
-	if time.Until(deadline) < request.Reserve+request.MinimumPass {
+	if deadline.Sub(now) < request.Reserve+request.MinimumPass {
 		return time.Time{}, false
 	}
 	return deadline.Add(-request.Reserve), true

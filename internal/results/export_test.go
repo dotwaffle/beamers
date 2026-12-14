@@ -3,6 +3,7 @@ package results
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/dotwaffle/beamers/internal/command"
 )
@@ -48,4 +49,10 @@ func SetTimedRevealsDueFault(t *testing.T, fault func() ([]ResultItemRef, error)
 	previous := timedRevealsDueFault
 	t.Cleanup(func() { timedRevealsDueFault = previous })
 	timedRevealsDueFault = fault
+}
+
+// PassDeadline returns the deadline of the next host pass of request at
+// now, for a request deadline of deadline when limited is true.
+func PassDeadline(request SettleRequest, deadline time.Time, limited bool, now time.Time) (time.Time, bool) {
+	return request.passDeadline(deadline, limited, now)
 }

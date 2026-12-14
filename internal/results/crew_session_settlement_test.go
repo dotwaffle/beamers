@@ -215,10 +215,13 @@ func TestCancelKeepsItsReserveWhenAPassTimesOut(t *testing.T) {
 				<-ctx.Done()
 				return results.Publication{}, context.Cause(ctx)
 			}, nil)
+			// The input reads the database, so it is built before the budget
+			// starts.
+			input := fixture.CancelInput(t, ceremonyID(fixture))
 			ctx, cancel := context.WithTimeout(t.Context(), test.budget)
 			defer cancel()
 			requestDeadline, _ := ctx.Deadline()
-			if _, err := fixture.Sessions.Cancel(ctx, fixture.Actor, fixture.CancelInput(t, ceremonyID(fixture))); err != nil {
+			if _, err := fixture.Sessions.Cancel(ctx, fixture.Actor, input); err != nil {
 				t.Fatalf("Cancel: %v", err)
 			}
 			if time.Now().After(requestDeadline) {
@@ -242,6 +245,33 @@ func TestCancelKeepsItsReserveWhenAPassTimesOut(t *testing.T) {
 				t.Fatalf("publication = %+v, want none", publication)
 			}
 			requireLossCount(t, observed, true, 1)
+		})
+	}
+}
+
+// TestCancelPassDeadlineAtTheReserveBoundary checks the pass deadline of a
+// Cancel with a controlled clock. A pass starts when the reserve of 3 s and
+// one minimum pass of 1 s remain, and not 1 ns earlier.
+func TestCancelPassDeadlineAtTheReserveBoundary(t *testing.T) {
+	request := results.SettleRequest{Final: true, Reserve: 3 * time.Second, MinimumPass: time.Second}
+	deadline := prizegivingtest.Start.Add(time.Minute)
+	for name, test := range map[string]struct {
+		remaining time.Duration
+		limited   bool
+		want      time.Time
+		pass      bool
+	}{
+		"5 s left":            {remaining: 5 * time.Second, limited: true, want: deadline.Add(-3 * time.Second), pass: true},
+		"exactly 4 s left":    {remaining: 4 * time.Second, limited: true, want: deadline.Add(-3 * time.Second), pass: true},
+		"1 ns under 4 s":      {remaining: 4*time.Second - time.Nanosecond, limited: true},
+		"3.5 s left":          {remaining: 3500 * time.Millisecond, limited: true},
+		"no request deadline": {pass: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, pass := results.PassDeadline(request, deadline, test.limited, deadline.Add(-test.remaining))
+			if pass != test.pass || !got.Equal(test.want) {
+				t.Fatalf("pass deadline = %v, %t, want %v, %t", got, pass, test.want, test.pass)
+			}
 		})
 	}
 }
