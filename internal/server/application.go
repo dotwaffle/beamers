@@ -225,18 +225,18 @@ func (application *application) ServeHTTP(
 		application.serveMaintenanceFor(response, request, contract, "shutdown")
 		return
 	}
+	persistent := contract.persistent
 	if application.maintenance {
-		kind := application.maintenanceKind
-		application.mu.Unlock()
-		if kind == "upgrade" {
-			handler.ServeHTTP(response, request)
+		// The upgrade shell serves its routes in maintenance, also during a
+		// drain. Its requests are tracked like each other request, so that
+		// an apply and a shutdown wait for them before they close the
+		// prepared upgrade that the requests can hold.
+		if kind := application.maintenanceKind; kind != "upgrade" {
+			application.mu.Unlock()
+			application.serveMaintenanceFor(response, request, contract, kind)
 			return
 		}
-		application.serveMaintenanceFor(response, request, contract, kind)
-		return
-	}
-	persistent := contract.persistent
-	if (application.rejectMutations && (requestMutates(request, contract) || contract.rejectDuringDrain)) ||
+	} else if (application.rejectMutations && (requestMutates(request, contract) || contract.rejectDuringDrain)) ||
 		(application.rejectStreams && persistent) {
 		application.mu.Unlock()
 		application.serveMaintenanceFor(response, request, contract, "shutdown")
@@ -412,14 +412,7 @@ func (application *application) beginRestore(
 	application.maintenance = true
 	application.maintenanceKind = "restore"
 	application.accepting = false
-	if current, ok := ctx.Value(applicationRequestContextKey{}).(*applicationRequest); ok {
-		if _, tracked := application.cancels[current.id]; tracked {
-			current.detached = true
-			delete(application.cancels, current.id)
-			delete(application.persistent, current.id)
-			application.finishRequestLocked()
-		}
-	}
+	application.detachRequestLocked(ctx)
 	for _, cancel := range application.cancels {
 		cancel(errors.New("installation entering Restore maintenance"))
 	}
@@ -451,6 +444,25 @@ func (application *application) beginRestore(
 	return nil, context.Cause(ctx)
 }
 
+// detachRequestLocked ends the tracking of the request that ctx belongs
+// to, if any. A Restore or an apply that runs inside a request calls it
+// before it waits for the drain, so that it does not wait for itself. A
+// shutdown does not cancel or wait for the detached request. The caller
+// holds application.mu.
+func (application *application) detachRequestLocked(ctx context.Context) {
+	current, ok := ctx.Value(applicationRequestContextKey{}).(*applicationRequest)
+	if !ok {
+		return
+	}
+	if _, tracked := application.cancels[current.id]; !tracked {
+		return
+	}
+	current.detached = true
+	delete(application.cancels, current.id)
+	delete(application.persistent, current.id)
+	application.finishRequestLocked()
+}
+
 // waitClosed waits until done is closed or ctx is done. It reports
 // whether done closed.
 func waitClosed(ctx context.Context, done <-chan struct{}) bool {
@@ -471,6 +483,10 @@ var applyUpgrade = func(
 ) (operations.UpgradeResult, error) {
 	return upgrade.Apply(ctx, approval)
 }
+
+// waitShutdownDrain is the wait of a shutdown for the tracked requests. A
+// test replaces it to see when the shutdown starts to wait.
+var waitShutdownDrain = waitClosed
 
 // errApplicationClosing means a shutdown started, so no Restore and no
 // upgrade can begin.
@@ -508,17 +524,36 @@ func (application *application) applyPreparedUpgrade(
 		application.mu.Unlock()
 		return operations.UpgradeResult{}, errors.New("upgrade is not available")
 	}
-	upgrade := application.upgrade
-	application.upgrade = nil
+	// From here, each new upgrade request refuses. A request admitted
+	// before can hold the prepared upgrade and its authentication service,
+	// and the upgrade closes them. So wait for those requests, but not for
+	// the request of this apply.
 	application.upgradeApplying = true
+	application.detachRequestLocked(ctx)
+	drained := application.drained
 	backupSections := application.closeBackupGateLocked()
 	application.mu.Unlock()
-	if !waitClosed(ctx, backupSections) {
-		return operations.UpgradeResult{}, errors.Join(
-			context.Cause(ctx),
-			application.returnPreparedUpgrade(upgrade),
-		)
+	if waitClosed(ctx, drained) {
+		waitClosed(ctx, backupSections)
 	}
+	application.mu.Lock()
+	// A wait can return on its channel although ctx ended at the same time,
+	// so check ctx here, under the lock, before the apply takes the upgrade.
+	if cause := context.Cause(ctx); cause != nil {
+		application.upgradeApplying = false
+		application.mu.Unlock()
+		return operations.UpgradeResult{}, cause
+	}
+	if application.closing {
+		// A shutdown started during the wait. The prepared upgrade stays in
+		// the application, and the shutdown closes it.
+		application.upgradeApplying = false
+		application.mu.Unlock()
+		return operations.UpgradeResult{}, errApplicationClosing
+	}
+	upgrade := application.upgrade
+	application.upgrade = nil
+	application.mu.Unlock()
 
 	// The upgrade can release the installation lock, on a failure and when
 	// the installation opens again. Stop the host socket first. A completed
@@ -621,10 +656,7 @@ func (application *application) shutdown(ctx context.Context) error {
 	active, drained := application.active, application.drained
 	application.mu.Unlock()
 	if active > 0 {
-		select {
-		case <-drained:
-		case <-ctx.Done():
-		}
+		waitShutdownDrain(ctx, drained)
 	}
 	application.mu.Lock()
 	reconciling := application.installation
