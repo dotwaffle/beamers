@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dotwaffle/beamers/internal/auth"
+	"github.com/dotwaffle/beamers/internal/federation"
 	"github.com/dotwaffle/beamers/internal/frontend"
 )
 
@@ -240,12 +241,13 @@ func (handlers administrationHandlers) renderAuthority(
 		handlers.browser.frontendError(response, request, "list Federated Identities", err)
 		return
 	}
-	sceneID := slices.ContainsFunc(identities, func(identity auth.FederatedIdentity) bool {
-		return !identity.Revoked && identity.Provider == "sceneid"
-	})
+	proofProviders := handlers.browser.proofProviders(identities)
+	var proofExpiresAt time.Time
 	proven := false
 	if cookie, cookieErr := sessionCookie(request); cookieErr == nil {
-		proven = authentication.Proofs().HasFreshProof(cookie.Value, target.change, target.account.ID)
+		proofExpiresAt, proven = authentication.Proofs().FreshProofExpiry(
+			cookie.Value, target.change, target.account.ID,
+		)
 	}
 	handlers.browser.render(
 		response,
@@ -261,9 +263,25 @@ func (handlers administrationHandlers) renderAuthority(
 			CommandID:      commandID,
 			PasswordActive: passwordActive,
 			SecurityKey:    securityKey,
-			SceneID:        sceneID,
+			ProofProviders: proofProviders,
+			ProofExpiresAt: proofExpiresAt,
 			Proven:         proven,
 			Errors:         formErrors,
 		}),
 	)
+}
+
+// proofProviders returns the configured providers that can confirm the
+// Administrator: each one whose issuer matches an active Federated Identity
+// of the Administrator. An identity of a removed provider offers nothing.
+func (handlers frontendHandlers) proofProviders(identities []auth.FederatedIdentity) []federation.PublicProvider {
+	var providers []federation.PublicProvider
+	for _, provider := range handlers.federation.Providers() {
+		if slices.ContainsFunc(identities, func(identity auth.FederatedIdentity) bool {
+			return !identity.Revoked && identity.Issuer == provider.Issuer()
+		}) {
+			providers = append(providers, provider.Public())
+		}
+	}
+	return providers
 }

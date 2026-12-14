@@ -149,6 +149,7 @@ func startBeamersWithAttachmentsAndPublicAt(
 	t *testing.T,
 	bin, dataDir, attachmentsDir, listenAddress string,
 	separatePublic bool,
+	extra ...string,
 ) *runningServer {
 	t.Helper()
 
@@ -159,6 +160,7 @@ func startBeamersWithAttachmentsAndPublicAt(
 	if separatePublic {
 		args = append(args, "--public-listen", "127.0.0.1:0")
 	}
+	args = append(args, extra...)
 	cmd := exec.CommandContext(t.Context(), bin, args...)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {

@@ -307,11 +307,11 @@ Registration may be closed installation-wide.
 Configured identity providers may separately allow sign-in and linking while denying new Account creation.
 
 An Account may add Password, WebAuthn, and Federated Identity Credentials and may remove its password after another Credential exists.
-SceneID is the optional federated provider.
+SceneID, PeeringDB, and generic OpenID Connect providers are the optional federated providers.
 Provider configuration and client secrets are host-managed and providers are absent from the browser until configured.
 
-Federated identities are keyed by provider and immutable subject.
-This identity model permits another OAuth2-style provider later without migrating Account identities.
+Federated identities are keyed by the issuer and the exact subject.
+The provider ID is metadata, so a rename of a provider ID keeps each identity.
 They are never automatically linked by Account Handle, Display Name, or email.
 An existing Account authenticates before linking a provider.
 Otherwise an allowed provider creates a distinct Account.
@@ -322,9 +322,10 @@ That action is audited and revokes existing sessions.
 Host recovery is the recovery path for the last Administrator, and for an installation in which no Administrator can sign in.
 The host command `beamers admin recover` issues a Host Setup Token, and the person redeems it at `/host-setup` on the Crew Interface.
 The host command `beamers admin grant` gives Administrator authority to an Account.
-An Administrator can also grant and revoke Administrator authority in Backstage, after a fresh proof with a password, a passkey or security key, or SceneID.
+An Administrator can also grant and revoke Administrator authority in Backstage, after a fresh proof with a password, a passkey or security key, or a linked identity provider.
 Beamers refuses to disable, or to revoke the authority of, the last Administrator who is enabled and has an active Credential.
 ADR 0066 decides this.
+An OpenID Connect proof needs a recent time of authentication from the provider, as ADR 0067 decides.
 
 Profiles are private by default.
 An Account may publish its Display Name and selected released Entries.
@@ -812,11 +813,12 @@ An optional integration is a gate only if that integration ships.
 - [ADR 0029: Retain audit history](adr/0029-retain-audit-history.md)
 - [ADR 0030: Require secure Crew origins (amended by ADR 0065)](adr/0030-require-secure-crew-origins.md)
 - [ADR 0042: Permit a degraded Emergency Alert](adr/0042-permit-a-degraded-emergency-alert.md)
-- [ADR 0054: Use Accounts for optional participation (amended by ADR 0066)](adr/0054-use-accounts-for-participation.md)
+- [ADR 0054: Use Accounts for optional participation (amended by ADR 0066 and ADR 0067)](adr/0054-use-accounts-for-participation.md)
 - [ADR 0059: Enforce authorization at the store boundary](adr/0059-enforce-authorization-at-the-store-boundary.md)
 - [ADR 0061: Declare authorization in one capability table on the command path](adr/0061-declare-authorization-in-one-capability-table.md)
 - [ADR 0065: Warn on plaintext and offer a self-signed mode](adr/0065-warn-on-plaintext-and-offer-a-self-signed-mode.md)
-- [ADR 0066: Grant and recover Administrator authority](adr/0066-grant-and-recover-administrator-authority.md)
+- [ADR 0066: Grant and recover Administrator authority (amended by ADR 0067)](adr/0066-grant-and-recover-administrator-authority.md)
+- [ADR 0067: Federate with OpenID Connect providers](adr/0067-federate-with-openid-connect-providers.md)
 
 ### Application architecture
 

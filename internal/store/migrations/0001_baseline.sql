@@ -856,6 +856,7 @@ CREATE UNIQUE INDEX `webauthncredential_credential_id` ON `web_authn_credentials
 CREATE TABLE `federated_identities` (
   `id` integer NOT NULL PRIMARY KEY AUTOINCREMENT,
   `provider` text NOT NULL,
+  `issuer` text NOT NULL,
   `subject` text NOT NULL,
   `created_at` datetime NOT NULL,
   `last_used_at` datetime NULL,
@@ -863,8 +864,8 @@ CREATE TABLE `federated_identities` (
   `account_id` integer NOT NULL,
   CONSTRAINT `federated_identities_accounts_federated_identities` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION
 );
--- Create index "federatedidentity_provider_subject" to table: "federated_identities"
-CREATE UNIQUE INDEX `federatedidentity_provider_subject` ON `federated_identities` (`provider`, `subject`);
+-- Create index "federatedidentity_issuer_subject" to table: "federated_identities"
+CREATE UNIQUE INDEX `federatedidentity_issuer_subject` ON `federated_identities` (`issuer`, `subject`);
 -- Create "competition_entries" table
 CREATE TABLE `competition_entries` (
   `id` integer NOT NULL PRIMARY KEY AUTOINCREMENT,

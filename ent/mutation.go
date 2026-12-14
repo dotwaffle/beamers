@@ -30096,6 +30096,7 @@ type FederatedIdentityMutation struct {
 	typ            string
 	id             *int
 	provider       *string
+	issuer         *string
 	subject        *string
 	created_at     *time.Time
 	last_used_at   *time.Time
@@ -30276,6 +30277,42 @@ func (m *FederatedIdentityMutation) OldProvider(ctx context.Context) (v string, 
 // ResetProvider resets all changes to the "provider" field.
 func (m *FederatedIdentityMutation) ResetProvider() {
 	m.provider = nil
+}
+
+// SetIssuer sets the "issuer" field.
+func (m *FederatedIdentityMutation) SetIssuer(s string) {
+	m.issuer = &s
+}
+
+// Issuer returns the value of the "issuer" field in the mutation.
+func (m *FederatedIdentityMutation) Issuer() (r string, exists bool) {
+	v := m.issuer
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIssuer returns the old "issuer" field's value of the FederatedIdentity entity.
+// If the FederatedIdentity object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *FederatedIdentityMutation) OldIssuer(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIssuer is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIssuer requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIssuer: %w", err)
+	}
+	return oldValue.Issuer, nil
+}
+
+// ResetIssuer resets all changes to the "issuer" field.
+func (m *FederatedIdentityMutation) ResetIssuer() {
+	m.issuer = nil
 }
 
 // SetSubject sets the "subject" field.
@@ -30509,12 +30546,15 @@ func (m *FederatedIdentityMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *FederatedIdentityMutation) Fields() []string {
-	fields := make([]string, 0, 6)
+	fields := make([]string, 0, 7)
 	if m.account != nil {
 		fields = append(fields, federatedidentity.FieldAccountID)
 	}
 	if m.provider != nil {
 		fields = append(fields, federatedidentity.FieldProvider)
+	}
+	if m.issuer != nil {
+		fields = append(fields, federatedidentity.FieldIssuer)
 	}
 	if m.subject != nil {
 		fields = append(fields, federatedidentity.FieldSubject)
@@ -30540,6 +30580,8 @@ func (m *FederatedIdentityMutation) Field(name string) (ent.Value, bool) {
 		return m.AccountID()
 	case federatedidentity.FieldProvider:
 		return m.Provider()
+	case federatedidentity.FieldIssuer:
+		return m.Issuer()
 	case federatedidentity.FieldSubject:
 		return m.Subject()
 	case federatedidentity.FieldCreatedAt:
@@ -30561,6 +30603,8 @@ func (m *FederatedIdentityMutation) OldField(ctx context.Context, name string) (
 		return m.OldAccountID(ctx)
 	case federatedidentity.FieldProvider:
 		return m.OldProvider(ctx)
+	case federatedidentity.FieldIssuer:
+		return m.OldIssuer(ctx)
 	case federatedidentity.FieldSubject:
 		return m.OldSubject(ctx)
 	case federatedidentity.FieldCreatedAt:
@@ -30591,6 +30635,13 @@ func (m *FederatedIdentityMutation) SetField(name string, value ent.Value) error
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetProvider(v)
+		return nil
+	case federatedidentity.FieldIssuer:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIssuer(v)
 		return nil
 	case federatedidentity.FieldSubject:
 		v, ok := value.(string)
@@ -30692,6 +30743,9 @@ func (m *FederatedIdentityMutation) ResetField(name string) error {
 		return nil
 	case federatedidentity.FieldProvider:
 		m.ResetProvider()
+		return nil
+	case federatedidentity.FieldIssuer:
+		m.ResetIssuer()
 		return nil
 	case federatedidentity.FieldSubject:
 		m.ResetSubject()

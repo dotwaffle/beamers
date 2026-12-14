@@ -33,6 +33,12 @@ func (_c *FederatedIdentityCreate) SetProvider(v string) *FederatedIdentityCreat
 	return _c
 }
 
+// SetIssuer sets the "issuer" field.
+func (_c *FederatedIdentityCreate) SetIssuer(v string) *FederatedIdentityCreate {
+	_c.mutation.SetIssuer(v)
+	return _c
+}
+
 // SetSubject sets the "subject" field.
 func (_c *FederatedIdentityCreate) SetSubject(v string) *FederatedIdentityCreate {
 	_c.mutation.SetSubject(v)
@@ -146,6 +152,14 @@ func (_c *FederatedIdentityCreate) check() error {
 			return &ValidationError{Name: "provider", err: fmt.Errorf(`ent: validator failed for field "FederatedIdentity.provider": %w`, err)}
 		}
 	}
+	if _, ok := _c.mutation.Issuer(); !ok {
+		return &ValidationError{Name: "issuer", err: errors.New(`ent: missing required field "FederatedIdentity.issuer"`)}
+	}
+	if v, ok := _c.mutation.Issuer(); ok {
+		if err := federatedidentity.IssuerValidator(v); err != nil {
+			return &ValidationError{Name: "issuer", err: fmt.Errorf(`ent: validator failed for field "FederatedIdentity.issuer": %w`, err)}
+		}
+	}
 	if _, ok := _c.mutation.Subject(); !ok {
 		return &ValidationError{Name: "subject", err: errors.New(`ent: missing required field "FederatedIdentity.subject"`)}
 	}
@@ -189,6 +203,10 @@ func (_c *FederatedIdentityCreate) createSpec() (*FederatedIdentity, *sqlgraph.C
 	if value, ok := _c.mutation.Provider(); ok {
 		_spec.SetField(federatedidentity.FieldProvider, field.TypeString, value)
 		_node.Provider = value
+	}
+	if value, ok := _c.mutation.Issuer(); ok {
+		_spec.SetField(federatedidentity.FieldIssuer, field.TypeString, value)
+		_node.Issuer = value
 	}
 	if value, ok := _c.mutation.Subject(); ok {
 		_spec.SetField(federatedidentity.FieldSubject, field.TypeString, value)

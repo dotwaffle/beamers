@@ -11,30 +11,19 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"sync"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/federation"
 )
 
-const (
-	federationCookieName = "beamers_federation"
-	federationTokenBytes = 32
-	federationFlowTTL    = 10 * time.Minute
-	maxFederationFlows   = 1024
-)
+const federationTokenBytes = 32
 
-type federationFlow struct {
-	bindingHash [sha256.Size]byte
-	expiresAt   time.Time
-	accountID   int
-	returnTo    string
-	// proof is set for a flow that proves an Administrator again for one
-	// change of Administrator authority. Such a flow signs nobody in and
-	// links nothing.
-	proof *federationProof
-}
+// federationPoolFullRetry is the Retry-After of a start that a full pool of
+// pending flows refuses.
+const federationPoolFullRetry = time.Minute
 
 // federationProof binds a proof flow to the session that started it, the
 // change and the target Account.
@@ -46,41 +35,56 @@ type federationProof struct {
 
 type federationHandlers struct {
 	authentication *auth.Service
-	sceneID        *federation.SceneID
+	providers      *federation.Registry
+	limiter        *authFailureLimiter
 	logger         *slog.Logger
 	random         io.Reader
 	now            func() time.Time
-
-	mu    sync.Mutex
-	flows map[string]federationFlow
+	flows          *federationFlowTable
 }
 
 func registerFederationRoutes(
 	mux *routeMux,
 	authentication *auth.Service,
-	sceneID *federation.SceneID,
+	providers *federation.Registry,
+	limiter *authFailureLimiter,
 	logger *slog.Logger,
 ) {
-	if sceneID == nil {
+	if len(providers.Providers()) == 0 {
 		return
 	}
 	handlers := &federationHandlers{
 		authentication: authentication,
-		sceneID:        sceneID,
+		providers:      providers,
+		limiter:        limiter,
 		logger:         logger,
 		random:         rand.Reader,
 		now:            time.Now,
-		flows:          make(map[string]federationFlow),
+		flows:          newFederationFlowTable(defaultFederationPoolLimits),
 	}
-	// A SceneID sign-in is a sign-in, so its pages warn over plain HTTP.
+	// A federated sign-in is a sign-in, so its pages warn over plain HTTP.
 	route := accountPageRoute()
 	route.maxBodyBytes = maxAuthBodyBytes
-	mux.HandleFunc("/auth/federation/providers", publicRoute(), handlers.providers)
-	mux.HandleFunc("/auth/federation/sceneid/begin", route, handlers.begin)
-	mux.HandleFunc("/auth/federation/sceneid/callback", accountPageRoute(), handlers.callback)
+	mux.HandleFunc("/auth/federation/providers", publicRoute(), handlers.publicProviders)
+	for _, provider := range providers.Providers() {
+		// Each route and the binding cookie derive from the one canonical
+		// callback path of the provider.
+		mux.HandleFunc(
+			federation.BeginPath(provider.ID()), route,
+			func(response http.ResponseWriter, request *http.Request) {
+				handlers.begin(response, request, provider)
+			},
+		)
+		mux.HandleFunc(
+			provider.CallbackPath(), accountPageRoute(),
+			func(response http.ResponseWriter, request *http.Request) {
+				handlers.callback(response, request, provider)
+			},
+		)
+	}
 }
 
-func (handlers *federationHandlers) providers(
+func (handlers *federationHandlers) publicProviders(
 	response http.ResponseWriter,
 	request *http.Request,
 ) {
@@ -89,9 +93,7 @@ func (handlers *federationHandlers) providers(
 	}
 	setAuthHeaders(response)
 	response.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(response).Encode([]federation.PublicProvider{
-		handlers.sceneID.Public(),
-	}); err != nil {
+	if err := json.NewEncoder(response).Encode(handlers.providers.Public()); err != nil {
 		handlers.logger.ErrorContext(
 			request.Context(),
 			"write federation providers",
@@ -104,8 +106,10 @@ func (handlers *federationHandlers) providers(
 func (handlers *federationHandlers) begin(
 	response http.ResponseWriter,
 	request *http.Request,
+	provider federation.Provider,
 ) {
 	setAuthHeaders(response)
+	purpose := purposeSignIn
 	var (
 		accountID     int
 		proof         *federationProof
@@ -121,8 +125,12 @@ func (handlers *federationHandlers) begin(
 		if !validFormSubmission(response, request) {
 			return
 		}
-		mode := request.Form.Get("mode")
-		if mode != "link" && mode != "proof" {
+		switch request.Form.Get("mode") {
+		case "link":
+			purpose = purposeLink
+		case "proof":
+			purpose = purposeProof
+		default:
 			http.Error(response, "invalid federation mode", http.StatusBadRequest)
 			return
 		}
@@ -137,11 +145,11 @@ func (handlers *federationHandlers) begin(
 			return
 		}
 		if err != nil {
-			handlers.failure(response, request, "authenticate federation link", err)
+			handlers.failure(response, request, provider, "authenticate federation link", err)
 			return
 		}
 		accountID = actor.ID
-		if mode == "proof" {
+		if purpose == purposeProof {
 			var valid bool
 			proof, proofReturnTo, valid = federationProofRequest(request, actor, cookie.Value)
 			if !valid {
@@ -153,39 +161,60 @@ func (handlers *federationHandlers) begin(
 		frontendMethodNotAllowed(response, http.MethodGet+", "+http.MethodPost)
 		return
 	}
-	state, err := handlers.newToken()
-	if err != nil {
-		handlers.failure(response, request, "create federation state", err)
-		return
+	var tokens [4]string
+	for index := range tokens {
+		token, err := handlers.newToken()
+		if err != nil {
+			handlers.failure(response, request, provider, "create federation flow", err)
+			return
+		}
+		tokens[index] = token
 	}
-	binding, err := handlers.newToken()
-	if err != nil {
-		handlers.failure(response, request, "create federation binding", err)
-		return
-	}
-	authorizationURL, err := handlers.sceneID.AuthorizationURL(federation.Authorization{
-		State: state,
-	})
-	if err != nil {
-		http.Error(response, "SceneID requires HTTPS or loopback", http.StatusForbidden)
-		return
-	}
+	state, binding, nonce, verifier := tokens[0], tokens[1], tokens[2], tokens[3]
 	returnTo := safeFrontendReturnTo(request.URL.Query().Get("return_to"), "/")
 	if proof != nil {
 		returnTo = proofReturnTo
 	}
-	handlers.rememberFlow(state, federationFlow{
+	now := handlers.now().UTC()
+	if !handlers.flows.remember(now, state, federationFlow{
+		providerID:  provider.ID(),
+		purpose:     purpose,
+		client:      authClientAddress(request),
 		bindingHash: sha256.Sum256([]byte(binding)),
-		expiresAt:   handlers.now().UTC().Add(federationFlowTTL),
+		expiresAt:   now.Add(federationFlowTTL),
 		accountID:   accountID,
 		returnTo:    returnTo,
+		nonce:       nonce,
+		verifier:    verifier,
 		proof:       proof,
+	}) {
+		writeAuthRateLimit(response, federationPoolFullRetry)
+		return
+	}
+	authorizationURL, err := provider.Begin(request.Context(), federation.Flow{
+		State: state, Nonce: nonce, Verifier: verifier, Proof: purpose == purposeProof,
 	})
+	if err != nil {
+		handlers.flows.forget(state)
+		if errors.Is(err, federation.ErrUnavailable) {
+			handlers.logger.WarnContext(
+				request.Context(),
+				"identity provider unavailable",
+				"component", "authentication",
+				"provider", provider.ID(),
+				"error", err,
+			)
+			http.Error(response, provider.Public().Label+" unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		handlers.failure(response, request, provider, "begin federation flow", err)
+		return
+	}
 	//nolint:gosec // Plaintext cookies are confined to the loopback exception.
 	http.SetCookie(response, &http.Cookie{
-		Name: federationCookieName, Value: binding,
-		Path:     "/auth/federation/sceneid/callback",
-		Expires:  handlers.now().UTC().Add(federationFlowTTL),
+		Name: federationCookieName(state), Value: binding,
+		Path:     provider.CallbackPath(),
+		Expires:  now.Add(federationFlowTTL),
 		HttpOnly: true, Secure: requestIsSecure(request), SameSite: http.SameSiteLaxMode,
 	})
 	http.Redirect(response, request, authorizationURL, http.StatusSeeOther)
@@ -194,96 +223,208 @@ func (handlers *federationHandlers) begin(
 func (handlers *federationHandlers) callback(
 	response http.ResponseWriter,
 	request *http.Request,
+	provider federation.Provider,
 ) {
 	setAuthHeaders(response)
 	if request.Method != http.MethodGet {
 		frontendMethodNotAllowed(response, http.MethodGet)
 		return
 	}
-	binding, err := request.Cookie(federationCookieName)
+	label := provider.Public().Label
+	query := request.URL.Query()
+	state := query.Get("state")
+	cookieName := federationCookieName(state)
+	binding, err := request.Cookie(cookieName)
 	if err != nil {
-		http.Error(response, "SceneID authentication failed", http.StatusUnauthorized)
+		// A callback without the binding cookie of its state belongs to no
+		// flow of this browser. It costs the address nothing, so a page of
+		// another site cannot use up the budget of a visitor.
+		http.Error(response, label+" authentication failed", http.StatusUnauthorized)
 		return
 	}
-	flow, ok := handlers.takeFlow(request.URL.Query().Get("state"), binding.Value)
-	clearFederationCookie(response, request)
-	if !ok || request.URL.Query().Get("error") != "" ||
-		request.URL.Query().Get("code") == "" {
-		http.Error(response, "SceneID authentication failed", http.StatusUnauthorized)
+	// The limits are checked first, and a failure is counted only when the
+	// callback is known to be rejected: an unknown state, a binding that
+	// does not match, a response that fails validation, or a refusal of
+	// the purpose. A cancel at the provider and an outage of the provider
+	// count nothing.
+	clientKey, federationKey := federationCallbackFailureKeys(request)
+	if retryAfter, blocked := handlers.limiter.check(clientKey, federationKey); blocked {
+		writeAuthRateLimit(response, retryAfter)
 		return
 	}
-	identity, err := handlers.sceneID.Identity(request.Context(), federation.Callback{
-		Code: request.URL.Query().Get("code"),
+	clearFederationCookie(response, request, provider, cookieName)
+	flow, ok := handlers.flows.take(handlers.now().UTC(), state, provider.ID(), binding.Value)
+	if !ok {
+		handlers.limiter.record(clientKey, federationKey)
+		http.Error(response, label+" authentication failed", http.StatusUnauthorized)
+		return
+	}
+	defer handlers.flows.finish(state)
+	if query.Get("error") != "" || query.Get("code") == "" {
+		http.Error(response, label+" authentication failed", http.StatusUnauthorized)
+		return
+	}
+	issuer, issuerPresent := query["iss"]
+	callback := federation.Callback{Code: query.Get("code"), IssuerPresent: issuerPresent}
+	if issuerPresent {
+		callback.Issuer = issuer[0]
+	}
+	identity, err := provider.Finish(request.Context(), callback, federation.Flow{
+		State: state, Nonce: flow.nonce, Verifier: flow.verifier,
+		Proof: flow.purpose == purposeProof,
 	})
+	// The identity key belongs to the namespace of the configured issuer.
+	if err == nil && identity.Issuer != provider.Issuer() {
+		err = errors.New("identity from another issuer")
+	}
 	if err != nil {
-		http.Error(response, "SceneID authentication failed", http.StatusUnauthorized)
+		unavailable := errors.Is(err, federation.ErrUnavailable)
+		if !unavailable {
+			handlers.limiter.record(clientKey, federationKey)
+		}
+		handlers.logger.InfoContext(
+			request.Context(),
+			"federation callback refused",
+			"component", "authentication",
+			"provider", provider.ID(),
+			"purpose", flow.purpose.String(),
+			"unavailable", unavailable,
+			"error", federationLogError(err),
+		)
+		http.Error(response, label+" authentication failed", http.StatusUnauthorized)
 		return
 	}
-	if flow.proof != nil {
-		handlers.finishProof(response, request, flow, identity)
+	var outcome federationOutcome
+	switch flow.purpose {
+	case purposeProof:
+		outcome = handlers.finishProof(response, request, provider, flow, identity)
+	case purposeLink:
+		outcome = handlers.finishLink(response, request, provider, flow, identity)
+	case purposeSignIn:
+		outcome = handlers.finishSignIn(response, request, provider, flow, identity)
+	default:
+		handlers.failure(response, request, provider, "dispatch federation callback", errors.New("unknown flow purpose"))
 		return
 	}
-	if flow.accountID != 0 {
-		handlers.finishLink(response, request, flow, identity)
-		return
+	switch outcome {
+	case outcomeSucceeded:
+		handlers.limiter.reset(federationKey)
+	case outcomeRejected:
+		handlers.limiter.record(clientKey, federationKey)
+	case outcomeOther:
 	}
+}
+
+// federationOutcome is the result of the purpose of a callback, for the
+// failure limiter.
+type federationOutcome int
+
+const (
+	// outcomeSucceeded resets the federation key of the client.
+	outcomeSucceeded federationOutcome = iota
+	// outcomeRejected counts a failure, for example a callback that does
+	// not carry the session that started the flow.
+	outcomeRejected
+	// outcomeOther counts nothing: a refusal by policy, such as a closed
+	// Registration Policy, or a failure of Beamers.
+	outcomeOther
+)
+
+// maxFederationLogError bounds the error text of a refused callback in the
+// log, because a provider can put its own text in an error.
+const maxFederationLogError = 256
+
+func federationLogError(err error) string {
+	text := strings.ToValidUTF8(err.Error(), "")
+	if len(text) <= maxFederationLogError {
+		return text
+	}
+	cut := maxFederationLogError
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut] + "..."
+}
+
+// finishSignIn signs in the identity, or creates its Account when the
+// provider and the Registration Policy allow it. It is the only purpose that
+// can create an Account or a session.
+func (handlers *federationHandlers) finishSignIn(
+	response http.ResponseWriter,
+	request *http.Request,
+	provider federation.Provider,
+	flow federationFlow,
+	identity federation.Identity,
+) federationOutcome {
+	label := provider.Public().Label
 	session, _, err := handlers.authentication.Federation().FederatedSignIn(
 		request.Context(),
-		"sceneid",
-		identity.Subject,
-		identity.DisplayName,
-		handlers.sceneID.Public().AllowAccountCreation,
-		requestSessionPurpose(request),
+		auth.FederatedSignInInput{
+			Provider: provider.ID(), Issuer: identity.Issuer, Subject: identity.Subject,
+			DisplayName:          identity.DisplayName,
+			AllowAccountCreation: provider.Public().AllowAccountCreation,
+			Purpose:              requestSessionPurpose(request),
+		},
 	)
 	switch {
 	case errors.Is(err, auth.ErrRegistrationClosed):
-		http.Error(response, "SceneID Account creation is disabled", http.StatusForbidden)
+		http.Error(response, label+" Account creation is disabled", http.StatusForbidden)
+		return outcomeOther
 	case errors.Is(err, auth.ErrAuthenticationFailed):
-		http.Error(response, "SceneID authentication failed", http.StatusUnauthorized)
+		http.Error(response, label+" authentication failed", http.StatusUnauthorized)
+		return outcomeRejected
 	case err != nil:
-		handlers.failure(response, request, "complete SceneID sign-in", err)
+		handlers.failure(response, request, provider, "complete federated sign-in", err)
+		return outcomeOther
 	default:
 		setSessionCookie(response, request, session)
 		http.Redirect(response, request, flow.returnTo, http.StatusSeeOther)
+		return outcomeSucceeded
 	}
 }
 
 func (handlers *federationHandlers) finishLink(
 	response http.ResponseWriter,
 	request *http.Request,
+	provider federation.Provider,
 	flow federationFlow,
 	identity federation.Identity,
-) {
+) federationOutcome {
 	cookie, err := sessionCookie(request)
 	if err != nil {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
-		return
+		return outcomeRejected
 	}
 	actor, err := handlers.authentication.Sessions().Authenticate(request.Context(), cookie.Value)
 	if errors.Is(err, auth.ErrInvalidSession) || err == nil && actor.ID != flow.accountID {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
-		return
+		return outcomeRejected
 	}
 	if err != nil {
-		handlers.failure(response, request, "authenticate SceneID link callback", err)
-		return
+		handlers.failure(response, request, provider, "authenticate federation link callback", err)
+		return outcomeOther
 	}
 	_, err = handlers.authentication.Federation().LinkFederatedIdentity(
 		request.Context(),
 		actor,
-		"sceneid",
+		provider.ID(),
+		identity.Issuer,
 		identity.Subject,
-		"link-sceneid-"+base64.RawURLEncoding.EncodeToString(flow.bindingHash[:]),
+		"link-"+provider.ID()+"-"+base64.RawURLEncoding.EncodeToString(flow.bindingHash[:]),
 	)
 	switch {
 	case errors.Is(err, auth.ErrCrewSessionRequired):
 		http.Error(response, crewSessionRequiredMessage, http.StatusForbidden)
+		return outcomeOther
 	case errors.Is(err, auth.ErrAccountExists):
-		http.Error(response, "SceneID identity is linked to another Account", http.StatusConflict)
+		http.Error(response, provider.Public().Label+" identity is linked to another Account", http.StatusConflict)
+		return outcomeRejected
 	case err != nil:
-		handlers.failure(response, request, "link SceneID identity", err)
+		handlers.failure(response, request, provider, "link Federated Identity", err)
+		return outcomeOther
 	default:
 		http.Redirect(response, request, "/profile", http.StatusSeeOther)
+		return outcomeSucceeded
 	}
 }
 
@@ -315,38 +456,46 @@ func federationProofRequest(
 func (handlers *federationHandlers) finishProof(
 	response http.ResponseWriter,
 	request *http.Request,
+	provider federation.Provider,
 	flow federationFlow,
 	identity federation.Identity,
-) {
+) federationOutcome {
 	cookie, err := sessionCookie(request)
 	if err != nil {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
-		return
+		return outcomeRejected
 	}
 	sessionHash := sha256.Sum256([]byte(cookie.Value))
 	actor, err := handlers.authentication.Sessions().Authenticate(request.Context(), cookie.Value)
 	if errors.Is(err, auth.ErrInvalidSession) || err == nil && (actor.ID != flow.accountID ||
 		subtle.ConstantTimeCompare(sessionHash[:], flow.proof.sessionHash[:]) != 1) {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
-		return
+		return outcomeRejected
 	}
 	if err != nil {
-		handlers.failure(response, request, "authenticate SceneID proof callback", err)
-		return
+		handlers.failure(response, request, provider, "authenticate federation proof callback", err)
+		return outcomeOther
 	}
 	err = handlers.authentication.Proofs().ProveWithFederatedIdentity(
 		request.Context(), actor, cookie.Value, flow.proof.change, flow.proof.accountID,
-		"sceneid", identity.Subject,
+		identity.Issuer, identity.Subject, identity.AuthTime,
 	)
 	switch {
 	case errors.Is(err, auth.ErrAdministratorRequired):
 		http.Error(response, "Administrator authority required", http.StatusForbidden)
+		return outcomeRejected
+	case errors.Is(err, auth.ErrFreshProofRequired):
+		http.Error(response, provider.Public().Label+" did not confirm a recent sign-in. Try again.", http.StatusUnauthorized)
+		return outcomeRejected
 	case errors.Is(err, auth.ErrAuthenticationFailed):
-		http.Error(response, "This SceneID identity is not linked to your Account", http.StatusUnauthorized)
+		http.Error(response, "This "+provider.Public().Label+" identity is not linked to your Account", http.StatusUnauthorized)
+		return outcomeRejected
 	case err != nil:
-		handlers.failure(response, request, "record SceneID proof", err)
+		handlers.failure(response, request, provider, "record federation proof", err)
+		return outcomeOther
 	default:
 		http.Redirect(response, request, flow.returnTo, http.StatusSeeOther)
+		return outcomeSucceeded
 	}
 }
 
@@ -358,46 +507,16 @@ func (handlers *federationHandlers) newToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(content), nil
 }
 
-func (handlers *federationHandlers) rememberFlow(state string, flow federationFlow) {
-	now := handlers.now().UTC()
-	handlers.mu.Lock()
-	defer handlers.mu.Unlock()
-	var oldestState string
-	var oldestExpiry time.Time
-	for candidate, existing := range handlers.flows {
-		if !existing.expiresAt.After(now) {
-			delete(handlers.flows, candidate)
-			continue
-		}
-		if oldestState == "" || existing.expiresAt.Before(oldestExpiry) {
-			oldestState, oldestExpiry = candidate, existing.expiresAt
-		}
-	}
-	if len(handlers.flows) >= maxFederationFlows {
-		delete(handlers.flows, oldestState)
-	}
-	handlers.flows[state] = flow
-}
-
-func (handlers *federationHandlers) takeFlow(state, binding string) (federationFlow, bool) {
-	bindingHash := sha256.Sum256([]byte(binding))
-	handlers.mu.Lock()
-	defer handlers.mu.Unlock()
-	flow, ok := handlers.flows[state]
-	if !ok ||
-		!flow.expiresAt.After(handlers.now().UTC()) ||
-		subtle.ConstantTimeCompare(flow.bindingHash[:], bindingHash[:]) != 1 {
-		return federationFlow{}, false
-	}
-	delete(handlers.flows, state)
-	return flow, true
-}
-
-func clearFederationCookie(response http.ResponseWriter, request *http.Request) {
+func clearFederationCookie(
+	response http.ResponseWriter,
+	request *http.Request,
+	provider federation.Provider,
+	name string,
+) {
 	//nolint:gosec // Plaintext cookies are confined to the loopback exception.
 	http.SetCookie(response, &http.Cookie{
-		Name:    federationCookieName,
-		Path:    "/auth/federation/sceneid/callback",
+		Name:    name,
+		Path:    provider.CallbackPath(),
 		Expires: time.Unix(1, 0).UTC(), MaxAge: -1,
 		HttpOnly: true, Secure: requestIsSecure(request), SameSite: http.SameSiteLaxMode,
 	})
@@ -406,6 +525,7 @@ func clearFederationCookie(response http.ResponseWriter, request *http.Request) 
 func (handlers *federationHandlers) failure(
 	response http.ResponseWriter,
 	request *http.Request,
+	provider federation.Provider,
 	operation string,
 	err error,
 ) {
@@ -413,7 +533,8 @@ func (handlers *federationHandlers) failure(
 		request.Context(),
 		operation,
 		"component", "authentication",
+		"provider", provider.ID(),
 		"error", err,
 	)
-	http.Error(response, "SceneID unavailable", http.StatusInternalServerError)
+	http.Error(response, provider.Public().Label+" unavailable", http.StatusInternalServerError)
 }

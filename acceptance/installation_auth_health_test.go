@@ -45,6 +45,7 @@ func startAuthenticatedAdministratorWithPublicListener(
 func startAuthenticatedAdministratorWithListeners(
 	t *testing.T,
 	separatePublic bool,
+	extra ...string,
 ) (*http.Client, *runningServer) {
 	t.Helper()
 
@@ -57,7 +58,7 @@ func startAuthenticatedAdministratorWithListeners(
 	if separatePublic {
 		server = startBeamersWithPublicListener(t, bin, dataDir)
 	} else {
-		server = startBeamers(t, bin, dataDir)
+		server = startBeamersWithAttachmentsAndPublicAt(t, bin, dataDir, "", "127.0.0.1:0", false, extra...)
 	}
 	assertJSONRequest(
 		t,

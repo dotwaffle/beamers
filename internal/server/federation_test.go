@@ -116,11 +116,16 @@ func TestSceneIDBrowserFlowNeverMergesMutableProfiles(t *testing.T) {
 		t.Fatalf("bootstrap Administrator: %v", err)
 	}
 
+	registry, err := federation.NewRegistry(sceneID)
+	if err != nil {
+		t.Fatalf("create federation registry: %v", err)
+	}
 	mux := newRouteMux()
 	registerFederationRoutes(
 		mux,
 		installation.Authentication(),
-		sceneID,
+		registry,
+		newAuthFailureLimiter(time.Now, nil),
 		slog.New(slog.DiscardHandler),
 	)
 	beamers := httptest.NewServer(protectInterfaces(mux, interfacePolicy{
@@ -402,7 +407,7 @@ func doFederationRequest(
 	}
 	if body != "" {
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		request.Header.Set("Origin", strings.TrimSuffix(target, "/auth/federation/sceneid/begin"))
+		request.Header.Set("Origin", request.URL.Scheme+"://"+request.URL.Host)
 	}
 	response, err := client.Do(request)
 	if err != nil {

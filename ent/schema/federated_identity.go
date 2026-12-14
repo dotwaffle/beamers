@@ -23,7 +23,11 @@ func (FederatedIdentity) Mixin() []ent.Mixin {
 func (FederatedIdentity) Fields() []ent.Field {
 	return []ent.Field{
 		field.Int("account_id").Immutable(),
+		// provider is the configured provider ID that recorded the identity.
+		// It is metadata: no sign-in, link or proof reads it.
 		field.String("provider").NotEmpty().MaxLen(64).Immutable(),
+		// issuer and subject are the identity key.
+		field.String("issuer").NotEmpty().MaxLen(2048).Immutable(),
 		field.String("subject").NotEmpty().MaxLen(1024).Immutable().Sensitive(),
 		field.Time("created_at").Default(time.Now).Immutable(),
 		field.Time("last_used_at").Optional().Nillable(),
@@ -43,9 +47,11 @@ func (FederatedIdentity) Edges() []ent.Edge {
 	}
 }
 
-// Indexes prevents one provider subject from belonging to multiple Accounts.
+// Indexes prevents one issuer subject from belonging to multiple Accounts.
+// The provider ID is not part of the key, so a renamed provider keeps its
+// identities.
 func (FederatedIdentity) Indexes() []ent.Index {
 	return []ent.Index{
-		index.Fields("provider", "subject").Unique(),
+		index.Fields("issuer", "subject").Unique(),
 	}
 }

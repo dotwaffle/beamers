@@ -6,7 +6,9 @@ require (
 	entgo.io/ent v0.14.6
 	github.com/XSAM/otelsql v0.44.0
 	github.com/a-h/templ v0.3.1118
+	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/descope/virtualwebauthn v1.0.5
+	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-webauthn/webauthn v0.18.2
 	github.com/yeqown/go-qrcode/v2 v2.3.0
 	go.opentelemetry.io/contrib/bridges/otelslog v0.21.1

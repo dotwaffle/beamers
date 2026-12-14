@@ -10,6 +10,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/activation"
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/events"
+	"github.com/dotwaffle/beamers/internal/federation"
 	"github.com/dotwaffle/beamers/internal/rundown"
 )
 
@@ -577,11 +578,36 @@ type AdministrationAuthorityPage struct {
 	PasswordActive bool
 	// SecurityKey reports whether the Administrator has a WebAuthn Credential.
 	SecurityKey bool
-	// SceneID reports whether the Administrator has a linked SceneID identity.
-	SceneID bool
+	// ProofProviders are the configured identity providers of the active
+	// Federated Identities of the Administrator.
+	ProofProviders []federation.PublicProvider
 	// Proven reports whether a fresh proof waits for this change.
 	Proven bool
-	Errors FormErrors
+	// ProofExpiresAt is the expiry of the fresh proof.
+	ProofExpiresAt time.Time
+	Errors         FormErrors
+}
+
+// authorityProviderSectionID names the section of a provider proof. The
+// prefix keeps a provider ID such as "password" apart from the other
+// sections of the page.
+func authorityProviderSectionID(providerID string) string {
+	return "authority-provider-" + providerID
+}
+
+// authorityProviderProof offers a proof through one identity provider.
+templ authorityProviderProof(page AdministrationAuthorityPage, provider federation.PublicProvider) {
+	<section class="stack" aria-labelledby={ authorityProviderSectionID(provider.ID) }>
+		<h2 id={ authorityProviderSectionID(provider.ID) }>Use { provider.Label }</h2>
+		<p>{ provider.Label } confirms your identity and returns you to this page.</p>
+		<form method="post" action={ templ.SafeURL(federation.BeginPath(provider.ID)) }>
+			<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
+			<input type="hidden" name="mode" value="proof"/>
+			<input type="hidden" name="change" value={ page.change() }/>
+			<input type="hidden" name="account_id" value={ strconv.Itoa(page.Target.ID) }/>
+			<button type="submit">Authenticate with { provider.Label }</button>
+		</form>
+	</section>
 }
 
 // AdministrationAuthorityURL returns the URL of the page that confirms a
@@ -634,7 +660,7 @@ templ AdministrationAuthority(page AdministrationAuthorityPage) {
 						<input type="hidden" name="change" value={ page.change() }/>
 						<input type="hidden" name="account_id" value={ strconv.Itoa(page.Target.ID) }/>
 						if page.Proven {
-							<p role="status">You authenticated again. Confirm the change within 5 minutes.</p>
+							<p role="status">You authenticated again. Confirm the change before <time datetime={ page.ProofExpiresAt.UTC().Format(time.RFC3339) }>{ page.ProofExpiresAt.UTC().Format(time.RFC3339) }</time>.</p>
 						} else if page.PasswordActive {
 							<label for="authority-password">Your Password</label>
 							<input id="authority-password" type="password" name="password" autocomplete="current-password" required { page.Errors.Attributes("authority-password")... }/>
@@ -653,18 +679,10 @@ templ AdministrationAuthority(page AdministrationAuthorityPage) {
 							<button type="button" data-webauthn-proof data-change={ page.change() } data-account-id={ strconv.Itoa(page.Target.ID) } hidden>Authenticate with passkey or security key</button>
 						</section>
 					}
-					if !page.Proven && page.SceneID {
-						<section class="stack" aria-labelledby="authority-sceneid">
-							<h2 id="authority-sceneid">Use SceneID</h2>
-							<p>SceneID confirms your identity and returns you to this page.</p>
-							<form method="post" action="/auth/federation/sceneid/begin">
-								<input type="hidden" name="csrf_token" value={ page.CSRFToken }/>
-								<input type="hidden" name="mode" value="proof"/>
-								<input type="hidden" name="change" value={ page.change() }/>
-								<input type="hidden" name="account_id" value={ strconv.Itoa(page.Target.ID) }/>
-								<button type="submit">Authenticate with SceneID</button>
-							</form>
-						</section>
+					if !page.Proven {
+						for _, provider := range page.ProofProviders {
+							@authorityProviderProof(page, provider)
+						}
 					}
 					<p><a href="/backstage/administration">Cancel</a></p>
 				</main>

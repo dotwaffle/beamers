@@ -7,6 +7,7 @@ import "time"
 
 import "github.com/dotwaffle/beamers/internal/auth"
 import "github.com/dotwaffle/beamers/internal/events"
+import "github.com/dotwaffle/beamers/internal/federation"
 import "github.com/dotwaffle/beamers/internal/publictime"
 
 type BackstageNavigation struct {
@@ -333,7 +334,7 @@ templ Register(
 	displayName string,
 	errors FormErrors,
 	open bool,
-	sceneIDCreation bool,
+	creationProviders []federation.PublicProvider,
 	reducedEffects bool,
 ) {
 	<!doctype html>
@@ -345,8 +346,8 @@ templ Register(
 				<h1>Register</h1>
 				@ErrorSummary(errors)
 				if open {
-					if sceneIDCreation {
-						<p><a href="/auth/federation/sceneid/begin">Create Account with SceneID</a></p>
+					for _, provider := range creationProviders {
+						<p><a href={ templ.SafeURL(federation.BeginPath(provider.ID)) }>Create Account with { provider.Label }</a></p>
 					}
 					<form class="stack" method="post" action="/register">
 						<input type="hidden" name="csrf_token" value={ csrfToken }/>
@@ -382,7 +383,7 @@ templ ProfilePage(
 	passwordActive bool,
 	canRemovePassword bool,
 	credentials []auth.WebAuthnCredential,
-	sceneIDConfigured bool,
+	providers []federation.PublicProvider,
 	recoveryCodes []string,
 	recoveryCommandID string,
 	credentialCommandID string,
@@ -451,11 +452,11 @@ templ ProfilePage(
 					} else {
 						<p>Password Credential: removed</p>
 					}
-					if sceneIDConfigured {
-						<form method="post" action="/auth/federation/sceneid/begin">
+					for _, provider := range providers {
+						<form method="post" action={ templ.SafeURL(federation.BeginPath(provider.ID)) }>
 							<input type="hidden" name="csrf_token" value={ csrfToken }/>
 							<input type="hidden" name="mode" value="link"/>
-							<button type="submit">Link SceneID</button>
+							<button type="submit">Link { provider.Label }</button>
 						</form>
 					}
 					if len(credentials) == 0 {
@@ -849,7 +850,7 @@ templ SignIn(
 	handle string,
 	returnTo string,
 	errors FormErrors,
-	sceneID bool,
+	providers []federation.PublicProvider,
 	reducedEffects bool,
 ) {
 	<!doctype html>
@@ -883,8 +884,8 @@ templ SignIn(
 					<button type="button" data-webauthn-sign-in hidden>Sign in with passkey or security key</button>
 				</form>
 				<p data-webauthn-status role="status"></p>
-				if sceneID {
-					<p><a href={ templ.SafeURL("/auth/federation/sceneid/begin?return_to=" + url.QueryEscape(returnTo)) }>Sign in with SceneID</a></p>
+				for _, provider := range providers {
+					<p><a href={ templ.SafeURL(federation.BeginPath(provider.ID) + "?return_to=" + url.QueryEscape(returnTo)) }>Sign in with { provider.Label }</a></p>
 				}
 				<p><a href="/recover">Use a Recovery Code or Administrator Recovery Token</a></p>
 			</main>

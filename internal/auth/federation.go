@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
-	"strings"
 
 	"github.com/dotwaffle/beamers/internal/authz"
 	"github.com/dotwaffle/beamers/internal/command"
@@ -15,19 +14,24 @@ import (
 	"github.com/dotwaffle/beamers/internal/systemactor"
 )
 
-// FederatedIdentity is one Account-owned provider Credential.
+// FederatedIdentity is one Account-owned provider Credential. Issuer and
+// Subject are its identity key. Provider is the configured provider ID that
+// recorded it, and no decision reads it.
 type FederatedIdentity struct {
 	ID       int
 	Provider string
+	Issuer   string
 	Subject  string
 	Revoked  bool
 }
 
-// LinkFederatedIdentity attaches a verified provider subject to an authenticated Account.
+// LinkFederatedIdentity attaches a verified issuer subject to an
+// authenticated Account. The provider ID is metadata of a new link.
 func (view FederationService) LinkFederatedIdentity(
 	ctx context.Context,
 	actor Account,
 	provider string,
+	issuer string,
 	subject string,
 	commandID string,
 ) (FederatedIdentity, error) {
@@ -40,8 +44,8 @@ func (view FederationService) LinkFederatedIdentity(
 	if actor.ID <= 0 {
 		return FederatedIdentity{}, ErrInvalidSession
 	}
-	provider, subject, err := validateFederatedIdentity(provider, subject)
-	if err != nil || command.ValidateID(commandID) != nil {
+	if validateFederatedIdentity(provider, issuer, subject) != nil ||
+		command.ValidateID(commandID) != nil {
 		return FederatedIdentity{}, ErrInvalidAccountDetails
 	}
 	now := view.s.now().UTC()
@@ -57,7 +61,7 @@ func (view FederationService) LinkFederatedIdentity(
 		Identity: store.CommandIdentity{
 			ActorAccountID: actor.ID,
 			CommandID:      commandID,
-			PayloadHash:    command.PayloadHash(provider, subject),
+			PayloadHash:    command.PayloadHash(issuer, subject),
 			Action:         "LinkFederatedIdentity",
 			TargetType:     "Credential",
 			TargetID:       "unidentified",
@@ -69,7 +73,7 @@ func (view FederationService) LinkFederatedIdentity(
 				return FederatedIdentity{}, restoreRejected(decodeErr)
 			}
 			return FederatedIdentity{
-				ID: original.ID, Provider: original.Provider, Subject: subject,
+				ID: original.ID, Provider: original.Provider, Issuer: issuer, Subject: subject,
 			}, nil
 		},
 		Apply: func(transaction *store.CommandTx) (
@@ -80,6 +84,7 @@ func (view FederationService) LinkFederatedIdentity(
 				actor.Context(ctx),
 				actor.ID,
 				provider,
+				issuer,
 				subject,
 				now,
 			)
@@ -125,27 +130,36 @@ func (service *Service) ListFederatedIdentities(
 	return result, nil
 }
 
-// FederatedSignIn signs in a provider subject or creates its distinct Account.
+// FederatedSignInInput is one verified identity that signs in.
+type FederatedSignInInput struct {
+	// Provider is the configured provider ID. It is metadata of a new
+	// identity and the prefix of a new Account Handle.
+	Provider string
+	// Issuer and Subject are the identity key.
+	Issuer  string
+	Subject string
+	// DisplayName is used only when the sign-in creates an Account.
+	DisplayName          string
+	AllowAccountCreation bool
+	Purpose              SessionPurpose
+}
+
+// FederatedSignIn signs in an issuer subject or creates its distinct Account.
 func (view FederationService) FederatedSignIn(
 	ctx context.Context,
-	provider string,
-	subject string,
-	displayName string,
-	allowAccountCreation bool,
-	purpose SessionPurpose,
+	input FederatedSignInInput,
 ) (Session, bool, error) {
 	if view.s.storageDegraded() {
 		return Session{}, false, ErrStorageDegraded
 	}
-	provider, subject, err := validateFederatedIdentity(provider, subject)
-	if err != nil {
+	if validateFederatedIdentity(input.Provider, input.Issuer, input.Subject) != nil {
 		return Session{}, false, ErrAuthenticationFailed
 	}
-	displayName, err = normalizeDisplayName(displayName)
+	displayName, err := normalizeDisplayName(input.DisplayName)
 	if err != nil {
 		displayName = "Federated Account"
 	}
-	handle := federatedHandle(provider, subject)
+	handle := federatedHandle(input.Provider, input.Issuer, input.Subject)
 	userHandle, err := view.s.newWebAuthnUserHandle()
 	if err != nil {
 		return Session{}, false, err
@@ -161,10 +175,10 @@ func (view FederationService) FederatedSignIn(
 	found, revoked, created, err := view.s.storage.Access().CreateFederatedSession(
 		systemactor.NewContext(ctx, systemactor.PublicVisitor),
 		store.FederatedSessionParams{
-			Provider: provider, Subject: subject,
+			Provider: input.Provider, Issuer: input.Issuer, Subject: input.Subject,
 			Name: displayName, NormalizedName: handle, WebAuthnUserHandle: userHandle,
-			AllowAccountCreation: allowAccountCreation,
-			SessionHash:          tokenDigest(token), SessionCrew: purpose == CrewSession,
+			AllowAccountCreation: input.AllowAccountCreation,
+			SessionHash:          tokenDigest(token), SessionCrew: input.Purpose == CrewSession,
 			Now: now, SessionExpiry: expiresAt,
 		},
 	)
@@ -174,37 +188,48 @@ func (view FederationService) FederatedSignIn(
 	if err != nil {
 		return Session{}, false, err
 	}
-	session := newSession(token, expiresAt, found, purpose)
+	session := newSession(token, expiresAt, found, input.Purpose)
 	view.s.cacheIssuedSession(issuedSession{
 		session: session, now: now, evicted: revoked, revocations: revocations,
 	})
 	return session, created, nil
 }
 
-func validateFederatedIdentity(provider, subject string) (string, string, error) {
-	provider = strings.TrimSpace(provider)
-	subject = strings.TrimSpace(subject)
-	if provider == "" || len(provider) > 64 || subject == "" || len(subject) > 1024 {
-		return "", "", ErrInvalidAccountDetails
+// maxFederatedIssuerBytes and maxFederatedSubjectBytes are the storage
+// limits of an identity key.
+const (
+	maxFederatedIssuerBytes  = 2048
+	maxFederatedSubjectBytes = 1024
+)
+
+// validateFederatedIdentity checks the limits of an identity. It changes no
+// value: a subject is kept exactly as the adapter gives it.
+func validateFederatedIdentity(provider, issuer, subject string) error {
+	if provider == "" || len(provider) > 64 ||
+		issuer == "" || len(issuer) > maxFederatedIssuerBytes ||
+		subject == "" || len(subject) > maxFederatedSubjectBytes {
+		return ErrInvalidAccountDetails
 	}
 	for index, char := range provider {
 		if char >= 'a' && char <= 'z' || char >= '0' && char <= '9' ||
 			char == '-' && index > 0 && index < len(provider)-1 {
 			continue
 		}
-		return "", "", ErrInvalidAccountDetails
+		return ErrInvalidAccountDetails
 	}
-	return provider, subject, nil
+	return nil
 }
 
-func federatedHandle(provider, subject string) string {
-	sum := sha256.Sum256([]byte(provider + "\x00" + subject))
+// federatedHandle derives the Account Handle of a new federated Account. The
+// digest covers the identity key; the provider ID is a readable prefix.
+func federatedHandle(provider, issuer, subject string) string {
+	sum := sha256.Sum256([]byte(issuer + "\x00" + subject))
 	return provider + "-" + hex.EncodeToString(sum[:])
 }
 
 func federatedIdentity(found store.FederatedIdentity) FederatedIdentity {
 	return FederatedIdentity{
-		ID: found.ID, Provider: found.Provider, Subject: found.Subject,
+		ID: found.ID, Provider: found.Provider, Issuer: found.Issuer, Subject: found.Subject,
 		Revoked: found.RevokedAt != nil,
 	}
 }

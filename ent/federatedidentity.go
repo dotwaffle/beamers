@@ -22,6 +22,8 @@ type FederatedIdentity struct {
 	AccountID int `json:"account_id,omitempty"`
 	// Provider holds the value of the "provider" field.
 	Provider string `json:"provider,omitempty"`
+	// Issuer holds the value of the "issuer" field.
+	Issuer string `json:"issuer,omitempty"`
 	// Subject holds the value of the "subject" field.
 	Subject string `json:"-"`
 	// CreatedAt holds the value of the "created_at" field.
@@ -63,7 +65,7 @@ func (*FederatedIdentity) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case federatedidentity.FieldID, federatedidentity.FieldAccountID:
 			values[i] = new(sql.NullInt64)
-		case federatedidentity.FieldProvider, federatedidentity.FieldSubject:
+		case federatedidentity.FieldProvider, federatedidentity.FieldIssuer, federatedidentity.FieldSubject:
 			values[i] = new(sql.NullString)
 		case federatedidentity.FieldCreatedAt, federatedidentity.FieldLastUsedAt, federatedidentity.FieldRevokedAt:
 			values[i] = new(sql.NullTime)
@@ -99,6 +101,12 @@ func (_m *FederatedIdentity) assignValues(columns []string, values []any) error 
 				return fmt.Errorf("unexpected type %T for field provider", values[i])
 			} else if value.Valid {
 				_m.Provider = value.String
+			}
+		case federatedidentity.FieldIssuer:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field issuer", values[i])
+			} else if value.Valid {
+				_m.Issuer = value.String
 			}
 		case federatedidentity.FieldSubject:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -172,6 +180,9 @@ func (_m *FederatedIdentity) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("provider=")
 	builder.WriteString(_m.Provider)
+	builder.WriteString(", ")
+	builder.WriteString("issuer=")
+	builder.WriteString(_m.Issuer)
 	builder.WriteString(", ")
 	builder.WriteString("subject=<sensitive>")
 	builder.WriteString(", ")

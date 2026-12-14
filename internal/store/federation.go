@@ -17,17 +17,21 @@ type FederatedIdentity struct {
 	ID         int
 	AccountID  int
 	Provider   string
+	Issuer     string
 	Subject    string
 	CreatedAt  time.Time
 	LastUsedAt *time.Time
 	RevokedAt  *time.Time
 }
 
-// LinkFederatedIdentity persists a provider subject inside a command transaction.
+// LinkFederatedIdentity persists an issuer subject inside a command
+// transaction. The issuer and the subject find an existing identity; the
+// provider ID is recorded only as metadata of a new identity.
 func (view AccessTx) LinkFederatedIdentity(
 	ctx context.Context,
 	accountID int,
 	provider string,
+	issuer string,
 	subject string,
 	now time.Time,
 ) (FederatedIdentity, error) {
@@ -42,7 +46,7 @@ func (view AccessTx) LinkFederatedIdentity(
 	}
 	found, err := view.tx.transaction.FederatedIdentity.Query().
 		Where(
-			federatedidentity.ProviderEQ(provider),
+			federatedidentity.IssuerEQ(issuer),
 			federatedidentity.SubjectEQ(subject),
 		).
 		Only(ctx)
@@ -51,6 +55,7 @@ func (view AccessTx) LinkFederatedIdentity(
 		created, createErr := view.tx.transaction.FederatedIdentity.Create().
 			SetAccountID(accountID).
 			SetProvider(provider).
+			SetIssuer(issuer).
 			SetSubject(subject).
 			SetCreatedAt(now).
 			Save(ctx)
@@ -136,7 +141,7 @@ func createFederatedSession(
 ) (federatedSessionResult, error) {
 	identity, err := transaction.FederatedIdentity.Query().
 		Where(
-			federatedidentity.ProviderEQ(params.Provider),
+			federatedidentity.IssuerEQ(params.Issuer),
 			federatedidentity.SubjectEQ(params.Subject),
 		).
 		WithAccount().
@@ -176,6 +181,7 @@ func createFederatedSession(
 		_, err = transaction.FederatedIdentity.Create().
 			SetAccountID(found.ID).
 			SetProvider(params.Provider).
+			SetIssuer(params.Issuer).
 			SetSubject(params.Subject).
 			SetCreatedAt(params.Now).
 			SetLastUsedAt(params.Now).
@@ -226,9 +232,12 @@ func createFederatedSession(
 	}, nil
 }
 
-// FederatedSessionParams contains one verified provider identity and new session proof.
+// FederatedSessionParams contains one verified provider identity and new
+// session proof. Issuer and Subject are the identity key; Provider is the
+// metadata of a new identity.
 type FederatedSessionParams struct {
 	Provider             string
+	Issuer               string
 	Subject              string
 	Name                 string
 	NormalizedName       string
@@ -243,7 +252,7 @@ type FederatedSessionParams struct {
 func federatedIdentity(found *ent.FederatedIdentity) FederatedIdentity {
 	return FederatedIdentity{
 		ID: found.ID, AccountID: found.AccountID,
-		Provider: found.Provider, Subject: found.Subject,
+		Provider: found.Provider, Issuer: found.Issuer, Subject: found.Subject,
 		CreatedAt: found.CreatedAt, LastUsedAt: found.LastUsedAt, RevokedAt: found.RevokedAt,
 	}
 }

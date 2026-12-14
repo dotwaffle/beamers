@@ -1633,7 +1633,7 @@ func seedBackupState(
 			[]any{[]byte("credential-id"), []byte(`{"public_key":"secret"}`), now},
 		},
 		{
-			"INSERT INTO federated_identities (account_id, provider, subject, created_at) VALUES (1, 'sceneid', 'secret-subject', ?)",
+			"INSERT INTO federated_identities (account_id, provider, issuer, subject, created_at) VALUES (1, 'sceneid', 'https://id.scene.org', 'secret-subject', ?)",
 			[]any{now},
 		},
 		{

@@ -59,6 +59,12 @@ type Config struct {
 	Demo            bool
 	EnablePprof     bool
 	SceneID         *federation.Config
+	// PeeringDB configures the PeeringDB preset of OpenID Connect. Nil
+	// turns it off.
+	PeeringDB *federation.Config
+	// OIDCProviders are the generic OpenID Connect providers, in the order
+	// of the sign-in page.
+	OIDCProviders []federation.OIDCConfig
 	// Backup holds the settings of the scheduled Backup. A zero Dir turns
 	// it off.
 	Backup scheduledbackup.Settings
@@ -81,24 +87,9 @@ func Run(ctx context.Context, config Config) error {
 	if len(config.TLSNames) != 0 && !config.TLSSelfSigned {
 		return errors.New("TLS names apply only to the self-signed mode")
 	}
-	var (
-		err     error
-		sceneID *federation.SceneID
-	)
-	if config.SceneID != nil {
-		transport := otelhttp.NewTransport(
-			http.DefaultTransport,
-			otelhttp.WithTracerProvider(config.TracerProvider),
-			otelhttp.WithMeterProvider(config.MeterProvider),
-			otelhttp.WithPropagators(config.Propagator),
-		)
-		sceneID, err = federation.NewSceneID(
-			*config.SceneID,
-			&http.Client{Transport: transport, Timeout: 5 * time.Second},
-		)
-		if err != nil {
-			return err
-		}
+	providers, err := federationRegistry(config, time.Now)
+	if err != nil {
+		return err
 	}
 	attachmentsDir := config.AttachmentsDir
 	if attachmentsDir == "" {
@@ -198,7 +189,7 @@ func Run(ctx context.Context, config Config) error {
 		ProgramStream:   programStream,
 		ScheduleStream:  scheduleStream,
 		VotingStream:    votingStream,
-		SceneID:         sceneID,
+		Federation:      providers,
 	}
 	var application *application
 	if upgrade != nil {

@@ -19,7 +19,6 @@ import (
 	_ "github.com/dotwaffle/beamers/ent/runtime" // Register generated hooks, validators, and privacy policies.
 	"github.com/dotwaffle/beamers/internal/backup"
 	"github.com/dotwaffle/beamers/internal/buildinfo"
-	"github.com/dotwaffle/beamers/internal/federation"
 	"github.com/dotwaffle/beamers/internal/operations"
 	"github.com/dotwaffle/beamers/internal/scheduledbackup"
 	"github.com/dotwaffle/beamers/internal/server"
@@ -794,6 +793,38 @@ func runServe(
 		false,
 		"allow SceneID to create Accounts while registration is open",
 	)
+	peeringDBClientID := flags.String(
+		"peeringdb-client-id",
+		"",
+		"PeeringDB OpenID Connect client ID (disabled when empty)",
+	)
+	peeringDBClientSecretFile := flags.String(
+		"peeringdb-client-secret-file",
+		"",
+		"file containing the PeeringDB OpenID Connect client secret",
+	)
+	peeringDBCallbackURL := flags.String(
+		"peeringdb-callback-url",
+		"",
+		"exact registered PeeringDB callback URL",
+	)
+	peeringDBAllowAccountCreation := flags.Bool(
+		"peeringdb-allow-account-creation",
+		false,
+		"allow PeeringDB to create Accounts while registration is open",
+	)
+	var oidcProviderFiles []string
+	flags.Func(
+		"oidc-provider",
+		"JSON file of one OpenID Connect provider (repeatable)",
+		func(value string) error {
+			if value == "" {
+				return errNoOIDCProviderFile
+			}
+			oidcProviderFiles = append(oidcProviderFiles, value)
+			return nil
+		},
+	)
 	logLevel := flags.String(
 		"log-level",
 		"info",
@@ -828,6 +859,19 @@ func runServe(
 		*sceneIDCallbackURL,
 		*sceneIDAllowAccountCreation,
 	)
+	if err != nil {
+		return fail(err)
+	}
+	peeringDB, err := loadPeeringDBConfig(
+		*peeringDBClientID,
+		*peeringDBClientSecretFile,
+		*peeringDBCallbackURL,
+		*peeringDBAllowAccountCreation,
+	)
+	if err != nil {
+		return fail(err)
+	}
+	oidcProviders, err := loadOIDCProviders(oidcProviderFiles)
 	if err != nil {
 		return fail(err)
 	}
@@ -876,6 +920,8 @@ func runServe(
 		Demo:            demo,
 		EnablePprof:     *enablePprof,
 		SceneID:         sceneID,
+		PeeringDB:       peeringDB,
+		OIDCProviders:   oidcProviders,
 		Backup: scheduledbackup.Settings{
 			Dir:       *backupDir,
 			Interval:  *backupInterval,
@@ -969,44 +1015,6 @@ func watchLogLevelSIGHUP(ctx context.Context, input watchLogLevelSIGHUPInput) fu
 		signal.Stop(signals)
 		<-done
 	}
-}
-
-func loadSceneIDConfig(
-	clientID string,
-	clientSecretFile string,
-	callbackURL string,
-	allowAccountCreation bool,
-) (*federation.Config, error) {
-	if clientID == "" && clientSecretFile == "" && callbackURL == "" && !allowAccountCreation {
-		return nil, nil
-	}
-	if clientID == "" || clientSecretFile == "" || callbackURL == "" {
-		return nil, errors.New(
-			"SceneID client ID, client secret file, and callback URL must be configured together",
-		)
-	}
-	file, err := os.Open(clientSecretFile) //nolint:gosec // The host operator selects the secret file.
-	if err != nil {
-		return nil, fmt.Errorf("open SceneID client secret file: %w", err)
-	}
-	defer func() {
-		_ = file.Close()
-	}()
-	content, err := io.ReadAll(io.LimitReader(file, 8193))
-	if err != nil {
-		return nil, fmt.Errorf("read SceneID client secret file: %w", err)
-	}
-	if len(content) > 8192 {
-		return nil, errors.New("SceneID client secret file exceeds 8 KiB")
-	}
-	secret := strings.TrimRight(string(content), "\r\n")
-	if secret == "" {
-		return nil, errors.New("SceneID client secret file is empty")
-	}
-	return &federation.Config{
-		ClientID: clientID, ClientSecret: secret, CallbackURL: callbackURL,
-		AllowAccountCreation: allowAccountCreation,
-	}, nil
 }
 
 func printUsage(output io.Writer) {
