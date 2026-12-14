@@ -1,6 +1,7 @@
 package overrides
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -37,10 +38,7 @@ func activateWhileTheWriterIsHeld(
 ) {
 	t.Helper()
 	fixture.Clock.Set(arrivedAt)
-	holder, err := fixture.Storage.BeginCommand(prizegivingtest.HostContext(t.Context()))
-	if err != nil {
-		t.Fatalf("hold the writer: %v", err)
-	}
+	holder := fixture.HoldWriter(t)
 	arrived := fixture.Clock.NextRead()
 	done := make(chan error, 1)
 	go func() {
@@ -51,8 +49,8 @@ func activateWhileTheWriterIsHeld(
 		})
 		done <- activateErr
 	}()
-	<-arrived
-	prizegivingtest.WaitForWriterWait(t)
+	prizegivingtest.AwaitSignal(t, arrived, done)
+	prizegivingtest.WaitForWriterWait(t, done)
 	fixture.Clock.Set(appliedAt)
 	_ = holder.Rollback()
 	if activateErr := <-done; activateErr != nil {
@@ -306,6 +304,8 @@ func TestDegradedClearAcceptedDuringTheWriterWaitIsPaired(t *testing.T) {
 	activated := acceptDegradedAlert(t, fixture, service, startedAt)
 
 	reached, proceed := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(proceed) })
+	t.Cleanup(release)
 	degradedPersistHook = func(pending degradedCommand) {
 		if pending.kind == degradedActivate {
 			close(reached)
@@ -320,16 +320,13 @@ func TestDegradedClearAcceptedDuringTheWriterWaitIsPaired(t *testing.T) {
 		_, err := service.Recover(t.Context())
 		done <- err
 	}()
-	<-reached
-	holder, err := fixture.Storage.BeginCommand(prizegivingtest.HostContext(t.Context()))
-	if err != nil {
-		t.Fatalf("hold the writer: %v", err)
-	}
-	close(proceed)
-	prizegivingtest.WaitForWriterWait(t)
+	prizegivingtest.AwaitSignal(t, reached, done)
+	holder := fixture.HoldWriter(t)
+	release()
+	prizegivingtest.WaitForWriterWait(t, done)
 	clearInput := clearDegradedAlert(t, fixture, service, activated)
 	_ = holder.Rollback()
-	if err = <-done; err != nil {
+	if err := <-done; err != nil {
 		t.Fatalf("recover: %v", err)
 	}
 	if state := revealState(t, fixture); !state.RevealPausedAt.IsZero() || state.RevealPausedNanos != 0 {

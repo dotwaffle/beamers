@@ -815,14 +815,41 @@ func (fixture *Fixture) ReplaceProgramOutput(
 	return activated
 }
 
+// contentionLimit bounds each wait of a contention test, so a worker that
+// fails or stops early fails the test and does not hang it.
+const contentionLimit = 10 * time.Second
+
+// AwaitSignal waits until signal closes. The worker that reports to done
+// closes signal on its way. The test fails when the worker finishes first,
+// or when the wait passes the limit.
+func AwaitSignal(tb testing.TB, signal <-chan struct{}, done <-chan error) {
+	tb.Helper()
+	timer := time.NewTimer(contentionLimit)
+	defer timer.Stop()
+	select {
+	case <-signal:
+	case err := <-done:
+		tb.Fatalf("worker finished before the signal: %v", err)
+	case <-timer.C:
+		tb.Fatal("worker did not reach the signal")
+	}
+}
+
 // WaitForWriterWait waits until a command that command.Execute runs is in
 // BeginCommand. The caller holds the writer, so the command then waits for
-// it there, after every read that comes before the transaction.
-func WaitForWriterWait(tb testing.TB) {
+// it there, after every read that comes before the transaction. The test
+// fails when the worker that reports to done finishes first, or when the
+// wait passes the limit.
+func WaitForWriterWait(tb testing.TB, done <-chan error) {
 	tb.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(contentionLimit)
 	buffer := make([]byte, 8<<20)
 	for time.Now().Before(deadline) {
+		select {
+		case err := <-done:
+			tb.Fatalf("worker finished before it waited for the writer: %v", err)
+		default:
+		}
 		stacks := string(buffer[:runtime.Stack(buffer, true)])
 		for goroutine := range strings.SplitSeq(stacks, "\n\n") {
 			if strings.Contains(goroutine, "internal/store.(*SQLite).BeginCommand(") &&
@@ -833,6 +860,18 @@ func WaitForWriterWait(tb testing.TB) {
 		time.Sleep(time.Millisecond)
 	}
 	tb.Fatal("no command waits for the writer")
+}
+
+// HoldWriter begins a command transaction that holds the writer. A cleanup
+// rolls it back, so a failed test releases the writer.
+func (fixture *Fixture) HoldWriter(tb testing.TB) *store.CommandTx {
+	tb.Helper()
+	holder, err := fixture.Storage.BeginCommand(HostContext(tb.Context()))
+	if err != nil {
+		tb.Fatalf("hold the writer: %v", err)
+	}
+	tb.Cleanup(func() { _ = holder.Rollback() })
+	return holder
 }
 
 // ClearOverride clears one Override at the clock value.

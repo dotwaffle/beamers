@@ -28,18 +28,15 @@ func whileTheWriterIsHeld(
 ) {
 	t.Helper()
 	fixture.Clock.Set(arrivedAt)
-	holder, err := fixture.Storage.BeginCommand(prizegivingtest.HostContext(t.Context()))
-	if err != nil {
-		t.Fatalf("hold the writer: %v", err)
-	}
+	holder := fixture.HoldWriter(t)
 	arrived := fixture.Clock.NextRead()
 	done := make(chan error, 1)
 	go func() { done <- command() }()
-	<-arrived
-	prizegivingtest.WaitForWriterWait(t)
+	prizegivingtest.AwaitSignal(t, arrived, done)
+	prizegivingtest.WaitForWriterWait(t, done)
 	fixture.Clock.Set(appliedAt)
 	_ = holder.Rollback()
-	if err = <-done; err != nil {
+	if err := <-done; err != nil {
 		t.Fatalf("command under writer contention: %v", err)
 	}
 }
@@ -93,10 +90,11 @@ func TestDisplayAssignmentUsesTheWriterClock(t *testing.T) {
 		t.Fatalf("create Display service: %v", err)
 	}
 	appliedAt := startedAt.Add(2 * time.Second)
+	locationID := fixture.LocationID(t, "Hall 0")
 	whileTheWriterIsHeld(t, fixture, startedAt.Add(time.Second), appliedAt, func() error {
 		_, assignErr := service.Assign(t.Context(), fixture.Actor, displays.AssignInput{
 			DisplayID: second, EventID: fixture.EventID,
-			LocationID: fixture.LocationID(t, "Hall 0"), ViewKey: "event-overview",
+			LocationID: locationID, ViewKey: "event-overview",
 			DisplayGroupKeys: []string{"main"}, CommandID: fixture.CommandID("assign"),
 		})
 		return assignErr
