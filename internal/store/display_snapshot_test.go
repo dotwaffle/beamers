@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -144,96 +145,234 @@ func buildProgramChannelFixture(t *testing.T, client *ent.Client) programChannel
 	return fixture
 }
 
-// createProgramCompetition creates one Published Competition in a Lane of
-// the fixture. A nonzero actualStart makes it Live with that Actual Start.
-func createProgramCompetition(
-	t *testing.T,
-	client *ent.Client,
-	fixture programChannelFixture,
-	lane int,
-	plannedStart time.Time,
-	actualStart time.Time,
-) int {
-	t.Helper()
-	ctx := hostMaintenanceContext(t.Context())
+// programSession describes one Published Session of the fixture. A
+// nonzero actualStart gives it a Session Run with that Actual Start.
+type programSession struct {
+	sessionType  sessionpublishedversion.Type
+	lifecycle    session.Lifecycle
+	laneIDs      []int
+	locationIDs  []int
+	plannedStart time.Time
+	actualStart  time.Time
+	actualEnd    time.Time
+}
+
+// competition is a Competition in one Lane of the fixture. A nonzero
+// actualStart makes it Live.
+func (fixture programChannelFixture) competition(lane int, plannedStart, actualStart time.Time) programSession {
 	lifecycle := session.LifecycleScheduled
 	if !actualStart.IsZero() {
 		lifecycle = session.LifecycleLive
 	}
+	return programSession{
+		sessionType: sessionpublishedversion.TypeCompetition, lifecycle: lifecycle,
+		laneIDs: []int{fixture.laneIDs[lane]}, locationIDs: []int{fixture.locationID},
+		plannedStart: plannedStart, actualStart: actualStart,
+	}
+}
+
+func createProgramSession(t *testing.T, client *ent.Client, eventID int, spec programSession) int {
+	t.Helper()
+	ctx := hostMaintenanceContext(t.Context())
 	identity := client.Session.Create().
-		SetEventID(fixture.eventID).SetLifecycle(lifecycle).SetEntryOrderSeed(int64(lane + 1)).
+		SetEventID(eventID).SetLifecycle(spec.lifecycle).SetEntryOrderSeed(1).
 		SaveX(ctx)
-	plannedEnd := plannedStart.Add(time.Hour)
-	client.SessionPublishedVersion.Create().
+	plannedEnd := spec.plannedStart.Add(time.Hour)
+	version := client.SessionPublishedVersion.Create().
 		SetSessionID(identity.ID).SetPublishedRevision(1).
-		SetTitle(fmt.Sprintf("Competition %d", identity.ID)).
-		SetType(sessionpublishedversion.TypeCompetition).
+		SetTitle(fmt.Sprintf("Session %d", identity.ID)).
+		SetType(spec.sessionType).
 		SetAudienceVisibility(sessionpublishedversion.AudienceVisibilityPublic).
-		SetPlannedStart(plannedStart).SetPlannedEnd(plannedEnd).
+		SetPlannedStart(spec.plannedStart).SetPlannedEnd(plannedEnd).
 		SetTimingPolicy(sessionpublishedversion.TimingPolicyFixedEnd).
 		SetMinimumDurationSeconds(1800).
 		SetStartBoundary(sessionpublishedversion.StartBoundaryHard).
 		SetEndBoundary(sessionpublishedversion.EndBoundaryHard).
-		SetSubmissionDeadline(plannedEnd).
-		AddLaneIDs(fixture.laneIDs[lane]).
-		AddLocationIDs(fixture.locationID).
-		SaveX(ctx)
-	if !actualStart.IsZero() {
-		client.SessionRun.Create().
+		AddLaneIDs(spec.laneIDs...).
+		AddLocationIDs(spec.locationIDs...)
+	if spec.sessionType == sessionpublishedversion.TypeCompetition {
+		version.SetSubmissionDeadline(plannedEnd)
+	}
+	version.SaveX(ctx)
+	if !spec.actualStart.IsZero() {
+		laneIDs, err := json.Marshal(spec.laneIDs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		locationIDs, err := json.Marshal(spec.locationIDs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := client.SessionRun.Create().
 			SetSessionID(identity.ID).
-			SetActualStart(actualStart).
+			SetActualStart(spec.actualStart).
 			SetSnapshotJSON(fmt.Sprintf(
-				`{"type":"Competition","timing_policy":"FixedEnd",`+
-					`"planned_start":%q,"planned_end":%q,"lane_ids":[%d],"location_ids":[%d]}`,
-				plannedStart.Format(time.RFC3339), plannedEnd.Format(time.RFC3339),
-				fixture.laneIDs[lane], fixture.locationID,
-			)).
-			SaveX(ctx)
+				`{"type":%q,"timing_policy":"FixedEnd",`+
+					`"planned_start":%q,"planned_end":%q,"lane_ids":%s,"location_ids":%s}`,
+				spec.sessionType,
+				spec.plannedStart.Format(time.RFC3339), plannedEnd.Format(time.RFC3339),
+				laneIDs, locationIDs,
+			))
+		if !spec.actualEnd.IsZero() {
+			run.SetActualEnd(spec.actualEnd)
+		}
+		run.SaveX(ctx)
 	}
 	return identity.ID
 }
 
+// lockCeremony gives a Ceremony a locked Prizegiving.
+func lockCeremony(t *testing.T, client *ent.Client, eventID, ceremonyID int) {
+	t.Helper()
+	client.Prizegiving.Create().
+		SetEventID(eventID).SetCeremonySessionID(ceremonyID).
+		SetLocked(true).SetCreatedByAccountID(1).
+		SaveX(hostMaintenanceContext(t.Context()))
+}
+
 // TestProgramChannelSelectionAgreesForTheDisplayAndTheCrewList pins one
-// Program Channel selector for a Location with two Live Sessions. The Live
-// Session with the latest Actual Start wins, so the expected Session is
-// neither the first in Published order nor the lower ID. The Display
-// Snapshot and the crew Displays list must both name it.
+// Program Channel selector for a Location with more than one eligible
+// Session. The Live Session with the latest Actual Start wins. The Display
+// Snapshot and the crew Displays list must both name it. In each case a
+// Session that must lose has a higher ID than the winner, or comes before
+// it, so a selector that takes the highest ID or the first Live Session
+// fails. An Ended Session with a later Actual Start,
+// a Canceled Session and an unlocked Ceremony are not candidates. A locked
+// Ceremony is.
 func TestProgramChannelSelectionAgreesForTheDisplayAndTheCrewList(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 8, 21, 10, 0, 0, 0, time.UTC)
+	now := start.Add(75 * time.Minute)
+	for _, test := range []struct {
+		name string
+		// build creates the Sessions in ID order and returns the winner.
+		build func(t *testing.T, client *ent.Client, fixture programChannelFixture) int
+	}{
+		{"the later starter has the lower ID", func(t *testing.T, client *ent.Client, fixture programChannelFixture) int {
+			t.Helper()
+			latest := createProgramSession(t, client, fixture.eventID,
+				fixture.competition(1, start.Add(time.Hour), start.Add(70*time.Minute)))
+			createProgramSession(t, client, fixture.eventID,
+				fixture.competition(0, start, start.Add(time.Minute)))
+			return latest
+		}},
+		{"the winner is neither the first nor the highest ID", func(t *testing.T, client *ent.Client, fixture programChannelFixture) int {
+			t.Helper()
+			createProgramSession(t, client, fixture.eventID,
+				fixture.competition(0, start, start.Add(time.Minute)))
+			latest := createProgramSession(t, client, fixture.eventID,
+				fixture.competition(1, start.Add(time.Hour), start.Add(70*time.Minute)))
+			createProgramSession(t, client, fixture.eventID,
+				fixture.competition(0, start.Add(30*time.Minute), start.Add(30*time.Minute)))
+			return latest
+		}},
+		{"Ended and Canceled Sessions are not Live", func(t *testing.T, client *ent.Client, fixture programChannelFixture) int {
+			t.Helper()
+			live := createProgramSession(t, client, fixture.eventID,
+				fixture.competition(0, start, start.Add(time.Minute)))
+			ended := fixture.competition(1, start.Add(time.Hour), start.Add(70*time.Minute))
+			ended.lifecycle, ended.actualEnd = session.LifecycleEnded, start.Add(74*time.Minute)
+			createProgramSession(t, client, fixture.eventID, ended)
+			canceled := fixture.competition(1, start.Add(2*time.Hour), time.Time{})
+			canceled.lifecycle = session.LifecycleCanceled
+			createProgramSession(t, client, fixture.eventID, canceled)
+			return live
+		}},
+		{"an unlocked Ceremony is not a candidate", func(t *testing.T, client *ent.Client, fixture programChannelFixture) int {
+			t.Helper()
+			live := createProgramSession(t, client, fixture.eventID,
+				fixture.competition(0, start, start.Add(time.Minute)))
+			ceremony := fixture.competition(1, start.Add(time.Hour), start.Add(70*time.Minute))
+			ceremony.sessionType = sessionpublishedversion.TypeCeremony
+			createProgramSession(t, client, fixture.eventID, ceremony)
+			return live
+		}},
+		{"a locked Ceremony is a candidate", func(t *testing.T, client *ent.Client, fixture programChannelFixture) int {
+			t.Helper()
+			ceremony := fixture.competition(1, start.Add(time.Hour), start.Add(70*time.Minute))
+			ceremony.sessionType = sessionpublishedversion.TypeCeremony
+			locked := createProgramSession(t, client, fixture.eventID, ceremony)
+			lockCeremony(t, client, fixture.eventID, locked)
+			createProgramSession(t, client, fixture.eventID,
+				fixture.competition(0, start, start.Add(time.Minute)))
+			return locked
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			client := openEntTestClient(t)
+			installationStore := &SQLite{client: client, reader: client}
+			ctx := hostMaintenanceContext(t.Context())
+			fixture := buildProgramChannelFixture(t, client)
+			want := test.build(t, client, fixture)
+
+			snapshot, err := installationStore.Displays().LoadDisplaySnapshot(ctx, fixture.credentialHash, now)
+			if err != nil {
+				t.Fatalf("load Display Snapshot: %v", err)
+			}
+			if snapshot.ProgramChannelID != want {
+				t.Fatalf("Display Snapshot Program Channel = %d, want %d", snapshot.ProgramChannelID, want)
+			}
+			_, statuses, err := installationStore.Displays().ListDisplayStatuses(ctx)
+			if err != nil {
+				t.Fatalf("list Display statuses: %v", err)
+			}
+			if len(statuses) != 1 || statuses[0].ProgramChannelID != want {
+				t.Fatalf("crew list Program Channels = %+v, want %d as on the Display", statuses, want)
+			}
+		})
+	}
+}
+
+// TestDisplayLaneNamesFollowThePublishedLocationOfEachLane pins the Lane
+// names of a Session shared by two Locations. A Display names only the
+// Lanes that are Published in its own Location, also after a Publish
+// moves a Lane there.
+func TestDisplayLaneNamesFollowThePublishedLocationOfEachLane(t *testing.T) {
 	t.Parallel()
 	client := openEntTestClient(t)
 	installationStore := &SQLite{client: client, reader: client}
 	ctx := hostMaintenanceContext(t.Context())
 	fixture := buildProgramChannelFixture(t, client)
+	annex := client.Location.Create().SetEventID(fixture.eventID).SaveX(ctx)
+	client.LocationPublishedVersion.Create().
+		SetLocationID(annex.ID).SetPublishedRevision(1).SetName("Annex").
+		SaveX(ctx)
+	moving := client.Lane.Create().SetEventID(fixture.eventID).SaveX(ctx)
+	client.LanePublishedVersion.Create().
+		SetLaneID(moving.ID).SetPublishedRevision(1).SetLocationID(annex.ID).
+		SetName("Lane C").SaveX(ctx)
 	start := time.Date(2026, 8, 21, 10, 0, 0, 0, time.UTC)
-	overrunning := createProgramCompetition(t, client, fixture, 0, start, start.Add(time.Minute))
-	latest := createProgramCompetition(t, client, fixture, 1, start.Add(time.Hour), start.Add(70*time.Minute))
-	if latest <= overrunning {
-		t.Fatalf("fixture Session IDs %d and %d, want the latest start to have the higher ID", overrunning, latest)
+	shared := createProgramSession(t, client, fixture.eventID, programSession{
+		sessionType: sessionpublishedversion.TypeCompetition, lifecycle: session.LifecycleLive,
+		laneIDs:      []int{moving.ID, fixture.laneIDs[0]},
+		locationIDs:  []int{annex.ID, fixture.locationID},
+		plannedStart: start, actualStart: start,
+	})
+	laneNames := func() []string {
+		t.Helper()
+		snapshot, err := installationStore.Displays().LoadDisplaySnapshot(ctx, fixture.credentialHash, start)
+		if err != nil {
+			t.Fatalf("load Display Snapshot: %v", err)
+		}
+		for _, found := range snapshot.Sessions {
+			if found.ID == shared {
+				return found.LaneNames
+			}
+		}
+		t.Fatalf("Display Snapshot Sessions = %+v, want the shared Session", snapshot.Sessions)
+		return nil
 	}
-	now := start.Add(75 * time.Minute)
 
-	snapshot, err := installationStore.Displays().LoadDisplaySnapshot(ctx, fixture.credentialHash, now)
-	if err != nil {
-		t.Fatalf("load Display Snapshot: %v", err)
+	if got := laneNames(); !slices.Equal(got, []string{"Lane A"}) {
+		t.Fatalf("Lane names before the move = %q, want only the Lane in the Location of the Display", got)
 	}
-	if snapshot.ProgramChannelID != latest {
-		t.Fatalf("Display Snapshot Program Channel = %d, want the latest Live start %d (other Live %d)",
-			snapshot.ProgramChannelID, latest, overrunning)
-	}
-	// A Display in the Location tells the two Live Sessions apart by Lane.
-	lanes := make(map[int][]string)
-	for _, found := range snapshot.Sessions {
-		lanes[found.ID] = found.LaneNames
-	}
-	if !slices.Equal(lanes[overrunning], []string{"Lane A"}) || !slices.Equal(lanes[latest], []string{"Lane B"}) {
-		t.Fatalf("Display Session Lane names = %v, want Lane A for %d and Lane B for %d", lanes, overrunning, latest)
-	}
-	_, statuses, err := installationStore.Displays().ListDisplayStatuses(ctx)
-	if err != nil {
-		t.Fatalf("list Display statuses: %v", err)
-	}
-	if len(statuses) != 1 || statuses[0].ProgramChannelID != snapshot.ProgramChannelID {
-		t.Fatalf("crew list Program Channels = %+v, want %d as on the Display", statuses, snapshot.ProgramChannelID)
+	client.LanePublishedVersion.Create().
+		SetLaneID(moving.ID).SetPublishedRevision(2).SetLocationID(fixture.locationID).
+		SetName("Lane C").SaveX(ctx)
+	client.Rundown.Update().SetPublishedRevision(2).ExecX(ctx)
+	if got := laneNames(); !slices.Equal(got, []string{"Lane C", "Lane A"}) {
+		t.Fatalf("Lane names after the move = %q, want both Lanes in the order of the Session", got)
 	}
 }
 
