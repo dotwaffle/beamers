@@ -2,6 +2,7 @@ package sessioncontrol_test
 
 import (
 	"crypto/rand"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -118,6 +119,7 @@ func (fixture *publishDisplayFixture) confirm(commandID string, preview rundown.
 		Confirmation: rundown.PublishConfirmation{
 			DraftRevision: preview.DraftRevision, PublishedRevision: preview.PublishedRevision,
 			ChangeIDs: preview.ChangeIDs, Fingerprint: preview.Fingerprint,
+			AffectedDisplayIDs: preview.AffectedDisplayIDs,
 		},
 	})
 	return err
@@ -131,9 +133,9 @@ func (fixture *publishDisplayFixture) publish(commandID string, preview rundown.
 	}
 }
 
-// display claims a Display, assigns it to a Location and View, and returns
-// its ID and credential.
-func (fixture *publishDisplayFixture) display(name string, locationID int, viewKey string) (int, string) {
+// display claims a Display, assigns it to Location Signage in a Location,
+// and returns its ID and credential.
+func (fixture *publishDisplayFixture) display(name string, locationID int) (int, string) {
 	fixture.t.Helper()
 	ctx := fixture.t.Context()
 	enrollment, err := fixture.displays.EnrollmentForBrowser(ctx, "", "")
@@ -146,16 +148,18 @@ func (fixture *publishDisplayFixture) display(name string, locationID int, viewK
 	if err != nil {
 		fixture.t.Fatalf("claim Display %q: %v", name, err)
 	}
-	fixture.assign(claimed.ID, "assign-"+strings.ReplaceAll(name, " ", "-"), locationID, viewKey)
+	fixture.assign(claimed.ID, "assign-"+strings.ReplaceAll(name, " ", "-"), locationID)
 	return claimed.ID, enrollment.Credential
 }
 
-// assign assigns a Display to a Location and View.
-func (fixture *publishDisplayFixture) assign(displayID int, commandID string, locationID int, viewKey string) {
+// assign assigns a Display to Location Signage in a Location. Location
+// Signage shows only the Sessions of its Location, so a Display reaches
+// the impact of a Session only through the Location.
+func (fixture *publishDisplayFixture) assign(displayID int, commandID string, locationID int) {
 	fixture.t.Helper()
 	if _, err := fixture.displays.Assign(fixture.t.Context(), fixture.producer, displays.AssignInput{
 		DisplayID: displayID, EventID: fixture.eventID, LocationID: locationID,
-		ViewKey: viewKey, CommandID: commandID,
+		ViewKey: displayviews.LocationSignage, CommandID: commandID,
 	}); err != nil {
 		fixture.t.Fatalf("%s: assign Display %d: %v", commandID, displayID, err)
 	}
@@ -178,16 +182,29 @@ func (fixture *publishDisplayFixture) shows(credential string, sessionID int) bo
 // Location "hall-b".
 func (fixture *publishDisplayFixture) reinstate(name string) {
 	fixture.t.Helper()
-	ctx, sessionID := fixture.t.Context(), fixture.sessions[name]
-	canceled, err := fixture.service.Cancel(ctx, fixture.producer, sessioncontrol.CancelInput{
-		EventID: fixture.eventID, SessionID: sessionID, CommandID: "cancel-" + name, Confirmed: true,
+	fixture.reinstateCanceled(name, fixture.cancel(name))
+}
+
+// cancel cancels a Scheduled Session and returns its live state revision.
+func (fixture *publishDisplayFixture) cancel(name string) int {
+	fixture.t.Helper()
+	canceled, err := fixture.service.Cancel(fixture.t.Context(), fixture.producer, sessioncontrol.CancelInput{
+		EventID: fixture.eventID, SessionID: fixture.sessions[name], CommandID: "cancel-" + name, Confirmed: true,
 	})
 	if err != nil {
 		fixture.t.Fatalf("cancel %s: %v", name, err)
 	}
+	return canceled.LiveStateRevision
+}
+
+// reinstateCanceled reinstates a Canceled Session in Lane "B" and
+// Location "hall-b".
+func (fixture *publishDisplayFixture) reinstateCanceled(name string, liveStateRevision int) {
+	fixture.t.Helper()
+	ctx, sessionID := fixture.t.Context(), fixture.sessions[name]
 	input := sessioncontrol.ReinstateInput{
 		EventID: fixture.eventID, SessionID: sessionID, CommandID: "reinstate-" + name,
-		ExpectedLiveStateRevision: canceled.LiveStateRevision,
+		ExpectedLiveStateRevision: liveStateRevision,
 		ForecastStart:             time.Date(2026, 8, 21, 20, 0, 0, 0, time.UTC),
 		LaneIDs:                   []int{fixture.places["B"]},
 		LocationIDs:               []int{fixture.places["hall-b"]},
@@ -215,8 +232,8 @@ func (fixture *publishDisplayFixture) reinstate(name string) {
 // keeps the forecast Locations.
 func TestPublishOfALocationChangeMovesAReinstatedSession(t *testing.T) {
 	fixture := openPublishDisplayFixture(t)
-	hallB, hallBCredential := fixture.display("Hall B Signage", fixture.places["hall-b"], displayviews.LocationSignage)
-	hallC, hallCCredential := fixture.display("Hall C Signage", fixture.places["hall-c"], displayviews.LocationSignage)
+	hallB, hallBCredential := fixture.display("Hall B Signage", fixture.places["hall-b"])
+	hallC, hallCCredential := fixture.display("Hall C Signage", fixture.places["hall-c"])
 	activateSessionControlEvent(t, fixture.storage, fixture.producer, fixture.eventID)
 	fixture.reinstate("cancelable")
 	moved := fixture.sessions["cancelable"]
@@ -255,4 +272,79 @@ func TestPublishOfALocationChangeMovesAReinstatedSession(t *testing.T) {
 	if !fixture.shows(hallCCredential, moved) {
 		t.Errorf("after the Publish, the Display in Hall C does not show the Session")
 	}
+}
+
+// affects reports whether the Publish impact of a Preview names the
+// Display.
+func affects(preview rundown.PublishPreview, displayID int) bool {
+	return slices.Contains(preview.AffectedDisplayIDs, displayID)
+}
+
+// retitle previews the Publish of a new title for a Session in Hall A.
+func (fixture *publishDisplayFixture) retitle(name string) rundown.PublishPreview {
+	fixture.t.Helper()
+	return fixture.preview(fixture.edit("retitle-"+name, rundown.EditDraftInput{
+		Sessions: []rundown.SessionDraftInput{{
+			ID: fixture.sessions[name], Title: "Retitled " + name, UpdateFields: []string{"title"},
+		}},
+	}))
+}
+
+// TestPublishRefusesAPreviewThatAReinstateOutgrew pins that a Reinstate
+// after the Preview, which shows the Session in another Location, makes
+// the confirmation stale. The Reinstate changes neither Rundown revision,
+// but the impact of the Publish now names a Display that the Preview did
+// not name. A new Preview names it and can be confirmed.
+func TestPublishRefusesAPreviewThatAReinstateOutgrew(t *testing.T) {
+	fixture := openPublishDisplayFixture(t)
+	hallB, _ := fixture.display("Hall B Signage", fixture.places["hall-b"])
+	activateSessionControlEvent(t, fixture.storage, fixture.producer, fixture.eventID)
+	revision := fixture.cancel("cancelable")
+	preview := fixture.retitle("cancelable")
+	if affects(preview, hallB) {
+		t.Fatalf("Publish impact before the Reinstate = %v, want no Display in Hall B", preview.AffectedDisplays)
+	}
+	fixture.reinstateCanceled("cancelable", revision)
+
+	if err := fixture.confirm("publish-outgrown", preview); !errors.Is(err, rundown.ErrStalePreview) {
+		t.Fatalf("Publish after the Reinstate = %v, want %v", err, rundown.ErrStalePreview)
+	}
+	current := fixture.preview(preview.ChangeIDs)
+	if !affects(current, hallB) {
+		t.Fatalf("Publish impact after the Reinstate = %v, want the Display in Hall B", current.AffectedDisplays)
+	}
+	fixture.publish("publish-current", current)
+}
+
+// TestPublishRefusesAPreviewThatADisplayReassignmentOutgrew pins that a
+// Display that joins an affected Location after the Preview makes the
+// confirmation stale. The reassignment changes neither Rundown revision.
+func TestPublishRefusesAPreviewThatADisplayReassignmentOutgrew(t *testing.T) {
+	fixture := openPublishDisplayFixture(t)
+	moved, _ := fixture.display("Roaming Signage", fixture.places["hall-b"])
+	preview := fixture.retitle("cancelable")
+	if affects(preview, moved) {
+		t.Fatalf("Publish impact in Hall B = %v, want no Display", preview.AffectedDisplays)
+	}
+	fixture.assign(moved, "move-to-hall-a", fixture.places["hall-a"])
+
+	if err := fixture.confirm("publish-outgrown", preview); !errors.Is(err, rundown.ErrStalePreview) {
+		t.Fatalf("Publish after the reassignment = %v, want %v", err, rundown.ErrStalePreview)
+	}
+}
+
+// TestPublishAcceptsAPreviewWhoseImpactShrank pins that a Display that
+// leaves the affected Locations after the Preview does not make the
+// confirmation stale. The Publish then changes fewer Displays than the
+// Producer confirmed, and none that the Producer did not confirm.
+func TestPublishAcceptsAPreviewWhoseImpactShrank(t *testing.T) {
+	fixture := openPublishDisplayFixture(t)
+	moved, _ := fixture.display("Roaming Signage", fixture.places["hall-a"])
+	preview := fixture.retitle("cancelable")
+	if !affects(preview, moved) {
+		t.Fatalf("Publish impact in Hall A = %v, want the Display", preview.AffectedDisplays)
+	}
+	fixture.assign(moved, "move-to-hall-b", fixture.places["hall-b"])
+
+	fixture.publish("publish-shrunk", preview)
 }

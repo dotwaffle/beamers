@@ -5,6 +5,7 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/dotwaffle/beamers/internal/command"
 	"github.com/dotwaffle/beamers/internal/displayviews"
 	"github.com/dotwaffle/beamers/internal/store"
 )
@@ -523,5 +524,57 @@ func TestPublishImpactRoutesLocationAndTrackChanges(t *testing.T) {
 		if !slices.Equal(preview.AffectedDisplays, test.want) {
 			t.Errorf("impact of %s = %v, want %v", name, preview.AffectedDisplays, test.want)
 		}
+	}
+}
+
+// TestPublishConfirmationBindsItsDisplays pins how a confirmation binds
+// the Displays of its Preview. The fingerprint covers the confirmed
+// Display IDs, so a confirmation that adds a Display to them is stale. A
+// fingerprint from before the fingerprint covered the Displays is stale.
+// A Preview formed again that names fewer Displays still matches.
+func TestPublishConfirmationBindsItsDisplays(t *testing.T) {
+	state := store.PublishState{
+		DraftRevision: 4, PublishedRevision: 2,
+		Changes: []store.PendingDraftChange{{
+			ID: 7, Kind: "UpdateLocation", TargetType: "Location", TargetID: 10,
+			FactKey: "name", Status: "Effective",
+			PayloadJSON: `{"before":"Hall","after":"Main Hall"}`,
+		}},
+	}
+	preview, err := formPublishPreview(state, nil, false)
+	if err != nil {
+		t.Fatalf("form the Preview: %v", err)
+	}
+	if err = addTestImpact(&preview, store.CrewRundownState{}, []store.PublishImpactDisplay{
+		{ID: 5, Name: "Hall", LocationID: 10},
+		{ID: 6, Name: "Foyer", LocationID: 20},
+	}); err != nil {
+		t.Fatalf("form the impact: %v", err)
+	}
+	confirmation := PublishConfirmation{
+		DraftRevision: 4, PublishedRevision: 2, ChangeIDs: []int{7},
+		Fingerprint: preview.Fingerprint, AffectedDisplayIDs: preview.AffectedDisplayIDs,
+	}
+	if !slices.Equal(preview.AffectedDisplayIDs, []int{5}) || !confirmationMatches(confirmation, preview) {
+		t.Fatalf("Preview %+v does not match its own confirmation", preview)
+	}
+
+	padded := confirmation
+	padded.AffectedDisplayIDs = []int{5, 6}
+	if confirmationMatches(padded, preview) {
+		t.Errorf("a confirmation with a Display that its fingerprint does not cover matches")
+	}
+
+	legacy := confirmation
+	legacy.Fingerprint = command.PayloadHash("4", "2", "7", state.Changes[0].PayloadJSON)
+	legacy.AffectedDisplayIDs = nil
+	shrunk := preview
+	shrunk.AffectedDisplayIDs = nil
+	if confirmationMatches(legacy, shrunk) {
+		t.Errorf("a fingerprint from before the Displays were covered matches")
+	}
+
+	if !confirmationMatches(confirmation, shrunk) {
+		t.Errorf("a Preview that names fewer Displays does not match")
 	}
 }

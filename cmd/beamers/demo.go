@@ -358,6 +358,7 @@ func seedDemoRundown(
 		Confirmation: rundown.PublishConfirmation{
 			DraftRevision: preview.DraftRevision, PublishedRevision: preview.PublishedRevision,
 			ChangeIDs: preview.ChangeIDs, Fingerprint: preview.Fingerprint,
+			AffectedDisplayIDs: preview.AffectedDisplayIDs,
 		},
 	}); err != nil {
 		return demoRundown{}, err

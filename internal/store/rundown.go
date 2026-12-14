@@ -854,6 +854,17 @@ func (view RundownReader) LoadPublishPreview(
 		})
 }
 
+// LoadPublishImpact returns the Publish impact inputs in the command
+// transaction, so that a Publish checks its confirmation against the
+// state that it changes.
+func (view RundownTx) LoadPublishImpact(ctx context.Context, eventID int) (PublishImpactState, error) {
+	if err := requireActor(ctx, "CommandTx.LoadPublishImpact"); err != nil {
+		return PublishImpactState{}, err
+	}
+
+	return loadPublishImpact(ctx, view.tx.transaction.Client(), eventID)
+}
+
 // loadPublishImpact reads the Published Rundown and the Display routes
 // that the Publish impact uses.
 func loadPublishImpact(ctx context.Context, client *ent.Client, eventID int) (PublishImpactState, error) {

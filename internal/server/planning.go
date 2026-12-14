@@ -1939,11 +1939,16 @@ func publishFormInput(request *http.Request, eventID int) (rundown.PublishInput,
 	if err != nil {
 		return rundown.PublishInput{}, formValidationError("change_id", "must identify Draft changes")
 	}
+	displayIDs, err := positiveFormIDs(request.Form["affected_display_id"])
+	if err != nil {
+		return rundown.PublishInput{}, formValidationError("affected_display_id", "must identify Displays")
+	}
 	return rundown.PublishInput{
 		EventID: eventID, CommandID: request.Form.Get("command_id"),
 		Confirmation: rundown.PublishConfirmation{
 			DraftRevision: draftRevision, PublishedRevision: publishedRevision,
 			ChangeIDs: changeIDs, Fingerprint: request.Form.Get("fingerprint"),
+			AffectedDisplayIDs: displayIDs,
 		},
 		PublishNote: request.Form.Get("publish_note"),
 	}, nil

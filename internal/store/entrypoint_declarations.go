@@ -92,6 +92,7 @@ var entrypointDeclarations = map[string][]entrypointActor{
 	"CommandTx.LoadProgramChannel":                        {actorNone},
 	"CommandTx.LoadProgramChannelAt":                      {actorViewer, actorHostMaintenance},
 	"CommandTx.LoadPublicScheduleBaselineState":           {actorViewer, actorHostMaintenance},
+	"CommandTx.LoadPublishImpact":                         {actorViewer, actorHostMaintenance},
 	"CommandTx.LoadPublishState":                          {actorViewer, actorHostMaintenance},
 	"CommandTx.LoadResultsCorrection":                     {actorViewer, actorHostMaintenance},
 	"CommandTx.LoadResultsPublication":                    {actorPublicVisitor, actorViewer, actorHostMaintenance},

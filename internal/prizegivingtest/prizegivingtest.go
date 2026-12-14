@@ -569,6 +569,7 @@ func (fixture *Fixture) publishSessions(tb testing.TB, ceremonies int) {
 		Confirmation: rundown.PublishConfirmation{
 			DraftRevision: preview.DraftRevision, PublishedRevision: preview.PublishedRevision,
 			ChangeIDs: preview.ChangeIDs, Fingerprint: preview.Fingerprint,
+			AffectedDisplayIDs: preview.AffectedDisplayIDs,
 		},
 	}); err != nil {
 		tb.Fatalf("publish Ceremony sessions: %v", err)

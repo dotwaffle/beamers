@@ -874,6 +874,9 @@ templ Planning(page PlanningPage) {
 									for _, changeID := range page.PublishPreview.ChangeIDs {
 										<input type="hidden" name="change_id" value={ strconv.Itoa(changeID) }/>
 									}
+									for _, displayID := range page.PublishPreview.AffectedDisplayIDs {
+										<input type="hidden" name="affected_display_id" value={ strconv.Itoa(displayID) }/>
+									}
 									<label for="publish-note">Publish note</label>
 									<textarea
 										id="publish-note"
