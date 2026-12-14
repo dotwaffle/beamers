@@ -1,13 +1,17 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/dotwaffle/beamers/internal/operations"
 )
 
 // TestUpgradeRequestAfterTheShutdownBudgetAnswersAnError guards the read
@@ -102,6 +106,215 @@ func TestShutdownWaitsForAnUpgradeRequest(t *testing.T) {
 	}
 }
 
+// TestApplyWaitsForAnUpgradeRequest guards that an apply waits for each
+// upgrade request that it did not admit itself before the upgrade closes
+// the prepared upgrade. A preview that holds the upgrade when the apply
+// starts completes with 200, and the upgrade starts only after the preview
+// ends. The apply does not wait for its own request. The test replaces
+// holdUpgradeRequest and applyUpgrade, so it does not run in parallel.
+func TestApplyWaitsForAnUpgradeRequest(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	application, token := newPreparedUpgradeApplication(t, true, nil)
+	waiting := startApplyBehindAHeldPreview(ctx, ctx, t, application, token)
+	waiting.release()
+	if got := receiveUpgradeAnswer(ctx, t, waiting.held); got.panicked != nil || got.code != http.StatusOK ||
+		!strings.Contains(got.body, waiting.digest) {
+		t.Errorf("held preview = %d %q, panic %v; want 200 with the plan", got.code, got.body, got.panicked)
+	}
+	if got := receiveUpgradeAnswer(ctx, t, waiting.applied); got.panicked != nil || got.code != http.StatusOK {
+		t.Fatalf("apply = %d %q, panic %v; want 200", got.code, got.body, got.panicked)
+	}
+	if *waiting.activeAtApply != 0 {
+		t.Errorf("active requests when the upgrade started = %d, want 0", *waiting.activeAtApply)
+	}
+}
+
+// TestApplyOvertakenByAShutdownLeavesTheUpgrade guards that an apply does
+// not take the prepared upgrade when a shutdown started during its wait for
+// upgrade requests. The apply refuses, and the upgrade stays in the
+// application for the shutdown to close. The test replaces
+// holdUpgradeRequest and applyUpgrade, so it does not run in parallel.
+func TestApplyOvertakenByAShutdownLeavesTheUpgrade(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	application, token := newPreparedUpgradeApplication(t, true, nil)
+	waiting := startApplyBehindAHeldPreview(ctx, ctx, t, application, token)
+	application.beginShutdown()
+	waiting.release()
+	if got := receiveUpgradeAnswer(ctx, t, waiting.held); got.panicked != nil {
+		t.Errorf("held preview panicked: %v", got.panicked)
+	}
+	if got := receiveUpgradeAnswer(ctx, t, waiting.applied); got.code != http.StatusConflict ||
+		!strings.Contains(got.body, errApplicationClosing.Error()) {
+		t.Fatalf("apply = %d %q, panic %v; want 409 %q",
+			got.code, got.body, got.panicked, errApplicationClosing)
+	}
+	select {
+	case <-waiting.applyStarted:
+		t.Error("the upgrade started after the shutdown")
+	default:
+	}
+	application.mu.Lock()
+	kept, applying := application.upgrade, application.upgradeApplying
+	application.mu.Unlock()
+	if kept == nil || applying {
+		t.Errorf("application after the refusal: upgrade %p, applying %t; want the upgrade, not applying",
+			kept, applying)
+	}
+}
+
+// TestCanceledApplyWaitKeepsTheUpgradePrepared guards that an apply whose
+// request ends during its wait for upgrade requests leaves the prepared
+// upgrade in the application. A later preview answers 200. The test
+// replaces holdUpgradeRequest and applyUpgrade, so it does not run in
+// parallel.
+func TestCanceledApplyWaitKeepsTheUpgradePrepared(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	applyContext, cancelApply := context.WithCancel(ctx)
+	defer cancelApply()
+	application, token := newPreparedUpgradeApplication(t, true, nil)
+	waiting := startApplyBehindAHeldPreview(ctx, applyContext, t, application, token)
+	cancelApply()
+	if got := receiveUpgradeAnswer(ctx, t, waiting.applied); got.code != http.StatusConflict ||
+		!strings.Contains(got.body, context.Canceled.Error()) {
+		t.Fatalf("canceled apply = %d %q, panic %v; want 409 %q",
+			got.code, got.body, got.panicked, context.Canceled)
+	}
+	waiting.release()
+	if got := receiveUpgradeAnswer(ctx, t, waiting.held); got.panicked != nil || got.code != http.StatusOK {
+		t.Errorf("held preview = %d %q, panic %v; want 200", got.code, got.body, got.panicked)
+	}
+	again := serveUpgradeRoute(ctx, t, application, http.MethodGet, "/admin/upgrade", token, nil)
+	if again.Code != http.StatusOK || !strings.Contains(again.Body.String(), waiting.digest) {
+		t.Fatalf("preview after the canceled apply = %d %q, want 200 with the plan", again.Code, again.Body.String())
+	}
+	select {
+	case <-waiting.applyStarted:
+		t.Error("the canceled apply started the upgrade")
+	default:
+	}
+}
+
+// applyBehindAHeldPreview is an apply that waits for a held preview.
+type applyBehindAHeldPreview struct {
+	digest string
+	// release lets the held preview go on.
+	release func()
+	// held and applied receive the answers of the preview and the apply.
+	held, applied <-chan upgradeAnswer
+	// applyStarted is closed when the upgrade starts. activeAtApply is the
+	// number of active requests at that time. Read it only after the
+	// answer of the apply.
+	applyStarted  <-chan struct{}
+	activeAtApply *int
+}
+
+// startApplyBehindAHeldPreview starts a preview that holds the prepared
+// upgrade of application, and then an apply with applyContext. It returns
+// when the apply waits for the preview. It stops the test when the apply
+// does not wait in the correct way, or does not start within 30 seconds.
+func startApplyBehindAHeldPreview(
+	ctx, applyContext context.Context,
+	t *testing.T,
+	application *application,
+	token string,
+) *applyBehindAHeldPreview {
+	t.Helper()
+	preview := serveUpgradeRoute(ctx, t, application, http.MethodGet, "/admin/upgrade", token, nil)
+	var plan operations.UpgradePlan
+	if err := json.Unmarshal(preview.Body.Bytes(), &plan); err != nil || plan.PreviewDigest == "" {
+		t.Fatalf("preview = %d %q, %v; want a plan with a digest", preview.Code, preview.Body.String(), err)
+	}
+	approval, err := json.Marshal(upgradeApproval(plan.PreviewDigest, nil))
+	if err != nil {
+		t.Fatalf("encode approval: %v", err)
+	}
+
+	reached, release := make(chan struct{}), make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseOnce)
+	holdUpgradeRequests(t, func(context.Context) {
+		close(reached)
+		waitClosed(ctx, release)
+	})
+	applyStarted := make(chan struct{})
+	activeAtApply := -1
+	previous := applyUpgrade
+	applyUpgrade = func(
+		ctx context.Context, upgrade *operations.Upgrade, approval operations.UpgradeApproval,
+	) (operations.UpgradeResult, error) {
+		application.mu.Lock()
+		activeAtApply = application.active
+		application.mu.Unlock()
+		close(applyStarted)
+		return upgrade.Apply(ctx, approval)
+	}
+	t.Cleanup(func() { applyUpgrade = previous })
+
+	held := serveHeldUpgradeRequest(ctx, application, http.MethodGet, "/admin/upgrade", token)
+	requireClosedWithin(ctx, t, reached, "the preview reaches the hold")
+	applied := serveUpgradeInBackground(
+		applyContext, application, http.MethodPost, "/admin/upgrade/apply", token, approval,
+	)
+	// The apply refuses new upgrade requests and stops counting itself in
+	// one step. It then waits for the held preview and keeps the upgrade in
+	// the application until the preview ends.
+	waitContext, stopWait := context.WithTimeout(ctx, 30*time.Second)
+	defer stopWait()
+	if !waitForApplication(waitContext, application, applyStarted, func() bool {
+		return application.upgradeApplying
+	}) {
+		t.Fatal("the apply did not start")
+	}
+	select {
+	case <-applyStarted:
+		t.Fatal("the upgrade started while a preview held the prepared upgrade")
+	default:
+	}
+	application.mu.Lock()
+	active, kept := application.active, application.upgrade
+	application.mu.Unlock()
+	if active != 1 {
+		t.Fatalf("active requests while the apply waits = %d, want 1: the held preview only", active)
+	}
+	if kept == nil {
+		t.Fatal("the apply took the upgrade while a preview held it")
+	}
+	return &applyBehindAHeldPreview{
+		digest: plan.PreviewDigest, release: releaseOnce, held: held, applied: applied,
+		applyStarted: applyStarted, activeAtApply: &activeAtApply,
+	}
+}
+
+// waitForApplication waits until condition holds under application.mu, or
+// until done is closed. It reports whether either happened before ctx ended.
+func waitForApplication(
+	ctx context.Context,
+	application *application,
+	done <-chan struct{},
+	condition func() bool,
+) bool {
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		application.mu.Lock()
+		holds := condition()
+		application.mu.Unlock()
+		if holds {
+			return true
+		}
+		select {
+		case <-done:
+			return true
+		case <-ctx.Done():
+			return false
+		case <-ticker.C:
+		}
+	}
+}
+
 // heldUpgradeRequestKey marks the context of the one upgrade request that
 // holdUpgradeRequests holds.
 type heldUpgradeRequestKey struct{}
@@ -136,9 +349,24 @@ func serveHeldUpgradeRequest(
 	application *application,
 	method, path, token string,
 ) <-chan upgradeAnswer {
-	request := httptest.NewRequestWithContext(
-		context.WithValue(ctx, heldUpgradeRequestKey{}, true), method, path, nil,
+	return serveUpgradeInBackground(
+		context.WithValue(ctx, heldUpgradeRequestKey{}, true), application, method, path, token, nil,
 	)
+}
+
+// serveUpgradeInBackground sends one request with the session token to the
+// application in a new goroutine. A body is sent as JSON. The answer
+// arrives on the returned channel.
+func serveUpgradeInBackground(
+	ctx context.Context,
+	application *application,
+	method, path, token string,
+	body []byte,
+) <-chan upgradeAnswer {
+	request := httptest.NewRequestWithContext(ctx, method, path, bytes.NewReader(body))
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
 	request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: token})
 	answer := make(chan upgradeAnswer, 1)
 	go func() {
