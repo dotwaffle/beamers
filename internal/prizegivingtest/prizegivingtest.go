@@ -90,6 +90,10 @@ type Options struct {
 	// Method is the Reveal method of each item. The default is
 	// SequentialPodium, which takes 3 s.
 	Method results.RevealMethod
+	// SecondHall adds the Location "Hall M" to the first Ceremony, with
+	// its own Lane and the Competition SecondHallCompetition, which is not
+	// in the plan.
+	SecondHall bool
 }
 
 // Ceremony is one Live Ceremony of a Fixture, with the Competitions A and B
@@ -110,6 +114,9 @@ type Fixture struct {
 	Program    *programcontrol.Service
 	Sessions   *sessioncontrol.Service
 	Ceremonies []Ceremony
+	// SecondHallCompetition is the Competition in "Hall M" when the
+	// option SecondHall is set.
+	SecondHallCompetition int
 	// Publications counts the calls of the publication callback of the
 	// Results service.
 	Publications atomic.Int64
@@ -149,7 +156,7 @@ func Open(tb testing.TB, options Options) *Fixture {
 		}
 	})
 	fixture.bootstrap(tb)
-	fixture.publishSessions(tb, options.Ceremonies)
+	fixture.publishSessions(tb, options.Ceremonies, options.SecondHall)
 	fixture.NewServices(tb)
 	for index := range fixture.Ceremonies {
 		fixture.lockPlan(tb, index, options)
@@ -507,7 +514,7 @@ func (fixture *Fixture) bootstrap(tb testing.TB) {
 	fixture.EventID = event.ID
 }
 
-func (fixture *Fixture) publishSessions(tb testing.TB, ceremonies int) {
+func (fixture *Fixture) publishSessions(tb testing.TB, ceremonies int, secondHall bool) {
 	tb.Helper()
 	now := fixture.Clock.Now
 	commands, err := rundown.NewCommands(fixture.Storage, now, nil, nil)
@@ -540,6 +547,10 @@ func (fixture *Fixture) publishSessions(tb testing.TB, ceremonies int) {
 				Lanes:              []rundown.TargetRef{{Ref: "lane-" + suffix}},
 			})
 		}
+		lanes := []rundown.TargetRef{{Ref: "lane-" + suffix}}
+		if secondHall && index == 0 {
+			lanes = append(lanes, rundown.TargetRef{Ref: "lane-m"})
+		}
 		input.Sessions = append(input.Sessions, rundown.SessionDraftInput{
 			Ref: "ceremony-" + suffix, Title: "Prizegiving-" + suffix,
 			Type:               rundown.SessionCeremony,
@@ -547,7 +558,23 @@ func (fixture *Fixture) publishSessions(tb testing.TB, ceremonies int) {
 			PlannedStart:       start.Add(3 * time.Hour), PlannedEnd: start.Add(5 * time.Hour),
 			TimingPolicy: rundown.TimingFixedEnd, MinimumDuration: 30 * time.Minute,
 			StartBoundary: rundown.BoundaryHard, EndBoundary: rundown.BoundarySoft,
-			Lanes: []rundown.TargetRef{{Ref: "lane-" + suffix}},
+			Lanes: lanes,
+		})
+	}
+	if secondHall {
+		input.Locations = append(input.Locations, rundown.LocationDraftInput{Ref: "hall-m", Name: "Hall M"})
+		input.Lanes = append(input.Lanes, rundown.LaneDraftInput{
+			Ref: "lane-m", Name: "Lane M", Location: rundown.TargetRef{Ref: "hall-m"},
+		})
+		input.Sessions = append(input.Sessions, rundown.SessionDraftInput{
+			Ref: "C-m", Title: "C-m",
+			Type:               rundown.SessionCompetition,
+			AudienceVisibility: rundown.AudiencePublic,
+			PlannedStart:       start.Add(2 * time.Hour), PlannedEnd: start.Add(3 * time.Hour),
+			TimingPolicy: rundown.TimingFixedEnd, MinimumDuration: 30 * time.Minute,
+			StartBoundary: rundown.BoundaryHard, EndBoundary: rundown.BoundarySoft,
+			SubmissionDeadline: start.Add(-time.Hour),
+			Lanes:              []rundown.TargetRef{{Ref: "lane-m"}},
 		})
 	}
 	edited, err := commands.EditDraft(tb.Context(), fixture.Actor, input)
@@ -582,6 +609,7 @@ func (fixture *Fixture) publishSessions(tb testing.TB, ceremonies int) {
 	for _, session := range crew.Sessions {
 		ids[session.Title] = session.ID
 	}
+	fixture.SecondHallCompetition = ids["C-m"]
 	for index := range ceremonies {
 		suffix := strconv.Itoa(index)
 		fixture.Ceremonies = append(fixture.Ceremonies, Ceremony{

@@ -609,13 +609,16 @@ func (transaction *CommandTx) validatePrizegivingCompetitionAssignments(
 	return nil
 }
 
-// LockPrizegivingPlan freezes one exact successful Preflight snapshot.
+// LockPrizegivingPlan freezes one exact successful Preflight snapshot. A
+// Locked Ceremony can drive a Program Channel, so the lock changes routing.
+// The Reveal coverage reconcile uses writerAt, the clock that the writer
+// reads inside the transaction.
 func (view ResultsTx) LockPrizegivingPlan(
 	ctx context.Context,
 	eventID, ceremonySessionID, expectedRevision int,
 	lock PrizegivingPreflightLock,
 	lockedByAccountID int,
-	lockedAt time.Time,
+	lockedAt, writerAt time.Time,
 ) (PrizegivingPlan, error) {
 	if err := requireActor(ctx, "CommandTx.LockPrizegivingPlan"); err != nil {
 		return PrizegivingPlan{}, err
@@ -654,6 +657,9 @@ func (view ResultsTx) LockPrizegivingPlan(
 	}
 	if err != nil {
 		return PrizegivingPlan{}, opaqueError("lock Prizegiving plan", err)
+	}
+	if pauseErr := view.tx.reconcilePrizegivingRevealPauses(ctx, eventID, writerAt); pauseErr != nil {
+		return PrizegivingPlan{}, pauseErr
 	}
 	return storedPrizegivingPlan(updated), nil
 }

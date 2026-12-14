@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"time"
 
 	"github.com/dotwaffle/beamers/ent"
 	"github.com/dotwaffle/beamers/ent/displayassignment"
@@ -142,13 +143,18 @@ func loadDisplayAssignments(
 	return assignments, result, nil
 }
 
-// ActivateEvent designates one Event and advances the installation generation.
+// ActivateEvent designates one Event and advances the installation
+// generation. An Event that is not active has no Program Channel consumers,
+// so the activation reconciles the Reveal coverage of the Event that it
+// deactivates and of the Event that it activates, both at writerAt, the
+// clock that the writer reads inside the transaction.
 func (view EventsTx) ActivateEvent(
 	ctx context.Context,
 	eventID int,
 	expectedEventRevision int,
 	expectedPublishedRevision int,
 	expectedActivationGeneration int,
+	writerAt time.Time,
 ) (ActiveEventState, error) {
 	if err := requireActor(ctx, "CommandTx.ActivateEvent"); err != nil {
 		return ActiveEventState{}, err
@@ -186,6 +192,16 @@ func (view EventsTx) ActivateEvent(
 	}
 	if err != nil {
 		return ActiveEventState{}, opaqueError("activate Event", err)
+	}
+	if found.ActiveEventID != nil && *found.ActiveEventID != eventID {
+		if pauseErr := view.tx.reconcilePrizegivingRevealPauses(
+			ctx, *found.ActiveEventID, writerAt,
+		); pauseErr != nil {
+			return ActiveEventState{}, pauseErr
+		}
+	}
+	if pauseErr := view.tx.reconcilePrizegivingRevealPauses(ctx, eventID, writerAt); pauseErr != nil {
+		return ActiveEventState{}, pauseErr
 	}
 	return ActiveEventState{EventID: eventID, Generation: updated.ActivationGeneration}, nil
 }

@@ -114,5 +114,8 @@ func (view SessionsTx) CancelSession(
 	if err != nil {
 		return LiveSessionState{}, opaqueError("cancel Session", err)
 	}
+	if pauseErr := view.tx.reconcilePrizegivingRevealPauses(ctx, params.EventID, params.Now); pauseErr != nil {
+		return LiveSessionState{}, pauseErr
+	}
 	return loadLiveSessionState(ctx, view.tx.transaction.SessionRun, updated)
 }

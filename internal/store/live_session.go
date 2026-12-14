@@ -145,13 +145,15 @@ type LiveSessionState struct {
 	ActualEnd         *time.Time `json:"actual_end,omitempty"`
 }
 
-// StartSession creates one Run and advances one Scheduled Session to Live atomically.
+// StartSession creates one Run and advances one Scheduled Session to Live
+// atomically. The Actual Start is now. The Reveal coverage reconcile uses
+// writerAt, the clock that the writer reads inside the transaction.
 func (view SessionsTx) StartSession(
 	ctx context.Context,
 	eventID int,
 	sessionID int,
 	expectedRevision int,
-	now time.Time,
+	now, writerAt time.Time,
 ) (LiveSessionState, error) {
 	if err := requireActor(ctx, "CommandTx.StartSession"); err != nil {
 		return LiveSessionState{}, err
@@ -229,6 +231,9 @@ func (view SessionsTx) StartSession(
 	}
 	if cueErr := view.tx.fireBoundAttachmentReleaseCue(ctx, eventID, sessionID, now); cueErr != nil {
 		return LiveSessionState{}, cueErr
+	}
+	if pauseErr := view.tx.reconcilePrizegivingRevealPauses(ctx, eventID, writerAt); pauseErr != nil {
+		return LiveSessionState{}, pauseErr
 	}
 	return LiveSessionState{
 		SessionID: updated.ID, SessionRunID: run.ID,
@@ -339,6 +344,11 @@ func (view SessionsTx) EndSession(
 	}
 	if err != nil {
 		return LiveSessionState{}, opaqueError("end Session Run", err)
+	}
+	// The End changes routing, so it reconciles each Ceremony of the Event.
+	// The Ceremony that ends judged its Results above, at the same clock.
+	if pauseErr := view.tx.reconcilePrizegivingRevealPauses(ctx, eventID, now); pauseErr != nil {
+		return LiveSessionState{}, pauseErr
 	}
 	actualEnd := endedRun.ActualEnd
 	return LiveSessionState{

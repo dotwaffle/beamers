@@ -507,6 +507,12 @@ func (view ProgramTx) ApplyPrizegivingResultAction(
 			err,
 		)
 	}
+	// A Reveal that starts under full coverage starts paused.
+	if pauseErr := view.tx.reconcilePrizegivingRevealPauses(
+		ctx, params.EventID, params.ObservedAt,
+	); pauseErr != nil {
+		return ProgramChannelState{}, pauseErr
+	}
 	return view.tx.LoadProgramChannelAt(
 		ctx, params.EventID, params.SessionID, params.ObservedAt,
 	)

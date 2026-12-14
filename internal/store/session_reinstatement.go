@@ -53,6 +53,9 @@ type ReinstateSessionParams struct {
 	PreviewFingerprint        string
 	Confirmed                 bool
 	HardBoundaryConfirmed     bool
+	// WriterAt is the clock that the writer reads inside the transaction.
+	// The Reveal coverage reconcile uses it.
+	WriterAt time.Time
 }
 
 // ReinstateSessionResult is one atomically committed reinstatement.
@@ -164,6 +167,11 @@ func (view SessionsTx) ReinstateSession(
 		if change.SessionID == params.SessionID {
 			anchor = updated
 		}
+	}
+	if pauseErr := view.tx.reconcilePrizegivingRevealPauses(
+		ctx, params.EventID, params.WriterAt,
+	); pauseErr != nil {
+		return ReinstateSessionResult{}, pauseErr
 	}
 	state, err := loadLiveSessionState(ctx, view.tx.transaction.SessionRun, anchor)
 	if err != nil {

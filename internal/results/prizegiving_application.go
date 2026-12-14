@@ -289,6 +289,8 @@ func (service *Service) RunPrizegivingPreflight(
 				storedLock,
 				actor.ID,
 				identity.Now,
+				// The clock is read after BEGIN IMMEDIATE holds the writer.
+				service.now().UTC(),
 			)
 			if lockErr != nil {
 				return command.Execution[PrizegivingPreflight]{}, lockErr

@@ -300,6 +300,7 @@ func TestTakePrizegivingResultCommitsUnrevealedProgramOutput(t *testing.T) {
 			Presentation: PrizegivingPresentationRun{
 				StartedAt: revealStartedAt, Duration: 3 * time.Second,
 			},
+			ObservedAt: revealStartedAt,
 		},
 	)
 	if err != nil {
@@ -350,6 +351,7 @@ func TestTakePrizegivingResultCommitsUnrevealedProgramOutput(t *testing.T) {
 			Presentation: PrizegivingPresentationRun{
 				StartedAt: revealStartedAt, Duration: 3 * time.Second,
 			},
+			ObservedAt: completedAt,
 		},
 	)
 	if err != nil {
@@ -379,6 +381,7 @@ func TestTakePrizegivingResultCommitsUnrevealedProgramOutput(t *testing.T) {
 				Replay: true, StartedAt: replayStartedAt,
 				Duration: 3 * time.Second,
 			},
+			ObservedAt: replayStartedAt,
 		},
 	)
 	if err != nil {
