@@ -425,7 +425,8 @@ The priority model is:
 
 Replace suppresses lower-priority content; Overlay composes over it.
 Clearing an Override restores the underlying current View rather than a stale copy.
-A fullscreen Replace Override covering every consumer pauses an active timed Result Reveal and its progressive publication until coverage clears.
+A fullscreen Replace Override covering every consumer pauses an active timed Result Reveal and its progressive publication until coverage clears or reaches its stored end.
+Each write that can change coverage judges it at the time of the write, with the expiry of each covering Override (ADR 0026).
 
 ## System architecture
 
