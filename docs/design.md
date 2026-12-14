@@ -403,6 +403,8 @@ Each event of the Program stream (`GET /crew/program/{sessionID}/events`) names 
 The page closes a stream of a different Account and reads the channel again.
 The server publishes a timed Result when its Reveal completes, also when no console is open.
 A host pass of the server makes each such publication, and its Command Receipt and Audit Entry name the host, not an Account.
+The pass counter and the pass span name each pass by an `outcome`: `published`, `replayed`, `nothing`, `not_applicable`, or `error`.
+A pass whose host command ID already has a receipt is `replayed`: it commits nothing, and it records no delay and no publication log.
 A channel read commits nothing.
 A Result action, a Ceremony End, or a Cancel that finds a completed Result first lets the host publish it.
 If the host cannot publish it, a Result action or an End fails with no receipt and can be sent again.

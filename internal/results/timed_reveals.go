@@ -27,6 +27,9 @@ type TimedRevealOutcome string
 const (
 	// TimedRevealPublished means the pass committed a publication.
 	TimedRevealPublished TimedRevealOutcome = "published"
+	// TimedRevealReplayed means the host command ID of the pass already had
+	// a receipt, so the pass committed nothing and publishes nothing.
+	TimedRevealReplayed TimedRevealOutcome = "replayed"
 	// TimedRevealNothing means the pass found no Result Item to add.
 	TimedRevealNothing TimedRevealOutcome = "nothing"
 	// TimedRevealNotApplicable means the Ceremony is not Live in the
@@ -153,6 +156,8 @@ func (service *Service) completeTimedReveals( //nolint:contextcheck // The pass 
 	// published is the result of the Apply that committed. Apply only
 	// computes it; Applied records it after the commit.
 	var published timedRevealPublication
+	// applied is true when Applied ran: a fresh application committed.
+	applied := false
 	_, err := executePass(passContext, command.Plan[Publication]{ //nolint:contextcheck // passContext is linked to ctx by AfterFunc.
 		Storage:       service.storage,
 		Identity:      identity,
@@ -167,12 +172,16 @@ func (service *Service) completeTimedReveals( //nolint:contextcheck // The pass 
 			return execution, applyErr
 		},
 		Applied: func() {
+			applied = true
 			service.timedReveals.published(ctx, input, identity.CommandID, published)
 		},
 		Notify: service.notifyPublication,
 	})
 	outcome := TimedRevealPublished
 	switch {
+	case err == nil && !applied:
+		// Execute returns a recorded outcome without Applied.
+		outcome = TimedRevealReplayed
 	case errors.Is(err, errTimedRevealNothing):
 		outcome, err = TimedRevealNothing, nil
 	case errors.Is(err, errTimedRevealNotApplicable):
