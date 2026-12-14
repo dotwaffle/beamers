@@ -15,20 +15,35 @@ jobs:
   evidence:
     name: Evidence
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
+    outputs:
+      certified_commit: ${{ steps.evidence.outputs.certified_commit }}
+      source_date_epoch: ${{ steps.evidence.outputs.source_date_epoch }}
     permissions:
       actions: read
       contents: read
       issues: read
 
     steps:
+      # The evidence check tests whether a certified commit is an ancestor of
+      # the tagged commit, so it needs the full history.
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # This job restores no cache. A cache is writable by any other workflow
+      # run on the branch.
+      - name: Install toolchain
+        uses: jdx/mise-action@v5
+        with:
+          cache: false
 
       - name: Verify release evidence
+        id: evidence
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: scripts/check-release-evidence.sh
+          GITHUB_TOKEN: ${{ github.token }}
+        run: go run ./cmd/releasegate
 
   release:
     name: Release
@@ -61,11 +76,21 @@ jobs:
           BEAMERS_SYSTEMD_RUNTIME_CHECK: "1"
         run: scripts/check-deployments.sh
 
+      # The epoch is the commit time of the certified commit, so a docs-only
+      # tag builds the same artifacts as the certified commit.
       - name: Build artifacts
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.evidence.outputs.source_date_epoch }}
         run: |
+          # An empty value would make the build script use the time of the
+          # tagged commit, which is not the time of the certified commit.
+          case "$SOURCE_DATE_EPOCH" in
+            "" | *[!0-9]*)
+              echo "SOURCE_DATE_EPOCH from the evidence job is not a decimal number" >&2
+              exit 1
+              ;;
+          esac
           version=${GITHUB_REF_NAME#v}
-          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
-          export SOURCE_DATE_EPOCH
           scripts/build-release.sh "$version"
 
       - name: Create draft release

@@ -20,13 +20,54 @@ gh workflow run Capacity --ref main -f profile=all
 ```
 
 Attach the completed manual browser, kiosk, and accessibility evidence to issue \#51 and close it only when every check passes.
-A repository owner, member, or collaborator must end the evidence comment with the exact release candidate commit:
+A repository owner, member, or collaborator must include a separate line in the evidence comment with the exact release candidate commit:
 
 ```text
 Certified commit: FULL_40_CHARACTER_COMMIT_SHA
 ```
 
-The tag workflow rejects missing, failed, partial, expired, or different-commit Browser and Capacity evidence before building release artifacts.
+The release commit is the commit that you tag.
+The tag workflow accepts a certified commit that is the release commit.
+It also accepts a certified commit that is an ancestor of the release commit, if the change between them touches only documentation.
+A change touches only documentation when every changed path is under `docs/` or ends in `.md`.
+The workflow checks both the old path and the new path of a renamed file.
+It reads the raw path, so unusual file names do not change the result.
+
+The `cmd/releasegate` program makes these checks.
+The tag workflow runs it before the release job.
+It is not part of the release binary.
+The workflow finds certified commits in the comments of issue \#51.
+A certification is a line of the form `Certified commit: SHA` anywhere in a comment.
+The comment author must be an owner, member, or collaborator.
+SHA is 40 hexadecimal digits.
+The workflow ignores trailing white space and a carriage return at the end of the line.
+It reads upper-case hexadecimal digits as lower case.
+A comment can hold more than one certification line.
+The workflow reads the current text of each comment.
+
+If the issue names more than one qualifying commit, the workflow uses the nearest one.
+The nearest certified commit is the one with the fewest commits that the release commit has and the certified commit does not.
+This is the count that `git rev-list --count CERTIFIED..RELEASE` prints.
+It counts commits, not parent links, so a merge can make a commit with a longer path the nearer one.
+The workflow does not use another certified commit if the nearest one has no evidence.
+It stops when a Git command or a GitHub API call fails.
+
+The Browser and Capacity evidence must belong to the certified commit that the workflow uses.
+The workflow prints that commit and the changed documentation paths in the release log.
+The release job sets `SOURCE_DATE_EPOCH` to the commit time of the certified commit.
+A documentation-only release then builds the same artifacts as the certified commit.
+
+The program needs a full, unmodified checkout.
+It refuses a shallow repository.
+It also refuses a repository with a non-empty `info/grafts` file.
+The tag workflow checks out the full history.
+
+Documentation files are not embedded in the binary.
+`mise run check` runs a Go test that fails if a `go:embed` pattern matches a file under `docs/` or a `.md` file.
+It checks the host build and the release build of `cmd/beamers`.
+
+The tag workflow rejects missing, failed, partial, expired, or wrong-commit Browser and Capacity evidence before building release artifacts.
+It also rejects a release commit that has no certified commit as described above.
 
 ## Verify release files
 
