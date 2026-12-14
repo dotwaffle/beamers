@@ -90,9 +90,10 @@ func (observed *observedTelemetry) sum(t *testing.T, name string, match ...attri
 	return total
 }
 
-// histogram returns the number and the sum of the points of one histogram.
-func (observed *observedTelemetry) histogram(t *testing.T, name string) (uint64, float64) {
+// delay returns the number and the sum of the points of the delay histogram.
+func (observed *observedTelemetry) delay(t *testing.T) (uint64, float64) {
 	t.Helper()
+	name := delayHistogram
 	var collected metricdata.ResourceMetrics
 	if err := observed.reader.Collect(t.Context(), &collected); err != nil {
 		t.Fatalf("collect metrics: %v", err)

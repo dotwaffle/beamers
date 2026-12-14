@@ -38,7 +38,7 @@ func TestCrewPassRecordsThePassTelemetry(t *testing.T) {
 		t.Fatalf("Replay: %v", err)
 	}
 	requireHostPublished(t, fixture)
-	if count, sum := observed.histogram(t, delayHistogram); count != 1 || sum != 2 {
+	if count, sum := observed.delay(t); count != 1 || sum != 2 {
 		t.Fatalf("delay = %d points with sum %v, want one point of 2 s", count, sum)
 	}
 	requireLog(t, observed, publishedLog, `"caller":"result_action"`, `"delay":2000000000`)
@@ -79,7 +79,7 @@ func TestPassDelayComesFromTheItemsItAdds(t *testing.T) {
 	}
 	// The first pass publishes A at its completion, and the second pass
 	// publishes B 2 s after its completion.
-	if count, sum := observed.histogram(t, delayHistogram); count != 2 || sum != 2 {
+	if count, sum := observed.delay(t); count != 2 || sum != 2 {
 		t.Fatalf("delay = %d points with sum %v, want 0 s and 2 s", count, sum)
 	}
 }
@@ -115,7 +115,7 @@ func TestPassRecordsNothingBeforeItsCommit(t *testing.T) {
 	if !applied {
 		t.Fatal("the Apply of the pass found nothing to publish")
 	}
-	if count, _ := observed.histogram(t, delayHistogram); count != 0 {
+	if count, _ := observed.delay(t); count != 0 {
 		t.Fatalf("delay points = %d, want 0", count)
 	}
 	if logs := observed.log(); strings.Contains(logs, publishedLog) {
@@ -164,4 +164,42 @@ func TestPassesRunWhenTheDelayHistogramIsRefused(t *testing.T) {
 		t.Fatalf("published passes = %d, want 1", got)
 	}
 	requireLog(t, observed, "timed Reveal delay metric unavailable", publishedLog)
+}
+
+// TestReplayedPassIsNotCountedAsPublished runs a pass twice with one fixed
+// host command ID. The second call replays the receipt of the first: its
+// counter point and its span say replayed, and it records no delay and no
+// publication log.
+func TestReplayedPassIsNotCountedAsPublished(t *testing.T) {
+	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
+	observed := observeTelemetry(t, fixture)
+	results.SetPassSeams(t, nil, nil, nil, func() string { return "fixed" })
+	fixture.TakeAndReveal(t, 0)
+	fixture.Clock.Add(revealDuration + 2*time.Second)
+	requirePass(t, fixture, results.TimedRevealPublished)
+	requirePass(t, fixture, results.TimedRevealReplayed)
+	for outcome, want := range map[string]int64{"published": 1, "replayed": 1} {
+		if got := observed.sum(t, "beamers.program.timed_reveal.passes",
+			attribute.String("outcome", outcome)); got != want {
+			t.Fatalf("%s passes = %d, want %d", outcome, got, want)
+		}
+	}
+	var outcomes []string
+	for _, span := range observed.spans.Ended() {
+		if span.Name() != passSpan {
+			continue
+		}
+		attributes := attribute.NewSet(span.Attributes()...)
+		outcome, _ := attributes.Value("outcome")
+		outcomes = append(outcomes, outcome.AsString())
+	}
+	if len(outcomes) != 2 || outcomes[0] != "published" || outcomes[1] != "replayed" {
+		t.Fatalf("pass span outcomes = %v, want published then replayed", outcomes)
+	}
+	if count, _ := observed.delay(t); count != 1 {
+		t.Fatalf("delay points = %d, want 1, from the first pass only", count)
+	}
+	if got := strings.Count(observed.log(), publishedLog); got != 1 {
+		t.Fatalf("publication logs = %d, want 1, from the first pass only", got)
+	}
 }

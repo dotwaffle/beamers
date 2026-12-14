@@ -308,7 +308,7 @@ func (reconciler *timedRevealReconciler) pass(
 	switch {
 	case err != nil:
 		reconciler.fail(ctx, eventID, work.sessionID, "pass", results.TimedRevealErrorClass(err), end)
-	case outcome == results.TimedRevealPublished:
+	case outcome == results.TimedRevealPublished || outcome == results.TimedRevealReplayed:
 		delete(reconciler.retry, work.sessionID)
 	case outcome == results.TimedRevealNotApplicable:
 		reconciler.fail(ctx, eventID, work.sessionID, "pass", "ineligible", end)
