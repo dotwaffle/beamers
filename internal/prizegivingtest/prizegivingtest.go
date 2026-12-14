@@ -455,6 +455,18 @@ func (fixture *Fixture) withDatabase(tb testing.TB, use func(*sql.DB)) {
 	use(database)
 }
 
+// crewSessionToken is the token of the crew session of the actor.
+var crewSessionToken = base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte("s"), 32))
+
+// CrewSession sets the expiry of the crew session of the actor to
+// expiresAt in the database file, and returns the token of the session.
+func (fixture *Fixture) CrewSession(tb testing.TB, expiresAt time.Time) string {
+	tb.Helper()
+	fixture.Exec(tb, `UPDATE account_sessions SET expires_at = ? WHERE account_id = ?`,
+		expiresAt, fixture.Actor.ID)
+	return crewSessionToken
+}
+
 func (fixture *Fixture) bootstrap(tb testing.TB) {
 	tb.Helper()
 	host := systemactor.NewContext(tb.Context(), systemactor.HostMaintenance)
@@ -463,8 +475,7 @@ func (fixture *Fixture) bootstrap(tb testing.TB) {
 	if err := fixture.Storage.IssueBootstrap(host, bootstrapHash, now, now.Add(time.Hour)); err != nil {
 		tb.Fatalf("issue bootstrap: %v", err)
 	}
-	sessionToken := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte("s"), 32))
-	sessionDigest := sha256.Sum256([]byte(sessionToken))
+	sessionDigest := sha256.Sum256([]byte(crewSessionToken))
 	created, err := fixture.Storage.BootstrapAdministrator(host, store.BootstrapAdministratorParams{
 		BootstrapHash: bootstrapHash, Name: "Producer", NormalizedName: "producer",
 		PasswordHash: "test-password-hash", SessionHash: fmt.Sprintf("%x", sessionDigest),

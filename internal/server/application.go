@@ -710,7 +710,7 @@ func (application *application) startTimedRevealsLocked() {
 	}
 	config := application.openConfig()
 	startTimedReveals(installation, programcontrol.TimedRevealConfig{
-		Logger: config.Logger, MeterProvider: config.MeterProvider, TracerProvider: config.TracerProvider,
+		Logger: config.Logger, MeterProvider: config.MeterProvider,
 	})
 }
 

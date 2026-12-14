@@ -178,17 +178,18 @@ func SettleDue[T any](
 			outcome = "exhausted"
 			break
 		}
-		passDeadline, reserved := request.passDeadline(ctx)
+		requestDeadline, limited := ctx.Deadline()
+		passDeadline, reserved := request.passDeadline(requestDeadline, limited, time.Now())
 		if !reserved {
 			outcome = "reserve_reached"
 			break
 		}
 		passes++
-		if _, passErr := service.CompleteTimedReveals(ctx, CompleteTimedRevealsInput{
+		if _, hostCommandID, passErr := service.completeTimedReveals(ctx, CompleteTimedRevealsInput{
 			EventID: request.EventID, SessionID: request.SessionID,
 			Deadline: passDeadline, Caller: request.Caller,
 		}); passErr != nil {
-			service.timedReveals.hostError(ctx, request, passErr)
+			service.timedReveals.hostError(ctx, request, hostCommandID, passErr)
 			outcome = "host_error"
 			break
 		}
@@ -218,15 +219,15 @@ func requestEnded(ctx context.Context) error {
 	return nil
 }
 
-// passDeadline returns the deadline of the next host pass. It reports false
+// passDeadline returns the deadline of the next host pass at now, for a
+// request whose deadline is deadline when limited is true. It reports false
 // when the time to the request deadline is less than the reserve and one
 // minimum pass.
-func (request SettleRequest) passDeadline(ctx context.Context) (time.Time, bool) {
-	deadline, ok := ctx.Deadline()
-	if !ok || request.Reserve == 0 {
+func (request SettleRequest) passDeadline(deadline time.Time, limited bool, now time.Time) (time.Time, bool) {
+	if !limited || request.Reserve == 0 {
 		return time.Time{}, true
 	}
-	if time.Until(deadline) < request.Reserve+request.MinimumPass {
+	if deadline.Sub(now) < request.Reserve+request.MinimumPass {
 		return time.Time{}, false
 	}
 	return deadline.Add(-request.Reserve), true
@@ -294,9 +295,13 @@ func (telemetry timedRevealTelemetry) settlement(
 	))
 }
 
+// hostError logs a failed host pass of a crew command. command_id names
+// the crew command, and host_command_id names the pass. The pass has no
+// command ID when its caller ended before the pass began.
 func (telemetry timedRevealTelemetry) hostError(
 	ctx context.Context,
 	request SettleRequest,
+	hostCommandID string,
 	err error,
 ) {
 	if telemetry.logger == nil {
@@ -307,6 +312,7 @@ func (telemetry timedRevealTelemetry) hostError(
 		slog.String("component", "program"),
 		slog.String("command", string(request.Caller)),
 		slog.String("command_id", request.CommandID),
+		slog.String("host_command_id", hostCommandID),
 		slog.String("error_class", TimedRevealErrorClass(err)),
 	)
 }

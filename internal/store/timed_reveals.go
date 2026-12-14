@@ -224,13 +224,14 @@ type SettleTimedRevealsParams struct {
 // published Result as Revealing. It finds each stored state by identity and
 // keeps its stored ref. It changes no revision, because the derived state at
 // ObservedAt does not change. Each named item must then be stored as
-// Revealed, otherwise it returns ErrTimedRevealFloor.
+// Revealed, otherwise it returns ErrTimedRevealFloor. It returns the stored
+// state of each named item, in the order of params.Items.
 func (view ResultsTx) SettleTimedReveals(
 	ctx context.Context,
 	params SettleTimedRevealsParams,
-) error {
+) ([]PrizegivingStageState, error) {
 	if err := requireActor(ctx, "CommandTx.SettleTimedReveals"); err != nil {
-		return err
+		return nil, err
 	}
 	client := view.tx.transaction.Client()
 	plan, err := client.Prizegiving.Query().
@@ -241,19 +242,20 @@ func (view ResultsTx) SettleTimedReveals(
 		).
 		Only(ctx)
 	if ent.IsNotFound(err) {
-		return ErrTimedRevealFloor
+		return nil, ErrTimedRevealFloor
 	}
 	if err != nil {
-		return opaqueError("load Prizegiving stage state to settle", err)
+		return nil, opaqueError("load Prizegiving stage state to settle", err)
 	}
 	states := slices.Clone(plan.ItemStates)
 	changed := false
+	settled := make([]PrizegivingStageState, 0, len(params.Items))
 	for _, ref := range params.Items {
 		index := slices.IndexFunc(states, func(value prizegivingvalue.StageState) bool {
 			return sameResultItemIdentity(value.ItemRef, prizegivingItemRefValue(ref))
 		})
 		if index < 0 {
-			return ErrTimedRevealFloor
+			return nil, ErrTimedRevealFloor
 		}
 		stored := states[index]
 		if stored.Status == prizegivingvalue.StageRevealing {
@@ -261,23 +263,24 @@ func (view ResultsTx) SettleTimedReveals(
 				ctx, client, params.EventID, params.SessionID, stored, params.ObservedAt,
 			)
 			if deriveErr != nil {
-				return deriveErr
+				return nil, deriveErr
 			}
 			derived.ItemRef = stored.ItemRef
 			states[index] = derived
 			changed = true
 		}
 		if states[index].Status != prizegivingvalue.StageRevealed {
-			return ErrTimedRevealFloor
+			return nil, ErrTimedRevealFloor
 		}
+		settled = append(settled, prizegivingStageState(states[index]))
 	}
 	if !changed {
-		return nil
+		return settled, nil
 	}
 	if _, err := client.Prizegiving.UpdateOne(plan).SetItemStates(states).Save(ctx); err != nil {
-		return opaqueError("settle published Prizegiving Reveals", err)
+		return nil, opaqueError("settle published Prizegiving Reveals", err)
 	}
-	return nil
+	return settled, nil
 }
 
 // sameResultItemIdentity compares two Result Item refs by identity. The

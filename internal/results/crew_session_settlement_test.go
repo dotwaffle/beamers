@@ -3,8 +3,10 @@ package results_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -181,36 +183,97 @@ func TestEndAndCancelOfACompetitionSessionSkipTheCheck(t *testing.T) {
 }
 
 // TestCancelKeepsItsReserveWhenAPassTimesOut blocks every pass until its
-// deadline. The request deadline leaves time for one pass and the reserve.
+// deadline. A pass gets the request deadline less the 3 s reserve, and it
+// needs 1 s more than the reserve to start. A budget of 6 s leaves time for
+// one pass and the reserve. After that pass, less than the reserve and one
+// pass is left, so no second pass starts. A budget of 3.5 s leaves time for
+// the reserve only, so no pass starts.
 func TestCancelKeepsItsReserveWhenAPassTimesOut(t *testing.T) {
-	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
-	observed := observeTelemetry(t, fixture)
-	fixture.TakeAndReveal(t, 0)
-	fixture.Clock.Add(revealDuration)
-	results.SetPassSeams(t, nil, nil, func(
-		ctx context.Context,
-		_ command.Plan[results.Publication],
-	) (results.Publication, error) {
-		<-ctx.Done()
-		return results.Publication{}, context.Cause(ctx)
-	}, nil)
-	const requestTimeout = 4500 * time.Millisecond
-	ctx, cancel := context.WithTimeout(t.Context(), requestTimeout)
-	defer cancel()
-	deadline, _ := ctx.Deadline()
-	if _, err := fixture.Sessions.Cancel(ctx, fixture.Actor, fixture.CancelInput(t, ceremonyID(fixture))); err != nil {
-		t.Fatalf("Cancel: %v", err)
+	const reserve = 3 * time.Second
+	for name, test := range map[string]struct {
+		budget time.Duration
+		passes int
+	}{
+		"one pass": {budget: 6 * time.Second, passes: 1},
+		"no pass":  {budget: 3500 * time.Millisecond, passes: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
+			observed := observeTelemetry(t, fixture)
+			fixture.TakeAndReveal(t, 0)
+			fixture.Clock.Add(revealDuration)
+			var mu sync.Mutex
+			var deadlines []time.Time
+			results.SetPassSeams(t, nil, nil, func(
+				ctx context.Context,
+				_ command.Plan[results.Publication],
+			) (results.Publication, error) {
+				deadline, _ := ctx.Deadline()
+				mu.Lock()
+				deadlines = append(deadlines, deadline)
+				mu.Unlock()
+				<-ctx.Done()
+				return results.Publication{}, context.Cause(ctx)
+			}, nil)
+			// The input reads the database, so it is built before the budget
+			// starts.
+			input := fixture.CancelInput(t, ceremonyID(fixture))
+			ctx, cancel := context.WithTimeout(t.Context(), test.budget)
+			defer cancel()
+			requestDeadline, _ := ctx.Deadline()
+			if _, err := fixture.Sessions.Cancel(ctx, fixture.Actor, input); err != nil {
+				t.Fatalf("Cancel: %v", err)
+			}
+			if time.Now().After(requestDeadline) {
+				t.Fatal("Cancel committed after the request deadline")
+			}
+			mu.Lock()
+			got := slices.Clone(deadlines)
+			mu.Unlock()
+			if len(got) != test.passes {
+				t.Fatalf("passes = %d, want %d", len(got), test.passes)
+			}
+			for _, deadline := range got {
+				if want := requestDeadline.Add(-reserve); !deadline.Equal(want) {
+					t.Fatalf("pass deadline = %v, want the request deadline less %v (%v)", deadline, reserve, want)
+				}
+			}
+			if got := fixture.Lifecycle(t, ceremonyID(fixture)); got != "Canceled" {
+				t.Fatalf("Ceremony lifecycle = %s, want Canceled", got)
+			}
+			if publication := fixture.Publication(t, 0); publication.Revision != 0 {
+				t.Fatalf("publication = %+v, want none", publication)
+			}
+			requireLossCount(t, observed, true, 1)
+		})
 	}
-	if time.Now().After(deadline) {
-		t.Fatal("Cancel committed after the request deadline")
+}
+
+// TestCancelPassDeadlineAtTheReserveBoundary checks the pass deadline of a
+// Cancel with a controlled clock. A pass starts when the reserve of 3 s and
+// one minimum pass of 1 s remain, and not 1 ns earlier.
+func TestCancelPassDeadlineAtTheReserveBoundary(t *testing.T) {
+	request := results.SettleRequest{Final: true, Reserve: 3 * time.Second, MinimumPass: time.Second}
+	deadline := prizegivingtest.Start.Add(time.Minute)
+	for name, test := range map[string]struct {
+		remaining time.Duration
+		limited   bool
+		want      time.Time
+		pass      bool
+	}{
+		"5 s left":            {remaining: 5 * time.Second, limited: true, want: deadline.Add(-3 * time.Second), pass: true},
+		"exactly 4 s left":    {remaining: 4 * time.Second, limited: true, want: deadline.Add(-3 * time.Second), pass: true},
+		"1 ns under 4 s":      {remaining: 4*time.Second - time.Nanosecond, limited: true},
+		"3.5 s left":          {remaining: 3500 * time.Millisecond, limited: true},
+		"no request deadline": {pass: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, pass := results.PassDeadline(request, deadline, test.limited, deadline.Add(-test.remaining))
+			if pass != test.pass || !got.Equal(test.want) {
+				t.Fatalf("pass deadline = %v, %t, want %v, %t", got, pass, test.want, test.pass)
+			}
+		})
 	}
-	if got := fixture.Lifecycle(t, ceremonyID(fixture)); got != "Canceled" {
-		t.Fatalf("Ceremony lifecycle = %s, want Canceled", got)
-	}
-	if publication := fixture.Publication(t, 0); publication.Revision != 0 {
-		t.Fatalf("publication = %+v, want none", publication)
-	}
-	requireLossCount(t, observed, true, 1)
 }
 
 func TestCancelContinuesAfterARenderFailureAndAfterThreePasses(t *testing.T) {

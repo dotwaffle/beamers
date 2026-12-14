@@ -328,13 +328,18 @@ func setActiveEvent(run *reconcilerRun, value any) func() {
 	}
 }
 
+// TestReconcilerPublishesWithNoReader also checks that the pass records
+// one delay. The pass records it through the Results service, and the
+// reconciler records none of its own.
 func TestReconcilerPublishesWithNoReader(t *testing.T) {
 	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
 	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	if err := fixture.Results.SetTimedRevealTelemetry(results.TimedRevealTelemetry{MeterProvider: provider}); err != nil {
+		t.Fatalf("set the pass telemetry: %v", err)
+	}
 	fixture.TakeAndReveal(t, 0)
-	run := startReconciler(t, fixture, runOptions{
-		meter: sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)),
-	})
+	run := startReconciler(t, fixture, runOptions{meter: provider})
 	run.drive(5 * time.Second)
 	requirePublished(t, fixture, 0, 1)
 	if !fixture.AddedByHost(t, fixture.Ceremonies[0].Competitions[0]) {
