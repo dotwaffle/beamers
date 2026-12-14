@@ -184,11 +184,11 @@ func SettleDue[T any](
 			break
 		}
 		passes++
-		if _, passErr := service.CompleteTimedReveals(ctx, CompleteTimedRevealsInput{
+		if _, hostCommandID, passErr := service.completeTimedReveals(ctx, CompleteTimedRevealsInput{
 			EventID: request.EventID, SessionID: request.SessionID,
 			Deadline: passDeadline, Caller: request.Caller,
 		}); passErr != nil {
-			service.timedReveals.hostError(ctx, request, passErr)
+			service.timedReveals.hostError(ctx, request, hostCommandID, passErr)
 			outcome = "host_error"
 			break
 		}
@@ -294,9 +294,13 @@ func (telemetry timedRevealTelemetry) settlement(
 	))
 }
 
+// hostError logs a failed host pass of a crew command. command_id names
+// the crew command, and host_command_id names the pass. The pass has no
+// command ID when its caller ended before the pass began.
 func (telemetry timedRevealTelemetry) hostError(
 	ctx context.Context,
 	request SettleRequest,
+	hostCommandID string,
 	err error,
 ) {
 	if telemetry.logger == nil {
@@ -307,6 +311,7 @@ func (telemetry timedRevealTelemetry) hostError(
 		slog.String("component", "program"),
 		slog.String("command", string(request.Caller)),
 		slog.String("command_id", request.CommandID),
+		slog.String("host_command_id", hostCommandID),
 		slog.String("error_class", TimedRevealErrorClass(err)),
 	)
 }

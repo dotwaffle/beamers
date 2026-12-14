@@ -266,9 +266,11 @@ func TestResultActionReadsTheClockAfterTheWriter(t *testing.T) {
 
 // TestHostConflictIsNotARecordedCrewRefusal makes the first host pass
 // collide with an Account receipt. The crew command then fails unrecorded,
-// and the same command succeeds after the next pass.
+// and the same command succeeds after the next pass. The log of the failed
+// pass names the crew command and the pass.
 func TestHostConflictIsNotARecordedCrewRefusal(t *testing.T) {
 	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
+	observed := observeTelemetry(t, fixture)
 	fixture.TakeAndReveal(t, 0)
 	fixture.Clock.Add(revealDuration)
 	seedAccountReceipt(t, fixture, "complete-timed-reveal-fixed")
@@ -288,6 +290,8 @@ func TestHostConflictIsNotARecordedCrewRefusal(t *testing.T) {
 	if got := receiptsOf(t, fixture, replay.CommandID); got != 0 {
 		t.Fatalf("Result action receipts = %d, want 0", got)
 	}
+	requireLog(t, observed, "host pass failed inside a crew command",
+		`"command_id":"`+replay.CommandID+`"`, `"host_command_id":"complete-timed-reveal-fixed"`)
 	if _, err = fixture.Program.ActOnResult(t.Context(), fixture.Actor, replay); err != nil {
 		t.Fatalf("repeated Result action: %v", err)
 	}
