@@ -46,7 +46,7 @@ func TestPublishPreviewNamesAffectedLanesAndDisplays(t *testing.T) {
 			ID: 4, TargetType: "Session", TargetID: 9,
 		}},
 	}
-	err := addPublishImpact(&preview, store.CrewRundownState{
+	err := addTestImpact(&preview, store.CrewRundownState{
 		Lanes: []store.PublishedLane{{ID: 2, Name: "Main", LocationID: 3}},
 		Sessions: []store.PublishedSession{{
 			ID: 9, LaneIDs: []int{2}, LocationIDs: []int{3},
@@ -74,7 +74,7 @@ func TestPublishImpactIgnoresUnselectedDraftPlacement(t *testing.T) {
 			},
 		},
 	}
-	err := addPublishImpact(&preview, store.CrewRundownState{
+	err := addTestImpact(&preview, store.CrewRundownState{
 		Lanes: []store.PublishedLane{{ID: 1, LocationID: 10}, {ID: 2, LocationID: 20}},
 		Sessions: []store.PublishedSession{{
 			ID: 9, LaneIDs: []int{1}, LocationIDs: []int{10},
@@ -103,7 +103,7 @@ func TestPublishImpactIncludesPreviousAndNextSelectedPlacement(t *testing.T) {
 			{ID: 8, TargetType: "Session", TargetID: 9, FactKey: "locations:20", CurrentValueJSON: "true"},
 		},
 	}
-	err := addPublishImpact(&preview, store.CrewRundownState{
+	err := addTestImpact(&preview, store.CrewRundownState{
 		Lanes:    []store.PublishedLane{{ID: 1, LocationID: 10}, {ID: 2, LocationID: 20}},
 		Sessions: []store.PublishedSession{{ID: 9, LaneIDs: []int{1}, LocationIDs: []int{10}}},
 	}, []store.PublishImpactDisplay{
@@ -129,7 +129,7 @@ func TestPublishImpactNamesEachLaneOfAnAffectedLocation(t *testing.T) {
 			ChangeIDs: []int{4},
 			Changes:   []DraftChange{{ID: 4, TargetType: "Lane", TargetID: changed, FactKey: "name"}},
 		}
-		err := addPublishImpact(&preview, store.CrewRundownState{
+		err := addTestImpact(&preview, store.CrewRundownState{
 			Lanes: []store.PublishedLane{
 				{ID: 1, LocationID: 10}, {ID: 2, LocationID: 10}, {ID: 3, LocationID: 20},
 			},
@@ -151,7 +151,9 @@ func TestPublishImpactNamesEachLaneOfAnAffectedLocation(t *testing.T) {
 // whole Lane or Location list affects each listed Lane and Location. It
 // also pins that each Lane that a change adds is affected, whatever the
 // ID order of a list and a membership change. The writers apply the
-// changes in Draft revision order, which can differ from ID order.
+// changes in Draft revision order, which can differ from ID order. A
+// change of the Lanes alone keeps the Session in its Location, so only the
+// Displays of that Location show it.
 func TestPublishImpactCountsLegacyWholeLists(t *testing.T) {
 	published := store.CrewRundownState{
 		Lanes: []store.PublishedLane{{ID: 1, LocationID: 10}, {ID: 2, LocationID: 20}},
@@ -163,32 +165,45 @@ func TestPublishImpactCountsLegacyWholeLists(t *testing.T) {
 		{ID: 1, Name: "Old", LocationID: 10},
 		{ID: 2, Name: "New", LocationID: 20},
 	}
-	for name, changes := range map[string][]DraftChange{
-		"a Lane list": {
+	oldDisplay := []string{"Display #1 Old"}
+	bothDisplays := []string{"Display #1 Old", "Display #2 New"}
+	for name, test := range map[string]struct {
+		changes  []DraftChange
+		displays []string
+	}{
+		"a Lane list": {[]DraftChange{
 			{ID: 4, TargetType: "Session", TargetID: 9, FactKey: "lanes", CurrentValueJSON: "[2]"},
-		},
-		"a Location list": {
+		}, oldDisplay},
+		"a Location list": {[]DraftChange{
 			{ID: 4, TargetType: "Session", TargetID: 9, FactKey: "locations", CurrentValueJSON: "[20]"},
-		},
-		"a Lane addition with a lower ID than a Lane list": {
+		}, bothDisplays},
+		"a Lane addition with a lower ID than a Lane list": {[]DraftChange{
 			{ID: 4, TargetType: "Session", TargetID: 9, FactKey: "lanes:2", CurrentValueJSON: "true"},
 			{ID: 5, TargetType: "Session", TargetID: 9, FactKey: "lanes", CurrentValueJSON: "[1]"},
-		},
-		"a Lane list with a later removal": {
+		}, oldDisplay},
+		"a Lane list with a later removal": {[]DraftChange{
 			{ID: 4, TargetType: "Session", TargetID: 9, FactKey: "lanes", CurrentValueJSON: "[1,2]"},
 			{ID: 5, TargetType: "Session", TargetID: 9, FactKey: "lanes:2", CurrentValueJSON: "false"},
-		},
+		}, oldDisplay},
+		"a Location list with a later removal": {[]DraftChange{
+			{ID: 4, TargetType: "Session", TargetID: 9, FactKey: "locations", CurrentValueJSON: "[10,20]"},
+			{ID: 5, TargetType: "Session", TargetID: 9, FactKey: "locations:20", CurrentValueJSON: "false"},
+		}, bothDisplays},
+		"a Location addition with a lower ID than a Location list": {[]DraftChange{
+			{ID: 4, TargetType: "Session", TargetID: 9, FactKey: "locations:20", CurrentValueJSON: "true"},
+			{ID: 5, TargetType: "Session", TargetID: 9, FactKey: "locations", CurrentValueJSON: "[10]"},
+		}, bothDisplays},
 	} {
 		t.Run(name, func(t *testing.T) {
-			preview := PublishPreview{Changes: changes}
-			for _, change := range changes {
+			preview := PublishPreview{Changes: test.changes}
+			for _, change := range test.changes {
 				preview.ChangeIDs = append(preview.ChangeIDs, change.ID)
 			}
-			if err := addPublishImpact(&preview, published, displays); err != nil {
+			if err := addTestImpact(&preview, published, displays); err != nil {
 				t.Fatalf("form legacy list impact: %v", err)
 			}
 			if !slices.Equal(preview.AffectedLanes, []string{"Lane #1", "Lane #2"}) ||
-				!slices.Equal(preview.AffectedDisplays, []string{"Display #1 Old", "Display #2 New"}) {
+				!slices.Equal(preview.AffectedDisplays, test.displays) {
 				t.Fatalf("legacy list impact = %+v", preview)
 			}
 		})
@@ -207,7 +222,7 @@ func TestPublishImpactKeepsThePublishedLocationOfAMovedLane(t *testing.T) {
 			PreviousValueJSON: "20", CurrentValueJSON: "30",
 		}},
 	}
-	err := addPublishImpact(&preview, store.CrewRundownState{
+	err := addTestImpact(&preview, store.CrewRundownState{
 		Lanes: []store.PublishedLane{{ID: 1, LocationID: 10}, {ID: 2, LocationID: 10}},
 	}, []store.PublishImpactDisplay{
 		{ID: 1, Name: "A", LocationID: 10},
@@ -239,7 +254,7 @@ func TestPublishImpactLeavesOutAnUnselectedLaneCreation(t *testing.T) {
 		{[]int{4, 5}, []string{"Lane #1", "Lane #2"}},
 	} {
 		preview := PublishPreview{ChangeIDs: test.selected, Changes: changes}
-		err := addPublishImpact(&preview, store.CrewRundownState{
+		err := addTestImpact(&preview, store.CrewRundownState{
 			Lanes: []store.PublishedLane{{ID: 1, LocationID: 10}},
 		}, nil)
 		if err != nil {
@@ -248,5 +263,71 @@ func TestPublishImpactLeavesOutAnUnselectedLaneCreation(t *testing.T) {
 		if !slices.Equal(preview.AffectedLanes, test.want) {
 			t.Errorf("impact of %v = %v, want %v", test.selected, preview.AffectedLanes, test.want)
 		}
+	}
+}
+
+// addTestImpact forms the impact of a Rundown in which each Published
+// Session is shown in its Published Locations.
+func addTestImpact(
+	preview *PublishPreview,
+	published store.CrewRundownState,
+	displays []store.PublishImpactDisplay,
+) error {
+	return addPublishImpact(preview, store.PublishImpactState{Published: published, Displays: displays})
+}
+
+// TestPublishImpactRoutesASharedSessionByItsLocations pins that a Display
+// shows a Session by its explicit Locations. A Shared Session in Lanes at
+// Locations 10 and 20 that takes place only in Location 30 changes the
+// Displays of Location 30 alone. Its Lanes are still affected.
+func TestPublishImpactRoutesASharedSessionByItsLocations(t *testing.T) {
+	preview := PublishPreview{
+		ChangeIDs: []int{4},
+		Changes:   []DraftChange{{ID: 4, TargetType: "Session", TargetID: 9, FactKey: "title"}},
+	}
+	err := addTestImpact(&preview, store.CrewRundownState{
+		Lanes: []store.PublishedLane{{ID: 1, LocationID: 10}, {ID: 2, LocationID: 20}},
+		Sessions: []store.PublishedSession{{
+			ID: 9, LaneIDs: []int{1, 2}, LocationIDs: []int{30},
+		}},
+	}, []store.PublishImpactDisplay{
+		{ID: 1, Name: "A", LocationID: 10},
+		{ID: 2, Name: "B", LocationID: 20},
+		{ID: 3, Name: "C", LocationID: 30},
+	})
+	if err != nil {
+		t.Fatalf("form Shared Session impact: %v", err)
+	}
+	if !slices.Equal(preview.AffectedLanes, []string{"Lane #1", "Lane #2"}) ||
+		!slices.Equal(preview.AffectedDisplays, []string{"Display #3 C"}) {
+		t.Fatalf("Shared Session impact = %+v", preview)
+	}
+}
+
+// TestPublishImpactRoutesASessionByItsShownLocations pins that a Session
+// that the Displays show in another Location than its Published one, as
+// after a reinstatement, changes the Displays of the shown Location.
+func TestPublishImpactRoutesASessionByItsShownLocations(t *testing.T) {
+	preview := PublishPreview{
+		ChangeIDs: []int{4},
+		Changes:   []DraftChange{{ID: 4, TargetType: "Session", TargetID: 9, FactKey: "title"}},
+	}
+	err := addPublishImpact(&preview, store.PublishImpactState{
+		Published: store.CrewRundownState{
+			Sessions: []store.PublishedSession{{ID: 9, LocationIDs: []int{10}}},
+		},
+		Displays: []store.PublishImpactDisplay{
+			{ID: 1, Name: "Published", LocationID: 10},
+			{ID: 2, Name: "Shown", LocationID: 20},
+			{ID: 3, Name: "Other", LocationID: 30},
+		},
+		ShownLocationIDs: map[int][]int{9: {20}},
+	})
+	if err != nil {
+		t.Fatalf("form shown Location impact: %v", err)
+	}
+	if !slices.Contains(preview.AffectedDisplays, "Display #2 Shown") ||
+		slices.Contains(preview.AffectedDisplays, "Display #3 Other") {
+		t.Fatalf("shown Location impact = %+v", preview)
 	}
 }

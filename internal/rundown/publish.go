@@ -151,15 +151,11 @@ func (queries *Queries) PublishPreview(
 	if len(preview.ChangeIDs) == 0 {
 		return preview, nil
 	}
-	published, err := queries.storage.LoadCrewRundown(actor.Context(ctx), input.EventID)
+	impact, err := queries.storage.Rundown().LoadPublishImpact(actor.Context(ctx), input.EventID)
 	if err != nil {
 		return PublishPreview{}, err
 	}
-	displays, err := queries.storage.Rundown().LoadPublishImpactDisplays(actor.Context(ctx), input.EventID)
-	if err != nil {
-		return PublishPreview{}, err
-	}
-	if err := addPublishImpact(&preview, published, displays); err != nil {
+	if err := addPublishImpact(&preview, impact); err != nil {
 		return PublishPreview{}, err
 	}
 	return preview, nil
@@ -419,11 +415,46 @@ type publishImpactTarget struct {
 	Ref string `json:"Ref"`
 }
 
-func addPublishImpact(
-	preview *PublishPreview,
-	published store.CrewRundownState,
-	displays []store.PublishImpactDisplay,
-) error {
+// publishDisplayRoutes collects the routes from a Publish to the Displays
+// it changes. They are kept apart from the Lane impact, because a Display
+// shows a Session by its explicit Locations, not by the Locations of its
+// Lanes.
+type publishDisplayRoutes struct {
+	// locations holds each Location whose Displays all change: a changed
+	// Location, and each Location of a changed Lane, because a Lane-targeted
+	// Override resolves to the Location of the Lane.
+	locations map[int]struct{}
+	// sessionLocations holds each Location where a changed Session is
+	// shown, before or after the Publish.
+	sessionLocations map[int]struct{}
+	// shown gives the Locations where a Published Session is shown now.
+	shown map[int][]int
+}
+
+// addSession routes a changed Session. A Display shows the Session in its
+// current Display Locations, which a Run Snapshot or a forecast placement
+// can set, and after the Publish in its new Locations.
+func (routes publishDisplayRoutes) addSession(session, previous store.PublishedSession) {
+	for _, ids := range [][]int{session.LocationIDs, previous.LocationIDs, routes.shown[session.ID]} {
+		for _, id := range ids {
+			routes.sessionLocations[id] = struct{}{}
+		}
+	}
+}
+
+func (routes publishDisplayRoutes) reaches(display store.PublishImpactDisplay) bool {
+	_, location := routes.locations[display.LocationID]
+	_, session := routes.sessionLocations[display.LocationID]
+	return location || session
+}
+
+func addPublishImpact(preview *PublishPreview, impact store.PublishImpactState) error {
+	published := impact.Published
+	routes := publishDisplayRoutes{
+		locations:        make(map[int]struct{}),
+		sessionLocations: make(map[int]struct{}),
+		shown:            impact.ShownLocationIDs,
+	}
 	type sessionCreation struct {
 		Lanes     []publishImpactTarget `json:"Lanes"`
 		Locations []publishImpactTarget `json:"Locations"`
@@ -494,6 +525,9 @@ func addPublishImpact(
 				if added != nil {
 					added[id] = struct{}{}
 				}
+				if family == "locations" {
+					routes.sessionLocations[id] = struct{}{}
+				}
 			}
 			continue
 		}
@@ -507,6 +541,9 @@ func addPublishImpact(
 		}
 		if present && added != nil {
 			added[id] = struct{}{}
+		}
+		if present && family == "locations" {
+			routes.sessionLocations[id] = struct{}{}
 		}
 		*list = setMembership(*list, id, present)
 		sessions[session.ID] = session
@@ -545,6 +582,7 @@ func addPublishImpact(
 		switch change.TargetType {
 		case "Lane":
 			laneIDs[change.TargetID] = struct{}{}
+			routes.locations[laneLocations[change.TargetID]] = struct{}{}
 			if change.FactKey == "location" {
 				var previousLocationID int
 				if err := json.Unmarshal(
@@ -554,15 +592,18 @@ func addPublishImpact(
 					return fmt.Errorf("decode Lane %d previous Location impact: %w", change.TargetID, err)
 				}
 				locationIDs[previousLocationID] = struct{}{}
+				routes.locations[previousLocationID] = struct{}{}
 				// A second move supersedes the first, so the previous value
 				// can be a Draft Location. The Lane leaves its Published
 				// Location too.
 				if publishedLocationID, ok := publishedLaneLocations[change.TargetID]; ok {
 					locationIDs[publishedLocationID] = struct{}{}
+					routes.locations[publishedLocationID] = struct{}{}
 				}
 			}
 		case "Location":
 			locationIDs[change.TargetID] = struct{}{}
+			routes.locations[change.TargetID] = struct{}{}
 		case "Track":
 			trackIDs[change.TargetID] = struct{}{}
 		case "Session":
@@ -580,8 +621,11 @@ func addPublishImpact(
 			for _, id := range previous.LocationIDs {
 				locationIDs[id] = struct{}{}
 			}
+			routes.addSession(session, previous)
 		}
 	}
+	// No View shows a Track. A Track change counts as a change of each
+	// Session in the Track, so it can name a Display that does not change.
 	for _, session := range sessions {
 		if !intersects(session.TrackIDs, trackIDs) {
 			continue
@@ -592,6 +636,7 @@ func addPublishImpact(
 		for _, id := range session.LocationIDs {
 			locationIDs[id] = struct{}{}
 		}
+		routes.addSession(session, previousSessions[session.ID])
 	}
 	// A Location can hold more than one Lane. Find each affected Location
 	// first, so that each Lane in an affected Location is affected, in any
@@ -611,8 +656,8 @@ func addPublishImpact(
 			preview.AffectedLanes = append(preview.AffectedLanes, identityLabel("Lane", laneID, ""))
 		}
 	}
-	for _, display := range displays {
-		if _, ok := locationIDs[display.LocationID]; ok {
+	for _, display := range impact.Displays {
+		if routes.reaches(display) {
 			preview.AffectedDisplays = append(
 				preview.AffectedDisplays,
 				identityLabel("Display", display.ID, display.Name),
