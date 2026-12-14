@@ -814,6 +814,26 @@ func (fixture *Fixture) ReplaceProgramOutput(
 	return activated
 }
 
+// ClearOverride clears one Override at the clock value.
+func (fixture *Fixture) ClearOverride(tb testing.TB, found store.DisplayOverride) {
+	tb.Helper()
+	ctx := fixture.Actor.Context(tb.Context())
+	transaction, err := fixture.Storage.BeginCommand(ctx)
+	if err != nil {
+		tb.Fatalf("begin Override clear: %v", err)
+	}
+	defer func() { _ = transaction.Rollback() }()
+	now := fixture.Clock.Now()
+	if _, err = transaction.Displays().ClearDisplayOverride(
+		ctx, fixture.EventID, found.ID, found.Revision, now, now, false,
+	); err != nil {
+		tb.Fatalf("clear Override: %v", err)
+	}
+	if err = transaction.Commit(); err != nil {
+		tb.Fatalf("commit Override clear: %v", err)
+	}
+}
+
 // HostContext returns a context that names host maintenance, for direct
 // store reads in a test.
 func HostContext(ctx context.Context) context.Context {

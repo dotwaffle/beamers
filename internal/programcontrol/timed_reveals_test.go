@@ -546,23 +546,46 @@ func TestWakeDuringAScanIsKept(t *testing.T) {
 }
 
 // TestPausedRevealWaitsForItsHorizon pauses the Reveal of A under an
-// Override that expires with no write. The stored horizon gives the
-// completion, so the reconciler waits for it.
+// Override that expires with no write. The reconciler checks the paused
+// Reveal each second, and waits for the exact completion after the
+// horizon.
 func TestPausedRevealWaitsForItsHorizon(t *testing.T) {
 	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
 	fixture.AddProgramDisplay(t, 0)
 	fixture.TakeAndReveal(t, 0)
 	revealedAt := fixture.Clock.Now()
 	fixture.Clock.Set(revealedAt.Add(time.Second))
-	fixture.ReplaceProgramOutput(t, 0, 2*time.Second)
+	fixture.ReplaceProgramOutput(t, 0, 1500*time.Millisecond)
 	run := startReconciler(t, fixture, runOptions{scanLimit: 50})
 	waits := run.drive(10 * time.Second)
-	// The derived completion is at 4 s of run time: 2 s of the Reveal
-	// remain when the coverage ends at 2 s.
-	if len(waits) == 0 || waits[0] != 4*time.Second {
-		t.Fatalf("waits = %v, want 4 s first", waits)
+	// The derived completion is at 3.5 s of run time: 2 s of the Reveal
+	// remain when the coverage ends at 1.5 s. The pause is checked each
+	// second. After its horizon, the wait is the exact completion.
+	if len(waits) < 3 || !slices.Equal(waits[:3], []time.Duration{
+		time.Second, time.Second, 1500 * time.Millisecond,
+	}) {
+		t.Fatalf("waits = %v, want 1 s, 1 s and 1.5 s first", waits)
 	}
-	requireTimes(t, "passes", run.passTimes(fixture.Ceremonies[0].ID), seconds(4))
+	requireTimes(t, "passes", run.passTimes(fixture.Ceremonies[0].ID), seconds(3.5))
+	requirePublished(t, fixture, 0, 1)
+}
+
+// TestPausedRevealClearedEarlyPublishesWithinASecond pauses the Reveal of A
+// under an Override of 5 minutes. A clear 1 s later ends the pause with no
+// wake, and the next check each second finds the completion.
+func TestPausedRevealClearedEarlyPublishesWithinASecond(t *testing.T) {
+	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
+	fixture.AddProgramDisplay(t, 0)
+	fixture.TakeAndReveal(t, 0)
+	revealedAt := fixture.Clock.Now()
+	fixture.Clock.Set(revealedAt.Add(time.Second))
+	cover := fixture.ReplaceProgramOutput(t, 0, 5*time.Minute)
+	run := startReconciler(t, fixture, runOptions{scanLimit: 50})
+	run.drive(70*time.Second, timedEvent{at: time.Second, action: func() {
+		fixture.ClearOverride(t, cover)
+	}})
+	// The Reveal paused for 1 s, so it completes at 3 s of run time.
+	requireTimes(t, "passes", run.passTimes(fixture.Ceremonies[0].ID), seconds(3))
 	requirePublished(t, fixture, 0, 1)
 }
 
