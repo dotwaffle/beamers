@@ -151,8 +151,26 @@ func acceptDegradedAlert(
 	startedAt time.Time,
 ) Override {
 	t.Helper()
-	var err error
-	if _, err = service.ProjectDisplaySnapshot("program-display", store.DisplaySnapshotState{
+	input := previewDegradedAlert(t, fixture, service, startedAt)
+	fixture.Clock.Set(startedAt.Add(time.Second))
+	activated, err := service.ActivateEmergencyAlert(t.Context(), fixture.Actor, input)
+	if err != nil {
+		t.Fatalf("activate degraded Emergency Alert: %v", err)
+	}
+	return activated
+}
+
+// previewDegradedAlert caches the Program Display, marks storage degraded,
+// and previews a degraded Emergency Alert for the Event. It returns the
+// confirmed input of the alert, with a new command ID.
+func previewDegradedAlert(
+	t *testing.T,
+	fixture *prizegivingtest.Fixture,
+	service *Service,
+	startedAt time.Time,
+) PriorityInput {
+	t.Helper()
+	if _, err := service.ProjectDisplaySnapshot("program-display", store.DisplaySnapshotState{
 		Display: store.Display{ID: 1, Name: "Program"}, ActiveEventID: fixture.EventID,
 		LocationID: fixture.LocationID(t, "Hall 0"), ViewKey: "competition-output",
 	}, nil, startedAt); err != nil {
@@ -169,12 +187,7 @@ func acceptDegradedAlert(
 		t.Fatalf("preview degraded Emergency Alert: %v", err)
 	}
 	input.PreviewFingerprint = preview.ConfirmationFingerprint
-	fixture.Clock.Set(startedAt.Add(time.Second))
-	activated, err := service.ActivateEmergencyAlert(t.Context(), fixture.Actor, input)
-	if err != nil {
-		t.Fatalf("activate degraded Emergency Alert: %v", err)
-	}
-	return activated
+	return input
 }
 
 // TestInterruptedDegradedRecoveryAddsNoCoverage accepts a degraded

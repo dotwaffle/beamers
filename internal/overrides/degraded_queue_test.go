@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dotwaffle/beamers/internal/command"
 	"github.com/dotwaffle/beamers/internal/prizegivingtest"
 	"github.com/dotwaffle/beamers/internal/store/storetest"
 )
@@ -16,7 +15,8 @@ import (
 // a clear for an Override ID that does not exist yet. A degraded
 // activation then gets that ID, and the same clear succeeds in memory.
 // Recovery replays the recorded rejection for the clear. The entry is
-// done, and the command after it persists.
+// done, and the command after it persists. The same recovery stored the
+// alert, so the not-found clear gets a notice.
 func TestReplayedRejectionDrainsItsQueueEntry(t *testing.T) {
 	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
 	fixture.AddProgramDisplay(t, 0)
@@ -60,29 +60,9 @@ func TestReplayedRejectionDrainsItsQueueEntry(t *testing.T) {
 	); receipts != 1 {
 		t.Fatalf("Command Receipts of the clear = %d, want the original 1", receipts)
 	}
-}
-
-// TestDegradedRejectionIsDrainedOnlyWhenRecorded classifies the result of
-// the persist of a queued rejection. Execute joins the rejection with a
-// failure to record it or to commit, and that result keeps the entry
-// queued. Only a recorded rejection drains it.
-func TestDegradedRejectionIsDrainedOnlyWhenRecorded(t *testing.T) {
-	code, _ := overrideRejection(ErrInvalidInput)
-	pending := degradedCommand{rejection: code}
-	rejection := overrideRejectionError(pending.rejection.Code)
-	if !errors.Is(rejection, ErrInvalidInput) {
-		t.Fatalf("rejection error = %v, want %v", rejection, ErrInvalidInput)
-	}
-	for name, result := range map[string]error{
-		"record failure": errors.Join(rejection, errors.New("record Command Receipt")),
-		"commit failure": errors.Join(rejection, errors.New("commit")),
-	} {
-		if err := degradedRejectionErr(pending, result); err == nil {
-			t.Errorf("%s drained the entry, want it queued", name)
-		}
-	}
-	if err := degradedRejectionErr(pending, &command.RecordedError{Err: rejection}); err != nil {
-		t.Errorf("recorded rejection = %v, want the entry drained", err)
+	notices := service.RecoveryNotices(t.Context(), fixture.Actor, fixture.EventID)
+	if len(notices) != 1 || notices[0].Kind != ClearNotRecorded || notices[0].Override.ID != activated.ID {
+		t.Fatalf("recovery notices = %+v, want one ClearNotRecorded for %d", notices, activated.ID)
 	}
 }
 

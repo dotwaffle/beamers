@@ -716,23 +716,13 @@ func TestRecoverPersistsDegradedEmergencyEvidenceExactlyOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create service after recovered Emergency: %v", err)
 	}
-	if nextService.nextDegradedID != activated.ID {
+	// The first service reserved a block above the persisted alert. The next
+	// service reserves the block after it.
+	nextFloor := nextService.nextDegradedID
+	if nextFloor != service.degradedIDLimit || nextFloor <= activated.ID {
 		t.Fatalf(
-			"next degraded Emergency ID floor = %d, want %d",
-			nextService.nextDegradedID, activated.ID,
-		)
-	}
-	healthyActivated := Override{ID: activated.ID + 1}
-	healthyActivated, err = nextService.activateDurably(func() (Override, error) {
-		return healthyActivated, nil
-	})
-	if err != nil {
-		t.Fatalf("record healthy Override allocation: %v", err)
-	}
-	if nextService.nextDegradedID != healthyActivated.ID {
-		t.Fatalf(
-			"healthy Override ID floor = %d, want %d",
-			nextService.nextDegradedID, healthyActivated.ID,
+			"next degraded Emergency ID floor = %d, want the end %d of the earlier block",
+			nextFloor, service.degradedIDLimit,
 		)
 	}
 	_, err = nextService.ProjectDisplaySnapshot(displayKey, store.DisplaySnapshotState{
@@ -762,10 +752,10 @@ func TestRecoverPersistsDegradedEmergencyEvidenceExactlyOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("activate second degraded Emergency: %v", err)
 	}
-	if nextActivated.ID != healthyActivated.ID+1 {
+	if nextActivated.ID != nextFloor+1 {
 		t.Fatalf(
 			"second degraded Emergency ID = %d, want %d",
-			nextActivated.ID, healthyActivated.ID+1,
+			nextActivated.ID, nextFloor+1,
 		)
 	}
 }

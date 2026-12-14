@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -59,8 +58,25 @@ type Service struct {
 	degradedReceipts  map[degradedReceiptKey]degradedReceipt
 	degradedConflicts map[degradedConflictKey]struct{}
 	degradedPending   []degradedCommand
-	nextDegradedID    int
+	// recoveryDrained holds each command that memory accepted and that the
+	// current recovery drained, until the queue is empty.
+	recoveryDrained []drainedCommand
+	// recoveryNotices holds the notices of the last recovery that drained
+	// a queue. Only the next such recovery replaces them.
+	recoveryNotices []RecoveryNotice
+	// nextDegradedID is the last Override ID that a degraded activation
+	// used. The next one uses nextDegradedID+1, up to degradedIDLimit.
+	nextDegradedID  int
+	degradedIDLimit int
 }
+
+// degradedEmergencyIDBlock is the count of Override IDs that New reserves
+// for the degraded Emergency Alerts of one process. Each degraded
+// activation needs a confirmation by a Crew Member, and only one degraded
+// alert is active at a time, so one process does not use 10,000 IDs. Each
+// start uses one block of durable IDs. With IDs below 2^53, which a
+// JavaScript number holds exactly, that allows about 9 x 10^11 starts.
+const degradedEmergencyIDBlock = 10_000
 
 // PreviewStageMessage resolves content and Displays without activation.
 func (service *Service) PreviewStageMessage(
@@ -173,14 +189,11 @@ func New(
 	if now == nil {
 		return nil, errors.New("override clock is required")
 	}
-	nextDegradedID, err := storage.Displays().DegradedEmergencyIDFloor(
-		systemactor.NewContext(ctx, systemactor.HostMaintenance),
+	nextDegradedID, err := storage.ReserveDegradedEmergencyIDs(
+		systemactor.NewContext(ctx, systemactor.HostMaintenance), degradedEmergencyIDBlock,
 	)
 	if err != nil {
 		return nil, err
-	}
-	if nextDegradedID == math.MaxInt {
-		return nil, errors.New("degraded Emergency Alert identity space is exhausted")
 	}
 	service := &Service{
 		storage:           storage,
@@ -190,6 +203,7 @@ func New(
 		degradedReceipts:  make(map[degradedReceiptKey]degradedReceipt),
 		degradedConflicts: make(map[degradedConflictKey]struct{}),
 		nextDegradedID:    nextDegradedID,
+		degradedIDLimit:   nextDegradedID + degradedEmergencyIDBlock,
 	}
 	for _, option := range options {
 		option(service)

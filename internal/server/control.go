@@ -644,7 +644,8 @@ func (handlers controlHandlers) renderControl(
 		CanControl:        canUseBackstageControl(actor, event.ID),
 		CanEmergencyAlert: canUseEmergencyAlert(actor, event.ID),
 		Sessions:          sessions, Active: active, ClearCommandIDs: clearCommandIDs,
-		Preview: preview, SubmittedAction: submittedAction, Form: form,
+		RecoveryNotices: handlers.overrides.RecoveryNotices(request.Context(), actor, event.ID),
+		Preview:         preview, SubmittedAction: submittedAction, Form: form,
 		Errors: formErrors,
 	}))
 }
