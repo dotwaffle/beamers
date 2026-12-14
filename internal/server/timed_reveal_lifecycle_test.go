@@ -19,6 +19,8 @@ import (
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/dotwaffle/beamers/internal/displaystream"
 	"github.com/dotwaffle/beamers/internal/operations"
@@ -335,6 +337,9 @@ func requireWriterHeld(t *testing.T, dataDir string) {
 		_ = transaction.Rollback()
 		t.Fatal("the writer is free, want it held by the pass")
 	}
+	if !writerBusy(err) {
+		t.Fatalf("the writer probe failed: %v", err)
+	}
 }
 
 // waitForTheWriter waits until no transaction holds the writer.
@@ -348,10 +353,20 @@ func waitForTheWriter(t *testing.T, dataDir string) {
 			_ = transaction.Rollback()
 			return
 		}
+		if !writerBusy(err) {
+			t.Fatalf("the writer probe failed: %v", err)
+		}
 		if time.Now().After(deadline) {
 			t.Fatalf("the writer stayed held: %v", err)
 		}
 	}
+}
+
+// writerBusy reports whether err is the SQLite answer for a writer that
+// another transaction holds.
+func writerBusy(err error) bool {
+	var failure *sqlite.Error
+	return errors.As(err, &failure) && failure.Code()&0xff == sqlite3.SQLITE_BUSY
 }
 
 // startsAfterAdmission replaces the start of the reconciler until the test
