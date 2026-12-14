@@ -22,8 +22,8 @@ Together, the sources support 40 concurrent lanes with headroom; the combined pr
 | Rated ceiling | 64 | 64 | 5,000 | 250 | 100 | 10,000 |
 | Diagnostic stress | 64 | 64 | 25,000 | 500 | 200 | 10,000 |
 
-Public-reader counts describe clients downstream of a coalescing conditional cache.
-They are not 10,000 origin connections.
+Each public reader holds one Schedule event stream to the origin, so 10,000 readers hold 10,000 origin connections.
+Schedule snapshot fetches do not go to the origin directly: one reader in 100 refetches the snapshot after an invalidation, through a coalescing conditional cache that sends one revalidation to the origin for each invalidation.
 Display counts describe connected protocol clients that receive and decode committed Snapshots, not 500 Chromium rendering processes.
 
 Representative profiles and the rated ceiling carry the latency objective.
@@ -68,6 +68,8 @@ With `profile=all`, the rated profile runs first; only a pass starts the other r
 Certification fails when a representative or rated run is shorter than five minutes, collects fewer than 200 live commands, or misses a latency objective.
 The stress profile remains diagnostic and cannot certify.
 It fails if peak process memory exceeds 80 percent of runner memory or if goroutine or open-file maxima exceed the workload-derived bounds.
+The bounds count each connection that a public reader, Display, or Crew console opens; in the combined topology, they count both ends of the connection.
+The combined goroutine bound also allows Crew requests from five overlapping two-second console cycles, as an engineering allowance for a slow origin; it is not a measured percentile.
 The workflow requires one `capacity.json` artifact per profile with runner facts, workload counts, sample counts, resource maxima, and latency percentiles.
 Pass `-f profile=stress` or another profile name to rerun only one failed profile.
 
