@@ -4,9 +4,14 @@ package federation
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"net/http"
 	"net/url"
+	"slices"
 	"time"
+
+	"golang.org/x/oauth2"
 )
 
 // ErrUnavailable marks a failure of the provider or of the network, such as
@@ -147,4 +152,25 @@ func validateHTTPSURL(value string) error {
 		return nil
 	}
 	return errors.New("federation URL requires HTTPS")
+}
+
+// exchangeError classifies a failed authorization code exchange. A token
+// response with status 400 refuses the code, because the request of the
+// client caused it, unless its OAuth error names a fault of the client
+// configuration or of the provider. Every other failure, such as a refused
+// client, a rate limit, a redirect, a transport error or a server error, is
+// an outage of the provider.
+func exchangeError(message string, err error) error {
+	found, ok := errors.AsType[*oauth2.RetrieveError](err)
+	if ok && found.Response != nil && found.Response.StatusCode == http.StatusBadRequest &&
+		!slices.Contains(providerFaultCodes, found.ErrorCode) {
+		return errors.New(message)
+	}
+	return fmt.Errorf("%s: %w", message, ErrUnavailable)
+}
+
+// providerFaultCodes are the OAuth errors of a status 400 token response
+// that are an outage and not a refused code.
+var providerFaultCodes = []string{
+	"invalid_client", "unauthorized_client", "temporarily_unavailable", "server_error",
 }

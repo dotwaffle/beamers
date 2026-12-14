@@ -86,6 +86,10 @@ type federationFlow struct {
 	// change of Administrator authority. Such a flow signs nobody in and
 	// links nothing.
 	proof *federationProof
+	// taken is set when a callback took the flow. The flow keeps its place
+	// in the pool until the callback ends, so the pools also bound the
+	// callbacks that run.
+	taken bool
 }
 
 // federationFlowTable holds the pending flows in process memory. It never
@@ -131,6 +135,8 @@ func (table *federationFlowTable) fitsLocked(pool federationPool, client string)
 
 // take consumes the flow of a state when the provider, the expiry and the
 // binding all match. A mismatch leaves the flow and every other flow usable.
+// A taken flow cannot be taken again, and it keeps its place in the pool
+// until the callback calls finish.
 func (table *federationFlowTable) take(
 	now time.Time,
 	state string,
@@ -141,7 +147,7 @@ func (table *federationFlowTable) take(
 	table.mu.Lock()
 	defer table.mu.Unlock()
 	flow, found := table.flows[state]
-	if !found {
+	if !found || flow.taken {
 		return federationFlow{}, false
 	}
 	if !flow.expiresAt.After(now) {
@@ -152,8 +158,18 @@ func (table *federationFlowTable) take(
 		subtle.ConstantTimeCompare(flow.bindingHash[:], bindingHash[:]) != 1 {
 		return federationFlow{}, false
 	}
-	table.deleteLocked(state, flow)
+	flow.taken = true
+	table.flows[state] = flow
 	return flow, true
+}
+
+// finish removes a taken flow when its callback ends.
+func (table *federationFlowTable) finish(state string) {
+	table.mu.Lock()
+	defer table.mu.Unlock()
+	if flow, found := table.flows[state]; found && flow.taken {
+		table.deleteLocked(state, flow)
+	}
 }
 
 // forget removes a flow that never reached the provider.

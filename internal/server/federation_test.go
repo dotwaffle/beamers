@@ -125,6 +125,7 @@ func TestSceneIDBrowserFlowNeverMergesMutableProfiles(t *testing.T) {
 		mux,
 		installation.Authentication(),
 		registry,
+		newAuthFailureLimiter(time.Now, nil),
 		slog.New(slog.DiscardHandler),
 	)
 	beamers := httptest.NewServer(protectInterfaces(mux, interfacePolicy{

@@ -151,6 +151,38 @@ func (limiter *authFailureLimiter) recordLocked(now time.Time, keys ...authFailu
 	}
 }
 
+// check reports whether a key is blocked, or whether a key that the limiter
+// has not seen does not fit in a full table, as reserve does. It records
+// nothing, so the caller can count a failure when it knows the outcome of
+// the attempt.
+func (limiter *authFailureLimiter) check(keys ...authFailureKey) (time.Duration, bool) {
+	limiter.mutex.Lock()
+	defer limiter.mutex.Unlock()
+	now := limiter.now()
+	limiter.prune(now)
+	if retryAfter, blocked := limiter.blockedLocked(now, keys...); blocked {
+		return retryAfter, true
+	}
+	if !limiter.roomForLocked(now, keys...) {
+		limiter.warnSaturatedLocked(now)
+		return authFailureWindow, true
+	}
+	return 0, false
+}
+
+// record counts one failure for each key. A full table records no key that
+// it has not seen.
+func (limiter *authFailureLimiter) record(keys ...authFailureKey) {
+	limiter.mutex.Lock()
+	defer limiter.mutex.Unlock()
+	now := limiter.now()
+	limiter.prune(now)
+	if !limiter.roomForLocked(now, keys...) {
+		limiter.warnSaturatedLocked(now)
+	}
+	limiter.recordLocked(now, keys...)
+}
+
 func (limiter *authFailureLimiter) release(keys ...authFailureKey) {
 	limiter.mutex.Lock()
 	defer limiter.mutex.Unlock()
@@ -250,6 +282,16 @@ func authorityProofFailureKeys(request *http.Request, actorID int) (authFailureK
 			value: "authority-proof|" + strconv.Itoa(actorID),
 			limit: principalFailureLimit,
 		}
+}
+
+// federationCallbackFailureKeys returns the limiter keys for a federation
+// callback. A rejected callback names no Account, so each client has one key
+// for this flow. The client key is the key of the local sign-in, so the two
+// share one budget for each client.
+func federationCallbackFailureKeys(request *http.Request) (authFailureKey, authFailureKey) {
+	client := authClientAddress(request)
+	return authFailureKey{value: "client|" + client, limit: clientFailureLimit},
+		authFailureKey{value: "federation|" + client, limit: principalFailureLimit}
 }
 
 func accountUploadLimitKeys(

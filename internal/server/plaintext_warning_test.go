@@ -202,7 +202,7 @@ func TestAccountRoutesCarryThePlainHTTPWarning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create federation registry: %v", err)
 	}
-	registerFederationRoutes(routes, nil, registry, logger)
+	registerFederationRoutes(routes, nil, registry, nil, logger)
 	for pattern, want := range map[string]bool{
 		"/sign-in":            true,
 		"/register":           true,

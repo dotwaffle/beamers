@@ -11,7 +11,9 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/federation"
@@ -34,6 +36,7 @@ type federationProof struct {
 type federationHandlers struct {
 	authentication *auth.Service
 	providers      *federation.Registry
+	limiter        *authFailureLimiter
 	logger         *slog.Logger
 	random         io.Reader
 	now            func() time.Time
@@ -44,6 +47,7 @@ func registerFederationRoutes(
 	mux *routeMux,
 	authentication *auth.Service,
 	providers *federation.Registry,
+	limiter *authFailureLimiter,
 	logger *slog.Logger,
 ) {
 	if len(providers.Providers()) == 0 {
@@ -52,6 +56,7 @@ func registerFederationRoutes(
 	handlers := &federationHandlers{
 		authentication: authentication,
 		providers:      providers,
+		limiter:        limiter,
 		logger:         logger,
 		random:         rand.Reader,
 		now:            time.Now,
@@ -231,12 +236,31 @@ func (handlers *federationHandlers) callback(
 	cookieName := federationCookieName(state)
 	binding, err := request.Cookie(cookieName)
 	if err != nil {
+		// A callback without the binding cookie of its state belongs to no
+		// flow of this browser. It costs the address nothing, so a page of
+		// another site cannot use up the budget of a visitor.
 		http.Error(response, label+" authentication failed", http.StatusUnauthorized)
+		return
+	}
+	// The limits are checked first, and a failure is counted only when the
+	// callback is known to be rejected: an unknown state, a binding that
+	// does not match, a response that fails validation, or a refusal of
+	// the purpose. A cancel at the provider and an outage of the provider
+	// count nothing.
+	clientKey, federationKey := federationCallbackFailureKeys(request)
+	if retryAfter, blocked := handlers.limiter.check(clientKey, federationKey); blocked {
+		writeAuthRateLimit(response, retryAfter)
 		return
 	}
 	clearFederationCookie(response, request, provider, cookieName)
 	flow, ok := handlers.flows.take(handlers.now().UTC(), state, provider.ID(), binding.Value)
-	if !ok || query.Get("error") != "" || query.Get("code") == "" {
+	if !ok {
+		handlers.limiter.record(clientKey, federationKey)
+		http.Error(response, label+" authentication failed", http.StatusUnauthorized)
+		return
+	}
+	defer handlers.flows.finish(state)
+	if query.Get("error") != "" || query.Get("code") == "" {
 		http.Error(response, label+" authentication failed", http.StatusUnauthorized)
 		return
 	}
@@ -254,27 +278,72 @@ func (handlers *federationHandlers) callback(
 		err = errors.New("identity from another issuer")
 	}
 	if err != nil {
+		unavailable := errors.Is(err, federation.ErrUnavailable)
+		if !unavailable {
+			handlers.limiter.record(clientKey, federationKey)
+		}
 		handlers.logger.InfoContext(
 			request.Context(),
 			"federation callback refused",
 			"component", "authentication",
 			"provider", provider.ID(),
 			"purpose", flow.purpose.String(),
-			"error", err,
+			"unavailable", unavailable,
+			"error", federationLogError(err),
 		)
 		http.Error(response, label+" authentication failed", http.StatusUnauthorized)
 		return
 	}
+	var outcome federationOutcome
 	switch flow.purpose {
 	case purposeProof:
-		handlers.finishProof(response, request, provider, flow, identity)
+		outcome = handlers.finishProof(response, request, provider, flow, identity)
 	case purposeLink:
-		handlers.finishLink(response, request, provider, flow, identity)
+		outcome = handlers.finishLink(response, request, provider, flow, identity)
 	case purposeSignIn:
-		handlers.finishSignIn(response, request, provider, flow, identity)
+		outcome = handlers.finishSignIn(response, request, provider, flow, identity)
 	default:
 		handlers.failure(response, request, provider, "dispatch federation callback", errors.New("unknown flow purpose"))
+		return
 	}
+	switch outcome {
+	case outcomeSucceeded:
+		handlers.limiter.reset(federationKey)
+	case outcomeRejected:
+		handlers.limiter.record(clientKey, federationKey)
+	case outcomeOther:
+	}
+}
+
+// federationOutcome is the result of the purpose of a callback, for the
+// failure limiter.
+type federationOutcome int
+
+const (
+	// outcomeSucceeded resets the federation key of the client.
+	outcomeSucceeded federationOutcome = iota
+	// outcomeRejected counts a failure, for example a callback that does
+	// not carry the session that started the flow.
+	outcomeRejected
+	// outcomeOther counts nothing: a refusal by policy, such as a closed
+	// Registration Policy, or a failure of Beamers.
+	outcomeOther
+)
+
+// maxFederationLogError bounds the error text of a refused callback in the
+// log, because a provider can put its own text in an error.
+const maxFederationLogError = 256
+
+func federationLogError(err error) string {
+	text := strings.ToValidUTF8(err.Error(), "")
+	if len(text) <= maxFederationLogError {
+		return text
+	}
+	cut := maxFederationLogError
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut] + "..."
 }
 
 // finishSignIn signs in the identity, or creates its Account when the
@@ -286,7 +355,7 @@ func (handlers *federationHandlers) finishSignIn(
 	provider federation.Provider,
 	flow federationFlow,
 	identity federation.Identity,
-) {
+) federationOutcome {
 	label := provider.Public().Label
 	session, _, err := handlers.authentication.Federation().FederatedSignIn(
 		request.Context(),
@@ -300,13 +369,17 @@ func (handlers *federationHandlers) finishSignIn(
 	switch {
 	case errors.Is(err, auth.ErrRegistrationClosed):
 		http.Error(response, label+" Account creation is disabled", http.StatusForbidden)
+		return outcomeOther
 	case errors.Is(err, auth.ErrAuthenticationFailed):
 		http.Error(response, label+" authentication failed", http.StatusUnauthorized)
+		return outcomeRejected
 	case err != nil:
 		handlers.failure(response, request, provider, "complete federated sign-in", err)
+		return outcomeOther
 	default:
 		setSessionCookie(response, request, session)
 		http.Redirect(response, request, flow.returnTo, http.StatusSeeOther)
+		return outcomeSucceeded
 	}
 }
 
@@ -316,20 +389,20 @@ func (handlers *federationHandlers) finishLink(
 	provider federation.Provider,
 	flow federationFlow,
 	identity federation.Identity,
-) {
+) federationOutcome {
 	cookie, err := sessionCookie(request)
 	if err != nil {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
-		return
+		return outcomeRejected
 	}
 	actor, err := handlers.authentication.Sessions().Authenticate(request.Context(), cookie.Value)
 	if errors.Is(err, auth.ErrInvalidSession) || err == nil && actor.ID != flow.accountID {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
-		return
+		return outcomeRejected
 	}
 	if err != nil {
 		handlers.failure(response, request, provider, "authenticate federation link callback", err)
-		return
+		return outcomeOther
 	}
 	_, err = handlers.authentication.Federation().LinkFederatedIdentity(
 		request.Context(),
@@ -342,12 +415,16 @@ func (handlers *federationHandlers) finishLink(
 	switch {
 	case errors.Is(err, auth.ErrCrewSessionRequired):
 		http.Error(response, crewSessionRequiredMessage, http.StatusForbidden)
+		return outcomeOther
 	case errors.Is(err, auth.ErrAccountExists):
 		http.Error(response, provider.Public().Label+" identity is linked to another Account", http.StatusConflict)
+		return outcomeRejected
 	case err != nil:
 		handlers.failure(response, request, provider, "link Federated Identity", err)
+		return outcomeOther
 	default:
 		http.Redirect(response, request, "/profile", http.StatusSeeOther)
+		return outcomeSucceeded
 	}
 }
 
@@ -382,22 +459,22 @@ func (handlers *federationHandlers) finishProof(
 	provider federation.Provider,
 	flow federationFlow,
 	identity federation.Identity,
-) {
+) federationOutcome {
 	cookie, err := sessionCookie(request)
 	if err != nil {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
-		return
+		return outcomeRejected
 	}
 	sessionHash := sha256.Sum256([]byte(cookie.Value))
 	actor, err := handlers.authentication.Sessions().Authenticate(request.Context(), cookie.Value)
 	if errors.Is(err, auth.ErrInvalidSession) || err == nil && (actor.ID != flow.accountID ||
 		subtle.ConstantTimeCompare(sessionHash[:], flow.proof.sessionHash[:]) != 1) {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
-		return
+		return outcomeRejected
 	}
 	if err != nil {
 		handlers.failure(response, request, provider, "authenticate federation proof callback", err)
-		return
+		return outcomeOther
 	}
 	err = handlers.authentication.Proofs().ProveWithFederatedIdentity(
 		request.Context(), actor, cookie.Value, flow.proof.change, flow.proof.accountID,
@@ -406,12 +483,16 @@ func (handlers *federationHandlers) finishProof(
 	switch {
 	case errors.Is(err, auth.ErrAdministratorRequired):
 		http.Error(response, "Administrator authority required", http.StatusForbidden)
+		return outcomeRejected
 	case errors.Is(err, auth.ErrAuthenticationFailed):
 		http.Error(response, "This "+provider.Public().Label+" identity is not linked to your Account", http.StatusUnauthorized)
+		return outcomeRejected
 	case err != nil:
 		handlers.failure(response, request, provider, "record federation proof", err)
+		return outcomeOther
 	default:
 		http.Redirect(response, request, flow.returnTo, http.StatusSeeOther)
+		return outcomeSucceeded
 	}
 }
 

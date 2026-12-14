@@ -2,6 +2,7 @@ package federation
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -124,14 +125,81 @@ func TestSceneIDRequiresHTTPSOutsideLoopback(t *testing.T) {
 
 func TestSceneIDIdentityFailsClosed(t *testing.T) {
 	tests := []struct {
-		name    string
-		handler http.HandlerFunc
+		name        string
+		handler     http.HandlerFunc
+		unavailable bool
 	}{
 		{
 			name: "token rejection",
 			handler: func(response http.ResponseWriter, _ *http.Request) {
+				response.Header().Set("Content-Type", "application/json")
+				response.WriteHeader(http.StatusBadRequest)
+				_, _ = response.Write([]byte(`{"error":"invalid_grant"}`))
+			},
+		},
+		{
+			name: "bad request without an error code",
+			handler: func(response http.ResponseWriter, _ *http.Request) {
+				response.WriteHeader(http.StatusBadRequest)
+			},
+		},
+		{
+			name: "client fault in a bad request",
+			handler: func(response http.ResponseWriter, _ *http.Request) {
+				response.Header().Set("Content-Type", "application/json")
+				response.WriteHeader(http.StatusBadRequest)
+				_, _ = response.Write([]byte(`{"error":"unauthorized_client"}`))
+			},
+			unavailable: true,
+		},
+		{
+			name: "refused client",
+			handler: func(response http.ResponseWriter, _ *http.Request) {
+				response.Header().Set("Content-Type", "application/json")
+				response.WriteHeader(http.StatusUnauthorized)
+				_, _ = response.Write([]byte(`{"error":"invalid_client"}`))
+			},
+			unavailable: true,
+		},
+		{
+			name: "token rate limit",
+			handler: func(response http.ResponseWriter, _ *http.Request) {
+				response.WriteHeader(http.StatusTooManyRequests)
+			},
+			unavailable: true,
+		},
+		{
+			name: "profile refused",
+			handler: func(response http.ResponseWriter, request *http.Request) {
+				if request.URL.Path == "/token" {
+					writeFederationJSON(t, response, map[string]any{
+						"access_token": "access", "token_type": "Bearer",
+					})
+					return
+				}
 				response.WriteHeader(http.StatusUnauthorized)
 			},
+			unavailable: true,
+		},
+		{
+			name: "token endpoint outage",
+			handler: func(response http.ResponseWriter, _ *http.Request) {
+				response.WriteHeader(http.StatusBadGateway)
+			},
+			unavailable: true,
+		},
+		{
+			name: "profile outage",
+			handler: func(response http.ResponseWriter, request *http.Request) {
+				if request.URL.Path == "/token" {
+					writeFederationJSON(t, response, map[string]any{
+						"access_token": "access", "token_type": "Bearer",
+					})
+					return
+				}
+				response.WriteHeader(http.StatusServiceUnavailable)
+			},
+			unavailable: true,
 		},
 		{
 			name: "malformed profile",
@@ -165,8 +233,13 @@ func TestSceneIDIdentityFailsClosed(t *testing.T) {
 			if err != nil {
 				t.Fatalf("create SceneID adapter: %v", err)
 			}
-			if _, err = adapter.Finish(t.Context(), Callback{Code: "code"}, Flow{State: "state"}); err == nil {
+			_, err = adapter.Finish(t.Context(), Callback{Code: "code"}, Flow{State: "state"})
+			if err == nil {
 				t.Fatal("invalid SceneID response accepted")
+			}
+			if errors.Is(err, ErrUnavailable) != test.unavailable {
+				t.Fatalf("SceneID error %v: unavailable = %t, want %t",
+					err, errors.Is(err, ErrUnavailable), test.unavailable)
 			}
 		})
 	}

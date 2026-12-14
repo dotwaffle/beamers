@@ -972,6 +972,7 @@ func (application *application) buildHandler(
 		mux,
 		installation.Authentication(),
 		application.config.Federation,
+		authenticationLimiter,
 		application.config.Logger,
 	)
 	var sceneID *federation.PublicProvider

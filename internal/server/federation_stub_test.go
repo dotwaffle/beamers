@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/federation"
@@ -124,13 +125,16 @@ func newFederationTestServer(t *testing.T, providers ...federation.Provider) fed
 	if err != nil {
 		t.Fatalf("bootstrap Administrator: %v", err)
 	}
+	limiter := newAuthFailureLimiter(time.Now, nil)
 	mux := newRouteMux()
-	registerFederationRoutes(mux, installation.Authentication(), registry, slog.New(slog.DiscardHandler))
+	registerFederationRoutes(mux, installation.Authentication(), registry, limiter, slog.New(slog.DiscardHandler))
 	beamers := httptest.NewServer(protectInterfaces(mux, interfacePolicy{
 		listenerAddress: &net.TCPAddr{IP: net.ParseIP("127.0.0.1")},
 	}))
 	t.Cleanup(beamers.Close)
-	return federationTestServer{url: beamers.URL, installation: installation, administrator: administrator}
+	return federationTestServer{
+		url: beamers.URL, installation: installation, administrator: administrator, limiter: limiter,
+	}
 }
 
 // federationReply is the status, the headers and the cookies of a response

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -118,7 +119,7 @@ func (adapter *SceneID) Finish(
 	tokenContext := context.WithValue(ctx, oauth2.HTTPClient, adapter.client)
 	token, err := config.Exchange(tokenContext, input.Code)
 	if err != nil {
-		return Identity{}, errors.New("exchange SceneID authorization")
+		return Identity{}, exchangeError("exchange SceneID authorization", err)
 	}
 	request, err := http.NewRequestWithContext(
 		ctx,
@@ -136,13 +137,15 @@ func (adapter *SceneID) Finish(
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return Identity{}, errors.New("request SceneID profile")
+		return Identity{}, fmt.Errorf("request SceneID profile: %w", ErrUnavailable)
 	}
 	defer func() {
 		_ = response.Body.Close()
 	}()
+	// The code is valid when the exchange succeeds, so a profile request
+	// that fails is a fault of the provider and not a rejection.
 	if response.StatusCode != http.StatusOK {
-		return Identity{}, errors.New("SceneID profile request failed")
+		return Identity{}, fmt.Errorf("SceneID profile status %d: %w", response.StatusCode, ErrUnavailable)
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxProfileBytes+1))
 	if err != nil || len(body) > maxProfileBytes {
