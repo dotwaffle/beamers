@@ -286,7 +286,15 @@ func (service *Service) persistDegradedCommand(
 	if command.Replayed(err) {
 		return nil
 	}
-	if pending.rejection.Code != "" &&
+	return degradedRejectionErr(pending, err)
+}
+
+// degradedRejectionErr returns nil when err is the rejection that pending
+// carries and a committed receipt records it. A rejection that Execute
+// joined with a failure to record it or to commit is returned, so the
+// entry stays queued and recovery retries it.
+func degradedRejectionErr(pending degradedCommand, err error) error {
+	if pending.rejection.Code != "" && command.Recorded(err) &&
 		errors.Is(err, overrideRejectionError(pending.rejection.Code)) {
 		return nil
 	}

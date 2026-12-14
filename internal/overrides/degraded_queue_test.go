@@ -2,10 +2,13 @@ package overrides
 
 import (
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/dotwaffle/beamers/internal/command"
 	"github.com/dotwaffle/beamers/internal/prizegivingtest"
+	"github.com/dotwaffle/beamers/internal/store/storetest"
 )
 
 // TestReplayedRejectionDrainsItsQueueEntry records a durable rejection of
@@ -55,5 +58,78 @@ func TestReplayedRejectionDrainsItsQueueEntry(t *testing.T) {
 		`SELECT COUNT(*) FROM command_receipts WHERE command_id = ?`, clearInput.CommandID,
 	); receipts != 1 {
 		t.Fatalf("Command Receipts of the clear = %d, want the original 1", receipts)
+	}
+}
+
+// TestDegradedRejectionIsDrainedOnlyWhenRecorded classifies the result of
+// the persist of a queued rejection. Execute joins the rejection with a
+// failure to record it or to commit, and that result keeps the entry
+// queued. Only a recorded rejection drains it.
+func TestDegradedRejectionIsDrainedOnlyWhenRecorded(t *testing.T) {
+	code, _ := overrideRejection(ErrInvalidInput)
+	pending := degradedCommand{rejection: code}
+	rejection := overrideRejectionError(pending.rejection.Code)
+	if !errors.Is(rejection, ErrInvalidInput) {
+		t.Fatalf("rejection error = %v, want %v", rejection, ErrInvalidInput)
+	}
+	for name, result := range map[string]error{
+		"record failure": errors.Join(rejection, errors.New("record Command Receipt")),
+		"commit failure": errors.Join(rejection, errors.New("commit")),
+	} {
+		if err := degradedRejectionErr(pending, result); err == nil {
+			t.Errorf("%s drained the entry, want it queued", name)
+		}
+	}
+	if err := degradedRejectionErr(pending, &command.RecordedError{Err: rejection}); err != nil {
+		t.Errorf("recorded rejection = %v, want the entry drained", err)
+	}
+}
+
+// TestDegradedRejectionRecordFailureRetries queues a rejected degraded
+// clear. The Command Receipt write of that rejection fails once. Recovery
+// keeps the entry queued, retries it, and records it exactly once.
+func TestDegradedRejectionRecordFailureRetries(t *testing.T) {
+	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
+	fixture.AddProgramDisplay(t, 0)
+	startedAt := fixture.Clock.Now()
+	service := newOverrideService(t, fixture)
+	activated := acceptDegradedAlert(t, fixture, service, startedAt)
+	rejected := ClearInput{
+		EventID: fixture.EventID, OverrideID: activated.ID, ExpectedRevision: activated.Revision,
+		CommandID: fixture.CommandID("unconfirmed-clear"),
+	}
+	if _, err := service.Clear(t.Context(), fixture.Actor, rejected); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("unconfirmed degraded clear = %v, want %v", err, ErrInvalidInput)
+	}
+	databasePath := filepath.Join(fixture.DataDir, "beamers.db")
+	failed := false
+	degradedPersistHook = func(pending degradedCommand) {
+		if pending.rejection.Code != "" && !failed {
+			failed = true
+			if err := storetest.FailCommandEvidence(t.Context(), databasePath); err != nil {
+				t.Errorf("fail Command Receipts: %v", err)
+			}
+		}
+	}
+	t.Cleanup(func() { degradedPersistHook = nil })
+	if recovered, err := service.Recover(t.Context()); err == nil {
+		t.Fatalf("recover with a failed rejection record = %t, nil; want an error", recovered)
+	}
+	service.degradedMu.Lock()
+	queued := len(service.degradedPending) == 1 && service.degradedPending[0].rejection.Code != ""
+	service.degradedMu.Unlock()
+	if !queued {
+		t.Fatal("the rejection did not stay queued after its record failed")
+	}
+	if err := storetest.AllowCommandEvidence(t.Context(), databasePath); err != nil {
+		t.Fatalf("allow Command Receipts: %v", err)
+	}
+	if recovered, err := service.Recover(t.Context()); err != nil || !recovered {
+		t.Fatalf("recover = %t, %v", recovered, err)
+	}
+	if receipts := fixture.Count(t,
+		`SELECT COUNT(*) FROM command_receipts WHERE command_id = ?`, rejected.CommandID,
+	); receipts != 1 {
+		t.Fatalf("Command Receipts of the rejection = %d, want 1", receipts)
 	}
 }
