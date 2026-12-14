@@ -669,15 +669,45 @@ func (transaction *CommandTx) publishSessionFacts(ctx context.Context, id int, c
 			submissionChanged = true
 		}
 	}
+	if submissionChanged && identity.SubmitterAccountID != nil {
+		overrides.AddPresentationSubmissionRevision(1)
+	}
+	if clearsForecastLocations(identity, current.locationIDs, published.locationIDs) {
+		overrides.ClearForecastLocationIds()
+		clearOverrides = true
+	}
 	if clearOverrides {
-		if submissionChanged && identity.SubmitterAccountID != nil {
-			overrides.AddPresentationSubmissionRevision(1)
-		}
 		if _, err = overrides.Save(ctx); err != nil {
-			return opaqueError("clear reviewed Live Detail Correction overrides", err)
+			return opaqueError("clear reviewed Session overrides", err)
 		}
 	}
 	return nil
+}
+
+// clearsForecastLocations reports whether a Publish clears the forecast
+// Locations that a Reinstate gave a Session. A Publish that changes the
+// Published Locations of the Session clears them, so that Displays show
+// the Session at its new Published Locations. A Publish that keeps the
+// Locations keeps the forecast placement. A Live or Ended Session keeps
+// its forecast Locations, because its Run Snapshot gives its Locations.
+func clearsForecastLocations(identity *ent.Session, before, after []int) bool {
+	if len(identity.ForecastLocationIds) == 0 {
+		return false
+	}
+	switch identity.Lifecycle {
+	case session.LifecycleScheduled, session.LifecycleCanceled:
+	default:
+		return false
+	}
+	return !sameIDSet(before, after)
+}
+
+// sameIDSet reports whether two ID lists hold the same IDs.
+func sameIDSet(first, second []int) bool {
+	first, second = uniqueInts(first), uniqueInts(second)
+	slices.Sort(first)
+	slices.Sort(second)
+	return slices.Equal(first, second)
 }
 
 func setCompetitionPublishedFields(

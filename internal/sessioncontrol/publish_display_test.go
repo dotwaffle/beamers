@@ -1,0 +1,258 @@
+package sessioncontrol_test
+
+import (
+	"crypto/rand"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dotwaffle/beamers/internal/auth"
+	"github.com/dotwaffle/beamers/internal/displays"
+	"github.com/dotwaffle/beamers/internal/displayviews"
+	"github.com/dotwaffle/beamers/internal/rundown"
+	"github.com/dotwaffle/beamers/internal/sessioncontrol"
+	"github.com/dotwaffle/beamers/internal/store"
+)
+
+// publishDisplayFixture is an active Event with the Session Control
+// Rundown, a third Location "hall-c", and Displays that a test claims and
+// assigns.
+type publishDisplayFixture struct {
+	t        *testing.T
+	storage  *store.SQLite
+	producer auth.Account
+	eventID  int
+	sessions map[string]int
+	// places holds the Lane and Location IDs of sessionControlLanes and
+	// "hall-c".
+	places   map[string]int
+	commands *rundown.Commands
+	queries  *rundown.Queries
+	displays *displays.Service
+	service  *sessioncontrol.Service
+}
+
+// openPublishDisplayFixture publishes the Session Control Rundown and
+// Location "hall-c". It does not activate the Event, so that a test can
+// assign its Displays first.
+func openPublishDisplayFixture(t *testing.T) *publishDisplayFixture {
+	t.Helper()
+	storage, producer, eventID := openSessionControlTest(t)
+	fixture := &publishDisplayFixture{
+		t: t, storage: storage, producer: producer, eventID: eventID,
+		sessions: publishSessionControlRundown(t, storage, producer, eventID),
+		places:   sessionControlLanes(t, storage, producer, eventID),
+	}
+	var err error
+	if fixture.commands, err = rundown.NewCommands(storage, time.Now, nil, nil); err != nil {
+		t.Fatalf("create Rundown commands: %v", err)
+	}
+	if fixture.queries, err = rundown.NewQueries(storage, nil); err != nil {
+		t.Fatalf("create Rundown queries: %v", err)
+	}
+	// The Displays see the day before the Event, so that each Session of
+	// the Event is still ahead.
+	if fixture.displays, err = displays.New(storage, displays.Config{
+		Now:           func() time.Time { return time.Date(2026, 8, 20, 12, 0, 0, 0, time.UTC) },
+		Random:        rand.Reader,
+		EnrollmentTTL: 10 * time.Minute,
+	}); err != nil {
+		t.Fatalf("create Display service: %v", err)
+	}
+	fixture.service = newSessionControlService(t, storage)
+	fixture.publish("publish-hall-c", fixture.preview(fixture.edit("create-hall-c", rundown.EditDraftInput{
+		Locations: []rundown.LocationDraftInput{{Ref: "hall-c", Name: "Hall C"}},
+	})))
+	crew, err := fixture.queries.CrewRundown(t.Context(), producer, eventID)
+	if err != nil {
+		t.Fatalf("read the Published Rundown: %v", err)
+	}
+	for _, found := range crew.Locations {
+		if found.Name == "Hall C" {
+			fixture.places["hall-c"] = found.ID
+		}
+	}
+	if fixture.places["hall-c"] == 0 {
+		t.Fatalf("Published Locations = %+v, want Hall C", crew.Locations)
+	}
+	return fixture
+}
+
+// edit saves one Draft edit and returns the IDs of its changes.
+func (fixture *publishDisplayFixture) edit(commandID string, input rundown.EditDraftInput) []int {
+	fixture.t.Helper()
+	draft, err := fixture.queries.DraftRundown(fixture.t.Context(), fixture.producer, fixture.eventID)
+	if err != nil {
+		fixture.t.Fatalf("%s: read the Draft: %v", commandID, err)
+	}
+	input.EventID, input.CommandID, input.ExpectedDraftRevision = fixture.eventID, commandID, draft.DraftRevision
+	edited, err := fixture.commands.EditDraft(fixture.t.Context(), fixture.producer, input)
+	if err != nil || len(edited.Changes) == 0 {
+		fixture.t.Fatalf("%s: edit the Draft = %+v, %v", commandID, edited, err)
+	}
+	ids := make([]int, 0, len(edited.Changes))
+	for _, change := range edited.Changes {
+		ids = append(ids, change.ID)
+	}
+	return ids
+}
+
+// preview previews the Publish of the changes.
+func (fixture *publishDisplayFixture) preview(changeIDs []int) rundown.PublishPreview {
+	fixture.t.Helper()
+	preview, err := fixture.queries.PublishPreview(fixture.t.Context(), fixture.producer, rundown.PublishPreviewInput{
+		EventID: fixture.eventID, ChangeIDs: changeIDs,
+	})
+	if err != nil || len(preview.ValidationFailures) != 0 {
+		fixture.t.Fatalf("preview the Publish = %+v, %v", preview, err)
+	}
+	return preview
+}
+
+// confirm sends the Publish confirmation of a Preview.
+func (fixture *publishDisplayFixture) confirm(commandID string, preview rundown.PublishPreview) error {
+	_, err := fixture.commands.Publish(fixture.t.Context(), fixture.producer, rundown.PublishInput{
+		EventID: fixture.eventID, CommandID: commandID,
+		Confirmation: rundown.PublishConfirmation{
+			DraftRevision: preview.DraftRevision, PublishedRevision: preview.PublishedRevision,
+			ChangeIDs: preview.ChangeIDs, Fingerprint: preview.Fingerprint,
+		},
+	})
+	return err
+}
+
+// publish confirms a Preview and requires the Publish to succeed.
+func (fixture *publishDisplayFixture) publish(commandID string, preview rundown.PublishPreview) {
+	fixture.t.Helper()
+	if err := fixture.confirm(commandID, preview); err != nil {
+		fixture.t.Fatalf("%s: publish: %v", commandID, err)
+	}
+}
+
+// display claims a Display, assigns it to a Location and View, and returns
+// its ID and credential.
+func (fixture *publishDisplayFixture) display(name string, locationID int, viewKey string) (int, string) {
+	fixture.t.Helper()
+	ctx := fixture.t.Context()
+	enrollment, err := fixture.displays.EnrollmentForBrowser(ctx, "", "")
+	if err != nil {
+		fixture.t.Fatalf("enroll Display %q: %v", name, err)
+	}
+	claimed, err := fixture.displays.ClaimEnrollment(ctx, fixture.producer, displays.ClaimInput{
+		Code: enrollment.Code, Name: name, CommandID: "claim-" + strings.ReplaceAll(name, " ", "-"),
+	})
+	if err != nil {
+		fixture.t.Fatalf("claim Display %q: %v", name, err)
+	}
+	fixture.assign(claimed.ID, "assign-"+strings.ReplaceAll(name, " ", "-"), locationID, viewKey)
+	return claimed.ID, enrollment.Credential
+}
+
+// assign assigns a Display to a Location and View.
+func (fixture *publishDisplayFixture) assign(displayID int, commandID string, locationID int, viewKey string) {
+	fixture.t.Helper()
+	if _, err := fixture.displays.Assign(fixture.t.Context(), fixture.producer, displays.AssignInput{
+		DisplayID: displayID, EventID: fixture.eventID, LocationID: locationID,
+		ViewKey: viewKey, CommandID: commandID,
+	}); err != nil {
+		fixture.t.Fatalf("%s: assign Display %d: %v", commandID, displayID, err)
+	}
+}
+
+// shows reports whether the Display Snapshot of a credential shows the
+// Session.
+func (fixture *publishDisplayFixture) shows(credential string, sessionID int) bool {
+	fixture.t.Helper()
+	snapshot, err := fixture.displays.Current(fixture.t.Context(), credential)
+	if err != nil {
+		fixture.t.Fatalf("read the Display Snapshot: %v", err)
+	}
+	return slices.ContainsFunc(snapshot.Sessions, func(found displays.Session) bool {
+		return found.ID == sessionID
+	})
+}
+
+// reinstate cancels a Scheduled Session and reinstates it in Lane "B" and
+// Location "hall-b".
+func (fixture *publishDisplayFixture) reinstate(name string) {
+	fixture.t.Helper()
+	ctx, sessionID := fixture.t.Context(), fixture.sessions[name]
+	canceled, err := fixture.service.Cancel(ctx, fixture.producer, sessioncontrol.CancelInput{
+		EventID: fixture.eventID, SessionID: sessionID, CommandID: "cancel-" + name, Confirmed: true,
+	})
+	if err != nil {
+		fixture.t.Fatalf("cancel %s: %v", name, err)
+	}
+	input := sessioncontrol.ReinstateInput{
+		EventID: fixture.eventID, SessionID: sessionID, CommandID: "reinstate-" + name,
+		ExpectedLiveStateRevision: canceled.LiveStateRevision,
+		ForecastStart:             time.Date(2026, 8, 21, 20, 0, 0, 0, time.UTC),
+		LaneIDs:                   []int{fixture.places["B"]},
+		LocationIDs:               []int{fixture.places["hall-b"]},
+		Confirmed:                 true,
+	}
+	preview, err := fixture.service.PreviewReinstate(ctx, fixture.producer, sessioncontrol.PreviewReinstateInput{
+		EventID: fixture.eventID, SessionID: sessionID, ForecastStart: input.ForecastStart,
+		LaneIDs: input.LaneIDs, LocationIDs: input.LocationIDs,
+	})
+	if err != nil {
+		fixture.t.Fatalf("preview the Reinstate of %s: %v", name, err)
+	}
+	input.PreviewFingerprint = preview.Fingerprint
+	input.HardBoundaryConfirmed = preview.RequiresHardBoundaryConfirmation
+	if _, err = fixture.service.Reinstate(ctx, fixture.producer, input); err != nil {
+		fixture.t.Fatalf("reinstate %s: %v", name, err)
+	}
+}
+
+// TestPublishOfALocationChangeMovesAReinstatedSession pins that a Publish
+// that changes the Locations of a reinstated Session clears its forecast
+// Locations. The Session leaves the Location of its Reinstate, B, and the
+// Displays show it at its new Published Location, C. The Publish impact
+// names the Displays of both Locations. A Publish that keeps the Locations
+// keeps the forecast Locations.
+func TestPublishOfALocationChangeMovesAReinstatedSession(t *testing.T) {
+	fixture := openPublishDisplayFixture(t)
+	hallB, hallBCredential := fixture.display("Hall B Signage", fixture.places["hall-b"], displayviews.LocationSignage)
+	hallC, hallCCredential := fixture.display("Hall C Signage", fixture.places["hall-c"], displayviews.LocationSignage)
+	activateSessionControlEvent(t, fixture.storage, fixture.producer, fixture.eventID)
+	fixture.reinstate("cancelable")
+	moved := fixture.sessions["cancelable"]
+	if !fixture.shows(hallBCredential, moved) || fixture.shows(hallCCredential, moved) {
+		t.Fatalf("before the Publish, want the reinstated Session in Hall B only")
+	}
+	// A Publish that keeps the Locations keeps the forecast placement.
+	fixture.publish("publish-retitle", fixture.preview(fixture.edit("retitle", rundown.EditDraftInput{
+		Sessions: []rundown.SessionDraftInput{{ID: moved, Title: "Retitled", UpdateFields: []string{"title"}}},
+	})))
+	if !fixture.shows(hallBCredential, moved) || fixture.shows(hallCCredential, moved) {
+		t.Fatalf("after a title Publish, want the reinstated Session in Hall B only")
+	}
+
+	preview := fixture.preview(fixture.edit("move-to-hall-c", rundown.EditDraftInput{
+		Sessions: []rundown.SessionDraftInput{{
+			ID:              moved,
+			AddLocations:    []rundown.TargetRef{{ID: fixture.places["hall-c"]}},
+			RemoveLocations: []rundown.TargetRef{{ID: fixture.places["hall-a"]}},
+			UpdateFields:    []string{"add_locations", "remove_locations"},
+		}},
+	}))
+	for _, want := range []string{
+		"Display #" + strconv.Itoa(hallB) + " Hall B Signage",
+		"Display #" + strconv.Itoa(hallC) + " Hall C Signage",
+	} {
+		if !slices.Contains(preview.AffectedDisplays, want) {
+			t.Errorf("Publish impact = %v, want %q", preview.AffectedDisplays, want)
+		}
+	}
+	fixture.publish("publish-move-to-hall-c", preview)
+
+	if fixture.shows(hallBCredential, moved) {
+		t.Errorf("after the Publish, the Display in Hall B shows the Session")
+	}
+	if !fixture.shows(hallCCredential, moved) {
+		t.Errorf("after the Publish, the Display in Hall C does not show the Session")
+	}
+}
