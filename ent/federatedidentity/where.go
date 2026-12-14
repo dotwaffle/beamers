@@ -65,6 +65,11 @@ func Provider(v string) predicate.FederatedIdentity {
 	return predicate.FederatedIdentity(sql.FieldEQ(FieldProvider, v))
 }
 
+// Issuer applies equality check predicate on the "issuer" field. It's identical to IssuerEQ.
+func Issuer(v string) predicate.FederatedIdentity {
+	return predicate.FederatedIdentity(sql.FieldEQ(FieldIssuer, v))
+}
+
 // Subject applies equality check predicate on the "subject" field. It's identical to SubjectEQ.
 func Subject(v string) predicate.FederatedIdentity {
 	return predicate.FederatedIdentity(sql.FieldEQ(FieldSubject, v))
@@ -168,6 +173,71 @@ func ProviderEqualFold(v string) predicate.FederatedIdentity {
 // ProviderContainsFold applies the ContainsFold predicate on the "provider" field.
 func ProviderContainsFold(v string) predicate.FederatedIdentity {
 	return predicate.FederatedIdentity(sql.FieldContainsFold(FieldProvider, v))
+}
+
+// IssuerEQ applies the EQ predicate on the "issuer" field.
+func IssuerEQ(v string) predicate.FederatedIdentity {
+	return predicate.FederatedIdentity(sql.FieldEQ(FieldIssuer, v))
+}
+
+// IssuerNEQ applies the NEQ predicate on the "issuer" field.
+func IssuerNEQ(v string) predicate.FederatedIdentity {
+	return predicate.FederatedIdentity(sql.FieldNEQ(FieldIssuer, v))
+}
+
+// IssuerIn applies the In predicate on the "issuer" field.
+func IssuerIn(vs ...string) predicate.FederatedIdentity {
+	return predicate.FederatedIdentity(sql.FieldIn(FieldIssuer, vs...))
+}
+
+// IssuerNotIn applies the NotIn predicate on the "issuer" field.
+func IssuerNotIn(vs ...string) predicate.FederatedIdentity {
+	return predicate.FederatedIdentity(sql.FieldNotIn(FieldIssuer, vs...))
+}
+
+// IssuerGT applies the GT predicate on the "issuer" field.
+func IssuerGT(v string) predicate.FederatedIdentity {
+	return predicate.FederatedIdentity(sql.FieldGT(FieldIssuer, v))
+}
+
+// IssuerGTE applies the GTE predicate on the "issuer" field.
+func IssuerGTE(v string) predicate.FederatedIdentity {
+	return predicate.FederatedIdentity(sql.FieldGTE(FieldIssuer, v))
+}
+
+// IssuerLT applies the LT predicate on the "issuer" field.
+func IssuerLT(v string) predicate.FederatedIdentity {
+	return predicate.FederatedIdentity(sql.FieldLT(FieldIssuer, v))
+}
+
+// IssuerLTE applies the LTE predicate on the "issuer" field.
+func IssuerLTE(v string) predicate.FederatedIdentity {
+	return predicate.FederatedIdentity(sql.FieldLTE(FieldIssuer, v))
+}
+
+// IssuerContains applies the Contains predicate on the "issuer" field.
+func IssuerContains(v string) predicate.FederatedIdentity {
+	return predicate.FederatedIdentity(sql.FieldContains(FieldIssuer, v))
+}
+
+// IssuerHasPrefix applies the HasPrefix predicate on the "issuer" field.
+func IssuerHasPrefix(v string) predicate.FederatedIdentity {
+	return predicate.FederatedIdentity(sql.FieldHasPrefix(FieldIssuer, v))
+}
+
+// IssuerHasSuffix applies the HasSuffix predicate on the "issuer" field.
+func IssuerHasSuffix(v string) predicate.FederatedIdentity {
+	return predicate.FederatedIdentity(sql.FieldHasSuffix(FieldIssuer, v))
+}
+
+// IssuerEqualFold applies the EqualFold predicate on the "issuer" field.
+func IssuerEqualFold(v string) predicate.FederatedIdentity {
+	return predicate.FederatedIdentity(sql.FieldEqualFold(FieldIssuer, v))
+}
+
+// IssuerContainsFold applies the ContainsFold predicate on the "issuer" field.
+func IssuerContainsFold(v string) predicate.FederatedIdentity {
+	return predicate.FederatedIdentity(sql.FieldContainsFold(FieldIssuer, v))
 }
 
 // SubjectEQ applies the EQ predicate on the "subject" field.

@@ -234,6 +234,10 @@ func (handlers *federationHandlers) callback(
 	identity, err := provider.Finish(request.Context(), federation.Callback{
 		Code: request.URL.Query().Get("code"),
 	}, federation.Flow{State: request.URL.Query().Get("state"), Proof: flow.proof != nil})
+	// The identity key belongs to the namespace of the configured issuer.
+	if err == nil && identity.Issuer != provider.Issuer() {
+		err = errors.New("identity from another issuer")
+	}
 	if err != nil {
 		http.Error(response, label+" authentication failed", http.StatusUnauthorized)
 		return
@@ -248,11 +252,12 @@ func (handlers *federationHandlers) callback(
 	}
 	session, _, err := handlers.authentication.Federation().FederatedSignIn(
 		request.Context(),
-		provider.ID(),
-		identity.Subject,
-		identity.DisplayName,
-		provider.Public().AllowAccountCreation,
-		requestSessionPurpose(request),
+		auth.FederatedSignInInput{
+			Provider: provider.ID(), Issuer: identity.Issuer, Subject: identity.Subject,
+			DisplayName:          identity.DisplayName,
+			AllowAccountCreation: provider.Public().AllowAccountCreation,
+			Purpose:              requestSessionPurpose(request),
+		},
 	)
 	switch {
 	case errors.Is(err, auth.ErrRegistrationClosed):
@@ -292,6 +297,7 @@ func (handlers *federationHandlers) finishLink(
 		request.Context(),
 		actor,
 		provider.ID(),
+		identity.Issuer,
 		identity.Subject,
 		"link-"+provider.ID()+"-"+base64.RawURLEncoding.EncodeToString(flow.bindingHash[:]),
 	)
@@ -357,7 +363,7 @@ func (handlers *federationHandlers) finishProof(
 	}
 	err = handlers.authentication.Proofs().ProveWithFederatedIdentity(
 		request.Context(), actor, cookie.Value, flow.proof.change, flow.proof.accountID,
-		provider.ID(), identity.Subject,
+		identity.Issuer, identity.Subject,
 	)
 	switch {
 	case errors.Is(err, auth.ErrAdministratorRequired):

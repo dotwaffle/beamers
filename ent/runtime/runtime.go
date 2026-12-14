@@ -1722,8 +1722,26 @@ func init() {
 			return nil
 		}
 	}()
+	// federatedidentityDescIssuer is the schema descriptor for issuer field.
+	federatedidentityDescIssuer := federatedidentityFields[2].Descriptor()
+	// federatedidentity.IssuerValidator is a validator for the "issuer" field. It is called by the builders before save.
+	federatedidentity.IssuerValidator = func() func(string) error {
+		validators := federatedidentityDescIssuer.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(issuer string) error {
+			for _, fn := range fns {
+				if err := fn(issuer); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
 	// federatedidentityDescSubject is the schema descriptor for subject field.
-	federatedidentityDescSubject := federatedidentityFields[2].Descriptor()
+	federatedidentityDescSubject := federatedidentityFields[3].Descriptor()
 	// federatedidentity.SubjectValidator is a validator for the "subject" field. It is called by the builders before save.
 	federatedidentity.SubjectValidator = func() func(string) error {
 		validators := federatedidentityDescSubject.Validators
@@ -1741,7 +1759,7 @@ func init() {
 		}
 	}()
 	// federatedidentityDescCreatedAt is the schema descriptor for created_at field.
-	federatedidentityDescCreatedAt := federatedidentityFields[3].Descriptor()
+	federatedidentityDescCreatedAt := federatedidentityFields[4].Descriptor()
 	// federatedidentity.DefaultCreatedAt holds the default value on creation for the created_at field.
 	federatedidentity.DefaultCreatedAt = federatedidentityDescCreatedAt.Default.(func() time.Time)
 	hostsetuptokenMixin := schema.HostSetupToken{}.Mixin()

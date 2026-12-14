@@ -104,9 +104,9 @@ func (view ProofsService) ProveWithPassword(
 }
 
 // ProveWithFederatedIdentity records a fresh proof for one change of
-// Administrator authority after a provider confirmed a subject. The subject
-// must already be an active Federated Identity of the Administrator. It
-// creates no session, no Account and no link.
+// Administrator authority after a provider confirmed an issuer subject. The
+// issuer and the subject must already be an active Federated Identity of the
+// Administrator. It creates no session, no Account and no link.
 //
 // The provider gives no time of authentication, so this proves that the
 // browser has a live session at the provider, and not that the person entered
@@ -117,14 +117,13 @@ func (view ProofsService) ProveWithFederatedIdentity(
 	sessionToken string,
 	change AuthorityChange,
 	accountID int,
-	provider string,
+	issuer string,
 	subject string,
 ) error {
 	if !actor.Administrator {
 		return ErrAdministratorRequired
 	}
-	provider, subject, err := validateFederatedIdentity(provider, subject)
-	if err != nil {
+	if issuer == "" || subject == "" {
 		return ErrAuthenticationFailed
 	}
 	identities, err := view.s.ListFederatedIdentities(ctx, actor)
@@ -132,7 +131,7 @@ func (view ProofsService) ProveWithFederatedIdentity(
 		return err
 	}
 	for _, identity := range identities {
-		if !identity.Revoked && identity.Provider == provider && identity.Subject == subject {
+		if !identity.Revoked && identity.Issuer == issuer && identity.Subject == subject {
 			view.s.recordProof(newProofKey(sessionToken, change, accountID))
 			return nil
 		}

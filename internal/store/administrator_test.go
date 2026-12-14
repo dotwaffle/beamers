@@ -104,7 +104,7 @@ func TestDisableAccountKeepsOneUsableAdministrator(t *testing.T) {
 			name: "other Administrator has an active Federated Identity",
 			other: func(ctx context.Context, client *ent.Client, other *ent.Account) {
 				client.FederatedIdentity.Create().SetAccountID(other.ID).
-					SetProvider("sceneid").SetSubject("subject").SetCreatedAt(now).SaveX(ctx)
+					SetProvider("sceneid").SetIssuer("https://id.scene.org").SetSubject("subject").SetCreatedAt(now).SaveX(ctx)
 			},
 		},
 	}

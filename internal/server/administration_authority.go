@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dotwaffle/beamers/internal/auth"
+	"github.com/dotwaffle/beamers/internal/federation"
 	"github.com/dotwaffle/beamers/internal/frontend"
 )
 
@@ -241,7 +242,7 @@ func (handlers administrationHandlers) renderAuthority(
 		return
 	}
 	sceneID := slices.ContainsFunc(identities, func(identity auth.FederatedIdentity) bool {
-		return !identity.Revoked && identity.Provider == "sceneid"
+		return !identity.Revoked && identity.Issuer == federation.SceneIDIssuer
 	})
 	proven := false
 	if cookie, cookieErr := sessionCookie(request); cookieErr == nil {
