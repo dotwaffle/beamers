@@ -129,7 +129,9 @@ func (view AccessReader) AccountReducedEffects(
 		return false, err
 	}
 
-	preference, err := view.s.client.AccountPreference.Query().
+	// Every Crew page shell reads this, so it reads the reader pool and does
+	// not wait for the writer. A change commits before its response.
+	preference, err := view.s.readClient().AccountPreference.Query().
 		Where(accountpreference.AccountIDEQ(accountID)).
 		Only(ctx)
 	if ent.IsNotFound(err) {
@@ -1192,6 +1194,15 @@ func (view AccessReader) CountAccountSessions(
 }
 
 // FindAccountSession returns the enabled Account for an active session.
+//
+// Every authenticated request calls it, so it reads the reader pool and does
+// not wait for the writer. A revocation, a disable, and a grant change commit
+// on the writer before their command returns, and in WAL mode a reader
+// transaction that starts after a commit sees it. So a lookup that starts
+// after the revoking command returned refuses the session, on any
+// connection. The lookup reads the session, the Account, and the Event
+// Grants in one read transaction, so it sees one snapshot and never mixes
+// the Account of a later commit with a session that the same commit revoked.
 func (view AccessReader) FindAccountSession(
 	ctx context.Context,
 	tokenHash string,
@@ -1201,41 +1212,46 @@ func (view AccessReader) FindAccountSession(
 		return AccountCredential{}, err
 	}
 
-	session, err := view.s.client.AccountSession.Query().
-		Where(
-			accountsession.TokenHashEQ(tokenHash),
-			accountsession.RevokedAtIsNil(),
-			accountsession.ExpiresAtGT(now),
-			accountsession.HasAccountWith(account.DisabledAtIsNil()),
-		).
-		WithAccount().
-		Only(ctx)
-	if ent.IsNotFound(err) {
-		return AccountCredential{}, ErrInvalidSession
-	}
-	if err != nil {
-		return AccountCredential{}, opaqueError("read Account session", err)
-	}
-	found, err := session.Edges.AccountOrErr()
-	if err != nil {
-		return AccountCredential{}, opaqueError("read session Account", err)
-	}
-	credential := accountCredential(found, "")
-	credential.EventRoles, credential.EventNames, credential.EventScopes, err =
-		view.s.findEventAccess(ctx, found.ID)
-	if err != nil {
-		return AccountCredential{}, err
-	}
-	credential.SessionExpiresAt = session.ExpiresAt
-	credential.SessionCrew = session.Crew
-	return credential, nil
+	return withReadTx(ctx, view.s.readClient(), "Account session lookup", func(
+		transaction *ent.Tx,
+	) (AccountCredential, error) {
+		session, err := transaction.AccountSession.Query().
+			Where(
+				accountsession.TokenHashEQ(tokenHash),
+				accountsession.RevokedAtIsNil(),
+				accountsession.ExpiresAtGT(now),
+				accountsession.HasAccountWith(account.DisabledAtIsNil()),
+			).
+			WithAccount().
+			Only(ctx)
+		if ent.IsNotFound(err) {
+			return AccountCredential{}, ErrInvalidSession
+		}
+		if err != nil {
+			return AccountCredential{}, opaqueError("read Account session", err)
+		}
+		found, err := session.Edges.AccountOrErr()
+		if err != nil {
+			return AccountCredential{}, opaqueError("read session Account", err)
+		}
+		credential := accountCredential(found, "")
+		credential.EventRoles, credential.EventNames, credential.EventScopes, err =
+			findEventAccess(ctx, transaction.Client(), found.ID)
+		if err != nil {
+			return AccountCredential{}, err
+		}
+		credential.SessionExpiresAt = session.ExpiresAt
+		credential.SessionCrew = session.Crew
+		return credential, nil
+	})
 }
 
-func (installation *SQLite) findEventAccess(
+func findEventAccess(
 	ctx context.Context,
+	client *ent.Client,
 	accountID int,
 ) (map[int]viewer.Role, map[int]string, map[int]viewer.EventScope, error) {
-	found, err := installation.client.EventGrant.Query().
+	found, err := client.EventGrant.Query().
 		Where(eventgrant.AccountIDEQ(accountID)).
 		WithEvent().
 		All(ctx)
