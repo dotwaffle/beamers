@@ -281,6 +281,11 @@ func (service *Service) persistDegradedCommand(
 	if errors.Is(err, ErrCommandConflict) {
 		return nil
 	}
+	// A receipt that existed before this persist records a rejection. The
+	// receipt stays, and the entry is done, whatever its own rejection.
+	if command.Replayed(err) {
+		return nil
+	}
 	if pending.rejection.Code != "" &&
 		errors.Is(err, overrideRejectionError(pending.rejection.Code)) {
 		return nil
