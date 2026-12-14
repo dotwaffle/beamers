@@ -70,8 +70,12 @@ type DisplaySessionState struct {
 	TargetAdjustedAt        time.Time
 	LocationIDs             []int
 	LaneIDs                 []int
-	TrackIDs                []int
-	PublicTime              publictime.Facts
+	// LaneNames names the Lanes of the Session in the Location of the
+	// Display. Lanes in one Location share it, so a Display there tells
+	// their Live Sessions apart by Lane.
+	LaneNames  []string
+	TrackIDs   []int
+	PublicTime publictime.Facts
 }
 
 type displayRundownCacheKey struct {
@@ -236,6 +240,7 @@ func (view DisplaysReader) LoadDisplaySnapshot(
 		if sessionErr != nil {
 			return DisplaySnapshotState{}, sessionErr
 		}
+		sessionState.LaneNames = laneNamesAt(published.Lanes, sessionState.LaneIDs, result.LocationID)
 		result.Sessions = append(result.Sessions, sessionState)
 		if program[publishedSession.ID] {
 			channels.add(sessionState)
@@ -735,6 +740,21 @@ func competitionOutputProgramChannelID(
 		return 0, err
 	}
 	return routing.channelAt(locationID), nil
+}
+
+// laneNamesAt names the Lanes in laneIDs whose Published Location is
+// locationID, in the order of laneIDs.
+func laneNamesAt(lanes []PublishedLane, laneIDs []int, locationID int) []string {
+	var names []string
+	for _, laneID := range laneIDs {
+		for _, lane := range lanes {
+			if lane.ID == laneID && lane.LocationID == locationID {
+				names = append(names, lane.Name)
+				break
+			}
+		}
+	}
+	return names
 }
 
 func publishedLocationName(locations []PublishedLocation, locationID int) string {

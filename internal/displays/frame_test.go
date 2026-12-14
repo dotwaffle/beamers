@@ -94,6 +94,14 @@ func frameFixtureStates() []frameFixtureState {
 	}
 	elapsed := view(displayviews.StageTimer)
 	elapsed.Sessions[0].TimingPolicy = "ManualEnd"
+	// Lanes in one Location share it, so during an overrun a second Session
+	// there is Live as well. It started later, so its timer comes second.
+	overrun := liveDisplaySession(45, "Lightning Talks", at.Add(-10*time.Minute), at.Add(20*time.Minute), 7)
+	overrun.TimerTitle = "Lightning Talks"
+	overrun.LaneNames = []string{"Side Stage"}
+	twoLive := view(displayviews.StageTimer)
+	twoLive.Sessions = append(twoLive.Sessions, overrun)
+	twoLive.Sessions[0].LaneNames = []string{"Main Stage"}
 	program := view(displayviews.CompetitionOutput)
 	program.ProgramChannelID = 2
 	program.ProgramOutputRevision = 9
@@ -139,6 +147,7 @@ func frameFixtureStates() []frameFixtureState {
 		{name: "urgent-notice-replace", captured: capturedState{found: replace}},
 		{name: "technical-difficulties", captured: capturedState{found: difficulties}},
 		{name: "overlays", captured: capturedState{found: overlays}},
+		{name: "stage-timer-two-live", captured: capturedState{found: twoLive}},
 	}
 }
 
@@ -221,6 +230,7 @@ func TestFrameNextRefreshNamesTheNearestRenderedBoundary(t *testing.T) {
 		// A Stage Timer has no Session widget, and its text is bound.
 		"stage-timer":            {},
 		"stage-timer-elapsed":    {},
+		"stage-timer-two-live":   {},
 		"crew-overview":          at.Add(45 * time.Minute),
 		"competition-output":     {},
 		"standby":                {},

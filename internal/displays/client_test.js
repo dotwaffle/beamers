@@ -1159,6 +1159,41 @@ test("disconnected operation keeps the frame, its clocks, timers and rotation", 
   assert.equal(browser.acknowledgments.length, acknowledged + 1);
 });
 
+// Lanes in one Location share it, so during an overrun two Sessions there
+// are Live. The frame holds one Stage Timer section for each, and the client
+// binds each section on its own: its own clock and its own emphasis.
+test("each Live Session in the Location gets its own Stage Timer", async () => {
+  const browser = await startBrowser({entry: "standby", frames: [{fixture: "stage-timer-two-live"}]});
+  const main = browser.document.querySelector("main");
+  const sections = main.querySelectorAll("section[data-widget=stage-timer]");
+  assert.deepEqual(sections.map((section) => section.getAttribute("data-session-id")), ["41", "45"]);
+  const clocks = () => sections.map(
+    (section) => section.querySelector("time[data-stage-timer-clock]").textContent,
+  );
+  const emphasis = () => sections.map((section) => section.getAttribute("data-timer-emphasis"));
+  assert.deepEqual(clocks(), ["45:00", "20:00"]);
+  assert.deepEqual(emphasis(), ["normal", "normal"]);
+
+  // The second Session reaches its attention threshold at 09:45, and the
+  // first one is then still far from its target.
+  await browser.advance(15 * 60000);
+  assert.deepEqual(clocks(), ["30:00", "05:00"]);
+  assert.deepEqual(emphasis(), ["normal", "attention"]);
+  assert.deepEqual(
+    sections.map((section) => section.querySelector("p[data-timer-emphasis-label]").textContent),
+    ["", "Attention"],
+  );
+});
+
+test("one Live Session keeps one Stage Timer", async () => {
+  const browser = await startBrowser({entry: "standby", frames: [{fixture: "stage-timer"}]});
+  const main = browser.document.querySelector("main");
+  const sections = main.querySelectorAll("section[data-widget=stage-timer]");
+  assert.deepEqual(sections.map((section) => section.getAttribute("data-region")), ["timer"]);
+  assert.equal(main.querySelectorAll("time[data-stage-timer-clock]").length, 1);
+  assert.equal(sections[0].querySelector("time[data-stage-timer-clock]").textContent, "45:00");
+});
+
 test("a backward clock correction never repeats a countdown second", async () => {
   const anchor = Date.parse("2026-08-21T10:15:00.000Z");
   const browser = await startBrowser({

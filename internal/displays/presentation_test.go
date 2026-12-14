@@ -208,7 +208,7 @@ func TestDisplayPageServerRendersStageTimerState(t *testing.T) {
 		EventName:       "Test Event",
 		ViewKey:         displayviews.StageTimer,
 		Composition:     composition,
-		StageTimer: &StageTimer{
+		StageTimers: []StageTimer{{
 			SessionID:                 42,
 			Title:                     "Closing Keynote",
 			Mode:                      stagetimer.Countdown,
@@ -220,7 +220,7 @@ func TestDisplayPageServerRendersStageTimerState(t *testing.T) {
 			},
 			SpanStart: now.Add(-30 * time.Minute),
 			SpanEnd:   now.Add(30 * time.Second),
-		},
+		}},
 	}
 	var rendered strings.Builder
 	if err := DisplayPage(snapshot).Render(context.Background(), &rendered); err != nil {
@@ -818,10 +818,10 @@ func TestFrameTakesTheClientVisibleOutput(t *testing.T) {
 
 	timer := render(t, Snapshot{
 		ViewKey: displayviews.StageTimer, Composition: compose(t, displayviews.StageTimer),
-		StageTimer: &StageTimer{
+		StageTimers: []StageTimer{{
 			SessionID: 5, LiveStateRevision: 3, Mode: stagetimer.Elapsed,
 			Anchor: time.Date(2099, 8, 21, 8, 0, 0, 0, time.UTC),
-		},
+		}},
 	})
 	if !strings.Contains(timer, `<h2>Live Session</h2>`) ||
 		!strings.Contains(timer, `data-live-state-revision="3" data-session-id="5"`) {

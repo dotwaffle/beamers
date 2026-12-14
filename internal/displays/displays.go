@@ -2,6 +2,7 @@
 package displays
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -167,21 +168,23 @@ type Snapshot struct {
 	// Timeline now-line and Overrides.
 	At time.Time
 	// ServerTime is the server clock for client synchronization only.
-	ServerTime            time.Time
-	Display               Display
-	ActiveEventID         int
-	EventName             string
-	EventTimezone         string
-	EventDayBoundary      string
-	ActivationGeneration  int
-	PublishedRevision     int
-	LocationID            int
-	LocationName          string
-	ViewKey               string
-	Standby               bool
-	Composition           displayviews.Composition
-	Sessions              []Session
-	StageTimer            *StageTimer
+	ServerTime           time.Time
+	Display              Display
+	ActiveEventID        int
+	EventName            string
+	EventTimezone        string
+	EventDayBoundary     string
+	ActivationGeneration int
+	PublishedRevision    int
+	LocationID           int
+	LocationName         string
+	ViewKey              string
+	Standby              bool
+	Composition          displayviews.Composition
+	Sessions             []Session
+	// StageTimers holds one Stage Timer for each Live Session in the
+	// Location, in the order of liveSessionOrder.
+	StageTimers           []StageTimer
 	ProgramChannelID      int
 	ProgramOutputRevision int
 	ProgramOutput         *ProgramItem
@@ -264,9 +267,12 @@ type TimelineGridline struct {
 
 // StageTimer is one authoritative live Session clock for a Display.
 type StageTimer struct {
-	SessionID                 int
-	LiveStateRevision         int
-	Title                     string
+	SessionID         int
+	LiveStateRevision int
+	Title             string
+	// LaneName names the Lanes of the Session in the Location of the
+	// Display. It is empty when no Lane of the Session is there.
+	LaneName                  string
 	Mode                      stagetimer.Mode
 	Anchor                    time.Time
 	ForecastEnd               time.Time
@@ -543,12 +549,9 @@ func project(captured capturedState, at time.Time) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, errors.Join(errors.New("compose Display View"), err)
 	}
-	timer, ok, err := projectStageTimer(found, configuration)
+	result.StageTimers, err = projectStageTimers(found, configuration)
 	if err != nil {
 		return Snapshot{}, errors.Join(errors.New("project Stage Timer"), err)
-	}
-	if ok {
-		result.StageTimer = &timer
 	}
 	zone := time.UTC
 	if found.EventTimezone != "" {
@@ -577,9 +580,9 @@ func project(captured capturedState, at time.Time) (Snapshot, error) {
 			return Snapshot{}, errors.Join(errors.New("project Timeline"), err)
 		}
 	}
-	if result.StageTimer != nil {
-		result.StageTimer.SpanStart, result.StageTimer.SpanEnd =
-			projectStageTimerSpan(*result.StageTimer, result.Sessions)
+	for index := range result.StageTimers {
+		timer := &result.StageTimers[index]
+		timer.SpanStart, timer.SpanEnd = projectStageTimerSpan(*timer, result.Sessions)
 	}
 	return result, nil
 }
@@ -637,17 +640,31 @@ func displayOverride(found *store.DisplayOverride) *DisplayOverride {
 	}
 }
 
-func projectStageTimer(
+// projectStageTimers projects one Stage Timer for each Live Session in the
+// Location of the Display. Lanes in one Location share it, so more than one
+// Session there can be Live during an overrun, and each one keeps its own
+// clock.
+func projectStageTimers(
 	found store.DisplaySnapshotState,
 	configuration displayviews.Configuration,
-) (StageTimer, bool, error) {
+) ([]StageTimer, error) {
 	// Crew Overview carries a Stage Timer Region beside its other Regions, so the
 	// projection follows the Layout rather than a single View key. Naming the
 	// Stage Timer View directly left that Region permanently reporting that no
 	// Session was live.
 	if !displayviews.UsesWidget(found.ViewKey, found.Standby, displayviews.WidgetStageTimer) {
-		return StageTimer{}, false, nil
+		return nil, nil
 	}
+	var live []store.DisplaySessionState
+	for _, session := range found.Sessions {
+		if session.Lifecycle == "Live" && containsID(session.LocationIDs, found.LocationID) {
+			live = append(live, session)
+		}
+	}
+	if len(live) == 0 {
+		return nil, nil
+	}
+	slices.SortFunc(live, liveSessionOrder)
 	eventThresholds := timerThresholds(configuration.TimerThresholds)
 	typeThresholds := make(map[string][]stagetimer.Threshold, len(configuration.SessionTypeTimerThresholds))
 	for sessionType, thresholds := range configuration.SessionTypeTimerThresholds {
@@ -657,51 +674,50 @@ func projectStageTimer(
 	for sessionID, thresholds := range configuration.SessionTimerThresholds {
 		sessionThresholds[sessionID] = timerThresholds(thresholds)
 	}
-	var selected *store.DisplaySessionState
-	for index := range found.Sessions {
-		session := &found.Sessions[index]
-		if session.Lifecycle != "Live" || !containsID(session.LocationIDs, found.LocationID) {
-			continue
+	result := make([]StageTimer, 0, len(live))
+	for _, selected := range live {
+		resolved := stagetimer.ResolveThresholds(
+			eventThresholds,
+			typeThresholds,
+			sessionThresholds,
+			selected.Type,
+			selected.ID,
+		)
+		timer, err := stagetimer.New(stagetimer.Spec{
+			SessionID:    selected.ID,
+			Policy:       stagetimer.Policy(selected.TimingPolicy),
+			ActualStart:  selected.ActualStart,
+			PlannedStart: selected.RunPlannedStart,
+			PlannedEnd:   selected.RunPlannedEnd,
+			TargetEnd:    selected.ForecastEnd,
+			Thresholds:   resolved,
+		})
+		if err != nil {
+			return nil, err
 		}
-		if selected == nil ||
-			session.ActualStart.After(selected.ActualStart) ||
-			session.ActualStart.Equal(selected.ActualStart) && session.ID < selected.ID {
-			selected = session
-		}
+		result = append(result, StageTimer{
+			SessionID:                 timer.SessionID,
+			LiveStateRevision:         selected.LiveStateRevision,
+			Title:                     selected.TimerTitle,
+			LaneName:                  strings.Join(selected.LaneNames, ", "),
+			Mode:                      timer.Mode,
+			Anchor:                    timer.Anchor,
+			ForecastEnd:               selected.ForecastEnd,
+			Thresholds:                timer.Thresholds,
+			AdjustmentSeconds:         selected.TargetAdjustmentSeconds,
+			AdjustmentNoticeExpiresAt: selected.TargetAdjustedAt.Add(5 * time.Second),
+		})
 	}
-	if selected == nil {
-		return StageTimer{}, false, nil
+	return result, nil
+}
+
+// liveSessionOrder orders the Live Sessions of one Location by Actual Start,
+// and by Session ID when two start at the same instant.
+func liveSessionOrder(first, second store.DisplaySessionState) int {
+	if order := first.ActualStart.Compare(second.ActualStart); order != 0 {
+		return order
 	}
-	resolved := stagetimer.ResolveThresholds(
-		eventThresholds,
-		typeThresholds,
-		sessionThresholds,
-		selected.Type,
-		selected.ID,
-	)
-	timer, err := stagetimer.New(stagetimer.Spec{
-		SessionID:    selected.ID,
-		Policy:       stagetimer.Policy(selected.TimingPolicy),
-		ActualStart:  selected.ActualStart,
-		PlannedStart: selected.RunPlannedStart,
-		PlannedEnd:   selected.RunPlannedEnd,
-		TargetEnd:    selected.ForecastEnd,
-		Thresholds:   resolved,
-	})
-	if err != nil {
-		return StageTimer{}, false, err
-	}
-	return StageTimer{
-		SessionID:                 timer.SessionID,
-		LiveStateRevision:         selected.LiveStateRevision,
-		Title:                     selected.TimerTitle,
-		Mode:                      timer.Mode,
-		Anchor:                    timer.Anchor,
-		ForecastEnd:               selected.ForecastEnd,
-		Thresholds:                timer.Thresholds,
-		AdjustmentSeconds:         selected.TargetAdjustmentSeconds,
-		AdjustmentNoticeExpiresAt: selected.TargetAdjustedAt.Add(5 * time.Second),
-	}, true, nil
+	return cmp.Compare(first.ID, second.ID)
 }
 
 // projectStageTimerSpan bounds the Session a Stage Timer is counting. A

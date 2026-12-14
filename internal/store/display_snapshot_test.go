@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -218,6 +219,14 @@ func TestProgramChannelSelectionAgreesForTheDisplayAndTheCrewList(t *testing.T) 
 	if snapshot.ProgramChannelID != latest {
 		t.Fatalf("Display Snapshot Program Channel = %d, want the latest Live start %d (other Live %d)",
 			snapshot.ProgramChannelID, latest, overrunning)
+	}
+	// A Display in the Location tells the two Live Sessions apart by Lane.
+	lanes := make(map[int][]string)
+	for _, found := range snapshot.Sessions {
+		lanes[found.ID] = found.LaneNames
+	}
+	if !slices.Equal(lanes[overrunning], []string{"Lane A"}) || !slices.Equal(lanes[latest], []string{"Lane B"}) {
+		t.Fatalf("Display Session Lane names = %v, want Lane A for %d and Lane B for %d", lanes, overrunning, latest)
 	}
 	_, statuses, err := installationStore.Displays().ListDisplayStatuses(ctx)
 	if err != nil {

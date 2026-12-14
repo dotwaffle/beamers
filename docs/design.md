@@ -352,7 +352,7 @@ The built-in catalog is:
 
 - Event Overview for multi-Lane Schedule and rotating Event information.
 - Location Signage with roughly 70 percent rotating content plus persistent Location, Now/Next, and digital clock.
-- Stage Timer with live target, countdown or elapsed time, overtime, Emphasis, adjustment notices, and Stage Messages.
+- Stage Timer with live target, countdown or elapsed time, overtime, Emphasis, and adjustment notices for each Live Session in the Location, and Stage Messages.
 - Competition Output for Competition and Results Program Output.
 - Timeline for the Event day as proportional blocks with a persistent Now/Next summary and clock.
 - Crew Overview for current Session timing and progress, the next Session, and a compact Schedule, without controls.

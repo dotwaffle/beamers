@@ -1,6 +1,8 @@
 package displays
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -41,7 +43,7 @@ func TestProjectStageTimerUsesLiveSessionAtAssignedLocation(t *testing.T) {
 		"Presentation": {{RemainingSeconds: 120, Emphasis: displayviews.EmphasisAttention}},
 	}
 
-	timer, ok, err := projectStageTimer(found, configuration)
+	timer, ok, err := onlyStageTimer(found, configuration)
 	if err != nil {
 		t.Fatalf("project Stage Timer: %v", err)
 	}
@@ -72,7 +74,7 @@ func TestProjectStageTimerRequiresLiveSession(t *testing.T) {
 			ID: 2, Lifecycle: "Ended", LocationIDs: []int{7},
 		}},
 	}
-	if _, ok, err := projectStageTimer(found, displayviews.DefaultConfiguration()); err != nil || ok {
+	if _, ok, err := onlyStageTimer(found, displayviews.DefaultConfiguration()); err != nil || ok {
 		t.Errorf("project Stage Timer = ok %t, error %v; want no timer", ok, err)
 	}
 }
@@ -92,7 +94,7 @@ func TestProjectStageTimerIncludesCrewOnlyLiveSessionWithoutAudienceProjection(t
 			ActualStart: start,
 		}},
 	}
-	timer, ok, err := projectStageTimer(found, displayviews.DefaultConfiguration())
+	timer, ok, err := onlyStageTimer(found, displayviews.DefaultConfiguration())
 	if err != nil || !ok {
 		t.Fatalf("project CrewOnly Stage Timer = ok %t, error %v", ok, err)
 	}
@@ -101,36 +103,48 @@ func TestProjectStageTimerIncludesCrewOnlyLiveSessionWithoutAudienceProjection(t
 	}
 }
 
-func TestProjectStageTimerSelectsMostRecentlyStartedSessionDeterministically(t *testing.T) {
+// TestProjectStageTimersShowsEveryLiveSessionInOrder pins one Stage Timer
+// for each Live Session in the Location. Lanes in one Location share it, so
+// two Sessions there can be Live during an overrun. The timers follow Actual
+// Start, and the lower Session ID comes first when two start together.
+func TestProjectStageTimersShowsEveryLiveSessionInOrder(t *testing.T) {
 	t.Parallel()
 
 	start := time.Date(2026, 2, 7, 12, 0, 0, 0, time.UTC)
+	live := func(id int, title string, actualStart time.Time, locationID int) store.DisplaySessionState {
+		return store.DisplaySessionState{
+			ID: id, Title: title, TimerTitle: title, Lifecycle: "Live",
+			AudienceVisibility: "Public", LocationIDs: []int{locationID},
+			LaneNames: []string{title + " Lane"},
+			Type:      "Presentation", TimingPolicy: "FixedEnd",
+			RunPlannedStart: start, RunPlannedEnd: start.Add(time.Hour),
+			ActualStart: actualStart,
+		}
+	}
 	found := store.DisplaySnapshotState{
 		LocationID: 7,
 		ViewKey:    displayviews.StageTimer,
 		Sessions: []store.DisplaySessionState{
-			{
-				ID: 9, Title: "Earlier", Lifecycle: "Live",
-				AudienceVisibility: "Public", LocationIDs: []int{7},
-				Type: "Presentation", TimingPolicy: "FixedEnd",
-				RunPlannedStart: start, RunPlannedEnd: start.Add(time.Hour),
-				ActualStart: start,
-			},
-			{
-				ID: 4, Title: "Current", TimerTitle: "Current", Lifecycle: "Live",
-				AudienceVisibility: "Public", LocationIDs: []int{7},
-				Type: "Presentation", TimingPolicy: "FixedEnd",
-				RunPlannedStart: start, RunPlannedEnd: start.Add(time.Hour),
-				ActualStart: start.Add(time.Minute),
-			},
+			live(4, "Current", start.Add(time.Minute), 7),
+			live(9, "Overrun", start, 7),
+			live(2, "Other Room", start.Add(-time.Minute), 8),
+			live(6, "Tied", start.Add(time.Minute), 7),
+			{ID: 1, Lifecycle: "Scheduled", LocationIDs: []int{7}},
 		},
 	}
-	timer, ok, err := projectStageTimer(found, displayviews.DefaultConfiguration())
-	if err != nil || !ok {
-		t.Fatalf("project Stage Timer = ok %t, error %v", ok, err)
+	timers, err := projectStageTimers(found, displayviews.DefaultConfiguration())
+	if err != nil {
+		t.Fatalf("project Stage Timers: %v", err)
 	}
-	if timer.SessionID != 4 {
-		t.Errorf("timer Session ID = %d, want most recently started Session 4", timer.SessionID)
+	var got []int
+	for _, timer := range timers {
+		got = append(got, timer.SessionID)
+	}
+	if want := []int{9, 4, 6}; !slices.Equal(got, want) {
+		t.Fatalf("Stage Timer Sessions = %v, want %v", got, want)
+	}
+	if timers[0].LaneName != "Overrun Lane" || timers[1].Title != "Current" {
+		t.Errorf("first Stage Timers = %+v, want each with its own title and Lane", timers[:2])
 	}
 }
 
@@ -148,7 +162,7 @@ func TestProjectStageTimerIgnoresLongInheritedThreshold(t *testing.T) {
 			ActualStart: start,
 		}},
 	}
-	timer, ok, err := projectStageTimer(found, displayviews.DefaultConfiguration())
+	timer, ok, err := onlyStageTimer(found, displayviews.DefaultConfiguration())
 	if err != nil || !ok {
 		t.Fatalf("project Stage Timer = ok %t, error %v", ok, err)
 	}
@@ -213,4 +227,20 @@ func TestProjectStageTimerSpan(t *testing.T) {
 			}
 		})
 	}
+}
+
+// onlyStageTimer projects the Stage Timers of a state with at most one Live
+// Session in the Location of the Display.
+func onlyStageTimer(
+	found store.DisplaySnapshotState,
+	configuration displayviews.Configuration,
+) (StageTimer, bool, error) {
+	timers, err := projectStageTimers(found, configuration)
+	if err != nil || len(timers) == 0 {
+		return StageTimer{}, false, err
+	}
+	if len(timers) > 1 {
+		return StageTimer{}, false, fmt.Errorf("%d Stage Timers, want at most one", len(timers))
+	}
+	return timers[0], true, nil
 }

@@ -670,8 +670,10 @@ _Avoid_: Location Signage
 It shows a neutral room-unavailable notice instead of details for an occupying Crew Only Session.
 _Avoid_: Event Overview
 
-**Stage Timer**: A crew View showing the live Session countdown, status, and Stage Messages.
-After its target, it shows clearly styled positive overtime while the Session remains Live.
+**Stage Timer**: A crew View showing a countdown and status for each Live Session in its Location, and Stage Messages.
+Lanes in one Location share it, so during an overrun more than one Session there can be Live.
+The Stage Timer then shows one block for each Live Session, ordered by Actual Start, with its title and Lane name.
+After its target, a block shows clearly styled positive overtime while its Session remains Live.
 _Avoid_: Location Signage
 
 **Timer Threshold**: A remaining-time point that changes Stage Timer Emphasis, inherited from Event to Session type to Session and ignored when longer than the target duration.
