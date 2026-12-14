@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -63,6 +64,9 @@ type UpgradeResult struct {
 	// holds no local certificate authority although the host has authority
 	// files. It is empty in each other case.
 	AuthorityOmitted string `json:"authority_omitted,omitempty"`
+	// FailedDatabase is the path of the failed database that a rollback
+	// kept for inspection. It is empty when the rollback kept none.
+	FailedDatabase string `json:"failed_database,omitempty"`
 }
 
 // Upgrade owns exclusive access to one migration source.
@@ -72,6 +76,10 @@ type Upgrade struct {
 	source         *store.SQLite
 	authentication *auth.Service
 	releaseAccess  func() error
+	// requireFree checks the free disk space before Apply starts. It is
+	// nil in production, and Apply then uses diskspace.RequireFree. A test
+	// sets it to reach the refusal.
+	requireFree func(path string, neededBytes uint64) error
 }
 
 // Plan returns the exact immutable preview held by this coordinator.
@@ -109,7 +117,7 @@ func PrepareUpgrade(
 		}
 		config.AttachmentsDir = absoluteAttachments
 	}
-	if recoverErr := RecoverUpgrade(config.DataDir); recoverErr != nil {
+	if recoverErr := RecoverUpgrade(config.DataDir, config.Logger); recoverErr != nil {
 		return nil, fmt.Errorf("recover interrupted upgrade: %w", recoverErr)
 	}
 	releaseAccess, err := store.HoldExclusiveAccess(configuredAccessRoots(config)...)
@@ -165,6 +173,66 @@ func PrepareUpgrade(
 	}, nil
 }
 
+// PrepareCurrentSchemaUpgradeForTest holds exclusive access to an
+// installation at the current schema and returns a coordinator with an
+// empty plan, requiresApproval, and blockers. Before the first version-one
+// release, PrepareUpgrade refuses each database, because no older schema
+// is managed (ADR 0034). Tests in other packages use this function to reach
+// Apply and the authentication of the coordinator.
+//
+// This function exists only for tests, until version one has real upgrade
+// steps that a test can prepare with PrepareUpgrade. Production code must
+// not call it.
+func PrepareCurrentSchemaUpgradeForTest(
+	ctx context.Context,
+	config OpenConfig,
+	requiresApproval bool,
+	blockers []string,
+) (_ *Upgrade, returnErr error) {
+	ctx = systemactor.NewContext(ctx, systemactor.Migration)
+	if config.AttachmentsDir == "" {
+		config.AttachmentsDir = filepath.Join(config.DataDir, "attachments")
+	}
+	releaseAccess, err := store.HoldExclusiveAccess(configuredAccessRoots(config)...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if returnErr != nil {
+			returnErr = errors.Join(returnErr, releaseAccess())
+		}
+	}()
+	source, err := store.Open(ctx, config.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	migration, err := store.PlanMigrations(ctx, filepath.Join(config.DataDir, "beamers.db"))
+	if err != nil {
+		return nil, errors.Join(err, source.Close())
+	}
+	authentication, err := auth.New(source, auth.DefaultConfig())
+	if err != nil {
+		return nil, errors.Join(err, source.Close())
+	}
+	plan := UpgradePlan{
+		Migration:        migration,
+		LiveBlockers:     slices.Clone(blockers),
+		RequiresApproval: requiresApproval,
+		Consequences:     []string{"version one provides no down migrations"},
+	}
+	plan.PreviewDigest, err = upgradePlanDigest(plan)
+	if err != nil {
+		return nil, errors.Join(err, source.Close())
+	}
+	return &Upgrade{
+		config:         config,
+		plan:           plan,
+		source:         source,
+		authentication: authentication,
+		releaseAccess:  releaseAccess,
+	}, nil
+}
+
 // Authentication provides the constrained old-schema Administrator boundary.
 func (upgrade *Upgrade) Authentication() *auth.Service {
 	if upgrade == nil {
@@ -173,8 +241,17 @@ func (upgrade *Upgrade) Authentication() *auth.Service {
 	return upgrade.authentication
 }
 
+// ErrUpgradeNotStarted means that Apply refused the upgrade before it
+// changed anything: the approval or the disk space check failed. The
+// coordinator stays prepared and keeps exclusive access. The caller can
+// apply it again, and must close it.
+var ErrUpgradeNotStarted = errors.New("upgrade not started")
+
 // Apply creates rollback material, migrates staged state, and atomically
 // installs it after all required approvals.
+//
+// An error that wraps ErrUpgradeNotStarted leaves the coordinator open.
+// After each other return, Apply has closed the coordinator.
 func (upgrade *Upgrade) Apply(
 	ctx context.Context,
 	approval UpgradeApproval,
@@ -183,16 +260,22 @@ func (upgrade *Upgrade) Apply(
 	if upgrade == nil || upgrade.source == nil {
 		return UpgradeResult{}, errors.New("prepared upgrade is required")
 	}
+	// Do the checks that change nothing before Apply takes ownership of the
+	// coordinator. A refusal then keeps the upgrade prepared.
+	approval.Reason = strings.TrimSpace(approval.Reason)
+	if err := validateUpgradeApproval(upgrade.plan, approval); err != nil {
+		return UpgradeResult{}, fmt.Errorf("%w: %w", ErrUpgradeNotStarted, err)
+	}
+	requireFree := diskspace.RequireFree
+	if upgrade.requireFree != nil {
+		requireFree = upgrade.requireFree
+	}
+	if err := preflightUpgradeDiskSpace(upgrade.config, requireFree); err != nil {
+		return UpgradeResult{}, fmt.Errorf("%w: %w", ErrUpgradeNotStarted, err)
+	}
 	defer func() {
 		returnErr = errors.Join(returnErr, upgrade.Close())
 	}()
-	approval.Reason = strings.TrimSpace(approval.Reason)
-	if err := validateUpgradeApproval(upgrade.plan, approval); err != nil {
-		return UpgradeResult{}, err
-	}
-	if err := preflightUpgradeDiskSpace(upgrade.config, diskspace.RequireFree); err != nil {
-		return UpgradeResult{}, err
-	}
 
 	backupRoot, err := os.MkdirTemp(
 		filepath.Dir(upgrade.config.DataDir),
@@ -288,6 +371,11 @@ func (upgrade *Upgrade) Apply(
 		FailedDatabase:   filepath.Join(quarantineRoot, "failed.db"),
 	}
 	journalPath := upgradeJournalPath(upgrade.config.DataDir)
+	rollback := func(cause error) (UpgradeResult, error) {
+		failedDatabase, rollbackErr := rollbackUpgrade(journalPath, journal, cause)
+		result.FailedDatabase = failedDatabase
+		return result, rollbackErr
+	}
 	if err = createUpgradeJournal(journalPath, journal); err != nil {
 		return result, errors.Join(
 			err,
@@ -305,25 +393,25 @@ func (upgrade *Upgrade) Apply(
 		filepath.Join(upgrade.config.DataDir, "beamers.db"),
 		journal.OriginalDatabase,
 	); err != nil {
-		return result, rollbackUpgrade(journalPath, journal, err)
+		return rollback(err)
 	}
 	if err = advanceUpgradeJournal(journalPath, &journal, upgradeOriginalQuarantined); err != nil {
-		return result, rollbackUpgrade(journalPath, journal, err)
+		return rollback(err)
 	}
 	if err = renameUpgradePath(journal.StagedDatabase, filepath.Join(
 		upgrade.config.DataDir,
 		"beamers.db",
 	)); err != nil {
-		return result, rollbackUpgrade(journalPath, journal, err)
+		return rollback(err)
 	}
 	if err = advanceUpgradeJournal(journalPath, &journal, upgradeInstalled); err != nil {
-		return result, rollbackUpgrade(journalPath, journal, err)
+		return rollback(err)
 	}
 	if err = validateInstalledUpgrade(ctx, upgrade.config, backupPath); err != nil {
-		return result, rollbackUpgrade(journalPath, journal, err)
+		return rollback(err)
 	}
 	if err = advanceUpgradeJournal(journalPath, &journal, upgradeCommitted); err != nil {
-		return result, rollbackUpgrade(journalPath, journal, err)
+		return rollback(err)
 	}
 	if cleanupErr := cleanupCommittedUpgrade(journalPath, journal); cleanupErr != nil {
 		return result, cleanupErr
@@ -541,7 +629,9 @@ func readUpgradeJournal(path string) (upgradeJournal, error) {
 }
 
 // RecoverUpgrade rolls back an interrupted database cutover before startup.
-func RecoverUpgrade(dataDir string) (returnErr error) {
+// When the rollback keeps the failed database, RecoverUpgrade logs its path
+// to logger. The logger can be nil.
+func RecoverUpgrade(dataDir string, logger *slog.Logger) (returnErr error) {
 	absoluteDataDir, err := filepath.Abs(dataDir)
 	if err != nil {
 		return fmt.Errorf("resolve upgrade recovery path: %w", err)
@@ -571,34 +661,113 @@ func RecoverUpgrade(dataDir string) (returnErr error) {
 	if journal.Phase == upgradeCommitted {
 		return cleanupCommittedUpgrade(journalPath, journal)
 	}
-	return rollbackUpgrade(journalPath, journal, nil)
+	failedDatabase, err := rollbackUpgrade(journalPath, journal, nil)
+	logKeptFailedDatabase(logger, failedDatabase)
+	return err
 }
 
-func rollbackUpgrade(path string, journal upgradeJournal, cause error) error {
-	databasePath := filepath.Join(journal.DataDir, "beamers.db")
-	originalExists, err := upgradePathExists(journal.OriginalDatabase)
-	if err != nil {
-		return errors.Join(cause, err)
+// logKeptFailedDatabase warns where a rollback kept the failed database. It
+// logs only the path.
+func logKeptFailedDatabase(logger *slog.Logger, path string) {
+	if logger == nil || path == "" {
+		return
 	}
-	databaseExists, err := upgradePathExists(databasePath)
-	if err != nil {
-		return errors.Join(cause, err)
+	logger.Warn(
+		"upgrade rollback kept the failed database for inspection",
+		slog.String("component", "upgrade"),
+		slog.String("path", path),
+	)
+}
+
+// rollbackUpgrade puts the original database back and removes the state of
+// the cutover. A database that the cutover installed moves to the failed
+// database path in the quarantine root, which stays for inspection.
+// rollbackUpgrade returns that path when the failed database exists, also
+// together with an error, or an empty path when it kept no failed database.
+func rollbackUpgrade(path string, journal upgradeJournal, cause error) (string, error) {
+	restoreErr := restoreOriginalUpgradeDatabase(journal)
+	failedKept, err := upgradePathExists(journal.FailedDatabase)
+	var failedDatabase string
+	if err == nil && failedKept {
+		failedDatabase = journal.FailedDatabase
 	}
-	if originalExists {
-		if databaseExists {
-			if err = renameUpgradePath(databasePath, journal.FailedDatabase); err != nil {
-				return errors.Join(cause, err)
-			}
-		}
-		if err = renameUpgradePath(journal.OriginalDatabase, databasePath); err != nil {
-			return errors.Join(cause, err)
-		}
+	if restoreErr != nil || err != nil {
+		return failedDatabase, errors.Join(cause, restoreErr, err)
 	}
-	cleanupErr := errors.Join(os.RemoveAll(journal.StagingRoot), os.Remove(path))
+	var quarantineErr error
+	if failedDatabase == "" {
+		quarantineErr = removeEmptyUpgradeQuarantine(journal)
+	}
+	cleanupErr := errors.Join(
+		os.RemoveAll(journal.StagingRoot),
+		quarantineErr,
+		os.Remove(path),
+	)
 	if syncErr := syncUpgradeDirectory(filepath.Dir(path)); syncErr != nil {
 		cleanupErr = errors.Join(cleanupErr, syncErr)
 	}
-	return errors.Join(cause, cleanupErr)
+	return failedDatabase, errors.Join(cause, cleanupErr)
+}
+
+// restoreOriginalUpgradeDatabase moves an installed database to the failed
+// database path, and then moves the original database back into place.
+func restoreOriginalUpgradeDatabase(journal upgradeJournal) error {
+	databasePath := filepath.Join(journal.DataDir, "beamers.db")
+	originalExists, err := upgradePathExists(journal.OriginalDatabase)
+	if err != nil || !originalExists {
+		return err
+	}
+	databaseExists, err := upgradePathExists(databasePath)
+	if err != nil {
+		return err
+	}
+	if databaseExists {
+		if renameErr := renameUpgradePath(databasePath, journal.FailedDatabase); renameErr != nil {
+			return renameErr
+		}
+	}
+	return renameUpgradePath(journal.OriginalDatabase, databasePath)
+}
+
+// removeEmptyUpgradeQuarantine removes the quarantine root after a rollback
+// that put the original database back and kept no failed database. It
+// refuses a root that does not have the layout that Apply makes, and a
+// root that is not a directory, such as a file or a symbolic link. It
+// removes the root only when it is empty, so it never removes a database.
+func removeEmptyUpgradeQuarantine(journal upgradeJournal) error {
+	if journal.QuarantineRoot == "" {
+		return nil
+	}
+	if !ownedUpgradeQuarantine(journal) {
+		return errors.New("upgrade quarantine does not have the layout of an upgrade")
+	}
+	found, err := os.Lstat(journal.QuarantineRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect upgrade quarantine: %w", err)
+	}
+	if !found.IsDir() {
+		return errors.New("upgrade quarantine is not a directory")
+	}
+	if err = os.Remove(journal.QuarantineRoot); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove upgrade quarantine: %w", err)
+	}
+	return nil
+}
+
+// ownedUpgradeQuarantine reports whether the quarantine root of journal has
+// the layout that Apply makes: a reserved directory next to the data
+// directory that holds the original and the failed database paths.
+func ownedUpgradeQuarantine(journal upgradeJournal) bool {
+	root := journal.QuarantineRoot
+	prefix := "." + filepath.Base(journal.DataDir) + ".beamers-upgrade-quarantine-"
+	name := filepath.Base(root)
+	return filepath.Dir(root) == filepath.Dir(journal.DataDir) &&
+		strings.HasPrefix(name, prefix) && len(name) > len(prefix) &&
+		journal.OriginalDatabase == filepath.Join(root, "original.db") &&
+		journal.FailedDatabase == filepath.Join(root, "failed.db")
 }
 
 func cleanupCommittedUpgrade(path string, journal upgradeJournal) error {

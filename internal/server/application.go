@@ -514,11 +514,10 @@ func (application *application) applyPreparedUpgrade(
 	backupSections := application.closeBackupGateLocked()
 	application.mu.Unlock()
 	if !waitClosed(ctx, backupSections) {
-		application.mu.Lock()
-		application.upgrade = upgrade
-		application.upgradeApplying = false
-		application.mu.Unlock()
-		return operations.UpgradeResult{}, context.Cause(ctx)
+		return operations.UpgradeResult{}, errors.Join(
+			context.Cause(ctx),
+			application.returnPreparedUpgrade(upgrade),
+		)
 	}
 
 	// The upgrade can release the installation lock, on a failure and when
@@ -526,6 +525,14 @@ func (application *application) applyPreparedUpgrade(
 	// upgrade starts it again.
 	application.closeHostSocket()
 	result, err := applyUpgrade(ctx, upgrade, approval)
+	// Log here, so that the HTTP apply and the automatic upgrade both
+	// report a failed database that the rollback kept.
+	logFailedDatabaseKept(ctx, application.config.Logger, result)
+	if errors.Is(err, operations.ErrUpgradeNotStarted) {
+		// The upgrade kept the installation lock and changed nothing, so
+		// the application holds the prepared upgrade again.
+		return result, errors.Join(err, application.returnPreparedUpgrade(upgrade))
+	}
 	if err != nil {
 		application.mu.Lock()
 		application.upgradeApplying = false
@@ -569,6 +576,21 @@ func (application *application) applyPreparedUpgrade(
 	// scheduler starts here.
 	application.startScheduledBackup() //nolint:contextcheck // The scheduled Backup follows the application, not the upgrade request.
 	return result, nil
+}
+
+// returnPreparedUpgrade gives a prepared upgrade back to the application
+// after an apply that did not start. After a shutdown starts, this function
+// closes the upgrade, because the shutdown can have read the field already.
+func (application *application) returnPreparedUpgrade(upgrade *operations.Upgrade) error {
+	application.mu.Lock()
+	application.upgradeApplying = false
+	if !application.closing {
+		application.upgrade = upgrade
+		application.mu.Unlock()
+		return nil
+	}
+	application.mu.Unlock()
+	return upgrade.Close()
 }
 
 // Close stops the application inside one shutdown budget of its own. A

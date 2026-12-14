@@ -185,3 +185,17 @@ func logAuthorityOmitted(ctx context.Context, logger *slog.Logger, result operat
 		slog.String("reason", result.AuthorityOmitted),
 	)
 }
+
+// logFailedDatabaseKept warns when the rollback of a failed upgrade kept
+// the failed database for inspection. It logs only the path.
+func logFailedDatabaseKept(ctx context.Context, logger *slog.Logger, result operations.UpgradeResult) {
+	if result.FailedDatabase == "" {
+		return
+	}
+	logger.WarnContext(
+		ctx,
+		"upgrade rollback kept the failed database for inspection",
+		slog.String("component", "upgrade"),
+		slog.String("path", result.FailedDatabase),
+	)
+}

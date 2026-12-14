@@ -1,8 +1,10 @@
 package operations
 
 import (
+	"bytes"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -121,8 +123,8 @@ func requireAbsent(t *testing.T, path, description string) {
 
 // TestOpenInstallationRecoversAnInterruptedUpgrade guards that the open of
 // an installation rolls back a cutover that did not commit, keeps the
-// failed database for inspection, and finishes the cleanup of a committed
-// cutover.
+// failed database for inspection, removes an empty quarantine root, and
+// finishes the cleanup of a committed cutover.
 func TestOpenInstallationRecoversAnInterruptedUpgrade(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -146,7 +148,9 @@ func TestOpenInstallationRecoversAnInterruptedUpgrade(t *testing.T) {
 			requireAbsent(t, stopped.journal.OriginalDatabase, "quarantined original database")
 			switch test.phase {
 			case upgradePrepared, upgradeOriginalQuarantined:
-				// No database was installed, so no failed database is kept.
+				// No database was installed, so no failed database is kept,
+				// and the empty quarantine root is removed.
+				requireAbsent(t, stopped.journal.QuarantineRoot, "quarantine root")
 			case upgradeInstalled:
 				if got := countEvents(t, stopped.journal.FailedDatabase); got != 1 {
 					t.Errorf("Events of the kept failed database = %d, want 1", got)
@@ -155,6 +159,176 @@ func TestOpenInstallationRecoversAnInterruptedUpgrade(t *testing.T) {
 				requireAbsent(t, stopped.journal.QuarantineRoot, "quarantine root")
 			}
 		})
+	}
+}
+
+// TestOpenInstallationLogsAKeptFailedDatabase guards that the recovery at
+// startup logs the path of a failed database that the rollback kept. A
+// rollback that kept no failed database logs nothing.
+func TestOpenInstallationLogsAKeptFailedDatabase(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		phase   upgradePhase
+		wantLog bool
+	}{
+		{phase: upgradePrepared, wantLog: false},
+		{phase: upgradeInstalled, wantLog: true},
+	} {
+		t.Run(string(test.phase), func(t *testing.T) {
+			t.Parallel()
+			stopped := stopUpgradeCutover(t, test.phase)
+			var logs bytes.Buffer
+			installation, err := OpenInstallationWithConfig(t.Context(), OpenConfig{
+				DataDir: stopped.dataDir,
+				Logger:  slog.New(slog.NewTextHandler(&logs, nil)),
+			})
+			if err != nil {
+				t.Fatalf("open installation: %v", err)
+			}
+			startupErr := installation.StartupError()
+			if closeErr := installation.Close(); closeErr != nil {
+				t.Fatalf("close installation: %v", closeErr)
+			}
+			if startupErr != nil {
+				t.Fatalf("startup error after the recovery: %v", startupErr)
+			}
+			logged := strings.Contains(logs.String(), "kept the failed database") &&
+				strings.Contains(logs.String(), stopped.journal.FailedDatabase)
+			if logged != test.wantLog {
+				t.Errorf("recovery log = %q, want the failed database logged: %t", logs.String(), test.wantLog)
+			}
+		})
+	}
+}
+
+// TestUpgradeRollbackRemovesOnlyAnOwnedQuarantineDirectory guards that a
+// rollback removes the quarantine root only when the root is a directory
+// with the layout that Apply makes. A journal that names a file, a
+// symbolic link, or a directory with another name keeps that path, and the
+// recovery reports an error.
+func TestUpgradeRollbackRemovesOnlyAnOwnedQuarantineDirectory(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		// replace makes the named quarantine root and returns the paths
+		// that must stay.
+		replace func(t *testing.T, journal *upgradeJournal) []string
+		want    string
+	}{
+		{
+			name: "file",
+			replace: func(t *testing.T, journal *upgradeJournal) []string {
+				t.Helper()
+				replaceQuarantineRoot(t, journal.QuarantineRoot)
+				if err := os.WriteFile(journal.QuarantineRoot, nil, 0o600); err != nil {
+					t.Fatalf("write file: %v", err)
+				}
+				return []string{journal.QuarantineRoot}
+			},
+			want: "not a directory",
+		},
+		{
+			name: "symbolic link",
+			replace: func(t *testing.T, journal *upgradeJournal) []string {
+				t.Helper()
+				replaceQuarantineRoot(t, journal.QuarantineRoot)
+				target := filepath.Join(filepath.Dir(journal.QuarantineRoot), "link-target")
+				if err := os.Mkdir(target, 0o700); err != nil {
+					t.Fatalf("create link target: %v", err)
+				}
+				if err := os.Symlink(target, journal.QuarantineRoot); err != nil {
+					t.Fatalf("create symbolic link: %v", err)
+				}
+				return []string{journal.QuarantineRoot, target}
+			},
+			want: "not a directory",
+		},
+		{
+			name: "directory with another name",
+			replace: func(t *testing.T, journal *upgradeJournal) []string {
+				t.Helper()
+				root := filepath.Join(filepath.Dir(journal.QuarantineRoot), "other-directory")
+				if err := os.Mkdir(root, 0o700); err != nil {
+					t.Fatalf("create directory: %v", err)
+				}
+				journal.QuarantineRoot = root
+				journal.OriginalDatabase = filepath.Join(root, "original.db")
+				journal.FailedDatabase = filepath.Join(root, "failed.db")
+				return []string{root}
+			},
+			want: "layout",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			stopped := stopUpgradeCutover(t, upgradePrepared)
+			journal := stopped.journal
+			kept := test.replace(t, &journal)
+			if err := writeUpgradeJournal(upgradeJournalPath(stopped.dataDir), journal, false); err != nil {
+				t.Fatalf("rewrite upgrade journal: %v", err)
+			}
+			err := RecoverUpgrade(stopped.dataDir, nil)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Errorf("recovery error = %v, want %q", err, test.want)
+			}
+			for _, path := range kept {
+				if _, statErr := os.Lstat(path); statErr != nil {
+					t.Errorf("path that the journal names: %v", statErr)
+				}
+			}
+		})
+	}
+}
+
+// replaceQuarantineRoot removes the empty quarantine root at path, so that
+// a test can put another kind of file there.
+func replaceQuarantineRoot(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("remove quarantine root: %v", err)
+	}
+}
+
+// TestFailedRecoveryReportsTheKeptFailedDatabase guards that a rollback
+// which moved the installed database to the failed database path, and then
+// cannot put the original database back, still reports the failed
+// database. The original database is in a directory without write
+// permission, so its rename fails.
+func TestFailedRecoveryReportsTheKeptFailedDatabase(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("the superuser ignores directory permissions")
+	}
+	stopped := stopUpgradeCutover(t, upgradeInstalled)
+	blocked := filepath.Join(filepath.Dir(stopped.dataDir), ".installation.blocked")
+	if err := os.Mkdir(blocked, 0o700); err != nil {
+		t.Fatalf("create blocked directory: %v", err)
+	}
+	journal := stopped.journal
+	original := filepath.Join(blocked, "original.db")
+	if err := os.Rename(journal.OriginalDatabase, original); err != nil {
+		t.Fatalf("move original database: %v", err)
+	}
+	journal.OriginalDatabase = original
+	if err := writeUpgradeJournal(upgradeJournalPath(stopped.dataDir), journal, false); err != nil {
+		t.Fatalf("rewrite upgrade journal: %v", err)
+	}
+	if err := os.Chmod(blocked, 0o500); err != nil {
+		t.Fatalf("protect blocked directory: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(blocked, 0o700) })
+
+	var logs bytes.Buffer
+	err := RecoverUpgrade(stopped.dataDir, slog.New(slog.NewTextHandler(&logs, nil)))
+	if err == nil {
+		t.Fatal("recovery that cannot put the original database back succeeded")
+	}
+	if _, statErr := os.Stat(journal.FailedDatabase); statErr != nil {
+		t.Fatalf("failed database: %v", statErr)
+	}
+	if !strings.Contains(logs.String(), "kept the failed database") ||
+		!strings.Contains(logs.String(), journal.FailedDatabase) {
+		t.Errorf("recovery log = %q, want the path of the failed database", logs.String())
 	}
 }
 

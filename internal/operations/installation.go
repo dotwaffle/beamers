@@ -295,7 +295,7 @@ func OpenInstallationWithConfig(
 				fmt.Errorf("recover interrupted Restore: %w", err),
 			)}, nil
 		}
-		if err := RecoverUpgrade(config.DataDir); err != nil {
+		if err := RecoverUpgrade(config.DataDir, config.Logger); err != nil {
 			return &Installation{storage: store.RecoverySQLite(
 				fmt.Errorf("recover interrupted upgrade: %w", err),
 			)}, nil

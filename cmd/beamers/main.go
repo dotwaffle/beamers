@@ -223,6 +223,7 @@ func runUpgradePreview(
 	}
 	upgrade, err := operations.PrepareUpgrade(ctx, operations.OpenConfig{
 		DataDir: *dataDir, AttachmentsDir: *attachmentsDir,
+		Logger: upgradeWarningLogger(stderr),
 	})
 	if err != nil {
 		return err
@@ -233,11 +234,17 @@ func runUpgradePreview(
 	return json.NewEncoder(stdout).Encode(upgrade.Plan())
 }
 
+// upgradeWarningLogger writes warnings to stderr. The recovery of an
+// interrupted upgrade uses it to report a failed database that it kept.
+func upgradeWarningLogger(stderr io.Writer) *slog.Logger {
+	return slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+}
+
 func runUpgradeApply(
 	ctx context.Context,
 	args []string,
 	stdout, stderr io.Writer,
-) error {
+) (returnErr error) {
 	flags := flag.NewFlagSet("upgrade apply", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	dataDir := flags.String("data-dir", "", "installation data directory")
@@ -275,10 +282,15 @@ func runUpgradeApply(
 	}
 	upgrade, err := operations.PrepareUpgrade(ctx, operations.OpenConfig{
 		DataDir: *dataDir, AttachmentsDir: *attachmentsDir,
+		Logger: upgradeWarningLogger(stderr),
 	})
 	if err != nil {
 		return err
 	}
+	// Apply keeps the upgrade prepared when it refuses before it starts.
+	defer func() {
+		returnErr = errors.Join(returnErr, upgrade.Close())
+	}()
 	if upgrade.Plan().RequiresApproval {
 		_, _ = fmt.Fprintln(
 			stderr,
@@ -306,6 +318,13 @@ func runUpgradeApply(
 				stderr,
 				"rollback Backup preserved at %s\n",
 				result.BackupPath,
+			)
+		}
+		if result.FailedDatabase != "" {
+			_, _ = fmt.Fprintf(
+				stderr,
+				"failed database kept for inspection at %s\n",
+				result.FailedDatabase,
 			)
 		}
 		return err
