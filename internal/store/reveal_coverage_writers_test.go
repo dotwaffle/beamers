@@ -74,6 +74,13 @@ var revealCoverageWriters = map[string][]string{
 	"LocationPublishedVersion.Delete":      nil,
 	"LocationPublishedVersion.DeleteOne":   nil,
 	"LocationPublishedVersion.DeleteOneID": nil,
+	// The inverse edges, from a Location or a Lane to the Published Session
+	// versions.
+	"AddSessionPublishedVersionIDs":    nil,
+	"AddSessionPublishedVersions":      nil,
+	"RemoveSessionPublishedVersionIDs": nil,
+	"RemoveSessionPublishedVersions":   nil,
+	"ClearSessionPublishedVersions":    nil,
 	// The Prizegiving lock and the Active Event.
 	"SetLocked":                {"ResultsTx.LockPrizegivingPlan"},
 	"SetNillableLocked":        nil,
