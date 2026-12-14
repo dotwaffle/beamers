@@ -455,3 +455,40 @@ func TestFederationCheckDeniesAnUnseenClientWhenFull(t *testing.T) {
 		t.Fatal("check denied a seen key below its limit")
 	}
 }
+
+// TestFederationStaleProofCountsAsARejection proves that a proof that the
+// authentication layer refuses as not fresh counts.
+func TestFederationStaleProofCountsAsARejection(t *testing.T) {
+	t.Parallel()
+	provider := newStubFederationProvider("alpha", "https://alpha.example")
+	server := newFederationTestServer(t, provider)
+	authentication := server.installation.Authentication()
+	target, _, err := authentication.Federation().FederatedSignIn(t.Context(), auth.FederatedSignInInput{
+		Provider: "alpha", Issuer: provider.issuer, Subject: "target", DisplayName: "Target Person",
+		AllowAccountCreation: true, Purpose: auth.PublicSession,
+	})
+	if err != nil {
+		t.Fatalf("create target Account: %v", err)
+	}
+	if _, err = authentication.Federation().LinkFederatedIdentity(
+		t.Context(), server.administrator.Account, "alpha", provider.issuer, "administrator", "link-stale-proof",
+	); err != nil {
+		t.Fatalf("link Administrator: %v", err)
+	}
+	// An identity of an issuer other than SceneID without a time of
+	// authentication is not a fresh proof.
+	provider.setFinish(func(federation.Callback, federation.Flow) (federation.Identity, error) {
+		return federation.Identity{Issuer: provider.issuer, Subject: "administrator"}, nil
+	})
+	signedIn, csrf := signedInFederationClient(t, server.url, server.administrator.Token)
+	requireRejectionsBlock(t, server, provider, func() int {
+		_, state := beginFederation(t, signedIn, server.url, "alpha", url.Values{
+			"mode": {"proof"}, "csrf_token": {csrf},
+			"change": {"grant"}, "account_id": {strconv.Itoa(target.Account.ID)},
+		})
+		return finishFederation(t, signedIn, server.url, "alpha", state, nil).StatusCode
+	}, http.StatusUnauthorized)
+	if authentication.Proofs().HasFreshProof(server.administrator.Token, auth.AuthorityGrant, target.Account.ID) {
+		t.Fatal("a stale proof was recorded")
+	}
+}

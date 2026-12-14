@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/dotwaffle/beamers/internal/federation"
 )
 
 // ErrFreshProofRequired means the Administrator did not authenticate again
@@ -13,6 +15,10 @@ var ErrFreshProofRequired = errors.New("fresh authentication required")
 
 // proofTTL is how long a fresh proof can wait for its action.
 const proofTTL = 5 * time.Minute
+
+// maxAuthTimeSkew is how far in the future a provider's time of
+// authentication can be, for the difference between two clocks.
+const maxAuthTimeSkew = 60 * time.Second
 
 // maxProofs is the most fresh proofs that the service keeps. A new proof
 // replaces the proof that expires first when the service holds this many.
@@ -44,9 +50,23 @@ func newProofKey(sessionToken string, change AuthorityChange, accountID int) pro
 // recordProof stores a fresh proof. The proofs live in process memory, so a
 // restart, a Restore or an upgrade discards them.
 func (service *Service) recordProof(key proofKey) {
+	service.recordProofUntil(key, func(now time.Time) (time.Time, bool) { return now.Add(proofTTL), true })
+}
+
+// recordProofUntil stores a fresh proof that expires at the time that
+// expiry returns for the current time. It stores nothing and reports false
+// when expiry refuses the proof.
+func (service *Service) recordProofUntil(
+	key proofKey,
+	expiry func(now time.Time) (time.Time, bool),
+) bool {
 	service.proofMu.Lock()
 	defer service.proofMu.Unlock()
 	now := service.now().UTC()
+	expiresAt, valid := expiry(now)
+	if !valid {
+		return false
+	}
 	var oldest proofKey
 	var oldestExpiry time.Time
 	for found, expiresAt := range service.proofs {
@@ -61,7 +81,8 @@ func (service *Service) recordProof(key proofKey) {
 	if _, replaces := service.proofs[key]; !replaces && len(service.proofs) >= maxProofs {
 		delete(service.proofs, oldest)
 	}
-	service.proofs[key] = now.Add(proofTTL)
+	service.proofs[key] = expiresAt
+	return true
 }
 
 // takeProof consumes a fresh proof. A proof works one time.
@@ -108,9 +129,17 @@ func (view ProofsService) ProveWithPassword(
 // issuer and the subject must already be an active Federated Identity of the
 // Administrator. It creates no session, no Account and no link.
 //
-// The provider gives no time of authentication, so this proves that the
-// browser has a live session at the provider, and not that the person entered
-// a credential again. ADR 0066 states this limit.
+// authTime is the time at which the person entered a credential at the
+// provider. The proof then expires at the earlier of now plus the proof
+// lifetime and authTime plus the proof lifetime. A time more than one minute
+// in the future, or a proof that has already expired, is refused with
+// ErrFreshProofRequired.
+//
+// A zero authTime is accepted only for the SceneID issuer, which gives no
+// time of authentication. That proves that the browser has a live session
+// at the provider, and not that the person entered a credential again. ADR
+// 0066 states this limit. For another issuer, a zero authTime is refused
+// with ErrFreshProofRequired.
 func (view ProofsService) ProveWithFederatedIdentity(
 	ctx context.Context,
 	actor Account,
@@ -119,6 +148,7 @@ func (view ProofsService) ProveWithFederatedIdentity(
 	accountID int,
 	issuer string,
 	subject string,
+	authTime time.Time,
 ) error {
 	if !actor.Administrator {
 		return ErrAdministratorRequired
@@ -131,10 +161,37 @@ func (view ProofsService) ProveWithFederatedIdentity(
 		return err
 	}
 	for _, identity := range identities {
-		if !identity.Revoked && identity.Issuer == issuer && identity.Subject == subject {
+		if identity.Revoked || identity.Issuer != issuer || identity.Subject != subject {
+			continue
+		}
+		if authTime.IsZero() {
+			if issuer != federation.SceneIDIssuer {
+				return ErrFreshProofRequired
+			}
 			view.s.recordProof(newProofKey(sessionToken, change, accountID))
 			return nil
 		}
+		return view.recordAuthTimeProof(newProofKey(sessionToken, change, accountID), authTime.UTC())
 	}
 	return ErrAuthenticationFailed
+}
+
+// recordAuthTimeProof records a proof whose freshness follows the time of
+// authentication at the provider. The clock is read under the lock of the
+// proofs, as it is when a proof is consumed.
+func (view ProofsService) recordAuthTimeProof(key proofKey, authTime time.Time) error {
+	recorded := view.s.recordProofUntil(key, func(now time.Time) (time.Time, bool) {
+		expiresAt := now.Add(proofTTL)
+		if fromAuthTime := authTime.Add(proofTTL); fromAuthTime.Before(expiresAt) {
+			expiresAt = fromAuthTime
+		}
+		if authTime.After(now.Add(maxAuthTimeSkew)) || !expiresAt.After(now) {
+			return time.Time{}, false
+		}
+		return expiresAt, true
+	})
+	if !recorded {
+		return ErrFreshProofRequired
+	}
+	return nil
 }

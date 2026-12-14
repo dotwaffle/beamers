@@ -478,11 +478,14 @@ func (handlers *federationHandlers) finishProof(
 	}
 	err = handlers.authentication.Proofs().ProveWithFederatedIdentity(
 		request.Context(), actor, cookie.Value, flow.proof.change, flow.proof.accountID,
-		identity.Issuer, identity.Subject,
+		identity.Issuer, identity.Subject, identity.AuthTime,
 	)
 	switch {
 	case errors.Is(err, auth.ErrAdministratorRequired):
 		http.Error(response, "Administrator authority required", http.StatusForbidden)
+		return outcomeRejected
+	case errors.Is(err, auth.ErrFreshProofRequired):
+		http.Error(response, provider.Public().Label+" did not confirm a recent sign-in. Try again.", http.StatusUnauthorized)
 		return outcomeRejected
 	case errors.Is(err, auth.ErrAuthenticationFailed):
 		http.Error(response, "This "+provider.Public().Label+" identity is not linked to your Account", http.StatusUnauthorized)
