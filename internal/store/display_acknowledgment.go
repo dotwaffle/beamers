@@ -47,6 +47,15 @@ type DisplayAcknowledgment struct {
 // Any other acknowledgment records only the clock health and the renderer
 // flag, and keeps the applied state and AppliedAt. The authenticated Display
 // must be applied.DisplayID.
+//
+// The acknowledgment commits in a batch with the acknowledgments of other
+// Displays (see acknowledgmentBatcher), and the call returns after that
+// batch committed. A refusal fails only this acknowledgment. A nil result
+// means that the acknowledgment is durable. When ctx ends before a batch
+// takes the acknowledgment, the call returns the error of ctx and nothing is
+// stored. Once a batch has taken it, the call returns the outcome of that
+// batch, also after ctx ends, so that the caller advances its ledger exactly
+// when the store recorded the acknowledgment.
 func (view DisplaysReader) RecordDisplayFrameAcknowledgment(
 	ctx context.Context,
 	credentialHash string,
@@ -56,10 +65,34 @@ func (view DisplaysReader) RecordDisplayFrameAcknowledgment(
 	if err := requireActor(ctx, "SQLite.RecordDisplayFrameAcknowledgment"); err != nil {
 		return err
 	}
-	_, err := withTx(ctx, view.s.client, "Display frame acknowledgment", func(transaction *ent.Tx) (struct{}, error) {
-		return struct{}{}, recordDisplayFrameAcknowledgment(ctx, transaction, credentialHash, applied, fresh)
-	})
-	return err
+	if err := ctx.Err(); err != nil {
+		return opaqueError("record Display frame acknowledgment", err)
+	}
+	// The statements keep the actor and the trace of the request, but a
+	// cancel must not interrupt a statement in a shared transaction.
+	recordCtx := context.WithoutCancel(ctx)
+	item := &pendingAcknowledgment{
+		apply: func(transaction *ent.Tx) error {
+			return recordDisplayFrameAcknowledgment(recordCtx, transaction, credentialHash, applied, fresh)
+		},
+		result: make(chan error, 1),
+	}
+	// The batch transaction outlives this request, so it does not take ctx.
+	//nolint:contextcheck // A cancel of one request must not roll back a batch.
+	if err := view.s.enqueueAcknowledgment(item); err != nil {
+		return err
+	}
+	select {
+	case err := <-item.result:
+		return err
+	case <-ctx.Done():
+		if view.s.abandonAcknowledgment(item) {
+			return opaqueError("record Display frame acknowledgment", ctx.Err())
+		}
+		// A batch has taken the acknowledgment. Its outcome comes after at
+		// most that one batch.
+		return <-item.result
+	}
 }
 
 func recordDisplayFrameAcknowledgment(

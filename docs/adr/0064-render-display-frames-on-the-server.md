@@ -93,3 +93,12 @@ The stored acknowledgment and the content boundary in memory are not published o
 The next read of the Crew list corrects it.
 The client keeps at most one acknowledgment request in flight, aborts it after 5 seconds, and sends only the newest waiting proof after it.
 It reports a clock offset beyond 24 hours as 24 hours, so the acknowledgment records and Crew sees the excessive skew.
+
+Acknowledgments of different Displays commit together, so many acknowledgments cost one fsync.
+An acknowledgment that arrives while no batch commits starts a batch at once.
+The acknowledgments that arrive during a commit join the next batch.
+One writer transaction holds at most 64 acknowledgments.
+Each acknowledgment runs in its own savepoint, so a refused acknowledgment does not fail the others of its batch.
+The server answers 204 only after the batch of the acknowledgment committed, so an acknowledgment with status 204 is durable.
+A request that ends before its acknowledgment joins a batch gets an error, and nothing is stored.
+Once the acknowledgment is in a batch, the request gets the outcome of the batch, so the acknowledgment ledger advances exactly when the store recorded the frame.

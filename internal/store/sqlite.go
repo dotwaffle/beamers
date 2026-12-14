@@ -59,6 +59,8 @@ type SQLite struct {
 	displayRundownKey    displayRundownCacheKey
 	displayRundown       displayRundownState
 	displayRundownCached bool
+
+	acknowledgments acknowledgmentBatcher
 }
 
 // Initialize creates a new installation and atomically installs its committed
@@ -310,6 +312,9 @@ func (installation *SQLite) Close() error {
 	if installation == nil {
 		return nil
 	}
+	// The Restore swaps the database file after Close, so no batch may
+	// still write then.
+	installation.closeAcknowledgments()
 	var databaseErr error
 	var metricsErr error
 	for _, registration := range installation.dbMetrics {

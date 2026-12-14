@@ -507,6 +507,13 @@ Every state-changing command follows one transaction pipeline:
 5. Commit resulting state, Command Receipt, Audit Entry, and any outbox record atomically.
 6. Notify live consumers only after commit.
 
+All writes use one writer connection.
+Read-only loads use a pool of read-only connections, so they do not wait for the writer.
+The session lookup of each authenticated request is such a load.
+A revocation commits on the writer before its command returns, and in WAL mode a read that starts after a commit sees that commit.
+So a revoked session does not authenticate in a request that starts after the revocation returned.
+One read transaction gives each lookup one snapshot, so a lookup never mixes a session with the Account state of a later commit.
+
 Audit Entries are append-only at the application level and retained for the installation lifetime.
 They identify actors, targets, actions, and outcomes but exclude credentials, secrets, and Attachment contents.
 Disabled Accounts retain stable historical identity for audit and event history while private personal data is detached.
