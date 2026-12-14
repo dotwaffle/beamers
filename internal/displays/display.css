@@ -570,8 +570,8 @@ body {
 
 /* Lanes in one Location share it, so during an overrun more than one Session
  * there can be Live. The Stage Timer Region then holds one block for each,
- * side by side on a Stage Timer View and stacked in the narrower Crew Overview
- * Region. A block that has no room for its minimum width wraps to a new row.
+ * side by side. A block that has no room for its minimum width wraps to a
+ * new row.
  * The clock shrinks with the number of blocks, but never below 2.5rem, which
  * is above the minimum of every step of the type scale. The Lane name tells
  * the blocks apart, so it is a heading step, not a caption. Each block holds
@@ -599,14 +599,18 @@ body {
 .display-stage-timers [data-stage-timer-clock] {
 	font-size: clamp(2.5rem, calc(22vw / var(--display-timer-count, 2)), 14rem);
 }
+/* The Crew Overview Region is narrower, so its blocks have a smaller minimum
+ * width and clock. They sit side by side: stacked, each block had less
+ * height than its lines, and Chromium then sized the title and Lane name to
+ * no height. */
 .display-layout-crew-overview .display-stage-timers {
-	grid-template-columns: minmax(0, 1fr);
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
 }
 .display-layout-crew-overview .display-stage-timers [data-stage-timer-clock] {
-	font-size: clamp(2.5rem, calc(12vw / var(--display-timer-count, 2)), 8rem);
+	font-size: clamp(2.5rem, calc(9vw / var(--display-timer-count, 2)), 8rem);
 }
-/* On Crew Overview the stacked blocks and the Now card of each Live Session
- * share the height of the View. So the View is held to the viewport, and
+/* On Crew Overview the blocks and the Now card of each Live Session share
+ * the height of the View. So the View is held to the viewport, and
  * each block and card is compact. Without the bound, the grid grew past the
  * viewport and the second block was off the screen. A block keeps its title,
  * Lane name, direction, clock, emphasis label, notice, and progress. A card
@@ -866,14 +870,12 @@ html[data-connection="connected"] #display-connection {
 }
 
 /* On a narrower panel, Crew Overview stacks its Regions in full-width rows.
- * The Stage Timer blocks then sit side by side again, and the Now / Next
- * cards share the row in columns. */
+ * The Now / Next cards then share their row in columns. The Stage Timer and
+ * Now / Next rows keep at least the height of their content, and the
+ * rotating Schedule gets what remains. */
 @media (max-aspect-ratio: 8/5) {
 	.display-layout-crew-overview:has(.display-stage-timers) {
-		grid-template-rows: auto minmax(0, 3fr) minmax(0, 2fr) minmax(0, 1fr);
-	}
-	.display-layout-crew-overview .display-stage-timers {
-		grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+		grid-template-rows: auto minmax(min-content, 3fr) minmax(min-content, 2fr) minmax(0, 1fr);
 	}
 	.display-layout-crew-overview .display-region[data-widget="now-next"]:has([data-slot="now"] ~ [data-slot="now"]) {
 		display: grid;

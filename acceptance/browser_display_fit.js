@@ -55,20 +55,32 @@
     });
   };
   // Each block and card must also hold its own content, so that one does
-  // not cover the next.
+  // not cover the next. A line of text that the layout sizes to no height
+  // is also lost.
   const contain = (name, selector) => {
     page.querySelectorAll(selector).forEach((holder, index) => {
       const outer = holder.getBoundingClientRect();
       for (const child of holder.children) {
         const bounds = child.getBoundingClientRect();
+        if (view.getComputedStyle(child).display !== "none" && child.textContent.trim() !== "" &&
+          (bounds.width === 0 || bounds.height === 0)) {
+          problems.push(
+            `${name} ${index + 1} sizes its ${child.localName} "${child.textContent.slice(0, 20)}" to nothing`,
+          );
+          continue;
+        }
         if (bounds.width > 0 && bounds.height > 0 && !inside(bounds, outer)) {
-          problems.push(`${name} ${index + 1} does not hold its ${child.localName}`);
+          problems.push(
+            `${name} ${index + 1} at ${Math.round(outer.top)}-${Math.round(outer.bottom)} ` +
+            `does not hold its ${child.localName} "${child.textContent.slice(0, 20)}" ` +
+            `at ${Math.round(bounds.top)}-${Math.round(bounds.bottom)}`,
+          );
         }
       }
     });
   };
   contain("Stage Timer", 'section[data-widget="stage-timer"]');
-  contain("Now / Next card", "article[data-slot]");
+  contain("Now / Next card", '[data-widget="now-next"] article[data-slot]');
   check("clock", "[data-stage-timer-clock]", 2);
   check("Now card", 'article[data-slot="now"]', 2);
   check("Next card", 'article[data-slot="next"]', 1);
