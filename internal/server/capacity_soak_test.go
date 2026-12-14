@@ -2785,15 +2785,15 @@ func verifyCapacityWarning(
 		t.Fatalf("capacity count after accepted Entry = %+v, before %+v", after, before)
 	}
 	response := httptest.NewRecorder()
-	application.ServeHTTP(
-		response,
-		httptest.NewRequestWithContext(
-			t.Context(),
-			http.MethodGet,
-			"/diagnostics",
-			http.NoBody,
-		),
+	request := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodGet,
+		"/diagnostics",
+		http.NoBody,
 	)
+	// Local diagnostics answer only a direct client on this host.
+	request.RemoteAddr = "127.0.0.1:1"
+	application.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
 		t.Fatalf("capacity diagnostics status = %d", response.Code)
 	}
