@@ -139,10 +139,7 @@ func TestResultsPublicationAppendIsImmutableAndRevisionChecked(t *testing.T) {
 }
 
 func TestEventResultsPublicationRejectsNonMonotonicAppend(t *testing.T) {
-	client := openEntTestClient(t)
-	installation := &SQLite{client: client}
-	event := createSchemaTestEvent(t, client)
-	ctx := hostMaintenanceContext(t.Context())
+	t.Parallel()
 	now := time.Date(2026, 8, 21, 14, 0, 0, 0, time.UTC)
 	competition := PrizegivingResultItemRef{
 		Kind: "CompetitionResults", CompetitionSessionID: 17, DisplayOrder: 1,
@@ -150,23 +147,18 @@ func TestEventResultsPublicationRejectsNonMonotonicAppend(t *testing.T) {
 	award := PrizegivingResultItemRef{
 		Kind: "EventAward", AwardKey: "community", DisplayOrder: 2,
 	}
-	base := AppendResultsPublicationParams{
-		EventID: event.ID, Scope: ResultsPublicationEvent,
-		ScopeSessionID: event.ID, ExpectedRevision: 0,
-		Policy: ResultsPublicationStandalonePolicy,
-		Status: ResultsPublicationFinal,
-		Items:  []PrizegivingResultItemRef{competition, award},
-		Lock: PrizegivingPreflightLock{
-			PublicationOrder: []PrizegivingResultItemRef{competition, award},
-		},
-		Now: now,
-	}
-	transaction := beginCommand(t, installation, ctx)
-	if _, err := transaction.Results().AppendResultsPublication(ctx, base); err != nil {
-		t.Fatalf("append Event Results Publication: %v", err)
-	}
-	if err := transaction.Commit(); err != nil {
-		t.Fatalf("commit Event Results Publication: %v", err)
+	base := func(eventID int) AppendResultsPublicationParams {
+		return AppendResultsPublicationParams{
+			EventID: eventID, Scope: ResultsPublicationEvent,
+			ScopeSessionID: eventID, ExpectedRevision: 0,
+			Policy: ResultsPublicationStandalonePolicy,
+			Status: ResultsPublicationFinal,
+			Items:  []PrizegivingResultItemRef{competition, award},
+			Lock: PrizegivingPreflightLock{
+				PublicationOrder: []PrizegivingResultItemRef{competition, award},
+			},
+			Now: now,
+		}
 	}
 	tests := []struct {
 		name   string
@@ -196,7 +188,19 @@ func TestEventResultsPublicationRejectsNonMonotonicAppend(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			params := base
+			t.Parallel()
+			client := openEntTestClient(t)
+			installation := &SQLite{client: client}
+			event := createSchemaTestEvent(t, client)
+			ctx := hostMaintenanceContext(t.Context())
+			transaction := beginCommand(t, installation, ctx)
+			if _, err := transaction.Results().AppendResultsPublication(ctx, base(event.ID)); err != nil {
+				t.Fatalf("append Event Results Publication: %v", err)
+			}
+			if err := transaction.Commit(); err != nil {
+				t.Fatalf("commit Event Results Publication: %v", err)
+			}
+			params := base(event.ID)
 			params.ExpectedRevision = 1
 			params.Now = now.Add(time.Second)
 			test.change(&params)

@@ -65,6 +65,7 @@ func prospectRules(t *testing.T, params EditDraftParams) []string {
 // the Sessions that an edit makes. The domain layer refuses many of these
 // inputs first, so the store check is tested without it.
 func TestSessionDraftProspectsApplyTheRules(t *testing.T) {
+	t.Parallel()
 	noLane := validSessionCreate()
 	noLane.Lanes = nil
 	explicit := validSessionCreate()
@@ -104,6 +105,7 @@ func TestSessionDraftProspectsApplyTheRules(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			got := prospectRules(t, test.params)
 			if len(got) != len(test.want) {
 				t.Fatalf("prospect rules = %q, want %q", got, test.want)
@@ -158,12 +160,14 @@ func historyChange(id int, factKey, before string) *ent.DraftChange {
 // restores every selected change in ID order, as the writes do, including
 // one membership and a whole membership list.
 func TestHistoryProspectsRestoreEachChangeInOrder(t *testing.T) {
-	stored := sessionFactsOfCreation(validSessionCreate())
-	stored.locationIDs = []int{4}
+	t.Parallel()
+	// Each call builds its own facts, so cases share no slice.
 	load := func(id int) (sessionFacts, error) {
 		if id != 7 {
 			return sessionFacts{}, ErrDraftReference
 		}
+		stored := sessionFactsOfCreation(validSessionCreate())
+		stored.locationIDs = []int{4}
 		return stored, nil
 	}
 	late := strconv.Quote(ruleStart.Add(2 * time.Hour).Format(time.RFC3339))
@@ -183,6 +187,7 @@ func TestHistoryProspectsRestoreEachChangeInOrder(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			prospects, err := historySessionProspects(test.changes, load)
 			if err != nil || len(prospects) != 1 {
 				t.Fatalf("history prospects = %v, %v, want one Session", prospects, err)
