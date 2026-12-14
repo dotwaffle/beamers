@@ -349,7 +349,10 @@ func OpenInstallationWithConfig(
 	if now == nil {
 		now = time.Now
 	}
-	overrideService, err := overrides.New(ctx, storage, now, config.NotifyDisplays)
+	overrideService, err := overrides.New(
+		ctx, storage, now, config.NotifyDisplays,
+		overrides.WithTelemetry(config.Logger, config.MeterProvider),
+	)
 	if err != nil {
 		return nil, errors.Join(err, installation.Close())
 	}

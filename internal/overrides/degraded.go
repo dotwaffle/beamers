@@ -212,6 +212,7 @@ func (service *Service) persistDegradedCommand(
 	if degradedPersistHook != nil {
 		degradedPersistHook(pending)
 	}
+	var persisted store.DisplayOverride
 	_, err := command.Execute(
 		pending.actor.Context(ctx),
 		command.Plan[store.DisplayOverride]{
@@ -261,9 +262,11 @@ func (service *Service) persistDegradedCommand(
 				if paired != nil {
 					params.Clear = paired.outcome
 				}
-				if _, persistErr := transaction.Displays().PersistDegradedEmergencyAlert(
+				var persistErr error
+				persisted, persistErr = transaction.Displays().PersistDegradedEmergencyAlert(
 					pending.actor.Context(ctx), params,
-				); persistErr != nil {
+				)
+				if persistErr != nil {
 					return command.Execution[store.DisplayOverride]{}, persistErr
 				}
 				if paired != nil {
@@ -280,6 +283,9 @@ func (service *Service) persistDegradedCommand(
 			},
 		},
 	)
+	if err == nil {
+		service.telemetry.revealReconcileFailed(ctx, operationDegradedPersist, persisted)
+	}
 	if errors.Is(err, ErrCommandConflict) {
 		return nil
 	}
