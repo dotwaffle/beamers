@@ -191,7 +191,18 @@ func TestAccountRoutesCarryThePlainHTTPWarning(t *testing.T) {
 	}
 	registerVotingRoutes(routes, nil, nil, nil, nil, nil, logger)
 	registerEntryRoutes(routes, nil, nil, nil, nil, nil, nil, nil, nil, logger, nil)
-	registerFederationRoutes(routes, nil, &federation.SceneID{}, logger)
+	sceneID, err := federation.NewSceneID(federation.Config{
+		ClientID: "client", ClientSecret: "secret",
+		CallbackURL: "https://beamers.example/auth/federation/sceneid/callback",
+	}, http.DefaultClient)
+	if err != nil {
+		t.Fatalf("create SceneID adapter: %v", err)
+	}
+	registry, err := federation.NewRegistry(sceneID)
+	if err != nil {
+		t.Fatalf("create federation registry: %v", err)
+	}
+	registerFederationRoutes(routes, nil, registry, logger)
 	for pattern, want := range map[string]bool{
 		"/sign-in":            true,
 		"/register":           true,

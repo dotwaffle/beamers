@@ -13,6 +13,13 @@ import (
 
 const maxProfileBytes = 64 << 10
 
+// SceneIDIssuer is the fixed identity namespace of SceneID subjects. SceneID
+// is not an OpenID Connect provider, so this value names the namespace and
+// is never fetched.
+const SceneIDIssuer = "https://id.scene.org"
+
+const sceneIDProviderID = "sceneid"
+
 const (
 	sceneIDAuthorizationURL = "https://id.scene.org/oauth/authorize/"
 	sceneIDTokenURL         = "https://id.scene.org/oauth/token/" //nolint:gosec // Public OAuth endpoint.
@@ -64,24 +71,45 @@ func newSceneID(
 	return &SceneID{config: config, endpoints: endpoints, client: client}, nil
 }
 
+// ID returns the fixed provider ID of SceneID.
+func (*SceneID) ID() string {
+	return sceneIDProviderID
+}
+
+// Issuer returns the fixed identity namespace of SceneID.
+func (*SceneID) Issuer() string {
+	return SceneIDIssuer
+}
+
+// CallbackPath returns the fixed SceneID callback path.
+func (*SceneID) CallbackPath() string {
+	return CallbackPath(sceneIDProviderID)
+}
+
 // Public returns the safe browser description of SceneID.
 func (adapter *SceneID) Public() PublicProvider {
-	return publicProvider(adapter.config.AllowAccountCreation)
+	return PublicProvider{
+		ID: sceneIDProviderID, Label: "SceneID",
+		AllowAccountCreation: adapter.config.AllowAccountCreation,
+	}
 }
 
-// AuthorizationURL returns a state-bound SceneID authorization endpoint.
-func (adapter *SceneID) AuthorizationURL(input Authorization) (string, error) {
-	if err := validateAuthorization(input); err != nil {
-		return "", err
+// Begin returns a state-bound SceneID authorization endpoint. SceneID
+// documents no PKCE and no OpenID Connect, so the flow sends the state only,
+// and a proof flow asks for nothing more than a sign-in flow.
+func (adapter *SceneID) Begin(_ context.Context, flow Flow) (string, error) {
+	if flow.State == "" {
+		return "", errors.New("SceneID state is required")
 	}
 	config := adapter.oauthConfig()
-	return config.AuthCodeURL(input.State), nil
+	return config.AuthCodeURL(flow.State), nil
 }
 
-// Identity exchanges an authorization code and returns SceneID's immutable user ID.
-func (adapter *SceneID) Identity(
+// Finish exchanges an authorization code and returns SceneID's immutable user ID.
+func (adapter *SceneID) Finish(
 	ctx context.Context,
 	input Callback,
+	_ Flow,
 ) (Identity, error) {
 	if input.Code == "" {
 		return Identity{}, errors.New("SceneID callback code is required")
@@ -134,7 +162,9 @@ func (adapter *SceneID) Identity(
 	if !profile.Success || subject == "" || len(subject) > 1024 {
 		return Identity{}, errors.New("SceneID subject is invalid")
 	}
-	return Identity{Subject: subject, DisplayName: profile.User.DisplayName}, nil
+	return Identity{
+		Issuer: SceneIDIssuer, Subject: subject, DisplayName: profile.User.DisplayName,
+	}, nil
 }
 
 func (adapter *SceneID) oauthConfig() oauth2.Config {

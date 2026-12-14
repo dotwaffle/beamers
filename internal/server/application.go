@@ -30,7 +30,9 @@ type applicationConfig struct {
 	ProgramStream   *displaystream.Hub
 	ScheduleStream  *displaystream.Hub
 	VotingStream    *displaystream.Hub
-	SceneID         *federation.SceneID
+	// Federation is the validated registry of configured identity
+	// providers. It outlives a rebuild of the routes.
+	Federation *federation.Registry
 	// LocalAuthority is nil unless the self-signed mode is on.
 	LocalAuthority *localtls.Manager
 	// ScheduledBackup is the validated Backup directory of the scheduled
@@ -969,12 +971,12 @@ func (application *application) buildHandler(
 	registerFederationRoutes(
 		mux,
 		installation.Authentication(),
-		application.config.SceneID,
+		application.config.Federation,
 		application.config.Logger,
 	)
 	var sceneID *federation.PublicProvider
-	if application.config.SceneID != nil {
-		public := application.config.SceneID.Public()
+	if provider, found := application.config.Federation.Provider("sceneid"); found {
+		public := provider.Public()
 		sceneID = &public
 	}
 	if err := registerFrontendRoutes(

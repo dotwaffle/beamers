@@ -81,24 +81,9 @@ func Run(ctx context.Context, config Config) error {
 	if len(config.TLSNames) != 0 && !config.TLSSelfSigned {
 		return errors.New("TLS names apply only to the self-signed mode")
 	}
-	var (
-		err     error
-		sceneID *federation.SceneID
-	)
-	if config.SceneID != nil {
-		transport := otelhttp.NewTransport(
-			http.DefaultTransport,
-			otelhttp.WithTracerProvider(config.TracerProvider),
-			otelhttp.WithMeterProvider(config.MeterProvider),
-			otelhttp.WithPropagators(config.Propagator),
-		)
-		sceneID, err = federation.NewSceneID(
-			*config.SceneID,
-			&http.Client{Transport: transport, Timeout: 5 * time.Second},
-		)
-		if err != nil {
-			return err
-		}
+	providers, err := federationRegistry(config)
+	if err != nil {
+		return err
 	}
 	attachmentsDir := config.AttachmentsDir
 	if attachmentsDir == "" {
@@ -198,7 +183,7 @@ func Run(ctx context.Context, config Config) error {
 		ProgramStream:   programStream,
 		ScheduleStream:  scheduleStream,
 		VotingStream:    votingStream,
-		SceneID:         sceneID,
+		Federation:      providers,
 	}
 	var application *application
 	if upgrade != nil {
