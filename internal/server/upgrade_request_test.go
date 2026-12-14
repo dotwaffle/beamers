@@ -27,12 +27,12 @@ func TestUpgradeRequestAfterTheShutdownBudgetAnswersAnError(t *testing.T) {
 	application, token := newPreparedUpgradeApplication(t, true, nil)
 	reached, release := make(chan struct{}), make(chan struct{})
 	releaseOnce := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(releaseOnce)
 	holdUpgradeRequests(t, func(context.Context) {
 		close(reached)
 		waitClosed(ctx, release)
 	})
-	answer := serveHeldUpgradeRequest(ctx, application, http.MethodGet, "/admin/upgrade", token)
+	requests := newUpgradeRequestGroup(t, cancel, releaseOnce)
+	answer := requests.serveHeld(ctx, application, http.MethodGet, "/admin/upgrade", token)
 	requireClosedWithin(ctx, t, reached, "the upgrade request reaches the hold")
 
 	expired, expire := context.WithCancel(ctx)
@@ -63,7 +63,6 @@ func TestShutdownWaitsForAnUpgradeRequest(t *testing.T) {
 	application, token := newPreparedUpgradeApplication(t, true, nil)
 	reached, woke, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	releaseOnce := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(releaseOnce)
 	shutdownDone := make(chan struct{})
 	holdUpgradeRequests(t, func(request context.Context) {
 		close(reached)
@@ -76,14 +75,15 @@ func TestShutdownWaitsForAnUpgradeRequest(t *testing.T) {
 		close(woke)
 		waitClosed(ctx, release)
 	})
-	answer := serveHeldUpgradeRequest(ctx, application, http.MethodGet, "/admin/upgrade", token)
+	requests := newUpgradeRequestGroup(t, cancel, releaseOnce)
+	answer := requests.serveHeld(ctx, application, http.MethodGet, "/admin/upgrade", token)
 	requireClosedWithin(ctx, t, reached, "the upgrade request reaches the hold")
 
 	var shutdownErr error
-	go func() {
+	requests.Go(func() {
 		defer close(shutdownDone)
 		shutdownErr = application.shutdown(ctx)
-	}()
+	})
 	requireClosedWithin(ctx, t, woke, "the shutdown wakes the upgrade request")
 	select {
 	case <-shutdownDone:
@@ -232,9 +232,10 @@ func startApplyBehindAHeldPreview(
 		t.Fatalf("encode approval: %v", err)
 	}
 
+	ctx, cancelRequests := context.WithCancel(ctx)
+	applyContext, cancelApply := context.WithCancel(applyContext)
 	reached, release := make(chan struct{}), make(chan struct{})
 	releaseOnce := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(releaseOnce)
 	holdUpgradeRequests(t, func(context.Context) {
 		close(reached)
 		waitClosed(ctx, release)
@@ -252,10 +253,11 @@ func startApplyBehindAHeldPreview(
 		return upgrade.Apply(ctx, approval)
 	}
 	t.Cleanup(func() { applyUpgrade = previous })
+	requests := newUpgradeRequestGroup(t, func() { cancelRequests(); cancelApply() }, releaseOnce)
 
-	held := serveHeldUpgradeRequest(ctx, application, http.MethodGet, "/admin/upgrade", token)
+	held := requests.serveHeld(ctx, application, http.MethodGet, "/admin/upgrade", token)
 	requireClosedWithin(ctx, t, reached, "the preview reaches the hold")
-	applied := serveUpgradeInBackground(
+	applied := requests.serve(
 		applyContext, application, http.MethodPost, "/admin/upgrade/apply", token, approval,
 	)
 	// The apply refuses new upgrade requests and stops counting itself in
@@ -320,8 +322,7 @@ func waitForApplication(
 type heldUpgradeRequestKey struct{}
 
 // holdUpgradeRequests replaces holdUpgradeRequest until the test ends. The
-// replacement calls hold only for a request that serveHeldUpgradeRequest
-// sent.
+// replacement calls hold only for a request that serveHeld sent.
 func holdUpgradeRequests(t *testing.T, hold func(ctx context.Context)) {
 	t.Helper()
 	previous := holdUpgradeRequest
@@ -341,23 +342,44 @@ type upgradeAnswer struct {
 	panicked any
 }
 
-// serveHeldUpgradeRequest sends one GET request with the session token to
-// the application in a new goroutine, and marks it for the hold of
+// upgradeRequestGroup runs the background work of a test: its upgrade
+// requests and its shutdown. Make it after the test replaced its hooks. Its
+// cleanup then runs before the hooks go back: it cancels and releases the
+// requests, and waits until each goroutine of the group returned.
+type upgradeRequestGroup struct {
+	sync.WaitGroup
+}
+
+// newUpgradeRequestGroup returns a group whose cleanup calls cancel and
+// release, and then waits for the group.
+func newUpgradeRequestGroup(t *testing.T, cancel, release func()) *upgradeRequestGroup {
+	t.Helper()
+	group := &upgradeRequestGroup{}
+	t.Cleanup(func() {
+		cancel()
+		release()
+		group.Wait()
+	})
+	return group
+}
+
+// serveHeld sends one GET request with the session token to the
+// application in a goroutine of the group, and marks it for the hold of
 // holdUpgradeRequests. The answer arrives on the returned channel.
-func serveHeldUpgradeRequest(
+func (group *upgradeRequestGroup) serveHeld(
 	ctx context.Context,
 	application *application,
 	method, path, token string,
 ) <-chan upgradeAnswer {
-	return serveUpgradeInBackground(
+	return group.serve(
 		context.WithValue(ctx, heldUpgradeRequestKey{}, true), application, method, path, token, nil,
 	)
 }
 
-// serveUpgradeInBackground sends one request with the session token to the
-// application in a new goroutine. A body is sent as JSON. The answer
-// arrives on the returned channel.
-func serveUpgradeInBackground(
+// serve sends one request with the session token to the application in a
+// goroutine of the group. A body is sent as JSON. The answer arrives on the
+// returned channel.
+func (group *upgradeRequestGroup) serve(
 	ctx context.Context,
 	application *application,
 	method, path, token string,
@@ -369,13 +391,13 @@ func serveUpgradeInBackground(
 	}
 	request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: token})
 	answer := make(chan upgradeAnswer, 1)
-	go func() {
+	group.Go(func() {
 		response := httptest.NewRecorder()
 		defer func() {
 			answer <- upgradeAnswer{code: response.Code, body: response.Body.String(), panicked: recover()}
 		}()
 		application.ServeHTTP(response, request)
-	}()
+	})
 	return answer
 }
 
