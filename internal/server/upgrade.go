@@ -23,7 +23,7 @@ func (application *application) upgradePreview(
 	) {
 		return
 	}
-	upgrade, _, ok := application.authenticatedUpgrade(response, request)
+	upgrade, _, _, ok := application.authenticatedUpgrade(response, request)
 	if !ok {
 		return
 	}
@@ -50,7 +50,7 @@ func (application *application) upgradeApply(
 	) {
 		return
 	}
-	upgrade, actor, ok := application.authenticatedUpgrade(response, request)
+	_, authentication, actor, ok := application.authenticatedUpgrade(response, request)
 	if !ok {
 		return
 	}
@@ -66,7 +66,7 @@ func (application *application) upgradeApply(
 		http.Error(response, "invalid request", http.StatusBadRequest)
 		return
 	}
-	if err := upgrade.Authentication().Reauthenticate(
+	if err := authentication.Reauthenticate(
 		request.Context(),
 		actor,
 		input.Password,
@@ -133,27 +133,38 @@ func (application *application) upgradeApply(
 	}
 }
 
+// holdUpgradeRequest runs in each upgrade request after it reads the
+// prepared upgrade and before it uses the authentication service. A test
+// replaces it to hold a request at that point.
+var holdUpgradeRequest = func(context.Context) {}
+
+// authenticatedUpgrade admits an Administrator to the prepared upgrade. It
+// returns the upgrade and its authentication service. It reads both under
+// application.mu, because an apply or a shutdown clears the service when it
+// closes the upgrade.
 func (application *application) authenticatedUpgrade(
 	response http.ResponseWriter,
 	request *http.Request,
-) (*operations.Upgrade, auth.Account, bool) {
+) (*operations.Upgrade, *auth.Service, auth.Account, bool) {
 	application.mu.Lock()
 	upgrade := application.upgrade
 	applying := application.upgradeApplying
+	authentication := upgrade.Authentication()
 	application.mu.Unlock()
-	if upgrade == nil || applying || upgrade.Authentication() == nil {
+	if upgrade == nil || applying || authentication == nil {
 		http.Error(response, "upgrade is not available", http.StatusConflict)
-		return nil, auth.Account{}, false
+		return nil, nil, auth.Account{}, false
 	}
+	holdUpgradeRequest(request.Context())
 	cookie, err := sessionCookie(request)
 	if err != nil {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
-		return nil, auth.Account{}, false
+		return nil, nil, auth.Account{}, false
 	}
-	actor, err := upgrade.Authentication().Sessions().Authenticate(request.Context(), cookie.Value)
+	actor, err := authentication.Sessions().Authenticate(request.Context(), cookie.Value)
 	if errors.Is(err, auth.ErrInvalidSession) {
 		http.Error(response, "authentication required", http.StatusUnauthorized)
-		return nil, auth.Account{}, false
+		return nil, nil, auth.Account{}, false
 	}
 	if err != nil {
 		application.config.Logger.ErrorContext(
@@ -163,13 +174,13 @@ func (application *application) authenticatedUpgrade(
 			err,
 		)
 		http.Error(response, "authentication unavailable", http.StatusInternalServerError)
-		return nil, auth.Account{}, false
+		return nil, nil, auth.Account{}, false
 	}
 	if !actor.Administrator {
 		http.Error(response, "Administrator authority required", http.StatusForbidden)
-		return nil, auth.Account{}, false
+		return nil, nil, auth.Account{}, false
 	}
-	return upgrade, actor, true
+	return upgrade, authentication, actor, true
 }
 
 // logAuthorityOmitted warns when the rollback Backup of an upgrade holds no
