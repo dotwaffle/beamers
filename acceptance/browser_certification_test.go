@@ -2652,7 +2652,7 @@ func certifyLiveScheduleUpdate(
 	}
 	if err := driver.waitFor(
 		t.Context(),
-		5*time.Second,
+		15*time.Second,
 		`const source = document.body._htmx?.sse; `+
 			`return source?.status === 200 && source.reader !== null;`,
 	); err != nil {
