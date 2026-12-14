@@ -18,6 +18,7 @@ import (
 
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
@@ -174,6 +175,83 @@ func inHostPassApply() bool {
 	}
 }
 
+// passContexts is the tracer provider of an installation. It records the
+// context of the first store span that a host pass starts inside its
+// command. That context comes from the pass context, so it ends when the
+// pass context ends, with the same cause.
+type passContexts struct {
+	tracenoop.TracerProvider
+	once     sync.Once
+	captured chan context.Context
+}
+
+func newPassContexts() *passContexts {
+	return &passContexts{captured: make(chan context.Context, 1)}
+}
+
+func (contexts *passContexts) Tracer(string, ...trace.TracerOption) trace.Tracer {
+	return passContextTracer{contexts: contexts}
+}
+
+type passContextTracer struct {
+	tracenoop.Tracer
+	contexts *passContexts
+}
+
+func (tracer passContextTracer) Start(
+	ctx context.Context,
+	name string,
+	options ...trace.SpanStartOption,
+) (context.Context, trace.Span) {
+	if inHostPassCommand() {
+		tracer.contexts.once.Do(func() { tracer.contexts.captured <- ctx })
+	}
+	return tracer.Tracer.Start(ctx, name, options...)
+}
+
+// first returns the recorded context of the first pass.
+func (contexts *passContexts) first(t *testing.T) context.Context {
+	t.Helper()
+	select {
+	case ctx := <-contexts.captured:
+		return ctx
+	case <-time.After(lifecycleWait):
+		t.Fatal("no host pass started a store span")
+		return nil
+	}
+}
+
+// inHostPassCommand reports whether the caller runs inside the command of
+// a host pass, where each context comes from the pass context.
+func inHostPassCommand() bool {
+	callers := make([]uintptr, 64)
+	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
+	command, pass := false, false
+	for {
+		frame, more := frames.Next()
+		command = command || strings.Contains(frame.Function, "/internal/command.Execute[")
+		pass = pass || strings.HasSuffix(frame.Function, "results.(*Service).completeTimedReveals")
+		if !more {
+			return command && pass
+		}
+	}
+}
+
+// requireStoppedPass waits until the context of a held pass ends, and
+// checks that the stop of the reconciler ended it. The pass has its own
+// deadline, so an end for another cause does not prove the stop.
+func requireStoppedPass(t *testing.T, passContext context.Context) {
+	t.Helper()
+	select {
+	case <-passContext.Done():
+	case <-time.After(lifecycleWait):
+		t.Fatal("the context of the held pass did not end")
+	}
+	if cause := context.Cause(passContext); !errors.Is(cause, programcontrol.ErrTimedRevealsStopped) {
+		t.Fatalf("the held pass ended with %v, want %v", cause, programcontrol.ErrTimedRevealsStopped)
+	}
+}
+
 // timedRevealApplication is an application over a Live Ceremony whose
 // timed Reveal of A completed and is not published.
 type timedRevealApplication struct {
@@ -182,6 +260,8 @@ type timedRevealApplication struct {
 	// initial is the installation that the test opened.
 	initial *operations.Installation
 	events  *eventLog
+	// passes records the pass contexts of the initial installation.
+	passes *passContexts
 }
 
 // newTimedRevealApplication opens the installation of a fixture with now as
@@ -210,10 +290,12 @@ func newTimedRevealApplication(
 		t.Fatalf("create Program Output stream: %v", err)
 	}
 	attachmentsDir := filepath.Join(fixture.DataDir, "attachments")
+	passes := newPassContexts()
 	installation, err := operations.OpenInstallationWithConfig(t.Context(), operations.OpenConfig{
 		DataDir: fixture.DataDir, AttachmentsDir: attachmentsDir,
 		NotifyDisplays: displayStream.Notify, NotifyProgram: programStream.Notify,
 		Logger: logger, Now: now,
+		TracerProvider: passes, MeterProvider: metricnoop.NewMeterProvider(),
 	})
 	if err != nil {
 		t.Fatalf("open the installation: %v", err)
@@ -235,7 +317,9 @@ func newTimedRevealApplication(
 		t.Fatalf("build application: %v", err)
 	}
 	t.Cleanup(func() { closeWithin(t, found) })
-	return &timedRevealApplication{application: found, fixture: fixture, initial: installation, events: events}
+	return &timedRevealApplication{application: found, fixture: fixture, initial: installation, events: events,
+		passes: passes,
+	}
 }
 
 // closeWithin closes the application and fails the test when Close does
@@ -491,6 +575,7 @@ func TestDrainStopsAnAdmittedPass(t *testing.T) {
 	t.Cleanup(held.free)
 	found.startReconcilerAtProcessStart()
 	held.waitEntered(t)
+	passContext := found.passes.first(t)
 	requireWriterHeld(t, found.fixture.DataDir)
 	drained := make(chan struct{})
 	go func() {
@@ -503,6 +588,7 @@ func TestDrainStopsAnAdmittedPass(t *testing.T) {
 		t.Fatal("the drain waited for the held pass")
 	}
 	requireDrainKept(t, found.application)
+	requireStoppedPass(t, passContext)
 	waitForTheWriter(t, found.fixture.DataDir)
 	held.free()
 	join, stopJoin := context.WithTimeout(t.Context(), lifecycleWait)
@@ -543,6 +629,7 @@ func TestShutdownJoinsAnAdmittedPass(t *testing.T) {
 			t.Cleanup(held.free)
 			found.startReconcilerAtProcessStart()
 			held.waitEntered(t)
+			passContext := found.passes.first(t)
 			ctx, cancel := context.WithTimeout(t.Context(), 2*lifecycleWait)
 			defer cancel()
 			if budget.expired {
@@ -555,6 +642,7 @@ func TestShutdownJoinsAnAdmittedPass(t *testing.T) {
 				returned <- err
 			}()
 			// The stop cancels the held pass, so its transaction rolls back.
+			requireStoppedPass(t, passContext)
 			waitForTheWriter(t, found.fixture.DataDir)
 			if budget.expired {
 				events.waitFor(t, leftBehindLog)
