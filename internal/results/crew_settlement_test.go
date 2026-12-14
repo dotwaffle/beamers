@@ -14,6 +14,8 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/dotwaffle/beamers/internal/command"
 	"github.com/dotwaffle/beamers/internal/prizegivingtest"
@@ -21,10 +23,11 @@ import (
 	"github.com/dotwaffle/beamers/internal/results"
 )
 
-// observedTelemetry captures the logs and the counters of the timed Reveal
-// passes and crew settlements.
+// observedTelemetry captures the logs, the metrics, and the spans of the
+// timed Reveal passes and crew settlements.
 type observedTelemetry struct {
 	reader *sdkmetric.ManualReader
+	spans  *tracetest.SpanRecorder
 	mu     sync.Mutex
 	logs   bytes.Buffer
 }
@@ -43,11 +46,12 @@ func (observed *observedTelemetry) log() string {
 
 func observeTelemetry(t *testing.T, fixture *prizegivingtest.Fixture) *observedTelemetry {
 	t.Helper()
-	observed := &observedTelemetry{reader: sdkmetric.NewManualReader()}
+	observed := &observedTelemetry{reader: sdkmetric.NewManualReader(), spans: tracetest.NewSpanRecorder()}
 	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(observed.reader))
 	if err := fixture.Results.SetTimedRevealTelemetry(results.TimedRevealTelemetry{
-		Logger:        slog.New(slog.NewJSONHandler(observed, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		MeterProvider: provider,
+		Logger:         slog.New(slog.NewJSONHandler(observed, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		MeterProvider:  provider,
+		TracerProvider: sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(observed.spans)),
 	}); err != nil {
 		t.Fatalf("set telemetry: %v", err)
 	}
@@ -84,6 +88,33 @@ func (observed *observedTelemetry) sum(t *testing.T, name string, match ...attri
 		}
 	}
 	return total
+}
+
+// histogram returns the number and the sum of the points of one histogram.
+func (observed *observedTelemetry) histogram(t *testing.T, name string) (uint64, float64) {
+	t.Helper()
+	var collected metricdata.ResourceMetrics
+	if err := observed.reader.Collect(t.Context(), &collected); err != nil {
+		t.Fatalf("collect metrics: %v", err)
+	}
+	var count uint64
+	var sum float64
+	for _, scope := range collected.ScopeMetrics {
+		for _, found := range scope.Metrics {
+			if found.Name != name {
+				continue
+			}
+			data, ok := found.Data.(metricdata.Histogram[float64])
+			if !ok {
+				t.Fatalf("%s is %T", name, found.Data)
+			}
+			for _, point := range data.DataPoints {
+				count += point.Count
+				sum += point.Sum
+			}
+		}
+	}
+	return count, sum
 }
 
 // countPasses counts the transactions of host passes until the test ends.

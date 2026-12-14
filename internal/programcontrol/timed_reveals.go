@@ -8,11 +8,8 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
-	"go.opentelemetry.io/otel/trace"
-	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/dotwaffle/beamers/internal/prizegivingvalue"
 	"github.com/dotwaffle/beamers/internal/results"
@@ -21,11 +18,11 @@ import (
 )
 
 // TimedRevealConfig holds the outputs and the clocks of the timed Reveal
-// reconciler.
+// reconciler. Each host pass records its own span, delay, and log through
+// the telemetry of the Results service.
 type TimedRevealConfig struct {
-	Logger         *slog.Logger
-	MeterProvider  metric.MeterProvider
-	TracerProvider trace.TracerProvider
+	Logger        *slog.Logger
+	MeterProvider metric.MeterProvider
 	// After returns a channel that receives after the duration. The default
 	// is time.After.
 	After func(time.Duration) <-chan time.Time
@@ -294,12 +291,6 @@ func (reconciler *timedRevealReconciler) pass(
 	eventID int,
 	work timedRevealWork,
 ) {
-	_, span := reconciler.telemetry.tracer.Start(
-		context.WithoutCancel(ctx), "program.timed_reveal.pass",
-		trace.WithNewRoot(),
-		trace.WithAttributes(attribute.Int("event_id", eventID), attribute.Int("session_id", work.sessionID)),
-	)
-	defer span.End()
 	var (
 		outcome results.TimedRevealOutcome
 		err     error
@@ -316,22 +307,12 @@ func (reconciler *timedRevealReconciler) pass(
 	end := reconciler.config.Monotonic()
 	switch {
 	case err != nil:
-		span.SetStatus(codes.Error, "timed Reveal pass failed")
-		span.SetAttributes(attribute.String("outcome", "error"))
 		reconciler.fail(ctx, eventID, work.sessionID, "pass", results.TimedRevealErrorClass(err), end)
 	case outcome == results.TimedRevealPublished:
-		span.SetAttributes(attribute.String("outcome", string(outcome)))
 		delete(reconciler.retry, work.sessionID)
-		delay := max(reconciler.service.now().UTC().Sub(work.oldest), 0)
-		reconciler.telemetry.published(ctx, delay)
-		reconciler.telemetry.logger.LogAttrs(ctx, slog.LevelDebug, "timed Reveal published",
-			slog.String("component", "program"), slog.Int("event_id", eventID),
-			slog.Int("session_id", work.sessionID), slog.Duration("delay", delay))
 	case outcome == results.TimedRevealNotApplicable:
-		span.SetAttributes(attribute.String("outcome", string(outcome)))
 		reconciler.fail(ctx, eventID, work.sessionID, "pass", "ineligible", end)
 	default:
-		span.SetAttributes(attribute.String("outcome", string(outcome)))
 		reconciler.fail(ctx, eventID, work.sessionID, "pass", "disagreement", end)
 	}
 }
@@ -395,10 +376,8 @@ func (reconciler *timedRevealReconciler) nextWait(
 // timedRevealTelemetry holds the outputs of one run.
 type timedRevealTelemetry struct {
 	logger        *slog.Logger
-	tracer        trace.Tracer
 	scans         metric.Int64Counter
 	scanErrors    metric.Int64Counter
-	delay         metric.Float64Histogram
 	scanDurations metric.Float64Histogram
 }
 
@@ -407,11 +386,6 @@ func newTimedRevealTelemetry(config TimedRevealConfig) (timedRevealTelemetry, er
 	if telemetry.logger == nil {
 		telemetry.logger = slog.New(slog.DiscardHandler)
 	}
-	tracerProvider := config.TracerProvider
-	if tracerProvider == nil {
-		tracerProvider = tracenoop.NewTracerProvider()
-	}
-	telemetry.tracer = tracerProvider.Tracer("github.com/dotwaffle/beamers/internal/programcontrol")
 	meterProvider := config.MeterProvider
 	if meterProvider == nil {
 		meterProvider = metricnoop.NewMeterProvider()
@@ -426,12 +400,6 @@ func newTimedRevealTelemetry(config TimedRevealConfig) (timedRevealTelemetry, er
 	if telemetry.scanErrors, err = meter.Int64Counter("beamers.program.timed_reveal.scan_entry_errors",
 		metric.WithDescription("Ceremony entries of timed Reveal scans that failed to load."),
 		metric.WithUnit("{ceremony}"),
-	); err != nil {
-		return timedRevealTelemetry{logger: telemetry.logger}, err
-	}
-	if telemetry.delay, err = meter.Float64Histogram("beamers.program.timed_reveal.delay",
-		metric.WithDescription("Time from the completion of a timed Reveal to its publication by the reconciler."),
-		metric.WithUnit("s"),
 	); err != nil {
 		return timedRevealTelemetry{logger: telemetry.logger}, err
 	}
@@ -455,10 +423,6 @@ func (telemetry timedRevealTelemetry) scanned(ctx context.Context, duration time
 
 func (telemetry timedRevealTelemetry) entryErrors(ctx context.Context) {
 	telemetry.scanErrors.Add(context.WithoutCancel(ctx), 1)
-}
-
-func (telemetry timedRevealTelemetry) published(ctx context.Context, delay time.Duration) {
-	telemetry.delay.Record(context.WithoutCancel(ctx), delay.Seconds())
 }
 
 // ErrTimedRevealsStopped is the cause of a reconciler run that its owner

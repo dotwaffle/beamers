@@ -430,7 +430,7 @@ func OpenInstallationWithConfig(
 		return nil, errors.Join(err, installation.Close())
 	}
 	if telemetryErr := resultsService.SetTimedRevealTelemetry(results.TimedRevealTelemetry{
-		Logger: config.Logger, MeterProvider: config.MeterProvider,
+		Logger: config.Logger, MeterProvider: config.MeterProvider, TracerProvider: config.TracerProvider,
 	}); telemetryErr != nil {
 		return nil, errors.Join(telemetryErr, installation.Close())
 	}
