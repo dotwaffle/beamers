@@ -185,8 +185,7 @@ A degraded Emergency Alert pauses a Reveal only from the time that recovery pers
 When the synchronized degraded state holds the clear of the alert, recovery persists the alert and its clear in one transaction, and the alert does not pause the Reveal.
 When the command ID of that clear already has a durable Command Receipt, or conflicts with one, the durable record wins.
 The alert then persists active, covers its Displays after recovery, and pauses the Reveal from its persist time.
-When a queued degraded command loses to a durable Command Receipt, a later queued command that depends on it can stop recovery.
-This is a known limit, tracked in issue #327.
+The control page then shows a notice that names the alert, as ADR 0042 states.
 When the reconcile of an Emergency Alert fails, the alert still commits, and the next write stores the pause.
 
 A reader sees the last committed state.
