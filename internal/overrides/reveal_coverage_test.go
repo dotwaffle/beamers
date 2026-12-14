@@ -52,6 +52,7 @@ func activateWhileTheWriterIsHeld(
 		done <- activateErr
 	}()
 	<-arrived
+	prizegivingtest.WaitForWriterWait(t)
 	fixture.Clock.Set(appliedAt)
 	_ = holder.Rollback()
 	if activateErr := <-done; activateErr != nil {
@@ -325,6 +326,7 @@ func TestDegradedClearAcceptedDuringTheWriterWaitIsPaired(t *testing.T) {
 		t.Fatalf("hold the writer: %v", err)
 	}
 	close(proceed)
+	prizegivingtest.WaitForWriterWait(t)
 	clearInput := clearDegradedAlert(t, fixture, service, activated)
 	_ = holder.Rollback()
 	if err = <-done; err != nil {

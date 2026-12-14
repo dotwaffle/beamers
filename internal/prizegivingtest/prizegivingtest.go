@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -812,6 +813,26 @@ func (fixture *Fixture) ReplaceProgramOutput(
 		tb.Fatalf("commit Override: %v", err)
 	}
 	return activated
+}
+
+// WaitForWriterWait waits until a command that command.Execute runs is in
+// BeginCommand. The caller holds the writer, so the command then waits for
+// it there, after every read that comes before the transaction.
+func WaitForWriterWait(tb testing.TB) {
+	tb.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	buffer := make([]byte, 8<<20)
+	for time.Now().Before(deadline) {
+		stacks := string(buffer[:runtime.Stack(buffer, true)])
+		for goroutine := range strings.SplitSeq(stacks, "\n\n") {
+			if strings.Contains(goroutine, "internal/store.(*SQLite).BeginCommand(") &&
+				strings.Contains(goroutine, "internal/command.Execute[") {
+				return
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+	tb.Fatal("no command waits for the writer")
 }
 
 // ClearOverride clears one Override at the clock value.

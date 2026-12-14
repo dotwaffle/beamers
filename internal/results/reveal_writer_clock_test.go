@@ -17,8 +17,9 @@ import (
 )
 
 // whileTheWriterIsHeld runs command while a holder transaction holds the
-// writer. The command reads its arrival time at arrivedAt. The clock then
-// moves to appliedAt, and the holder releases the writer.
+// writer. The command reads its arrival time at arrivedAt and waits for
+// the writer. The clock then moves to appliedAt, and the holder releases
+// the writer.
 func whileTheWriterIsHeld(
 	t *testing.T,
 	fixture *prizegivingtest.Fixture,
@@ -35,6 +36,7 @@ func whileTheWriterIsHeld(
 	done := make(chan error, 1)
 	go func() { done <- command() }()
 	<-arrived
+	prizegivingtest.WaitForWriterWait(t)
 	fixture.Clock.Set(appliedAt)
 	_ = holder.Rollback()
 	if err = <-done; err != nil {
