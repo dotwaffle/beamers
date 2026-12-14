@@ -198,9 +198,7 @@ func loadTimedRevealCeremony(
 		States: make([]PrizegivingStageState, 0, len(plan.ItemStates)),
 	}
 	for _, value := range plan.ItemStates {
-		derived, deriveErr := prizegivingStageStateAt(
-			ctx, client, plan.EventID, plan.CeremonySessionID, value, at,
-		)
+		derived, deriveErr := prizegivingStageStateAt(plan.CeremonySessionID, value, at)
 		if deriveErr != nil {
 			return TimedRevealCeremony{}, deriveErr
 		}
@@ -259,9 +257,7 @@ func (view ResultsTx) SettleTimedReveals(
 		}
 		stored := states[index]
 		if stored.Status == prizegivingvalue.StageRevealing {
-			derived, deriveErr := prizegivingStageStateAt(
-				ctx, client, params.EventID, params.SessionID, stored, params.ObservedAt,
-			)
+			derived, deriveErr := prizegivingStageStateAt(params.SessionID, stored, params.ObservedAt)
 			if deriveErr != nil {
 				return nil, deriveErr
 			}

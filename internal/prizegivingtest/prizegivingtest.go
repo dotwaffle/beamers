@@ -704,22 +704,40 @@ func (fixture *Fixture) CancelInput(tb testing.TB, sessionID int) sessioncontrol
 // Ceremony with the view that consumes its Program Output.
 func (fixture *Fixture) AddProgramDisplay(tb testing.TB, ceremony int) {
 	tb.Helper()
-	locationName := "Hall " + strconv.Itoa(ceremony)
-	at := fixture.Clock.Now()
+	fixture.AddProgramDisplayAt(tb, "Hall "+strconv.Itoa(ceremony))
+}
+
+// LocationID returns the ID of the Location named locationName.
+func (fixture *Fixture) LocationID(tb testing.TB, locationName string) int {
+	tb.Helper()
+	var locationID int
 	fixture.withDatabase(tb, func(database *sql.DB) {
-		var locationID int
 		if err := database.QueryRowContext(
 			tb.Context(), `SELECT location_id FROM location_drafts WHERE name = ?`, locationName,
 		).Scan(&locationID); err != nil {
-			tb.Fatalf("load Ceremony Location: %v", err)
+			tb.Fatalf("load Location %q: %v", locationName, err)
 		}
+	})
+	return locationID
+}
+
+// AddProgramDisplayAt assigns one new enrolled Display to the Location
+// named locationName with the view that consumes Program Output, and
+// returns the ID of the Display. It writes the database file directly, so
+// it does not reconcile the Reveal coverage.
+func (fixture *Fixture) AddProgramDisplayAt(tb testing.TB, locationName string) int {
+	tb.Helper()
+	locationID := fixture.LocationID(tb, locationName)
+	at := fixture.Clock.Now()
+	var displayID int64
+	fixture.withDatabase(tb, func(database *sql.DB) {
 		display, err := database.ExecContext(tb.Context(),
 			`INSERT INTO displays (name, created_at, enrolled_at) VALUES (?, ?, ?)`,
-			"Program "+strconv.Itoa(ceremony), at, at)
+			"Program "+locationName+" "+strconv.FormatInt(fixture.commands.Add(1), 10), at, at)
 		if err != nil {
 			tb.Fatalf("create Display: %v", err)
 		}
-		displayID, err := display.LastInsertId()
+		displayID, err = display.LastInsertId()
 		if err != nil {
 			tb.Fatalf("read Display ID: %v", err)
 		}
@@ -731,11 +749,17 @@ func (fixture *Fixture) AddProgramDisplay(tb testing.TB, ceremony int) {
 			tb.Fatalf("assign Display: %v", err)
 		}
 	})
+	return int(displayID)
 }
 
 // ReplaceProgramOutput activates an Urgent Notice that replaces the
-// Program Output of one Ceremony at the clock value for duration.
-func (fixture *Fixture) ReplaceProgramOutput(tb testing.TB, ceremony int, duration time.Duration) {
+// Program Output of one Ceremony at the clock value for duration. A zero
+// duration activates it until cleared.
+func (fixture *Fixture) ReplaceProgramOutput(
+	tb testing.TB,
+	ceremony int,
+	duration time.Duration,
+) store.DisplayOverride {
 	tb.Helper()
 	ctx := fixture.Actor.Context(tb.Context())
 	transaction, err := fixture.Storage.BeginCommand(ctx)
@@ -743,19 +767,23 @@ func (fixture *Fixture) ReplaceProgramOutput(tb testing.TB, ceremony int, durati
 		tb.Fatalf("begin Override: %v", err)
 	}
 	defer func() { _ = transaction.Rollback() }()
-	if _, err = transaction.Displays().ActivatePriorityOverride(ctx, store.ActivatePriorityOverrideParams{
+	now := fixture.Clock.Now()
+	activated, err := transaction.Displays().ActivatePriorityOverride(ctx, store.ActivatePriorityOverrideParams{
 		EventID: fixture.EventID,
 		Target: store.DisplayOverrideTarget{
 			Type: store.DisplayOverrideTargetProgramChannel, ID: fixture.Ceremonies[ceremony].ID,
 		},
 		Kind: store.DisplayOverrideUrgentNotice, Presentation: store.DisplayOverrideReplace,
-		Text: "Full", Duration: duration, Now: fixture.Clock.Now(),
-	}); err != nil {
+		Text: "Full", Duration: duration, UntilCleared: duration == 0,
+		Now: now, WriterAt: now,
+	})
+	if err != nil {
 		tb.Fatalf("activate Override: %v", err)
 	}
 	if err = transaction.Commit(); err != nil {
 		tb.Fatalf("commit Override: %v", err)
 	}
+	return activated
 }
 
 // HostContext returns a context that names host maintenance, for direct

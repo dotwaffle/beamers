@@ -52,6 +52,7 @@ type ResultItemStageState struct {
 	RevealDuration       time.Duration         `json:"reveal_duration,omitempty"`
 	RevealPausedAt       time.Time             `json:"reveal_paused_at,omitzero"`
 	RevealPausedDuration time.Duration         `json:"reveal_paused_duration,omitempty"`
+	RevealCoveredUntil   time.Time             `json:"reveal_covered_until,omitzero"`
 	RevealCompletedAt    time.Time             `json:"reveal_completed_at,omitzero"`
 	SkippedAt            time.Time             `json:"skipped_at,omitzero"`
 }
@@ -127,28 +128,12 @@ func SkipPrizegivingResultToFinal(
 	next.Status = ResultItemRevealed
 	next.Release = ResultReleaseReady
 	next.RevealPausedAt = time.Time{}
+	next.RevealCoveredUntil = time.Time{}
 	if next.RevealStartedAt.IsZero() {
 		next.RevealStartedAt = now
 	}
 	next.RevealCompletedAt = now
 	return next, nil
-}
-
-// SetPrizegivingRevealPaused applies full Replace Override coverage to one
-// active Reveal without changing any Event or Session clock.
-func SetPrizegivingRevealPaused(
-	current ResultItemStageState,
-	paused bool,
-	now time.Time,
-) ResultItemStageState {
-	effective := (prizegivingvalue.StageState{
-		Status:            current.Status,
-		RevealPausedAt:    current.RevealPausedAt,
-		RevealPausedNanos: int64(current.RevealPausedDuration),
-	}).WithRevealPaused(paused, now)
-	current.RevealPausedAt = effective.RevealPausedAt
-	current.RevealPausedDuration = time.Duration(effective.RevealPausedNanos)
-	return current
 }
 
 // SkipPrizegivingResultFromStage records deliberate omission without revealing.
@@ -182,12 +167,14 @@ func AdvanceElapsedPrizegivingReveal(
 		RevealDurationNanos: int64(current.RevealDuration),
 		RevealPausedAt:      current.RevealPausedAt,
 		RevealPausedNanos:   int64(current.RevealPausedDuration),
+		RevealCoveredUntil:  current.RevealCoveredUntil,
 		RevealCompletedAt:   current.RevealCompletedAt,
 	}).EffectiveAt(now)
 	current.Status = effective.Status
 	current.Release = effective.Release
 	current.RevealPausedAt = effective.RevealPausedAt
 	current.RevealPausedDuration = time.Duration(effective.RevealPausedNanos)
+	current.RevealCoveredUntil = effective.RevealCoveredUntil
 	current.RevealCompletedAt = effective.RevealCompletedAt
 	return current
 }

@@ -54,6 +54,7 @@ type PrizegivingStageState struct {
 	RevealDuration       time.Duration                 `json:"reveal_duration,omitempty"`
 	RevealPausedAt       time.Time                     `json:"reveal_paused_at,omitzero"`
 	RevealPausedDuration time.Duration                 `json:"reveal_paused_duration,omitempty"`
+	RevealCoveredUntil   time.Time                     `json:"reveal_covered_until,omitzero"`
 	RevealCompletedAt    time.Time                     `json:"reveal_completed_at,omitzero"`
 	SkippedAt            time.Time                     `json:"skipped_at,omitzero"`
 }
@@ -71,6 +72,7 @@ type ProgramResult struct {
 	RevealDuration            time.Duration                 `json:"reveal_duration,omitempty"`
 	RevealPausedAt            time.Time                     `json:"reveal_paused_at,omitzero"`
 	RevealPausedDuration      time.Duration                 `json:"reveal_paused_duration,omitempty"`
+	RevealCoveredUntil        time.Time                     `json:"reveal_covered_until,omitzero"`
 	RevealCompletedAt         time.Time                     `json:"reveal_completed_at,omitzero"`
 	SkippedAt                 time.Time                     `json:"skipped_at,omitzero"`
 	Replay                    bool                          `json:"replay,omitempty"`
@@ -696,9 +698,7 @@ func loadPrizegivingProgramChannel(
 		len(plan.ItemStates),
 	)
 	for _, value := range plan.ItemStates {
-		value, err = prizegivingStageStateAt(
-			ctx, client, found.EventID, found.ID, value, observedAt,
-		)
+		value, err = prizegivingStageStateAt(found.ID, value, observedAt)
 		if err != nil {
 			return ProgramChannelState{}, err
 		}
@@ -801,12 +801,11 @@ func loadPrizegivingProgramChannel(
 }
 
 // prizegivingStageStateAt derives one stored Result Item state at
-// observedAt. It applies the Override coverage that the Program Channel
-// applies. A zero observedAt returns the stored state.
+// observedAt from the stored state alone. Each write that can change the
+// Override coverage stores the pause and its horizon, so a read needs no
+// Override or routing facts. A zero observedAt returns the stored state.
 func prizegivingStageStateAt(
-	ctx context.Context,
-	client *ent.Client,
-	eventID, sessionID int,
+	sessionID int,
 	value prizegivingvalue.StageState,
 	observedAt time.Time,
 ) (prizegivingvalue.StageState, error) {
@@ -818,26 +817,7 @@ func prizegivingStageStateAt(
 			return prizegivingvalue.StageState{}, err
 		}
 	}
-	var transitions []prizegivingvalue.RevealCoverageTransition
-	if !value.RevealPausedAt.IsZero() {
-		var coverageErr error
-		transitions, coverageErr = prizegivingRevealCoverageTransitions(
-			ctx,
-			client,
-			eventID,
-			sessionID,
-			value.RevealPausedAt,
-			observedAt,
-		)
-		if coverageErr != nil {
-			return prizegivingvalue.StageState{}, coverageErr
-		}
-	}
-	return prizegivingvalue.ReconcileRevealCoverageState(
-		value,
-		transitions,
-		observedAt,
-	), nil
+	return value.EffectiveAt(observedAt), nil
 }
 
 func loadPrizegivingProgramItem(
@@ -865,6 +845,7 @@ func loadPrizegivingProgramItem(
 		result.RevealDuration = state.RevealDuration
 		result.RevealPausedAt = state.RevealPausedAt
 		result.RevealPausedDuration = state.RevealPausedDuration
+		result.RevealCoveredUntil = state.RevealCoveredUntil
 		result.RevealCompletedAt = state.RevealCompletedAt
 		result.SkippedAt = state.SkippedAt
 	}
@@ -963,6 +944,7 @@ func prizegivingStageState(
 		RevealDuration:       time.Duration(value.RevealDurationNanos),
 		RevealPausedAt:       value.RevealPausedAt,
 		RevealPausedDuration: time.Duration(value.RevealPausedNanos),
+		RevealCoveredUntil:   value.RevealCoveredUntil,
 		RevealCompletedAt:    value.RevealCompletedAt, SkippedAt: value.SkippedAt,
 	}
 }
@@ -984,6 +966,7 @@ func prizegivingStageStateValue(
 		RevealDurationNanos: int64(value.RevealDuration),
 		RevealPausedAt:      value.RevealPausedAt,
 		RevealPausedNanos:   int64(value.RevealPausedDuration),
+		RevealCoveredUntil:  value.RevealCoveredUntil,
 		RevealCompletedAt:   value.RevealCompletedAt, SkippedAt: value.SkippedAt,
 	}
 }

@@ -250,6 +250,9 @@ type ActivateTechnicalDifficultiesParams struct {
 	UntilCleared   bool
 	Duration       time.Duration
 	Now            time.Time
+	// WriterAt is the clock that the writer reads inside the transaction.
+	// The Reveal coverage reconcile uses it.
+	WriterAt time.Time
 }
 
 // ActivatePriorityOverrideParams creates an Urgent Notice or Emergency Alert.
@@ -263,6 +266,9 @@ type ActivatePriorityOverrideParams struct {
 	Duration                time.Duration
 	Now                     time.Time
 	ConfirmationFingerprint string
+	// WriterAt is the clock that the writer reads inside the transaction.
+	// The Reveal coverage reconcile uses it.
+	WriterAt time.Time
 }
 
 // PreviewStageMessage resolves current Stage Message content and targets.
@@ -741,7 +747,7 @@ func (view DisplaysTx) ActivateTechnicalDifficulties(
 	if !canOperateDisplayGroup(ctx, params.EventID, params.TargetGroupKey) {
 		return DisplayOverride{}, ErrDisplayOverrideScope
 	}
-	return view.tx.activateDisplayOverride(
+	activated, err := view.tx.activateDisplayOverride(
 		ctx,
 		params.EventID,
 		params.TargetGroupKey,
@@ -754,6 +760,15 @@ func (view DisplaysTx) ActivateTechnicalDifficulties(
 		params.Now,
 		false,
 	)
+	if err != nil {
+		return DisplayOverride{}, err
+	}
+	if pauseErr := view.tx.reconcilePrizegivingRevealPauses(
+		ctx, params.EventID, params.WriterAt,
+	); pauseErr != nil {
+		return DisplayOverride{}, pauseErr
+	}
+	return activated, nil
 }
 
 // ActivatePriorityOverride creates an Urgent Notice or Emergency Alert.
@@ -811,11 +826,11 @@ func (view DisplaysTx) ActivatePriorityOverride(
 		return DisplayOverride{}, opaqueError("activate priority Display Override", err)
 	}
 	if params.Presentation == DisplayOverrideReplace {
-		if err := view.tx.reconcilePrizegivingRevealPauses(
-			ctx,
-			params.EventID,
-			params.Now,
-		); err != nil {
+		reconcile := view.tx.reconcilePrizegivingRevealPauses
+		if params.Kind == DisplayOverrideEmergencyAlert {
+			reconcile = view.tx.reconcileEmergencyRevealPauses
+		}
+		if err := reconcile(ctx, params.EventID, params.WriterAt); err != nil {
 			return DisplayOverride{}, err
 		}
 	}
@@ -972,15 +987,6 @@ func (transaction *CommandTx) activateDisplayOverride(
 			return DisplayOverride{}, selectErr
 		}
 	}
-	if kind == DisplayOverrideTechnicalDifficulties {
-		if err := transaction.reconcilePrizegivingRevealPauses(
-			ctx,
-			eventID,
-			now,
-		); err != nil {
-			return DisplayOverride{}, err
-		}
-	}
 	return displayOverride(created), nil
 }
 
@@ -1020,11 +1026,13 @@ func (transaction *CommandTx) selectDisplayOverride(
 	return nil
 }
 
-// ClearDisplayOverride clears one exact activation without mutating normal Display state.
+// ClearDisplayOverride clears one exact activation without mutating normal
+// Display state. The clear time is now. The Reveal coverage reconcile uses
+// writerAt, the clock that the writer reads inside the transaction.
 func (view DisplaysTx) ClearDisplayOverride(
 	ctx context.Context,
 	eventID, overrideID, expectedRevision int,
-	now time.Time,
+	now, writerAt time.Time,
 	confirmedEmergency bool,
 ) (DisplayOverride, error) {
 	if err := requireActor(ctx, "CommandTx.ClearDisplayOverride"); err != nil {
@@ -1065,11 +1073,11 @@ func (view DisplaysTx) ClearDisplayOverride(
 		}
 	}
 	if DisplayOverridePresentation(found.Presentation.String()) == DisplayOverrideReplace {
-		if err := view.tx.reconcilePrizegivingRevealPauses(
-			ctx,
-			eventID,
-			now,
-		); err != nil {
+		reconcile := view.tx.reconcilePrizegivingRevealPauses
+		if DisplayOverrideKind(found.Kind.String()) == DisplayOverrideEmergencyAlert {
+			reconcile = view.tx.reconcileEmergencyRevealPauses
+		}
+		if err := reconcile(ctx, eventID, writerAt); err != nil {
 			return DisplayOverride{}, err
 		}
 	}

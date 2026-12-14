@@ -2,22 +2,42 @@ package store
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
 	"github.com/dotwaffle/beamers/ent"
 	"github.com/dotwaffle/beamers/ent/displayassignment"
 	"github.com/dotwaffle/beamers/ent/displayoverride"
+	"github.com/dotwaffle/beamers/ent/installation"
 	"github.com/dotwaffle/beamers/ent/prizegiving"
 	"github.com/dotwaffle/beamers/ent/session"
 	"github.com/dotwaffle/beamers/internal/prizegivingvalue"
 )
 
+// revealPauseFault is a test seam. When it is set, a reconcile calls it
+// after each write, with the Ceremony Session ID and the name of the
+// write, and an error from it fails the reconcile.
+var revealPauseFault func(sessionID int, write string) error
+
+// errWriterClockMissing means that a writer did not give its clock to the
+// reconcile of the Reveal coverage.
+var errWriterClockMissing = errors.New("the writer clock is missing")
+
+// reconcilePrizegivingRevealPauses stores the Override coverage at the
+// writer instant now for the Program Output Reveal of each Locked plan of
+// the Event. Each write that can change the coverage calls it, with the
+// clock that the writer reads inside its transaction. Between two such
+// writes, coverage can only end at an Override expiry, and the stored
+// horizon records that expiry.
 func (transaction *CommandTx) reconcilePrizegivingRevealPauses(
 	ctx context.Context,
 	eventID int,
 	now time.Time,
 ) error {
+	if now.IsZero() {
+		return opaqueError("reconcile Reveal coverage", errWriterClockMissing)
+	}
 	plans, err := transaction.transaction.Prizegiving.Query().
 		Where(
 			prizegiving.EventIDEQ(eventID),
@@ -35,6 +55,42 @@ func (transaction *CommandTx) reconcilePrizegivingRevealPauses(
 		); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// revealCoverageSavepoint names the savepoint of an Emergency Alert
+// reconcile.
+const revealCoverageSavepoint = "reveal_coverage"
+
+// reconcileEmergencyRevealPauses runs the reconcile for an Emergency Alert
+// write in a savepoint. A failed reconcile rolls back to the savepoint, so
+// the Prizegiving and Session revisions stay equal, and the Emergency
+// Alert write continues. The next write that reconciles stores the pause.
+// A failure of the savepoint itself fails the command.
+func (transaction *CommandTx) reconcileEmergencyRevealPauses(
+	ctx context.Context,
+	eventID int,
+	now time.Time,
+) error {
+	if _, err := transaction.transaction.ExecContext(
+		ctx, "SAVEPOINT "+revealCoverageSavepoint,
+	); err != nil {
+		return opaqueError("open the Reveal coverage savepoint", err)
+	}
+	if reconcileErr := transaction.reconcilePrizegivingRevealPauses(
+		ctx, eventID, now,
+	); reconcileErr != nil {
+		if _, err := transaction.transaction.ExecContext(
+			ctx, "ROLLBACK TO "+revealCoverageSavepoint,
+		); err != nil {
+			return opaqueError("roll back the Reveal coverage savepoint", err)
+		}
+	}
+	if _, err := transaction.transaction.ExecContext(
+		ctx, "RELEASE "+revealCoverageSavepoint,
+	); err != nil {
+		return opaqueError("release the Reveal coverage savepoint", err)
 	}
 	return nil
 }
@@ -57,33 +113,33 @@ func (transaction *CommandTx) reconcilePrizegivingRevealPause(
 	if err != nil {
 		return opaqueError("load Prizegiving Reveal for pause update", err)
 	}
-	index := -1
-	for candidate, state := range plan.ItemStates {
-		if state.ItemRef == foundSession.ProgramOutputResult.ItemRef &&
-			state.EffectiveAt(now).Status == prizegivingvalue.StageRevealing {
-			index = candidate
-			break
-		}
-	}
+	// A stored pause always needs the reconcile, also when its horizon has
+	// passed. A Reveal with no stored pause that completed by now needs no
+	// write.
+	index := slices.IndexFunc(
+		plan.ItemStates,
+		func(state prizegivingvalue.StageState) bool {
+			return state.ItemRef == foundSession.ProgramOutputResult.ItemRef &&
+				state.Status == prizegivingvalue.StageRevealing &&
+				(!state.RevealPausedAt.IsZero() ||
+					state.EffectiveAt(now).Status == prizegivingvalue.StageRevealing)
+		},
+	)
 	if index < 0 {
 		return nil
 	}
-	current := plan.ItemStates[index]
-	transitions, err := transaction.prizegivingRevealCoverageTransitions(
+	coverage, err := revealCoverageAt(
 		ctx,
+		transaction.transaction.Client(),
 		plan.EventID,
 		plan.CeremonySessionID,
-		current.RevealPausedAt,
 		now,
 	)
 	if err != nil {
 		return err
 	}
-	next := prizegivingvalue.ReconcileRevealCoverageState(
-		current,
-		transitions,
-		now,
-	)
+	current := plan.ItemStates[index]
+	next := current.WithRevealCoverage(coverage, now)
 	if next == current {
 		return nil
 	}
@@ -102,6 +158,9 @@ func (transaction *CommandTx) reconcilePrizegivingRevealPause(
 		}
 		return opaqueError("save Prizegiving Reveal pause", err)
 	}
+	if faultErr := injectRevealPauseFault(plan.CeremonySessionID, "plan"); faultErr != nil {
+		return faultErr
+	}
 	if _, err = transaction.transaction.Session.UpdateOne(foundSession).
 		Where(session.ProgramOutputRevisionEQ(plan.OperationRevision)).
 		SetProgramOutputRevision(plan.OperationRevision + 1).
@@ -111,30 +170,39 @@ func (transaction *CommandTx) reconcilePrizegivingRevealPause(
 		}
 		return opaqueError("advance Program Output after Reveal pause", err)
 	}
-	return nil
+	return injectRevealPauseFault(plan.CeremonySessionID, "session")
 }
 
-func (transaction *CommandTx) prizegivingRevealCoverageTransitions(
-	ctx context.Context,
-	eventID, sessionID int,
-	pausedAt, now time.Time,
-) ([]prizegivingvalue.RevealCoverageTransition, error) {
-	return prizegivingRevealCoverageTransitions(
-		ctx,
-		transaction.transaction.Client(),
-		eventID,
-		sessionID,
-		pausedAt,
-		now,
-	)
+func injectRevealPauseFault(sessionID int, write string) error {
+	if revealPauseFault == nil {
+		return nil
+	}
+	return revealPauseFault(sessionID, write)
 }
 
-func prizegivingRevealCoverageTransitions(
+// revealCoverageAt finds the Replace Override coverage of the Program
+// Channel of one Ceremony at the writer instant now. It uses the current
+// Display Assignments, routing, and Override targets. The consumers are the
+// Displays that show the Program Output of the Ceremony. An Event that is
+// not the Active Event has no consumers.
+func revealCoverageAt(
 	ctx context.Context,
 	client *ent.Client,
 	eventID, sessionID int,
-	pausedAt, now time.Time,
-) ([]prizegivingvalue.RevealCoverageTransition, error) {
+	now time.Time,
+) (prizegivingvalue.RevealCoverage, error) {
+	active, err := client.Installation.Query().
+		Where(installation.ActiveEventIDEQ(eventID)).
+		Exist(ctx)
+	if err != nil {
+		return prizegivingvalue.RevealCoverage{}, opaqueError(
+			"load Active Event for Reveal coverage",
+			err,
+		)
+	}
+	if !active {
+		return prizegivingvalue.RevealCoverage{}, nil
+	}
 	assignments, err := client.DisplayAssignment.Query().
 		Where(
 			displayassignment.EventIDEQ(eventID),
@@ -142,46 +210,47 @@ func prizegivingRevealCoverageTransitions(
 		).
 		All(ctx)
 	if err != nil {
-		return nil, opaqueError(
+		return prizegivingvalue.RevealCoverage{}, opaqueError(
 			"load Program Channel Display consumers",
 			err,
 		)
 	}
+	if len(assignments) == 0 {
+		return prizegivingvalue.RevealCoverage{}, nil
+	}
+	routing, err := loadProgramChannelRouting(ctx, client, eventID)
+	if err != nil {
+		return prizegivingvalue.RevealCoverage{}, err
+	}
 	consumers := make([]*ent.DisplayAssignment, 0, len(assignments))
 	consumerIDs := make([]int, 0, len(assignments))
 	for _, assignment := range assignments {
-		channelID, channelErr := competitionOutputProgramChannelID(
-			ctx,
-			client,
-			eventID,
-			assignment.LocationID,
-		)
-		if channelErr != nil {
-			return nil, channelErr
-		}
-		if channelID == sessionID {
+		if routing.channelAt(assignment.LocationID) == sessionID {
 			consumers = append(consumers, assignment)
 			consumerIDs = append(consumerIDs, assignment.DisplayID)
 		}
+	}
+	if len(consumers) == 0 {
+		return prizegivingvalue.RevealCoverage{}, nil
 	}
 	overrides, err := client.DisplayOverride.Query().
 		Where(
 			displayoverride.EventIDEQ(eventID),
 			displayoverride.PresentationEQ(displayoverride.PresentationReplace),
-			displayoverride.CreatedAtLTE(now),
+			displayoverride.ClearedAtIsNil(),
+			displayoverride.Or(
+				displayoverride.ExpiresAtIsNil(),
+				displayoverride.ExpiresAtGT(now),
+			),
 		).
 		All(ctx)
 	if err != nil {
-		return nil, opaqueError(
+		return prizegivingvalue.RevealCoverage{}, opaqueError(
 			"load Replace Overrides for Reveal coverage",
 			err,
 		)
 	}
-	intervals := make(
-		[]prizegivingvalue.RevealCoverageInterval,
-		0,
-		len(overrides),
-	)
+	covering := make([]prizegivingvalue.RevealCoverageOverride, 0, len(overrides))
 	for _, candidate := range overrides {
 		displayIDs, resolveErr := replaceOverrideDisplayIDs(
 			ctx,
@@ -191,33 +260,19 @@ func prizegivingRevealCoverageTransitions(
 			candidate,
 		)
 		if resolveErr != nil {
-			return nil, resolveErr
+			return prizegivingvalue.RevealCoverage{}, resolveErr
 		}
-		intervals = append(intervals, prizegivingvalue.RevealCoverageInterval{
+		covering = append(covering, prizegivingvalue.RevealCoverageOverride{
 			DisplayIDs: displayIDs,
-			StartedAt:  candidate.CreatedAt,
-			EndedAt:    displayOverrideEndedAt(candidate),
+			ExpiresAt:  timeOrZero(candidate.ExpiresAt),
 		})
 	}
-	return prizegivingvalue.ReconcileRevealCoverage(
-		consumerIDs,
-		intervals,
-		pausedAt,
-		now,
-	), nil
+	return prizegivingvalue.RevealCoverageAt(consumerIDs, covering, now), nil
 }
 
-func displayOverrideEndedAt(found *ent.DisplayOverride) time.Time {
-	if found.ClearedAt != nil &&
-		(found.ExpiresAt == nil || found.ClearedAt.Before(*found.ExpiresAt)) {
-		return *found.ClearedAt
-	}
-	if found.ExpiresAt != nil {
-		return *found.ExpiresAt
-	}
-	return time.Time{}
-}
-
+// replaceOverrideDisplayIDs resolves the Displays that one Replace Override
+// covers. It counts each matching Override, whichever Override of the same
+// kind a Display selects.
 func replaceOverrideDisplayIDs(
 	ctx context.Context,
 	client *ent.Client,
@@ -252,4 +307,11 @@ func replaceOverrideDisplayIDs(
 		displayIDs = append(displayIDs, target.ID)
 	}
 	return displayIDs, nil
+}
+
+func timeOrZero(value *time.Time) time.Time {
+	if value == nil {
+		return time.Time{}
+	}
+	return *value
 }

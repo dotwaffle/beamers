@@ -835,11 +835,13 @@ func (service *Service) Assign(
 				!ValidDisplayGroupKeys(input.DisplayGroupKeys) {
 				return assignmentRejection(ErrInvalidDisplay), nil
 			}
+			// The Reveal coverage reconcile uses the clock that Apply reads
+			// after BEGIN IMMEDIATE holds the writer.
 			stored, storeErr := transaction.Displays().AssignDisplay(actor.Context(ctx), store.DisplayAssignment{
 				DisplayID: input.DisplayID, EventID: input.EventID,
 				LocationID: input.LocationID, ViewKey: input.ViewKey,
 				DisplayGroupKeys: input.DisplayGroupKeys,
-			}, identity.Now)
+			}, identity.Now, service.now().UTC())
 			switch {
 			case errors.Is(storeErr, store.ErrDisplayNotFound):
 				return assignmentRejection(ErrDisplayNotFound), nil

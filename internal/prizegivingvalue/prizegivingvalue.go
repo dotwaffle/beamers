@@ -117,48 +117,54 @@ type StageState struct {
 	RevealDurationNanos int64        `json:"reveal_duration_nanos,omitempty"`
 	RevealPausedAt      time.Time    `json:"reveal_paused_at,omitzero"`
 	RevealPausedNanos   int64        `json:"reveal_paused_nanos,omitempty"`
-	RevealCompletedAt   time.Time    `json:"reveal_completed_at,omitzero"`
-	SkippedAt           time.Time    `json:"skipped_at,omitzero"`
+	// RevealCoveredUntil is the coverage horizon of a stored pause. The
+	// pause ends at this time if no write ends it first. The zero value
+	// means that the pause continues until a write ends it.
+	RevealCoveredUntil time.Time `json:"reveal_covered_until,omitzero"`
+	RevealCompletedAt  time.Time `json:"reveal_completed_at,omitzero"`
+	SkippedAt          time.Time `json:"skipped_at,omitzero"`
 }
 
-// WithRevealPaused applies full Replace Override coverage to an active Reveal.
-func (state StageState) WithRevealPaused(paused bool, now time.Time) StageState {
-	if state.Status != StageRevealing {
-		return state
-	}
-	if paused {
-		if state.RevealPausedAt.IsZero() {
-			state.RevealPausedAt = now
-		}
-		return state
-	}
-	if state.RevealPausedAt.IsZero() {
-		return state
-	}
-	if now.After(state.RevealPausedAt) {
-		state.RevealPausedNanos += int64(now.Sub(state.RevealPausedAt))
-	}
-	state.RevealPausedAt = time.Time{}
-	return state
-}
-
-// EffectiveAt derives completion of a timed Reveal from durable server facts.
+// EffectiveAt derives the state of a timed Reveal at now from the stored
+// state alone. A stored pause ends at its coverage horizon: when now is at
+// or after the horizon, the result adds the paused time up to the horizon
+// and clears the pause. A Reveal that is not paused completes when its
+// duration and its paused time have elapsed.
 func (state StageState) EffectiveAt(now time.Time) StageState {
-	if state.Status != StageRevealing ||
-		state.RevealStartedAt.IsZero() ||
-		!state.RevealPausedAt.IsZero() ||
-		now.Before(
-			state.RevealStartedAt.
-				Add(time.Duration(state.RevealDurationNanos)).
-				Add(time.Duration(state.RevealPausedNanos)),
-		) {
+	if state.Status != StageRevealing || state.RevealStartedAt.IsZero() {
+		return state
+	}
+	if !state.RevealPausedAt.IsZero() &&
+		!state.RevealCoveredUntil.IsZero() &&
+		!now.Before(state.RevealCoveredUntil) {
+		state = state.withPauseEnded(state.RevealCoveredUntil)
+	}
+	if !state.RevealPausedAt.IsZero() {
+		return state
+	}
+	completedAt := state.RevealStartedAt.
+		Add(time.Duration(state.RevealDurationNanos)).
+		Add(time.Duration(state.RevealPausedNanos))
+	if now.Before(completedAt) {
 		return state
 	}
 	state.Status = StageRevealed
 	state.Release = ReleaseReady
-	state.RevealCompletedAt = state.RevealStartedAt.Add(
-		time.Duration(state.RevealDurationNanos),
-	).Add(time.Duration(state.RevealPausedNanos))
+	state.RevealCompletedAt = completedAt
+	return state
+}
+
+// withPauseEnded ends a stored pause at endedAt. It adds the paused time
+// once and clears the pause and its horizon.
+func (state StageState) withPauseEnded(endedAt time.Time) StageState {
+	if state.RevealPausedAt.IsZero() {
+		return state
+	}
+	if endedAt.After(state.RevealPausedAt) {
+		state.RevealPausedNanos += int64(endedAt.Sub(state.RevealPausedAt))
+	}
+	state.RevealPausedAt = time.Time{}
+	state.RevealCoveredUntil = time.Time{}
 	return state
 }
 

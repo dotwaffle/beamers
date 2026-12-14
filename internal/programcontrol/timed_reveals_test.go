@@ -545,9 +545,10 @@ func TestWakeDuringAScanIsKept(t *testing.T) {
 	}
 }
 
-// TestHeldRevealIsCheckedEachSecond pauses the Reveal of A under an
-// Override that expires with no write.
-func TestHeldRevealIsCheckedEachSecond(t *testing.T) {
+// TestPausedRevealWaitsForItsHorizon pauses the Reveal of A under an
+// Override that expires with no write. The stored horizon gives the
+// completion, so the reconciler waits for it.
+func TestPausedRevealWaitsForItsHorizon(t *testing.T) {
 	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
 	fixture.AddProgramDisplay(t, 0)
 	fixture.TakeAndReveal(t, 0)
@@ -556,17 +557,32 @@ func TestHeldRevealIsCheckedEachSecond(t *testing.T) {
 	fixture.ReplaceProgramOutput(t, 0, 2*time.Second)
 	run := startReconciler(t, fixture, runOptions{scanLimit: 50})
 	waits := run.drive(10 * time.Second)
+	// The derived completion is at 4 s of run time: 2 s of the Reveal
+	// remain when the coverage ends at 2 s.
+	if len(waits) == 0 || waits[0] != 4*time.Second {
+		t.Fatalf("waits = %v, want 4 s first", waits)
+	}
+	requireTimes(t, "passes", run.passTimes(fixture.Ceremonies[0].ID), seconds(4))
+	requirePublished(t, fixture, 0, 1)
+}
+
+// TestHeldRevealIsCheckedEachSecond pauses the Reveal of A under an
+// Override until cleared. Only a write can end that pause.
+func TestHeldRevealIsCheckedEachSecond(t *testing.T) {
+	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
+	fixture.AddProgramDisplay(t, 0)
+	fixture.TakeAndReveal(t, 0)
+	revealedAt := fixture.Clock.Now()
+	fixture.Clock.Set(revealedAt.Add(time.Second))
+	fixture.ReplaceProgramOutput(t, 0, 0)
+	run := startReconciler(t, fixture, runOptions{scanLimit: 5})
+	waits := run.drive(3 * time.Second)
 	if len(waits) < 3 || waits[0] != time.Second || waits[1] != time.Second {
 		t.Fatalf("waits = %v, want 1 s while held", waits)
 	}
-	requireTimes(t, "scans", run.scanTimes()[:3], seconds(0, 1, 2))
-	passes := run.passTimes(fixture.Ceremonies[0].ID)
-	// The derived completion is at 4 s of run time: 2 s of the Reveal
-	// remain when the coverage ends at 2 s.
-	if len(passes) != 1 || passes[0] > 5*time.Second {
-		t.Fatalf("passes = %v, want one at most 1 s after the completion", passes)
+	if passes := run.passTimes(fixture.Ceremonies[0].ID); len(passes) != 0 {
+		t.Fatalf("passes = %v, want none while held", passes)
 	}
-	requirePublished(t, fixture, 0, 1)
 }
 
 func TestCompletionNotificationEdges(t *testing.T) {

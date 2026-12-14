@@ -357,11 +357,16 @@ func (reconciler *timedRevealReconciler) nextWait(
 			if state.Status != prizegivingvalue.StageRevealing || state.RevealStartedAt.IsZero() {
 				continue
 			}
+			paused := state.RevealPausedDuration
 			if !state.RevealPausedAt.IsZero() {
-				wait = min(wait, timedRevealHeldCheck)
-				continue
+				// A pause until cleared ends only at a write.
+				if state.RevealCoveredUntil.IsZero() {
+					wait = min(wait, timedRevealHeldCheck)
+					continue
+				}
+				paused += state.RevealCoveredUntil.Sub(state.RevealPausedAt)
 			}
-			deadline := state.RevealStartedAt.Add(state.RevealDuration + state.RevealPausedDuration)
+			deadline := state.RevealStartedAt.Add(state.RevealDuration + paused)
 			wait = min(wait, deadline.Sub(wall)-elapsed)
 		}
 	}

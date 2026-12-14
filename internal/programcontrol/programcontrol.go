@@ -1807,6 +1807,7 @@ func prizegivingStageState(
 		RevealDuration:       value.RevealDuration,
 		RevealPausedAt:       value.RevealPausedAt,
 		RevealPausedDuration: value.RevealPausedDuration,
+		RevealCoveredUntil:   value.RevealCoveredUntil,
 		RevealCompletedAt:    value.RevealCompletedAt,
 		SkippedAt:            value.SkippedAt,
 	}

@@ -266,7 +266,7 @@ func TestTimedRevealCandidatesAgreeWithTheProjection(t *testing.T) {
 		EventID: fixture.eventID,
 		Target:  DisplayOverrideTarget{Type: DisplayOverrideTargetProgramChannel, ID: fixture.ceremonyID},
 		Kind:    DisplayOverrideUrgentNotice, Presentation: DisplayOverrideReplace,
-		Text: "Full", Duration: 2 * time.Second, Now: fixture.started.Add(time.Second),
+		Text: "Full", Duration: 2 * time.Second, Now: fixture.started.Add(time.Second), WriterAt: fixture.started.Add(time.Second),
 	})
 	if stored := fixture.storedStates(t)[0]; stored.RevealPausedAt.IsZero() {
 		t.Fatalf("the Override did not pause the Reveal: %+v", stored)
