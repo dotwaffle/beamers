@@ -730,17 +730,44 @@ func restoreOriginalUpgradeDatabase(journal upgradeJournal) error {
 }
 
 // removeEmptyUpgradeQuarantine removes the quarantine root after a rollback
-// that put the original database back and kept no failed database. The
-// root is removed only when it is empty, so this function never removes a
-// database.
+// that put the original database back and kept no failed database. It
+// refuses a root that does not have the layout that Apply makes, and a
+// root that is not a directory, such as a file or a symbolic link. It
+// removes the root only when it is empty, so it never removes a database.
 func removeEmptyUpgradeQuarantine(journal upgradeJournal) error {
 	if journal.QuarantineRoot == "" {
 		return nil
 	}
-	if err := os.Remove(journal.QuarantineRoot); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if !ownedUpgradeQuarantine(journal) {
+		return errors.New("upgrade quarantine does not have the layout of an upgrade")
+	}
+	found, err := os.Lstat(journal.QuarantineRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect upgrade quarantine: %w", err)
+	}
+	if !found.IsDir() {
+		return errors.New("upgrade quarantine is not a directory")
+	}
+	if err = os.Remove(journal.QuarantineRoot); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove upgrade quarantine: %w", err)
 	}
 	return nil
+}
+
+// ownedUpgradeQuarantine reports whether the quarantine root of journal has
+// the layout that Apply makes: a reserved directory next to the data
+// directory that holds the original and the failed database paths.
+func ownedUpgradeQuarantine(journal upgradeJournal) bool {
+	root := journal.QuarantineRoot
+	prefix := "." + filepath.Base(journal.DataDir) + ".beamers-upgrade-quarantine-"
+	name := filepath.Base(root)
+	return filepath.Dir(root) == filepath.Dir(journal.DataDir) &&
+		strings.HasPrefix(name, prefix) && len(name) > len(prefix) &&
+		journal.OriginalDatabase == filepath.Join(root, "original.db") &&
+		journal.FailedDatabase == filepath.Join(root, "failed.db")
 }
 
 func cleanupCommittedUpgrade(path string, journal upgradeJournal) error {

@@ -201,6 +201,94 @@ func TestOpenInstallationLogsAKeptFailedDatabase(t *testing.T) {
 	}
 }
 
+// TestUpgradeRollbackRemovesOnlyAnOwnedQuarantineDirectory guards that a
+// rollback removes the quarantine root only when the root is a directory
+// with the layout that Apply makes. A journal that names a file, a
+// symbolic link, or a directory with another name keeps that path, and the
+// recovery reports an error.
+func TestUpgradeRollbackRemovesOnlyAnOwnedQuarantineDirectory(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		// replace makes the named quarantine root and returns the paths
+		// that must stay.
+		replace func(t *testing.T, journal *upgradeJournal) []string
+		want    string
+	}{
+		{
+			name: "file",
+			replace: func(t *testing.T, journal *upgradeJournal) []string {
+				t.Helper()
+				replaceQuarantineRoot(t, journal.QuarantineRoot)
+				if err := os.WriteFile(journal.QuarantineRoot, nil, 0o600); err != nil {
+					t.Fatalf("write file: %v", err)
+				}
+				return []string{journal.QuarantineRoot}
+			},
+			want: "not a directory",
+		},
+		{
+			name: "symbolic link",
+			replace: func(t *testing.T, journal *upgradeJournal) []string {
+				t.Helper()
+				replaceQuarantineRoot(t, journal.QuarantineRoot)
+				target := filepath.Join(filepath.Dir(journal.QuarantineRoot), "link-target")
+				if err := os.Mkdir(target, 0o700); err != nil {
+					t.Fatalf("create link target: %v", err)
+				}
+				if err := os.Symlink(target, journal.QuarantineRoot); err != nil {
+					t.Fatalf("create symbolic link: %v", err)
+				}
+				return []string{journal.QuarantineRoot, target}
+			},
+			want: "not a directory",
+		},
+		{
+			name: "directory with another name",
+			replace: func(t *testing.T, journal *upgradeJournal) []string {
+				t.Helper()
+				root := filepath.Join(filepath.Dir(journal.QuarantineRoot), "other-directory")
+				if err := os.Mkdir(root, 0o700); err != nil {
+					t.Fatalf("create directory: %v", err)
+				}
+				journal.QuarantineRoot = root
+				journal.OriginalDatabase = filepath.Join(root, "original.db")
+				journal.FailedDatabase = filepath.Join(root, "failed.db")
+				return []string{root}
+			},
+			want: "layout",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			stopped := stopUpgradeCutover(t, upgradePrepared)
+			journal := stopped.journal
+			kept := test.replace(t, &journal)
+			if err := writeUpgradeJournal(upgradeJournalPath(stopped.dataDir), journal, false); err != nil {
+				t.Fatalf("rewrite upgrade journal: %v", err)
+			}
+			err := RecoverUpgrade(stopped.dataDir, nil)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Errorf("recovery error = %v, want %q", err, test.want)
+			}
+			for _, path := range kept {
+				if _, statErr := os.Lstat(path); statErr != nil {
+					t.Errorf("path that the journal names: %v", statErr)
+				}
+			}
+		})
+	}
+}
+
+// replaceQuarantineRoot removes the empty quarantine root at path, so that
+// a test can put another kind of file there.
+func replaceQuarantineRoot(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("remove quarantine root: %v", err)
+	}
+}
+
 // TestFailedRecoveryReportsTheKeptFailedDatabase guards that a rollback
 // which moved the installed database to the failed database path, and then
 // cannot put the original database back, still reports the failed
