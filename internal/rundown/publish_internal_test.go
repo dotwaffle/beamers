@@ -2,6 +2,7 @@ package rundown
 
 import (
 	"slices"
+	"sort"
 	"testing"
 
 	"github.com/dotwaffle/beamers/internal/displayviews"
@@ -424,12 +425,65 @@ func TestPublishImpactCountsTheEventOverviewOfAVisibilityChange(t *testing.T) {
 	}
 }
 
-// TestPublishImpactClassifiesEachView pins that the impact knows which
-// Sessions each built-in View shows. A new View must be classified here.
+// TestPublishImpactClassifiesEachView pins which changed Sessions reach a
+// Display of each built-in View, as the Display presentation shows them. A
+// Display of each View is in Location 10. The changed Session is Public or
+// Crew Only, and in Location 10 or in Location 20. A new View must be
+// classified in the impact and here.
 func TestPublishImpactClassifiesEachView(t *testing.T) {
-	for _, view := range displayviews.Normal() {
+	type sessionCase struct {
+		visibility string
+		locationID int
+	}
+	localPublic := sessionCase{"Public", 10}
+	remotePublic := sessionCase{"Public", 20}
+	localCrewOnly := sessionCase{"CrewOnly", 10}
+	remoteCrewOnly := sessionCase{"CrewOnly", 20}
+	location := []sessionCase{localPublic, localCrewOnly}
+	shows := map[string][]sessionCase{
+		displayviews.Timeline:          {localPublic, remotePublic, localCrewOnly, remoteCrewOnly},
+		displayviews.EventOverview:     {localPublic, remotePublic},
+		displayviews.LocationSignage:   location,
+		displayviews.CrewOverview:      location,
+		displayviews.StageTimer:        location,
+		displayviews.CompetitionOutput: location,
+	}
+	views := displayviews.Normal()
+	displays := make([]store.PublishImpactDisplay, 0, len(views))
+	for index, view := range views {
 		if _, ok := viewSessionScopes[view]; !ok {
 			t.Errorf("View %q has no Session scope in the Publish impact", view)
+		}
+		if _, ok := shows[view]; !ok {
+			t.Fatalf("View %q has no expected Sessions in this test", view)
+		}
+		displays = append(displays, store.PublishImpactDisplay{
+			ID: index + 1, Name: view, LocationID: 10, ViewKey: view,
+		})
+	}
+	for _, changed := range []sessionCase{localPublic, remotePublic, localCrewOnly, remoteCrewOnly} {
+		var want []string
+		for _, display := range displays {
+			if slices.Contains(shows[display.ViewKey], changed) {
+				want = append(want, identityLabel("Display", display.ID, display.Name))
+			}
+		}
+		sort.Strings(want)
+		preview := PublishPreview{
+			ChangeIDs: []int{4},
+			Changes:   []DraftChange{{ID: 4, TargetType: "Session", TargetID: 9, FactKey: "title"}},
+		}
+		err := addPublishImpact(&preview, store.PublishImpactState{
+			Published: store.CrewRundownState{Sessions: []store.PublishedSession{{
+				ID: 9, AudienceVisibility: changed.visibility, LocationIDs: []int{changed.locationID},
+			}}},
+			Displays: displays,
+		})
+		if err != nil {
+			t.Fatalf("form impact of %+v: %v", changed, err)
+		}
+		if !slices.Equal(preview.AffectedDisplays, want) {
+			t.Errorf("impact of %+v = %v, want %v", changed, preview.AffectedDisplays, want)
 		}
 	}
 }
