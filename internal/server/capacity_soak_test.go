@@ -425,15 +425,67 @@ func TestCapacityEvidenceRejectsIncompleteProvenanceAndUnboundedStress(t *testin
 	envelope := capacityEnvelope{
 		Displays: 500, CrewConsoles: 200, PublicReaders: 10_000,
 	}
-	resources := capacityResources{
-		MaxProcessBytes: 1 << 30, MaxGoroutines: 11_000, MaxOpenFiles: 1_000,
+	// The combined stress peaks come from the hosted run at be7f38d.
+	// A combined reader uses five goroutines and two files.
+	combined := capacityResources{
+		MaxProcessBytes: 1 << 30, MaxGoroutines: 54_472, MaxOpenFiles: 21_944,
 	}
-	if err := capacityResourceBoundError(hardware, envelope, resources); err != nil {
-		t.Fatalf("bounded stress resources rejected: %v", err)
+	// The stress envelope allows 10,800 connections. The server uses two
+	// goroutines and one file for each, plus the 2,048 constant. The
+	// combined process doubles the connection terms and adds 10,000
+	// reader, 500 Display, and 3*5*200 Crew goroutines.
+	const (
+		combinedGoroutines = 58_748
+		combinedFiles      = 23_648
+		serverGoroutines   = 23_648
+		serverFiles        = 12_848
+	)
+	resources := func(goroutines, files int) capacityResources {
+		return capacityResources{
+			MaxProcessBytes: 1 << 30, MaxGoroutines: goroutines, MaxOpenFiles: files,
+		}
 	}
-	resources.MaxProcessBytes = 7 << 30
-	if err := capacityResourceBoundError(hardware, envelope, resources); err == nil {
-		t.Fatal("unbounded stress memory accepted")
+	// A steady stream uses five combined goroutines. A leak adds one for
+	// each reader.
+	leak := 5*(envelope.PublicReaders+envelope.Displays) + envelope.PublicReaders
+	tests := []struct {
+		name               string
+		resources          capacityResources
+		generatorInProcess bool
+		accept             bool
+	}{
+		{"combined stress peaks", combined, true, true},
+		{"combined peaks from the server alone", combined, false, false},
+		{"combined bounds", resources(combinedGoroutines, combinedFiles), true, true},
+		{"combined goroutine bound plus one", resources(combinedGoroutines+1, combinedFiles), true, false},
+		{"combined file bound plus one", resources(combinedGoroutines, combinedFiles+1), true, false},
+		{"server bounds", resources(serverGoroutines, serverFiles), false, true},
+		{"server goroutine bound plus one", resources(serverGoroutines+1, serverFiles), false, false},
+		{"server file bound plus one", resources(serverGoroutines, serverFiles+1), false, false},
+		{"one leaked goroutine per reader", resources(leak, combined.MaxOpenFiles), true, false},
+		{"one more file per reader", resources(
+			combined.MaxGoroutines,
+			combined.MaxOpenFiles+envelope.PublicReaders,
+		), true, false},
+		{"unbounded memory", capacityResources{
+			MaxProcessBytes: 7 << 30,
+			MaxGoroutines:   combined.MaxGoroutines,
+			MaxOpenFiles:    combined.MaxOpenFiles,
+		}, true, false},
+	}
+	for _, test := range tests {
+		err := capacityResourceBoundError(
+			hardware,
+			envelope,
+			test.resources,
+			test.generatorInProcess,
+		)
+		if test.accept && err != nil {
+			t.Errorf("%s rejected: %v", test.name, err)
+		}
+		if !test.accept && err == nil {
+			t.Errorf("%s accepted", test.name)
+		}
 	}
 }
 
@@ -484,7 +536,7 @@ func runCombinedCapacity(
 		probe.token,
 	)
 	backupLoad.start(application)
-	runCapacityLoad(t, target, duration, certify)
+	runCapacityLoad(t, target, duration, certify, true)
 	backupLoad.verify(t)
 	// prepareCapacityFixture always creates exactly two real Sessions; the
 	// rest of the envelope is Competition Entries, so only the Entry
@@ -540,11 +592,15 @@ func newCapacityApplication(
 	return application, displayStream
 }
 
+// runCapacityLoad drives the workload against target. generatorInProcess
+// tells whether the generator shares the process that the server probe
+// samples.
 func runCapacityLoad(
 	t *testing.T,
 	target capacityTarget,
 	duration time.Duration,
 	certify bool,
+	generatorInProcess bool,
 ) {
 	t.Helper()
 	profile, err := capacityProfileNamed(target.Profile)
@@ -559,10 +615,11 @@ func runCapacityLoad(
 		)
 	}
 	envelope := target.Envelope
+	connections := capacityConnectionLimit(envelope)
 	transport := &http.Transport{
-		MaxIdleConns:        envelope.Displays + envelope.CrewConsoles + envelope.PublicReaders + 100,
-		MaxIdleConnsPerHost: envelope.Displays + envelope.CrewConsoles + envelope.PublicReaders + 100,
-		MaxConnsPerHost:     envelope.Displays + envelope.CrewConsoles + envelope.PublicReaders + 100,
+		MaxIdleConns:        connections,
+		MaxIdleConnsPerHost: connections,
+		MaxConnsPerHost:     connections,
 		IdleConnTimeout:     30 * time.Second,
 	}
 	t.Cleanup(transport.CloseIdleConnections)
@@ -713,7 +770,13 @@ func runCapacityLoad(
 		report.Topology.Certified = verifyCapacityThresholds(t, metrics)
 		writeCapacityReport(t, report)
 	} else if profile.Name == "stress" {
-		verifyCapacityResourceBounds(t, target.Hardware, envelope, resources)
+		verifyCapacityResourceBounds(
+			t,
+			target.Hardware,
+			envelope,
+			resources,
+			generatorInProcess,
+		)
 	}
 	t.Logf("capacity report: %+v", report)
 }
@@ -826,7 +889,7 @@ func runRemoteCapacity(
 	t.Cleanup(func() {
 		finishCapacityTarget(t, target)
 	})
-	runCapacityLoad(t, target, duration, certify)
+	runCapacityLoad(t, target, duration, certify, false)
 }
 
 func validateCapacityTarget(target capacityTarget) error {
@@ -2989,25 +3052,61 @@ func verifyCapacityResourceBounds(
 	hardware capacityHardware,
 	envelope capacityEnvelope,
 	resources capacityResources,
+	generatorInProcess bool,
 ) {
 	t.Helper()
-	if err := capacityResourceBoundError(hardware, envelope, resources); err != nil {
+	err := capacityResourceBoundError(hardware, envelope, resources, generatorInProcess)
+	if err != nil {
 		t.Fatal(err)
 	}
 }
 
+// capacityConnectionLimit is the most connections that the generator
+// opens to the server.
+// Each public reader and Display holds one event stream.
+// The remaining connections carry the requests of Displays, Crew
+// consoles, the Schedule cache, and the Operations driver.
+func capacityConnectionLimit(envelope capacityEnvelope) int {
+	return envelope.Displays + envelope.CrewConsoles + envelope.PublicReaders + 100
+}
+
+// capacityResourceBoundError bounds the sampled peaks by the connections
+// that the generator can open to the server.
+//
+// In the server, each connection uses one socket and at most two
+// goroutines: conn.serve, and the connReader background read while a
+// handler runs.
+// When the generator runs in the sampled process, each connection also
+// uses the client socket and the Transport readLoop and writeLoop.
+// The generator then also adds one goroutine for each public reader and
+// Display.
+// Each Crew request in flight adds three generator goroutines: the
+// request, the client timeout watcher, and the legacy cancellation wait
+// that the wrapping capacityCookieTransport causes.
+// Crew requests start every two seconds for each console, whether or not
+// the earlier request is complete.
+// The bound allows five overlapping console cycles. This is an
+// engineering allowance for a slow origin, not a measured percentile.
+//
+// The constant covers the runtime, the SQLite pools and the per-query
+// goroutines that they limit, the Schedule cache, and the Operations
+// driver.
 func capacityResourceBoundError(
 	hardware capacityHardware,
 	envelope capacityEnvelope,
 	resources capacityResources,
+	generatorInProcess bool,
 ) error {
-	maxGoroutines := 2*envelope.PublicReaders +
-		4*envelope.Displays +
-		2*envelope.CrewConsoles +
-		2_048
-	maxOpenFiles := 4*envelope.Displays +
-		2*envelope.CrewConsoles +
-		2_048
+	connections := capacityConnectionLimit(envelope)
+	maxGoroutines := 2*connections + 2_048
+	maxOpenFiles := connections + 2_048
+	if generatorInProcess {
+		maxGoroutines += 2*connections +
+			envelope.PublicReaders +
+			envelope.Displays +
+			3*5*envelope.CrewConsoles
+		maxOpenFiles += connections
+	}
 	if hardware.MemoryBytes <= 0 ||
 		resources.MaxProcessBytes > hardware.MemoryBytes*8/10 ||
 		resources.MaxGoroutines > maxGoroutines ||
