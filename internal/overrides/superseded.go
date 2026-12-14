@@ -62,17 +62,14 @@ func supersededOutcome(
 
 // logSupersededOutcome logs one line for a drained command whose durable
 // record differs from the outcome that memory accepted. The durable record
-// wins, and the line is the evidence of what memory accepted.
+// wins, and the line is the evidence of what memory accepted. value is
+// the result of the persist, and memory and durable name the outcomes.
 func (service *Service) logSupersededOutcome(
 	ctx context.Context,
 	pending degradedCommand,
 	value store.DisplayOverride,
-	err error,
+	memory, durable string,
 ) {
-	memory, durable, superseded := supersededOutcome(pending, value, err)
-	if !superseded {
-		return
-	}
 	attributes := []slog.Attr{
 		slog.String("component", "overrides"),
 		slog.String("command_id", pending.identity.CommandID),

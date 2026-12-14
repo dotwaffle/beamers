@@ -184,6 +184,8 @@ func (service *Service) Recover(ctx context.Context) (bool, error) {
 				service.degradedCurrent = nil
 				clear(service.degradedReceipts)
 				clear(service.degradedConflicts)
+				service.recoveryNotices = recoveryNotices(service.recoveryDrained)
+				service.recoveryDrained = nil
 			} else if service.degradedCurrent == nil && len(service.degradedReceipts) == 0 {
 				service.degraded = false
 				service.degradedCause = nil
@@ -295,7 +297,11 @@ func (service *Service) persistDegradedCommand(
 	if !degradedDrained(err) {
 		return err
 	}
-	service.logSupersededOutcome(ctx, pending, value, err)
+	memory, durable, superseded := supersededOutcome(pending, value, err)
+	if superseded {
+		service.logSupersededOutcome(ctx, pending, value, memory, durable)
+	}
+	service.noteDrained(pending, value, durable, superseded)
 	return nil
 }
 

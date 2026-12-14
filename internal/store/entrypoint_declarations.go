@@ -176,6 +176,7 @@ var entrypointDeclarations = map[string][]entrypointActor{
 	"SQLite.IssueDisplayEnrollment":                       {actorDisplay, actorViewer, actorHostMaintenance},
 	"SQLite.ListAccounts":                                 {actorPublicVisitor, actorViewer, actorHostMaintenance},
 	"SQLite.ListActiveDisplayOverrides":                   {actorViewer, actorHostMaintenance},
+	"SQLite.ResolveDisplayOverrideTargetScope":            {actorViewer, actorHostMaintenance},
 	"SQLite.ListAuditEntries":                             {actorViewer, actorHostMaintenance},
 	"SQLite.ListDisplayStatuses":                          {actorDisplay, actorViewer, actorHostMaintenance},
 	"SQLite.ListEventGrants":                              {actorPublicVisitor, actorViewer, actorHostMaintenance},

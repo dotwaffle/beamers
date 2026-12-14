@@ -15,7 +15,8 @@ import (
 // a clear for an Override ID that does not exist yet. A degraded
 // activation then gets that ID, and the same clear succeeds in memory.
 // Recovery replays the recorded rejection for the clear. The entry is
-// done, and the command after it persists.
+// done, and the command after it persists. The same recovery stored the
+// alert, so the not-found clear gets a notice.
 func TestReplayedRejectionDrainsItsQueueEntry(t *testing.T) {
 	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
 	fixture.AddProgramDisplay(t, 0)
@@ -58,6 +59,10 @@ func TestReplayedRejectionDrainsItsQueueEntry(t *testing.T) {
 		`SELECT COUNT(*) FROM command_receipts WHERE command_id = ?`, clearInput.CommandID,
 	); receipts != 1 {
 		t.Fatalf("Command Receipts of the clear = %d, want the original 1", receipts)
+	}
+	notices := service.RecoveryNotices(t.Context(), fixture.Actor, fixture.EventID)
+	if len(notices) != 1 || notices[0].Kind != ClearNotRecorded || notices[0].Override.ID != activated.ID {
+		t.Fatalf("recovery notices = %+v, want one ClearNotRecorded for %d", notices, activated.ID)
 	}
 }
 

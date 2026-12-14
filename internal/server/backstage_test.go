@@ -11,6 +11,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/events"
 	"github.com/dotwaffle/beamers/internal/frontend"
+	"github.com/dotwaffle/beamers/internal/overrides"
 	"github.com/dotwaffle/beamers/internal/rundown"
 	"github.com/dotwaffle/beamers/internal/viewer"
 )
@@ -299,6 +300,42 @@ func TestBackstageControlHidesUnavailableActions(t *testing.T) {
 				t.Fatalf("blocked reason visible = %t, can control = %t", got, test.canControl)
 			}
 		})
+	}
+}
+
+// TestBackstageControlShowsRecoveryNotices renders a notice of each kind.
+// Each notice names its Emergency Alert by ID and text. A page without
+// Override control shows no notice.
+func TestBackstageControlShowsRecoveryNotices(t *testing.T) {
+	t.Parallel()
+	notices := []overrides.RecoveryNotice{
+		{Kind: overrides.AlertNotRecorded, Override: overrides.Override{ID: 1000000001, Text: "Evacuate Hall 0"}},
+		{Kind: overrides.ClearNotRecorded, Override: overrides.Override{ID: 1000000002, Text: "Shelter in place"}},
+		{
+			Kind: overrides.AlertRecordedAsAnother, RecordedID: 41,
+			Override: overrides.Override{ID: 1000000003, Text: "Leave the Annex"},
+		},
+	}
+	for _, canControl := range []bool{true, false} {
+		var rendered bytes.Buffer
+		if err := frontend.Control(frontend.ControlPage{
+			CanControl: canControl, RecoveryNotices: notices,
+		}).Render(t.Context(), &rendered); err != nil {
+			t.Fatalf("render controls: %v", err)
+		}
+		html := rendered.String()
+		for _, want := range []string{
+			"Storage did not record Emergency Alert 1000000001 (Evacuate Hall 0)",
+			"The alert was not active after storage recovered.",
+			"Your clear of Emergency Alert 1000000002 (Shelter in place), which was accepted while storage " +
+				"was unavailable, was not recorded after storage recovered. Check whether 1000000002 is still active.",
+			"Emergency Alert 1000000003 (Leave the Annex), which was accepted while storage was " +
+				"unavailable, was recorded as Emergency Alert 41 after storage recovered. If 41 is still active, use 41 to clear it.",
+		} {
+			if got := strings.Contains(html, want); got != canControl {
+				t.Errorf("can control %t: notice text %q visible = %t", canControl, want, got)
+			}
+		}
 	}
 }
 

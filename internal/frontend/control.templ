@@ -21,6 +21,9 @@ type ControlPage struct {
 	CanEmergencyAlert bool
 	Sessions      []rundown.CrewSession
 	Active          []overrides.ActiveOverride
+	// RecoveryNotices names each Emergency Alert whose durable state after
+	// the last storage recovery differs from what memory accepted.
+	RecoveryNotices []overrides.RecoveryNotice
 	ClearCommandIDs map[int]string
 	Preview         *OverridePreview
 	SubmittedAction string
@@ -85,6 +88,7 @@ templ Control(page ControlPage) {
 							@OverrideConfirmation(page)
 						}
 						@OverrideForms(page)
+						@RecoveryNotices(page.RecoveryNotices)
 						<section>
 							<h2>Active Overrides</h2>
 							if len(page.Active) == 0 {
@@ -135,6 +139,33 @@ templ Control(page ControlPage) {
 			</div>
 		</body>
 	</html>
+}
+
+// RecoveryNotices shows each Emergency Alert whose durable state after the
+// last storage recovery differs from what the control surface showed while
+// storage was unavailable.
+templ RecoveryNotices(notices []overrides.RecoveryNotice) {
+	if len(notices) != 0 {
+		<section>
+			<h2>After storage recovery</h2>
+			for _, notice := range notices {
+				switch notice.Kind {
+					case overrides.AlertNotRecorded:
+						<p class="warning" role="status">
+							Storage did not record Emergency Alert { strconv.Itoa(notice.Override.ID) } ({ notice.Override.Text }), which was accepted while storage was unavailable. The alert was not active after storage recovered.
+						</p>
+					case overrides.AlertRecordedAsAnother:
+						<p class="warning" role="status">
+							Emergency Alert { strconv.Itoa(notice.Override.ID) } ({ notice.Override.Text }), which was accepted while storage was unavailable, was recorded as Emergency Alert { strconv.Itoa(notice.RecordedID) } after storage recovered. If { strconv.Itoa(notice.RecordedID) } is still active, use { strconv.Itoa(notice.RecordedID) } to clear it.
+						</p>
+					case overrides.ClearNotRecorded:
+						<p class="warning" role="status">
+							Your clear of Emergency Alert { strconv.Itoa(notice.Override.ID) } ({ notice.Override.Text }), which was accepted while storage was unavailable, was not recorded after storage recovered. Check whether { strconv.Itoa(notice.Override.ID) } is still active.
+						</p>
+				}
+			}
+		</section>
+	}
 }
 
 templ OverrideForms(page ControlPage) {

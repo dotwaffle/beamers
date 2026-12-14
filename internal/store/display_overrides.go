@@ -370,6 +370,25 @@ func (view DisplaysReader) PreviewStageMessage(
 	)
 }
 
+// ResolveDisplayOverrideTargetScope returns the facts that target resolves
+// to now, from durable state, as DisplayOverrideTargetScope states. It
+// reads every row in one read transaction, so the Display assignments and
+// the Program Channel routing come from the same committed state.
+func (view DisplaysReader) ResolveDisplayOverrideTargetScope(
+	ctx context.Context,
+	eventID int,
+	target DisplayOverrideTarget,
+) (authz.Facts, error) {
+	if err := requireActor(ctx, "SQLite.ResolveDisplayOverrideTargetScope"); err != nil {
+		return authz.Facts{}, err
+	}
+
+	return withReadTx(ctx, view.s.readClient(), "Display Override target scope",
+		func(transaction *ent.Tx) (authz.Facts, error) {
+			return DisplayOverrideTargetScope(ctx, transaction.Client(), eventID, target)
+		})
+}
+
 // ListActiveDisplayOverrides returns active Overrides and live target membership.
 func (view DisplaysReader) ListActiveDisplayOverrides(
 	ctx context.Context,

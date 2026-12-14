@@ -58,6 +58,12 @@ type Service struct {
 	degradedReceipts  map[degradedReceiptKey]degradedReceipt
 	degradedConflicts map[degradedConflictKey]struct{}
 	degradedPending   []degradedCommand
+	// recoveryDrained holds each command that memory accepted and that the
+	// current recovery drained, until the queue is empty.
+	recoveryDrained []drainedCommand
+	// recoveryNotices holds the notices of the last recovery that drained
+	// a queue. Only the next such recovery replaces them.
+	recoveryNotices []RecoveryNotice
 	// nextDegradedID is the last Override ID that a degraded activation
 	// used. The next one uses nextDegradedID+1, up to degradedIDLimit.
 	nextDegradedID  int

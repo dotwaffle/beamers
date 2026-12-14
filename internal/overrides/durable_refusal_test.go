@@ -138,7 +138,8 @@ func TestRecoveryRecordsTheClearOfAnAlertThatLostToASwappedConflict(t *testing.T
 // Alert while a Display cache still holds it active. Storage then fails,
 // and a clear of the cached alert is accepted in memory, and a later
 // alert is accepted. Recovery records the revision refusal of the clear,
-// and the later alert persists.
+// and the later alert persists. The refusal is not override_not_found, so
+// the clear gets a notice.
 func TestRecoveryRecordsAClearFromAStaleCache(t *testing.T) {
 	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
 	fixture.AddProgramDisplay(t, 0)
@@ -181,7 +182,10 @@ func TestRecoveryRecordsAClearFromAStaleCache(t *testing.T) {
 // requireRecoveryRecordsTheClear recovers the queue. It requires that the
 // queue drains and the service leaves degraded operation, that the clear
 // records the refusal code with an Audit Entry, that lost has no active
-// row, and that later persists active.
+// row, and that later persists active. A clear refused with
+// override_not_found whose alert this recovery did not store gets no
+// notice and only a log line. A clear refused with another code gets one
+// ClearNotRecorded notice.
 func requireRecoveryRecordsTheClear(
 	t *testing.T,
 	fixture *prizegivingtest.Fixture,
@@ -222,6 +226,16 @@ func requireRecoveryRecordsTheClear(
 		`SELECT COUNT(*) FROM display_overrides WHERE id = ? AND cleared_at IS NULL`, later.ID,
 	); active != 1 {
 		t.Fatalf("active rows of the later alert %d = %d, want 1", later.ID, active)
+	}
+	notices := service.RecoveryNotices(t.Context(), fixture.Actor, fixture.EventID)
+	if code == "override_not_found" {
+		if len(notices) != 0 {
+			t.Fatalf("recovery notices = %+v, want none", notices)
+		}
+		return
+	}
+	if len(notices) != 1 || notices[0].Kind != ClearNotRecorded || notices[0].Override.ID != lost.ID {
+		t.Fatalf("recovery notices = %+v, want one ClearNotRecorded for %d", notices, lost.ID)
 	}
 }
 
