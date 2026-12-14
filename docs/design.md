@@ -375,6 +375,10 @@ Beamers does not offer a renderer-neutral Display snapshot for other clients (AD
 
 A Program Channel is a logical live presentation channel, not necessarily a video signal.
 It has one Control Owner at a time and feeds one or more Views or Displays.
+A Competition Output Display shows the Program Channel of one Competition or locked Ceremony in its Location.
+When more than one of them is Live there, the one with the latest Actual Start wins, and the higher Session ID breaks a tie.
+When none is Live, the first one in Published order wins.
+The crew Displays list names the same Program Channel.
 Version-one Program Items are Competition Slides, Results Slides, and Standby; Beamers is not a generic slide switcher.
 
 Preview is crew-only.

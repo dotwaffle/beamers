@@ -208,6 +208,16 @@ func (view DisplaysReader) LoadDisplaySnapshot(
 	if err != nil {
 		return DisplaySnapshotState{}, err
 	}
+	// Only the competition-output view routes a Program Channel, so no other
+	// Display pays for the Ceremony lookup.
+	var program map[int]bool
+	if result.ViewKey == "competition-output" {
+		program, err = programChannelSessionIDs(ctx, client, result.ActiveEventID, published.Sessions)
+		if err != nil {
+			return DisplaySnapshotState{}, err
+		}
+	}
+	var channels programChannelRouting
 	for _, publishedSession := range published.Sessions {
 		identity := sessionIdentities[publishedSession.ID]
 		if identity == nil {
@@ -227,37 +237,18 @@ func (view DisplaysReader) LoadDisplaySnapshot(
 			return DisplaySnapshotState{}, sessionErr
 		}
 		result.Sessions = append(result.Sessions, sessionState)
-		// Only the competition-output view routes a Program Channel, so no
-		// other Display pays for the per-Session Ceremony lookup.
-		if result.ViewKey != "competition-output" ||
-			!slices.Contains(sessionState.LocationIDs, result.LocationID) ||
-			(result.ProgramChannelID != 0 && sessionState.Lifecycle != "Live") {
-			continue
+		if program[publishedSession.ID] {
+			channels.add(sessionState)
 		}
-		programSession, programErr := isProgramChannelSession(
-			ctx,
-			client,
-			result.ActiveEventID,
-			publishedSession,
-		)
-		if programErr != nil {
-			return DisplaySnapshotState{}, programErr
-		}
-		if !programSession {
-			continue
-		}
-		channel, channelErr := loadProgramChannel(
-			ctx, client, result.ActiveEventID, publishedSession.ID, now,
-		)
+	}
+	if channelID := channels.channelAt(result.LocationID); channelID != 0 {
+		channel, channelErr := loadProgramChannel(ctx, client, result.ActiveEventID, channelID, now)
 		if channelErr != nil {
 			return DisplaySnapshotState{}, channelErr
 		}
 		result.ProgramChannelID = channel.SessionID
 		result.ProgramOutputRevision = channel.Revision
 		result.ProgramOutput = channel.Output
-		if sessionState.Lifecycle == "Live" {
-			break
-		}
 	}
 	return result, nil
 }
@@ -538,17 +529,28 @@ func displaySessionState(input displaySessionInput) (DisplaySessionState, error)
 }
 
 // programChannelRouting answers which Session drives the Program Channel at a
-// Location. It is built from one whole-Event load so that a caller resolving
-// several Locations - the crew Displays list resolves one per assigned
-// Location - pays for the Event once rather than once per Location.
+// Location. The Display Snapshot and the crew Displays list both select with
+// channelAt, so the list names the Program Channel that the Display shows.
+// The list builds it from one whole-Event load, so that it pays for the Event
+// once rather than once per assigned Location.
 type programChannelRouting struct {
 	sessions []programChannelSession
 }
 
+// programChannelSession is one Session that can drive a Program Channel.
 type programChannelSession struct {
 	id          int
 	lifecycle   string
+	actualStart time.Time
 	locationIDs []int
+}
+
+// add appends one eligible Session. Sessions are added in Published order.
+func (routing *programChannelRouting) add(state DisplaySessionState) {
+	routing.sessions = append(routing.sessions, programChannelSession{
+		id: state.ID, lifecycle: state.Lifecycle,
+		actualStart: state.ActualStart, locationIDs: state.LocationIDs,
+	})
 }
 
 func loadProgramChannelRouting(
@@ -560,19 +562,13 @@ func loadProgramChannelRouting(
 	if err != nil {
 		return programChannelRouting{}, err
 	}
-	ceremonies := make([]int, 0, len(published.Sessions))
-	for _, publishedSession := range published.Sessions {
-		if publishedSession.Type == "Ceremony" {
-			ceremonies = append(ceremonies, publishedSession.ID)
-		}
-	}
-	locked, err := lockedCeremonySessions(ctx, client, eventID, ceremonies)
+	eligible, err := programChannelSessionIDs(ctx, client, eventID, published.Sessions)
 	if err != nil {
 		return programChannelRouting{}, err
 	}
-	program := make([]PublishedSession, 0, len(published.Sessions))
+	program := make([]PublishedSession, 0, len(eligible))
 	for _, publishedSession := range published.Sessions {
-		if publishedSession.Type == "Competition" || locked[publishedSession.ID] {
+		if eligible[publishedSession.ID] {
 			program = append(program, publishedSession)
 		}
 	}
@@ -582,29 +578,67 @@ func loadProgramChannelRouting(
 	}
 	routing := programChannelRouting{sessions: make([]programChannelSession, 0, len(states))}
 	for _, state := range states {
-		routing.sessions = append(routing.sessions, programChannelSession{
-			id: state.ID, lifecycle: state.Lifecycle, locationIDs: state.LocationIDs,
-		})
+		routing.add(state)
 	}
 	return routing, nil
 }
 
-// channelAt selects the Live Program Channel Session at a Location, or the
-// first eligible one when none is Live.
-func (routing programChannelRouting) channelAt(locationID int) int {
-	selected := 0
-	for _, item := range routing.sessions {
+// channelAt selects the Program Channel Session at a Location. Lanes in one
+// Location share it, so more than one Session there can be Live during an
+// overrun. The Live Session with the latest Actual Start wins, and the higher
+// Session ID breaks a tie. When no Session there is Live, the first one in
+// Published order wins. The result is 0 when the Location has no eligible
+// Session.
+func (routing *programChannelRouting) channelAt(locationID int) int {
+	first := 0
+	var live *programChannelSession
+	for index := range routing.sessions {
+		item := &routing.sessions[index]
 		if !slices.Contains(item.locationIDs, locationID) {
 			continue
 		}
-		if selected == 0 {
-			selected = item.id
+		if first == 0 {
+			first = item.id
 		}
-		if item.lifecycle == "Live" {
-			return item.id
+		if item.lifecycle != "Live" {
+			continue
+		}
+		if live == nil ||
+			item.actualStart.After(live.actualStart) ||
+			item.actualStart.Equal(live.actualStart) && item.id > live.id {
+			live = item
 		}
 	}
-	return selected
+	if live != nil {
+		return live.id
+	}
+	return first
+}
+
+// programChannelSessionIDs returns the Sessions that can drive a Program
+// Channel: each Competition, and each Ceremony whose Prizegiving is locked.
+func programChannelSessionIDs(
+	ctx context.Context,
+	client *ent.Client,
+	eventID int,
+	published []PublishedSession,
+) (map[int]bool, error) {
+	ceremonies := make([]int, 0, len(published))
+	for _, publishedSession := range published {
+		if publishedSession.Type == "Ceremony" {
+			ceremonies = append(ceremonies, publishedSession.ID)
+		}
+	}
+	result, err := lockedCeremonySessions(ctx, client, eventID, ceremonies)
+	if err != nil {
+		return nil, err
+	}
+	for _, publishedSession := range published {
+		if publishedSession.Type == "Competition" {
+			result[publishedSession.ID] = true
+		}
+	}
+	return result, nil
 }
 
 func lockedCeremonySessions(
@@ -701,35 +735,6 @@ func competitionOutputProgramChannelID(
 		return 0, err
 	}
 	return routing.channelAt(locationID), nil
-}
-
-func isProgramChannelSession(
-	ctx context.Context,
-	client *ent.Client,
-	eventID int,
-	published PublishedSession,
-) (bool, error) {
-	switch published.Type {
-	case "Competition":
-		return true, nil
-	case "Ceremony":
-		locked, err := client.Prizegiving.Query().
-			Where(
-				prizegiving.EventIDEQ(eventID),
-				prizegiving.CeremonySessionIDEQ(published.ID),
-				prizegiving.LockedEQ(true),
-			).
-			Exist(ctx)
-		if err != nil {
-			return false, opaqueError(
-				"check locked Prizegiving Program Channel",
-				err,
-			)
-		}
-		return locked, nil
-	default:
-		return false, nil
-	}
 }
 
 func publishedLocationName(locations []PublishedLocation, locationID int) string {
