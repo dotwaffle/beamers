@@ -570,6 +570,26 @@ func TestPausedRevealWaitsForItsHorizon(t *testing.T) {
 	requirePublished(t, fixture, 0, 1)
 }
 
+// TestPausedRevealWaitsForAHorizonUnderASecond pauses the Reveal of A
+// with 200 ms left, under an Override that expires after 300 ms. The
+// completion comes 500 ms later, sooner than the check each second, so
+// the reconciler waits for it.
+func TestPausedRevealWaitsForAHorizonUnderASecond(t *testing.T) {
+	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
+	fixture.AddProgramDisplay(t, 0)
+	fixture.TakeAndReveal(t, 0)
+	revealedAt := fixture.Clock.Now()
+	fixture.Clock.Set(revealedAt.Add(revealDuration - 200*time.Millisecond))
+	fixture.ReplaceProgramOutput(t, 0, 300*time.Millisecond)
+	run := startReconciler(t, fixture, runOptions{scanLimit: 50})
+	waits := run.drive(5 * time.Second)
+	if len(waits) == 0 || waits[0] != 500*time.Millisecond {
+		t.Fatalf("waits = %v, want 500 ms first", waits)
+	}
+	requireTimes(t, "passes", run.passTimes(fixture.Ceremonies[0].ID), seconds(0.5))
+	requirePublished(t, fixture, 0, 1)
+}
+
 // TestPausedRevealClearedEarlyPublishesWithinASecond pauses the Reveal of A
 // under an Override of 5 minutes. A clear 1 s later ends the pause with no
 // wake, and the next check each second finds the completion.
