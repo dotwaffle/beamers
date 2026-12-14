@@ -25,6 +25,8 @@ import (
 	"github.com/dotwaffle/beamers/internal/displaystream"
 	"github.com/dotwaffle/beamers/internal/hostsocket"
 	"github.com/dotwaffle/beamers/internal/operations"
+	"github.com/dotwaffle/beamers/internal/store"
+	"github.com/dotwaffle/beamers/internal/systemactor"
 )
 
 const upgradeTestPassword = "correct horse battery staple"
@@ -95,6 +97,7 @@ func TestRefusedUpgradeApprovalKeepsTheUpgradePrepared(t *testing.T) {
 				t.Fatalf("refused apply = %d %q, want 409 %q", refused.Code, refused.Body.String(), test.want)
 			}
 			requireNoHostSocket(t, socket, "after the refusal")
+			requireUpgradeLocksHeld(ctx, t, application.config.DataDir)
 			again := serveUpgradeRoute(ctx, t, application, http.MethodGet, "/admin/upgrade", token, nil)
 			if again.Code != http.StatusOK || !bytes.Equal(again.Body.Bytes(), preview.Body.Bytes()) {
 				t.Fatalf("preview after the refusal = %d %q, want 200 %q",
@@ -353,6 +356,27 @@ func serveUpgradeRoute(
 	response := httptest.NewRecorder()
 	application.ServeHTTP(response, request)
 	return response
+}
+
+// requireUpgradeLocksHeld proves that the prepared upgrade still holds both
+// locks of the installation: the exclusive access to its roots, and the
+// installation lock of the store. It probes each lock alone.
+func requireUpgradeLocksHeld(ctx context.Context, t *testing.T, dataDir string) {
+	t.Helper()
+	release, err := store.HoldExclusiveAccess(dataDir)
+	if err == nil {
+		_ = release()
+	}
+	if !errors.Is(err, store.ErrInstallationInUse) {
+		t.Errorf("exclusive access after the refusal: error = %v, want %v", err, store.ErrInstallationInUse)
+	}
+	source, err := store.Open(systemactor.NewContext(ctx, systemactor.HostMaintenance), dataDir)
+	if source != nil {
+		_ = source.Close()
+	}
+	if !errors.Is(err, store.ErrInstallationInUse) {
+		t.Errorf("store open after the refusal: error = %v, want %v", err, store.ErrInstallationInUse)
+	}
 }
 
 // requireNoHostSocket proves that no host socket file exists. The upgrade

@@ -15,6 +15,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/backup"
 	"github.com/dotwaffle/beamers/internal/diskspace"
 	"github.com/dotwaffle/beamers/internal/store"
+	"github.com/dotwaffle/beamers/internal/systemactor"
 )
 
 // Before the first version-one release the committed history holds only
@@ -72,6 +73,28 @@ func upgradeLeftovers(t *testing.T, dataDir string) []string {
 		t.Fatalf("inspect upgrade journal: %v", err)
 	}
 	return leftovers
+}
+
+// requireUpgradeLocksHeld proves that the coordinator still holds both
+// locks of the installation: the exclusive access to its roots, and the
+// installation lock of the store. It probes each lock alone.
+func requireUpgradeLocksHeld(t *testing.T, dataDir string) {
+	t.Helper()
+	release, err := store.HoldExclusiveAccess(dataDir)
+	if err == nil {
+		_ = release()
+	}
+	if !errors.Is(err, store.ErrInstallationInUse) {
+		t.Errorf("exclusive access after the refusal: error = %v, want %v", err, store.ErrInstallationInUse)
+	}
+	ctx := systemactor.NewContext(t.Context(), systemactor.HostMaintenance)
+	source, err := store.Open(ctx, dataDir)
+	if source != nil {
+		_ = source.Close()
+	}
+	if !errors.Is(err, store.ErrInstallationInUse) {
+		t.Errorf("store open after the refusal: error = %v, want %v", err, store.ErrInstallationInUse)
+	}
 }
 
 func upgradeBackupRoots(t *testing.T, dataDir string) []string {
@@ -248,12 +271,7 @@ func TestApplyRefusesAnIncompleteApprovalBeforeTheBackup(t *testing.T) {
 	if leftovers := upgradeLeftovers(t, dataDir); len(leftovers) != 0 {
 		t.Errorf("refused upgrade left %q", leftovers)
 	}
-	if installation, openErr := OpenInstallation(t.Context(), dataDir); !errors.Is(openErr, ErrInstallationInUse) {
-		if installation != nil {
-			_ = installation.Close()
-		}
-		t.Fatalf("open after the refusal: error = %v, want %v", openErr, ErrInstallationInUse)
-	}
+	requireUpgradeLocksHeld(t, dataDir)
 
 	result, err := upgrade.Apply(t.Context(), UpgradeApproval{
 		ApproveConsequences: true, AcknowledgeNoDownMigration: true, HostAuthority: true,
@@ -282,6 +300,7 @@ func TestApplyRefusesInsufficientDiskSpaceBeforeTheBackup(t *testing.T) {
 	if roots := upgradeBackupRoots(t, dataDir); len(roots) != 0 {
 		t.Errorf("refused upgrade took a Backup: %q", roots)
 	}
+	requireUpgradeLocksHeld(t, dataDir)
 	upgrade.requireFree = func(string, uint64) error { return nil }
 	if _, err = upgrade.Apply(t.Context(), UpgradeApproval{}); err != nil {
 		t.Fatalf("apply with disk space: %v", err)
