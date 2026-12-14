@@ -159,8 +159,10 @@ func overrideExpired(found store.DisplayOverride, at time.Time) bool {
 	return !found.UntilCleared && !found.ExpiresAt.After(at)
 }
 
-// Recover persists process-owned Emergency Alert state and evidence in original
-// command order after authoritative storage becomes writable again.
+// Recover persists process-owned Emergency Alert state and evidence after
+// authoritative storage becomes writable again. It persists the commands in
+// their original order, with one exception: a clear is recorded in the
+// transaction of its activation, before the commands between the two.
 func (service *Service) Recover(ctx context.Context) (bool, error) {
 	service.recoveryMu.Lock()
 	defer service.recoveryMu.Unlock()
@@ -323,8 +325,10 @@ func (service *Service) pendingClearLocked(pending degradedCommand) *degradedCom
 
 // freshPairedClear checks the command identity of a paired clear before
 // the persist applies either effect. A clear whose identity already has a
-// receipt, or conflicts with one, is not paired. It then persists on its
-// own and replays or records its conflict there.
+// receipt, or conflicts with one, is not paired, because the durable
+// record wins. The alert then persists active and pauses a Reveal from
+// its persist time. The clear persists on its own, and replays or records
+// its conflict there.
 func freshPairedClear(
 	ctx context.Context,
 	transaction *store.CommandTx,

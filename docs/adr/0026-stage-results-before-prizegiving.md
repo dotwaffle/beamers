@@ -181,8 +181,10 @@ A Reveal that completes at the time of a write stays complete, and the write doe
 A stored pause start never moves back, and a stored Revealed state never reverts.
 The Program Channel, the timed Reveal host, settlement, and the Ceremony End check get the effective state from the stored state and the read time only.
 
-A degraded Emergency Alert pauses a Reveal only from the time that recovery persists it.
-It pauses only when the synchronized degraded state still holds the alert active, and recovery never backdates the pause.
+A degraded Emergency Alert pauses a Reveal only from the time that recovery persists it, and recovery never backdates the pause.
+When the synchronized degraded state holds the clear of the alert, recovery persists the alert and its clear in one transaction, and the alert does not pause the Reveal.
+When the command ID of that clear already has a durable Command Receipt, or conflicts with one, the durable record wins.
+The alert then persists active, covers its Displays after recovery, and pauses the Reveal from its persist time.
 When the reconcile of an Emergency Alert fails, the alert still commits, and the next write stores the pause.
 
 A reader sees the last committed state.

@@ -338,11 +338,12 @@ func TestDegradedClearAcceptedDuringTheWriterWaitIsPaired(t *testing.T) {
 	requireDegradedClearEvidence(t, fixture, clearInput)
 }
 
-// TestDegradedClearWithAConflictingCommandIDIsNotPaired accepts a degraded
-// clear whose command ID an earlier durable command already used. The
-// activation persists alone and stays active. The clear then records its
-// conflict on its own path.
-func TestDegradedClearWithAConflictingCommandIDIsNotPaired(t *testing.T) {
+// TestDurableClearReceiptWinsOverTheDegradedClear accepts a degraded clear
+// whose command ID an earlier durable command already used. The durable
+// record wins: the clear is not paired, the alert persists active, and the
+// Reveal pauses from the persist time. The clear then records its conflict
+// on its own path.
+func TestDurableClearReceiptWinsOverTheDegradedClear(t *testing.T) {
 	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
 	fixture.AddProgramDisplay(t, 0)
 	fixture.TakeAndReveal(t, 0)

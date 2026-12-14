@@ -1086,7 +1086,8 @@ type PersistDegradedEmergencyAlertParams struct {
 	// Outcome is the activation or the clear that the process accepted.
 	Outcome DisplayOverride
 	// Clear is the clear of an activation that the synchronized degraded
-	// state already holds. It is zero when the activation is still active.
+	// state already holds. It is zero when no clear is paired with the
+	// activation.
 	// The activation is then persisted already cleared, so it never adds
 	// coverage. The caller records the Command Receipt of the clear in the
 	// same transaction.
