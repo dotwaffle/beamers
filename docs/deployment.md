@@ -356,18 +356,6 @@ Beamers contacts a provider when a person first uses it, and not at startup.
 When the provider is unavailable, its sign-in gives an error, and Beamers tries again after a delay of 5 seconds to 5 minutes.
 The other providers continue to work.
 
-## Remove the replication flag
-
-Beamers no longer replicates the database with Litestream, and the server refuses `--replica-url` as an unknown flag.
-A host that passed `--replica-url` must remove the flag, or the server does not start.
-The server starts without `--backup-dir`, but then it writes no scheduled Backup.
-Set `--backup-dir` when you remove `--replica-url`, as "Back up on a schedule" describes.
-
-A scheduled Backup holds the database and the Attachments.
-`beamers backup` archives them together too, but it needs the exclusive installation lock that `serve` holds, so stop the service before you run it.
-A Backup while the service runs needs an Administrator session in Backstage, or the scheduled Backup.
-Protect Attachments that are older than your first scheduled Backup with a Backup of the whole installation.
-
 ## Back up on a schedule
 
 Add `--backup-dir` to make the server write a Backup on an interval while it serves:
@@ -708,33 +696,6 @@ A preview that fails removes its private staging data.
 An apply that fails before it moves a file keeps the prepared journal and its private staging data.
 Apply the Restore again, or cancel it.
 
-### Move from archive format 2 to format 3
-
-This version reads only archive format 3.
-It refuses a format 2 Backup with an error that names both versions.
-An earlier version reads only format 2.
-It cannot read a Backup of this version, and that includes the Backup that this version makes before an upgrade.
-
-Before you replace the last binary that reads format 2, do these steps with that binary:
-
-1. Make a Backup and keep it.
-2. Keep a copy of `.beamers-service-configuration.json` from the data directory, if the file exists.
-
-This version writes receipt version 2, which an earlier version refuses.
-This version still reads a receipt of version 1.
-To run a Restore with the earlier binary later, do these steps first:
-
-1. Move the receipt of version 2 out of the data directory.
-2. Put the copy of the old receipt back.
-   If there was no receipt, leave none.
-3. Run the `restore` command of the earlier binary.
-
-A Restore that an earlier version prepared and did not apply stays in place after the upgrade.
-This version can recover it and cancel it, but it cannot apply it.
-The apply stops with the error about the archive format.
-The Backstage installation page shows that an earlier version prepared the Restore.
-Cancel it with `restore cancel` or on that page, then prepare the Restore again from a Backup of format 3.
-
 ## Recover Administrator access
 
 Use these commands when no Administrator can sign in, or when a second Account needs Administrator authority.
@@ -805,7 +766,6 @@ Run these commands from the verified new binary, or through Compose after select
 
 If validation fails and the migration is not reader-compatible with the prior version, restore the verified pre-upgrade Backup with the prior binary or image.
 The prior binary must read the archive format of that Backup.
-See "Move from archive format 2 to format 3".
 Version one has no down migrations.
 
 ## Build release artifacts

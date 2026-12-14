@@ -118,5 +118,8 @@ Beamers does not send `max_age`.
 Beamers does not discover a provider again after a successful discovery while the service runs.
 A restart reads the discovery document again.
 
+The browser certification does not cover the provider pages and forms that this decision adds.
+The acceptance tests cover them for version one, and the certification adds them in version 1.0.1.
+
 Beamers does not support a database from before this decision.
 Pre-v1 schema changes regenerate the baseline migration, as ADR 0034 decides.
