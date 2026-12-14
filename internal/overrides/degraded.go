@@ -207,6 +207,7 @@ func (service *Service) persistDegradedCommand(
 	ctx context.Context,
 	pending degradedCommand,
 ) error {
+	synchronized := service.synchronizedClear(pending)
 	_, err := command.Execute(
 		pending.actor.Context(ctx),
 		command.Plan[store.DisplayOverride]{
@@ -240,7 +241,13 @@ func (service *Service) persistDegradedCommand(
 				}
 				if _, persistErr := transaction.Displays().PersistDegradedEmergencyAlert(
 					pending.actor.Context(ctx),
-					pending.outcome,
+					store.PersistDegradedEmergencyAlertParams{
+						Outcome: pending.outcome, Clear: synchronized,
+						// The clock is read after BEGIN IMMEDIATE holds the
+						// writer, so a degraded alert pauses a Reveal only
+						// from its persist time.
+						WriterAt: service.now().UTC(),
+					},
 				); persistErr != nil {
 					return command.Execution[store.DisplayOverride]{}, persistErr
 				}
@@ -261,6 +268,26 @@ func (service *Service) persistDegradedCommand(
 		return nil
 	}
 	return err
+}
+
+// synchronizedClear returns the clear of a pending activation when the
+// synchronized degraded state already holds it. The activation then
+// persists already cleared, so it never adds Reveal coverage, also when
+// recovery stops before its clear persists. It returns zero for a clear,
+// and for an activation that is still active.
+func (service *Service) synchronizedClear(pending degradedCommand) store.DisplayOverride {
+	if pending.kind != degradedActivate || pending.rejection.Code != "" || pending.conflict {
+		return store.DisplayOverride{}
+	}
+	service.degradedMu.Lock()
+	defer service.degradedMu.Unlock()
+	for _, later := range service.degradedPending {
+		if later.kind == degradedClear && later.rejection.Code == "" && !later.conflict &&
+			later.outcome.ID == pending.outcome.ID {
+			return later.outcome
+		}
+	}
+	return store.DisplayOverride{}
 }
 
 func (service *Service) previewDegradedEmergency(

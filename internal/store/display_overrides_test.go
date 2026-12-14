@@ -357,7 +357,7 @@ func TestPersistDegradedEmergencyAlertKeepsProcessIdentityAndClearOrder(t *testi
 	activateTx := beginCommand(t, installationStore, internalContext)
 	persisted, err := activateTx.Displays().PersistDegradedEmergencyAlert(
 		internalContext,
-		activated,
+		PersistDegradedEmergencyAlertParams{Outcome: activated, WriterAt: now.Add(time.Second)},
 	)
 	if err != nil {
 		t.Fatalf("persist degraded Emergency activation: %v", err)
@@ -376,7 +376,7 @@ func TestPersistDegradedEmergencyAlertKeepsProcessIdentityAndClearOrder(t *testi
 	clearTx := beginCommand(t, installationStore, internalContext)
 	persisted, err = clearTx.Displays().PersistDegradedEmergencyAlert(
 		internalContext,
-		cleared,
+		PersistDegradedEmergencyAlertParams{Outcome: cleared, WriterAt: now.Add(2 * time.Minute)},
 	)
 	if err != nil {
 		t.Fatalf("persist degraded Emergency clear: %v", err)

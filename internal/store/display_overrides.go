@@ -1084,35 +1084,74 @@ func (view DisplaysTx) ClearDisplayOverride(
 	return displayOverride(updated), nil
 }
 
+// PersistDegradedEmergencyAlertParams is one degraded Emergency Alert
+// transition to persist after storage recovery.
+type PersistDegradedEmergencyAlertParams struct {
+	// Outcome is the activation or the clear that the process accepted.
+	Outcome DisplayOverride
+	// Clear is the clear of an activation that the synchronized degraded
+	// state already holds. It is zero when the activation is still active.
+	// The activation is then persisted already cleared, so it never adds
+	// coverage. Its own clear persists later as a repeat of this one.
+	Clear DisplayOverride
+	// WriterAt is the clock that the writer reads inside the transaction.
+	// A degraded Emergency Alert pauses a Reveal only from this time.
+	WriterAt time.Time
+}
+
 // PersistDegradedEmergencyAlert installs one previously accepted process-owned
 // Emergency Alert transition without re-resolving authority or target
 // membership after storage recovery.
 func (view DisplaysTx) PersistDegradedEmergencyAlert(
 	ctx context.Context,
-	outcome DisplayOverride,
+	params PersistDegradedEmergencyAlertParams,
 ) (DisplayOverride, error) {
 	if err := requireActor(ctx, "CommandTx.PersistDegradedEmergencyAlert"); err != nil {
 		return DisplayOverride{}, err
 	}
 
-	if !outcome.Nondurable ||
-		outcome.ID <= 0 ||
-		outcome.EventID <= 0 ||
-		outcome.CreatedByAccountID <= 0 ||
-		outcome.CreatedAt.IsZero() ||
-		outcome.Kind != DisplayOverrideEmergencyAlert ||
-		outcome.Presentation != DisplayOverrideReplace ||
-		!outcome.UntilCleared ||
-		outcome.TargetGroupKey != displayOverrideTargetKey(outcome.Target) {
+	outcome := params.Outcome
+	if !validDegradedEmergencyAlert(outcome) {
 		return DisplayOverride{}, ErrDisplayOverrideInput
 	}
+	var persisted DisplayOverride
+	var err error
 	if outcome.ClearedAt.IsZero() {
-		if outcome.Revision != 1 {
-			return DisplayOverride{}, ErrDisplayOverrideRevision
-		}
-		return view.tx.insertDegradedEmergencyAlert(ctx, outcome)
+		persisted, err = view.tx.insertDegradedEmergencyAlert(ctx, outcome, params.Clear)
+	} else {
+		persisted, err = view.tx.clearDegradedEmergencyAlert(ctx, outcome)
 	}
-	found, err := view.tx.transaction.DisplayOverride.Get(ctx, outcome.ID)
+	if err != nil {
+		return DisplayOverride{}, err
+	}
+	if pauseErr := view.tx.reconcileEmergencyRevealPauses(
+		ctx, outcome.EventID, params.WriterAt,
+	); pauseErr != nil {
+		return DisplayOverride{}, pauseErr
+	}
+	return persisted, nil
+}
+
+func validDegradedEmergencyAlert(outcome DisplayOverride) bool {
+	return outcome.Nondurable &&
+		outcome.ID > 0 &&
+		outcome.EventID > 0 &&
+		outcome.CreatedByAccountID > 0 &&
+		!outcome.CreatedAt.IsZero() &&
+		outcome.Kind == DisplayOverrideEmergencyAlert &&
+		outcome.Presentation == DisplayOverrideReplace &&
+		outcome.UntilCleared &&
+		outcome.TargetGroupKey == displayOverrideTargetKey(outcome.Target)
+}
+
+// clearDegradedEmergencyAlert persists one degraded clear. A clear that an
+// earlier activation persist already stored is a repeat, and it changes
+// nothing.
+func (transaction *CommandTx) clearDegradedEmergencyAlert(
+	ctx context.Context,
+	outcome DisplayOverride,
+) (DisplayOverride, error) {
+	found, err := transaction.transaction.DisplayOverride.Get(ctx, outcome.ID)
 	if ent.IsNotFound(err) {
 		return DisplayOverride{}, ErrDisplayOverrideNotFound
 	}
@@ -1120,9 +1159,15 @@ func (view DisplaysTx) PersistDegradedEmergencyAlert(
 		return DisplayOverride{}, opaqueError("load degraded Emergency Alert", err)
 	}
 	if found.EventID != outcome.EventID ||
-		DisplayOverrideKind(found.Kind.String()) != DisplayOverrideEmergencyAlert ||
-		found.Revision+1 != outcome.Revision ||
-		found.ClearedAt != nil {
+		DisplayOverrideKind(found.Kind.String()) != DisplayOverrideEmergencyAlert {
+		return displayOverride(found), ErrDisplayOverrideRevision
+	}
+	if found.ClearedAt != nil &&
+		found.ClearedAt.Equal(outcome.ClearedAt) &&
+		found.Revision == outcome.Revision {
+		return displayOverride(found), nil
+	}
+	if found.Revision+1 != outcome.Revision || found.ClearedAt != nil {
 		return displayOverride(found), ErrDisplayOverrideRevision
 	}
 	updated, err := found.Update().
@@ -1132,20 +1177,28 @@ func (view DisplaysTx) PersistDegradedEmergencyAlert(
 	if err != nil {
 		return DisplayOverride{}, opaqueError("persist degraded Emergency clear", err)
 	}
-	if err := view.tx.reconcilePrizegivingRevealPauses(
-		ctx,
-		outcome.EventID,
-		outcome.ClearedAt,
-	); err != nil {
-		return DisplayOverride{}, err
-	}
 	return displayOverride(updated), nil
 }
 
+// insertDegradedEmergencyAlert persists one degraded activation. With a
+// clear, it stores the row already cleared.
 func (transaction *CommandTx) insertDegradedEmergencyAlert(
 	ctx context.Context,
 	outcome DisplayOverride,
+	synchronizedClear DisplayOverride,
 ) (DisplayOverride, error) {
+	if outcome.Revision != 1 {
+		return DisplayOverride{}, ErrDisplayOverrideRevision
+	}
+	revision := outcome.Revision
+	var clearedAt any
+	if synchronizedClear.ID != 0 {
+		if synchronizedClear.ID != outcome.ID || synchronizedClear.EventID != outcome.EventID ||
+			synchronizedClear.ClearedAt.IsZero() || synchronizedClear.Revision != outcome.Revision+1 {
+			return DisplayOverride{}, ErrDisplayOverrideRevision
+		}
+		revision, clearedAt = synchronizedClear.Revision, synchronizedClear.ClearedAt
+	}
 	const insert = `
 INSERT INTO display_overrides (
 	id, target_group_key, kind, text, emphasis, preset_key,
@@ -1164,8 +1217,8 @@ INSERT INTO display_overrides (
 		nil,
 		outcome.UntilCleared,
 		nil,
-		nil,
-		outcome.Revision,
+		clearedAt,
+		revision,
 		outcome.CreatedByAccountID,
 		outcome.CreatedAt,
 		outcome.EventID,
@@ -1178,13 +1231,6 @@ INSERT INTO display_overrides (
 	found, err := transaction.transaction.DisplayOverride.Get(ctx, outcome.ID)
 	if err != nil {
 		return DisplayOverride{}, opaqueError("load persisted degraded Emergency Alert", err)
-	}
-	if err := transaction.reconcilePrizegivingRevealPauses(
-		ctx,
-		outcome.EventID,
-		outcome.CreatedAt,
-	); err != nil {
-		return DisplayOverride{}, err
 	}
 	return displayOverride(found), nil
 }

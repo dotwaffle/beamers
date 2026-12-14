@@ -344,3 +344,69 @@ func TestEmergencyRevealReconcileFailureKeepsTheAlert(t *testing.T) {
 		})
 	}
 }
+
+func (fixture revealPauseFixture) degradedAlert(t *testing.T, createdAt time.Time) DisplayOverride {
+	t.Helper()
+	account := fixture.client.Account.Create().
+		SetName("Ada Admin").
+		SetNormalizedName("ada admin").
+		SetAdministrator(true).
+		SaveX(fixture.hostContext(t))
+	return DisplayOverride{
+		ID: 1_000_000_001, EventID: fixture.event.ID,
+		TargetGroupKey: "event", Target: DisplayOverrideTarget{Type: DisplayOverrideTargetEvent},
+		Kind: DisplayOverrideEmergencyAlert, Presentation: DisplayOverrideReplace,
+		Text: "Evacuate", Emphasis: StageMessageNormal, UntilCleared: true,
+		Revision: 1, CreatedByAccountID: account.ID, CreatedAt: createdAt, Nondurable: true,
+	}
+}
+
+func (fixture revealPauseFixture) persistDegraded(t *testing.T, params PersistDegradedEmergencyAlertParams) {
+	t.Helper()
+	transaction := beginCommand(t, fixture.installation, fixture.hostContext(t))
+	if _, err := transaction.Displays().PersistDegradedEmergencyAlert(fixture.hostContext(t), params); err != nil {
+		t.Fatalf("persist degraded Emergency Alert: %v", err)
+	}
+	if err := transaction.Commit(); err != nil {
+		t.Fatalf("commit degraded Emergency Alert: %v", err)
+	}
+}
+
+// TestDegradedEmergencyAlertPausesFromItsPersistTime persists an alert
+// that the process accepted at T+1 s. It pauses the Reveal only from its
+// persist time at T+3 s.
+func TestDegradedEmergencyAlertPausesFromItsPersistTime(t *testing.T) {
+	t.Parallel()
+	fixture := newRevealPauseFixture(t)
+	alert := fixture.degradedAlert(t, fixture.startedAt.Add(time.Second))
+	persistedAt := fixture.startedAt.Add(3 * time.Second)
+	fixture.persistDegraded(t, PersistDegradedEmergencyAlertParams{Outcome: alert, WriterAt: persistedAt})
+	assertRevealPause(t, fixture.client, fixture.ceremony.ID, persistedAt, 0)
+}
+
+// TestDegradedEmergencyActivationWithItsClearAddsNoCoverage persists an
+// activation whose clear the degraded state already holds. Recovery stops
+// before the clear persists, and an unrelated write reconciles in that
+// window. The activation adds no coverage, and the clear then persists as
+// a repeat.
+func TestDegradedEmergencyActivationWithItsClearAddsNoCoverage(t *testing.T) {
+	t.Parallel()
+	fixture := newRevealPauseFixture(t)
+	alert := fixture.degradedAlert(t, fixture.startedAt.Add(time.Second))
+	cleared := alert
+	cleared.Revision, cleared.ClearedAt = 2, fixture.startedAt.Add(2*time.Second)
+	fixture.persistDegraded(t, PersistDegradedEmergencyAlertParams{
+		Outcome: alert, Clear: cleared, WriterAt: fixture.startedAt.Add(3 * time.Second),
+	})
+	assertRevealPause(t, fixture.client, fixture.ceremony.ID, time.Time{}, 0)
+	fixture.activateTechnicalDifficulties(t, "left", fixture.startedAt.Add(4*time.Second))
+	assertRevealPause(t, fixture.client, fixture.ceremony.ID, time.Time{}, 0)
+	fixture.persistDegraded(t, PersistDegradedEmergencyAlertParams{
+		Outcome: cleared, WriterAt: fixture.startedAt.Add(5 * time.Second),
+	})
+	assertRevealPause(t, fixture.client, fixture.ceremony.ID, time.Time{}, 0)
+	stored := fixture.client.DisplayOverride.GetX(fixture.hostContext(t), alert.ID)
+	if stored.Revision != 2 || stored.ClearedAt == nil || !stored.ClearedAt.Equal(cleared.ClearedAt) {
+		t.Fatalf("persisted degraded Emergency Alert = %+v", stored)
+	}
+}

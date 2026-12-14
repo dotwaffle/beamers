@@ -109,3 +109,133 @@ func TestOverrideWriteJudgesCoverageAtTheWriterClock(t *testing.T) {
 		}
 	})
 }
+
+// acceptDegradedAlertAndClear accepts a degraded Emergency Alert at T+1 s
+// and its clear at T+2 s. Both stay in the degraded state.
+func acceptDegradedAlertAndClear(
+	t *testing.T,
+	fixture *prizegivingtest.Fixture,
+	service *Service,
+	startedAt time.Time,
+) Override {
+	t.Helper()
+	var err error
+	if _, err = service.ProjectDisplaySnapshot("program-display", store.DisplaySnapshotState{
+		Display: store.Display{ID: 1, Name: "Program"}, ActiveEventID: fixture.EventID,
+		LocationID: fixture.LocationID(t, "Hall 0"), ViewKey: "competition-output",
+	}, nil, startedAt); err != nil {
+		t.Fatalf("cache the Program Display: %v", err)
+	}
+	service.markDegraded(nil)
+	input := PriorityInput{
+		EventID: fixture.EventID, Target: Target{Type: store.DisplayOverrideTargetEvent},
+		Text: "Evacuate", Confirmed: true, ConfirmationMethod: "Keyboard",
+		CommandID: fixture.CommandID("degraded-emergency"),
+	}
+	preview, err := service.PreviewEmergencyAlert(t.Context(), fixture.Actor, input)
+	if err != nil {
+		t.Fatalf("preview degraded Emergency Alert: %v", err)
+	}
+	input.PreviewFingerprint = preview.ConfirmationFingerprint
+	fixture.Clock.Set(startedAt.Add(time.Second))
+	activated, err := service.ActivateEmergencyAlert(t.Context(), fixture.Actor, input)
+	if err != nil {
+		t.Fatalf("activate degraded Emergency Alert: %v", err)
+	}
+	fixture.Clock.Set(startedAt.Add(2 * time.Second))
+	if _, err = service.Clear(t.Context(), fixture.Actor, ClearInput{
+		EventID: fixture.EventID, OverrideID: activated.ID, ExpectedRevision: activated.Revision,
+		Confirmed: true, ConfirmationMethod: "Keyboard", CommandID: fixture.CommandID("degraded-clear"),
+	}); err != nil {
+		t.Fatalf("clear degraded Emergency Alert: %v", err)
+	}
+	return activated
+}
+
+// TestInterruptedDegradedRecoveryAddsNoCoverage accepts a degraded
+// Emergency Alert and its clear while storage fails. Recovery persists the
+// activation and stops before the clear. An unrelated write that
+// reconciles in that window must not count the alert, because the
+// synchronized degraded state already holds its clear.
+func TestInterruptedDegradedRecoveryAddsNoCoverage(t *testing.T) {
+	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
+	fixture.AddProgramDisplay(t, 0)
+	fixture.TakeAndReveal(t, 0)
+	startedAt := fixture.Clock.Now()
+	service := newOverrideService(t, fixture)
+	acceptDegradedAlertAndClear(t, fixture, service, startedAt)
+	var err error
+
+	fixture.Clock.Set(startedAt.Add(2500 * time.Millisecond))
+	// One step of Recover: the activation persists, and the clear stays
+	// queued.
+	service.degradedMu.Lock()
+	first := service.degradedPending[0]
+	service.degradedMu.Unlock()
+	if first.kind != degradedActivate {
+		t.Fatalf("first queued command = %+v, want the activation", first)
+	}
+	if err = service.persistDegradedCommand(t.Context(), first); err != nil {
+		t.Fatalf("persist the degraded activation: %v", err)
+	}
+	service.degradedMu.Lock()
+	service.degradedPending = service.degradedPending[1:]
+	service.degradedMu.Unlock()
+	if state := revealState(t, fixture); !state.RevealPausedAt.IsZero() {
+		t.Fatalf("stored Reveal after the activation = %+v, want not paused", state)
+	}
+	// An unrelated write reconciles while recovery is stopped.
+	ctx := fixture.Actor.Context(t.Context())
+	transaction, err := fixture.Storage.BeginCommand(ctx)
+	if err != nil {
+		t.Fatalf("begin Technical Difficulties: %v", err)
+	}
+	writeAt := startedAt.Add(2600 * time.Millisecond)
+	if _, err = transaction.Displays().ActivateTechnicalDifficulties(ctx, store.ActivateTechnicalDifficultiesParams{
+		EventID: fixture.EventID, TargetGroupKey: "crew", UntilCleared: true,
+		Now: writeAt, WriterAt: writeAt,
+	}); err != nil {
+		_ = transaction.Rollback()
+		t.Fatalf("activate Technical Difficulties: %v", err)
+	}
+	if err = transaction.Commit(); err != nil {
+		t.Fatalf("commit Technical Difficulties: %v", err)
+	}
+	if state := revealState(t, fixture); !state.RevealPausedAt.IsZero() {
+		t.Fatalf("stored Reveal after an unrelated write = %+v, want not paused", state)
+	}
+	if recovered, recoverErr := service.Recover(t.Context()); recoverErr != nil || !recovered {
+		t.Fatalf("finish recovery = %t, %v", recovered, recoverErr)
+	}
+	if state := revealState(t, fixture); !state.RevealPausedAt.IsZero() || state.RevealPausedNanos != 0 {
+		t.Fatalf("stored Reveal after recovery = %+v, want never paused", state)
+	}
+}
+
+// TestRecoverPersistsADegradedAlertAndItsClearWithNoPause runs the real
+// recovery with the activation and its clear both in the degraded state.
+// The activation persists already cleared, the clear persists as a repeat,
+// and the Reveal never pauses.
+func TestRecoverPersistsADegradedAlertAndItsClearWithNoPause(t *testing.T) {
+	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
+	fixture.AddProgramDisplay(t, 0)
+	fixture.TakeAndReveal(t, 0)
+	startedAt := fixture.Clock.Now()
+	service := newOverrideService(t, fixture)
+	activated := acceptDegradedAlertAndClear(t, fixture, service, startedAt)
+	fixture.Clock.Set(startedAt.Add(2500 * time.Millisecond))
+	// Each clock read moves the clock, so a pause between the two persists
+	// has a length.
+	service.now = func() time.Time { return fixture.Clock.Add(100 * time.Millisecond) }
+	if recovered, err := service.Recover(t.Context()); err != nil || !recovered {
+		t.Fatalf("recover = %t, %v", recovered, err)
+	}
+	if state := revealState(t, fixture); !state.RevealPausedAt.IsZero() || state.RevealPausedNanos != 0 {
+		t.Fatalf("stored Reveal after recovery = %+v, want never paused", state)
+	}
+	if revision := fixture.Count(t,
+		`SELECT revision FROM display_overrides WHERE id = ? AND cleared_at IS NOT NULL`, activated.ID,
+	); revision != 2 {
+		t.Fatalf("persisted degraded Emergency Alert revision = %d, want cleared at 2", revision)
+	}
+}
