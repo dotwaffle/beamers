@@ -97,7 +97,6 @@ func (application *application) upgradeApply(
 	// A failed upgrade can keep its rollback Backup, so the warning comes
 	// before the error.
 	logAuthorityOmitted(request.Context(), application.config.Logger, result)
-	logFailedDatabaseKept(request.Context(), application.config.Logger, result)
 	if err != nil {
 		application.config.Logger.ErrorContext(
 			request.Context(),

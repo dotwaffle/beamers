@@ -76,7 +76,7 @@ func TestRefusedUpgradeApprovalKeepsTheUpgradePrepared(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
-			application, token := newPreparedUpgradeApplication(t, test.blockers)
+			application, token := newPreparedUpgradeApplication(t, true, test.blockers)
 			socket := hostsocket.Path(application.config.DataDir)
 			requireNoHostSocket(t, socket, "before the apply")
 
@@ -129,7 +129,7 @@ func TestRefusedUpgradeApprovalKeepsTheUpgradePrepared(t *testing.T) {
 func TestRefusedUpgradeDuringAShutdownClosesTheUpgrade(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	application, _ := newPreparedUpgradeApplication(t, nil)
+	application, _ := newPreparedUpgradeApplication(t, true, nil)
 	previous := applyUpgrade
 	applyUpgrade = func(
 		ctx context.Context, upgrade *operations.Upgrade, approval operations.UpgradeApproval,
@@ -158,18 +158,62 @@ func TestRefusedUpgradeDuringAShutdownClosesTheUpgrade(t *testing.T) {
 	}
 }
 
-// TestFailedUpgradeReportsTheKeptFailedDatabase guards that an apply whose
-// installed database fails validation names the kept failed database in
-// its result and logs the path. The source gets a second installation
-// identity after it opens, so the installed database fails the startup
-// validation and the upgrade rolls back.
+// TestFailedUpgradeReportsTheKeptFailedDatabase guards that an HTTP apply
+// whose installed database fails validation names the kept failed database
+// in its result and logs the path as a warning. The test reads the result
+// through its own type, so that it also guards the JSON field name.
 func TestFailedUpgradeReportsTheKeptFailedDatabase(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	application, token := newPreparedUpgradeApplication(t, nil)
-	var logs bytes.Buffer
-	application.config.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	application, token := newPreparedUpgradeApplication(t, true, nil)
+	logs := breakInstalledUpgradeValidation(ctx, t, application)
+	preview := serveUpgradeRoute(ctx, t, application, http.MethodGet, "/admin/upgrade", token, nil)
+	var plan struct {
+		PreviewDigest string `json:"preview_digest"`
+	}
+	if err := json.Unmarshal(preview.Body.Bytes(), &plan); err != nil {
+		t.Fatalf("preview body = %q: %v", preview.Body.String(), err)
+	}
+
+	failed := serveUpgradeRoute(ctx, t, application, http.MethodPost, "/admin/upgrade/apply",
+		token, upgradeApproval(plan.PreviewDigest, nil))
+	var body struct {
+		Result struct {
+			FailedDatabase string `json:"failed_database"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(failed.Body.Bytes(), &body); err != nil || failed.Code != http.StatusConflict {
+		t.Fatalf("failed apply = %d %q, %v; want 409 JSON", failed.Code, failed.Body.String(), err)
+	}
+	requireKeptFailedDatabaseReport(t, body.Result.FailedDatabase, logs.String())
+}
+
+// TestFailedAutomaticUpgradeReportsTheKeptFailedDatabase guards the
+// automatic upgrade path, which Run takes for a plan that requires no
+// approval. The apply logs the path of the kept failed database as a
+// warning and names it in its result.
+func TestFailedAutomaticUpgradeReportsTheKeptFailedDatabase(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	application, _ := newPreparedUpgradeApplication(t, false, nil)
+	logs := breakInstalledUpgradeValidation(ctx, t, application)
+	result, err := application.applyPreparedUpgrade(ctx, operations.UpgradeApproval{})
+	if err == nil {
+		t.Fatal("automatic upgrade with an invalid installed database succeeded")
+	}
+	requireKeptFailedDatabaseReport(t, result.FailedDatabase, logs.String())
+}
+
+// breakInstalledUpgradeValidation gives the source of the prepared upgrade a
+// second installation identity after it opened. The installed database then
+// fails the startup validation, and the upgrade rolls back. The function
+// also sends the logs of the application to the returned buffer.
+func breakInstalledUpgradeValidation(ctx context.Context, t *testing.T, application *application) *bytes.Buffer {
+	t.Helper()
+	logs := &bytes.Buffer{}
+	application.config.Logger = slog.New(slog.NewTextHandler(logs, nil))
 	database, err := sql.Open("sqlite", filepath.Join(application.config.DataDir, "beamers.db"))
 	if err != nil {
 		t.Fatalf("open database: %v", err)
@@ -178,31 +222,28 @@ func TestFailedUpgradeReportsTheKeptFailedDatabase(t *testing.T) {
 	if closeErr := database.Close(); err != nil || closeErr != nil {
 		t.Fatalf("add second installation identity: %v, %v", err, closeErr)
 	}
-	preview := serveUpgradeRoute(ctx, t, application, http.MethodGet, "/admin/upgrade", token, nil)
-	var plan operations.UpgradePlan
-	if err = json.Unmarshal(preview.Body.Bytes(), &plan); err != nil {
-		t.Fatalf("preview body = %q: %v", preview.Body.String(), err)
-	}
+	return logs
+}
 
-	failed := serveUpgradeRoute(ctx, t, application, http.MethodPost, "/admin/upgrade/apply",
-		token, upgradeApproval(plan.PreviewDigest, nil))
-	var body struct {
-		Error  string                   `json:"error"`
-		Result operations.UpgradeResult `json:"result"`
-	}
-	if err = json.Unmarshal(failed.Body.Bytes(), &body); err != nil || failed.Code != http.StatusConflict {
-		t.Fatalf("failed apply = %d %q, %v; want 409 JSON", failed.Code, failed.Body.String(), err)
-	}
-	kept := body.Result.FailedDatabase
+// requireKeptFailedDatabaseReport proves that kept names an existing
+// failed database, and that one warning line of logs gives its path.
+func requireKeptFailedDatabaseReport(t *testing.T, kept, logs string) {
+	t.Helper()
 	if filepath.Base(kept) != "failed.db" {
-		t.Fatalf("failed apply result names failed database %q, want a failed.db path", kept)
+		t.Fatalf("result names failed database %q, want a failed.db path", kept)
 	}
-	if _, err = os.Stat(kept); err != nil {
+	if _, err := os.Stat(kept); err != nil {
 		t.Errorf("kept failed database: %v", err)
 	}
-	if !strings.Contains(logs.String(), "kept the failed database") || !strings.Contains(logs.String(), kept) {
-		t.Errorf("log = %q, want the path of the kept failed database", logs.String())
+	for line := range strings.Lines(logs) {
+		if strings.Contains(line, "kept the failed database") && strings.Contains(line, kept) {
+			if !strings.Contains(line, "level=WARN") {
+				t.Errorf("failed database log line = %q, want level WARN", line)
+			}
+			return
+		}
 	}
+	t.Errorf("log = %q, want the path of the kept failed database", logs)
 }
 
 // upgradeApproval returns an apply body that approves the plan with digest.
@@ -219,10 +260,14 @@ func upgradeApproval(digest string, changes map[string]any) map[string]any {
 }
 
 // newPreparedUpgradeApplication returns the upgrade shell of an installation
-// with one Administrator. Its prepared upgrade requires approval and has
+// with one Administrator. Its prepared upgrade has requiresApproval and
 // blockers. The function also returns the session token of the
 // Administrator.
-func newPreparedUpgradeApplication(t *testing.T, blockers []string) (*application, string) {
+func newPreparedUpgradeApplication(
+	t *testing.T,
+	requiresApproval bool,
+	blockers []string,
+) (*application, string) {
 	t.Helper()
 	dataDir := filepath.Join(t.TempDir(), "installation")
 	if err := operations.Initialize(t.Context(), dataDir); err != nil {
@@ -250,7 +295,7 @@ func newPreparedUpgradeApplication(t *testing.T, blockers []string) (*applicatio
 		}
 	}
 	upgrade, err := operations.PrepareCurrentSchemaUpgradeForTest(
-		t.Context(), operations.OpenConfig{DataDir: dataDir}, true, blockers,
+		t.Context(), operations.OpenConfig{DataDir: dataDir}, requiresApproval, blockers,
 	)
 	if err != nil {
 		t.Fatalf("prepare upgrade: %v", err)

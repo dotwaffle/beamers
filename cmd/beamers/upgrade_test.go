@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -73,4 +75,79 @@ func TestUpgradeCommandRefusesTheCurrentSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("installation after the refusals: %v", err)
 	}
+}
+
+// TestUpgradeCommandReportsAKeptFailedDatabase guards that preview and apply
+// warn on stderr with the path of a failed database that the recovery of an
+// interrupted upgrade kept. Without the warning, nothing reports the path:
+// the recovery removes the journal.
+func TestUpgradeCommandReportsAKeptFailedDatabase(t *testing.T) {
+	for _, command := range []string{"preview", "apply"} {
+		t.Run(command, func(t *testing.T) {
+			dataDir, failedDatabase := interruptInstalledUpgrade(t)
+			var stdout, stderr bytes.Buffer
+			err := runUpgrade(t.Context(), []string{command, "--data-dir", dataDir}, &stdout, &stderr)
+			if !errors.Is(err, operations.ErrNoUpgrade) {
+				t.Fatalf("upgrade %s: error = %v, want %v", command, err, operations.ErrNoUpgrade)
+			}
+			if _, statErr := os.Stat(failedDatabase); statErr != nil {
+				t.Fatalf("kept failed database: %v", statErr)
+			}
+			warning := stderr.String()
+			if !strings.Contains(warning, "level=WARN") ||
+				!strings.Contains(warning, "kept the failed database") ||
+				!strings.Contains(warning, failedDatabase) {
+				t.Errorf("upgrade %s stderr = %q, want a warning with %s", command, warning, failedDatabase)
+			}
+		})
+	}
+}
+
+// interruptInstalledUpgrade makes an installation whose upgrade cutover
+// stopped after it installed the staged database. It returns the data
+// directory and the path where the recovery keeps the failed database.
+func interruptInstalledUpgrade(t *testing.T) (dataDir, failedDatabase string) {
+	t.Helper()
+	dataDir = filepath.Join(t.TempDir(), "installation")
+	if err := operations.Initialize(t.Context(), dataDir); err != nil {
+		t.Fatalf("initialize installation: %v", err)
+	}
+	parent := filepath.Dir(dataDir)
+	stagingRoot := filepath.Join(parent, ".installation.beamers-upgrade-staged")
+	quarantineRoot := filepath.Join(parent, ".installation.beamers-upgrade-quarantine-staged")
+	for _, root := range []string{stagingRoot, quarantineRoot} {
+		if err := os.Mkdir(root, 0o700); err != nil {
+			t.Fatalf("create cutover directory: %v", err)
+		}
+	}
+	databasePath := filepath.Join(dataDir, "beamers.db")
+	content, err := os.ReadFile(databasePath)
+	if err != nil {
+		t.Fatalf("read database: %v", err)
+	}
+	originalDatabase := filepath.Join(quarantineRoot, "original.db")
+	if err = os.Rename(databasePath, originalDatabase); err != nil {
+		t.Fatalf("quarantine original database: %v", err)
+	}
+	if err = os.WriteFile(databasePath, content, 0o600); err != nil {
+		t.Fatalf("install staged database: %v", err)
+	}
+	failedDatabase = filepath.Join(quarantineRoot, "failed.db")
+	journal, err := json.Marshal(map[string]any{
+		"version": 1, "phase": "installed",
+		"data_dir": dataDir, "attachments_dir": filepath.Join(dataDir, "attachments"),
+		"plan":            operations.UpgradePlan{},
+		"backup_path":     filepath.Join(parent, "rollback", "backup.zip"),
+		"staging_root":    stagingRoot,
+		"staged_database": filepath.Join(stagingRoot, "beamers.db"),
+		"quarantine_root": quarantineRoot, "original_database": originalDatabase,
+		"failed_database": failedDatabase,
+	})
+	if err != nil {
+		t.Fatalf("encode upgrade journal: %v", err)
+	}
+	if err = os.WriteFile(dataDir+".beamers-upgrade.json", journal, 0o600); err != nil {
+		t.Fatalf("write upgrade journal: %v", err)
+	}
+	return dataDir, failedDatabase
 }

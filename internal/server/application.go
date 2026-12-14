@@ -525,6 +525,9 @@ func (application *application) applyPreparedUpgrade(
 	// upgrade starts it again.
 	application.closeHostSocket()
 	result, err := applyUpgrade(ctx, upgrade, approval)
+	// Log here, so that the HTTP apply and the automatic upgrade both
+	// report a failed database that the rollback kept.
+	logFailedDatabaseKept(ctx, application.config.Logger, result)
 	if errors.Is(err, operations.ErrUpgradeNotStarted) {
 		// The upgrade kept the installation lock and changed nothing, so
 		// the application holds the prepared upgrade again.

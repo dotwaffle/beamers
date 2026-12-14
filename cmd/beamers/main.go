@@ -223,6 +223,7 @@ func runUpgradePreview(
 	}
 	upgrade, err := operations.PrepareUpgrade(ctx, operations.OpenConfig{
 		DataDir: *dataDir, AttachmentsDir: *attachmentsDir,
+		Logger: upgradeWarningLogger(stderr),
 	})
 	if err != nil {
 		return err
@@ -231,6 +232,12 @@ func runUpgradePreview(
 		returnErr = errors.Join(returnErr, upgrade.Close())
 	}()
 	return json.NewEncoder(stdout).Encode(upgrade.Plan())
+}
+
+// upgradeWarningLogger writes warnings to stderr. The recovery of an
+// interrupted upgrade uses it to report a failed database that it kept.
+func upgradeWarningLogger(stderr io.Writer) *slog.Logger {
+	return slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 }
 
 func runUpgradeApply(
@@ -275,6 +282,7 @@ func runUpgradeApply(
 	}
 	upgrade, err := operations.PrepareUpgrade(ctx, operations.OpenConfig{
 		DataDir: *dataDir, AttachmentsDir: *attachmentsDir,
+		Logger: upgradeWarningLogger(stderr),
 	})
 	if err != nil {
 		return err
