@@ -1,6 +1,7 @@
 package overrides
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -86,9 +87,25 @@ func TestDegradedRejectionIsDrainedOnlyWhenRecorded(t *testing.T) {
 }
 
 // TestDegradedRejectionRecordFailureRetries queues a rejected degraded
-// clear. The Command Receipt write of that rejection fails once. Recovery
-// keeps the entry queued, retries it, and records it exactly once.
+// clear. The record of that rejection fails once, at the Command Receipt
+// write or at the commit. Recovery keeps the entry queued, retries it, and
+// records it exactly once.
 func TestDegradedRejectionRecordFailureRetries(t *testing.T) {
+	for _, fault := range []struct {
+		name        string
+		fail, allow func(context.Context, string) error
+	}{
+		{"receipt write", storetest.FailCommandEvidence, storetest.AllowCommandEvidence},
+		{"commit", storetest.FailCommandCommits, storetest.AllowCommandCommits},
+	} {
+		t.Run(fault.name, func(t *testing.T) {
+			retryFailedRejectionRecord(t, fault.fail, fault.allow)
+		})
+	}
+}
+
+func retryFailedRejectionRecord(t *testing.T, fail, allow func(context.Context, string) error) {
+	t.Helper()
 	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
 	fixture.AddProgramDisplay(t, 0)
 	startedAt := fixture.Clock.Now()
@@ -106,8 +123,8 @@ func TestDegradedRejectionRecordFailureRetries(t *testing.T) {
 	degradedPersistHook = func(pending degradedCommand) {
 		if pending.rejection.Code != "" && !failed {
 			failed = true
-			if err := storetest.FailCommandEvidence(t.Context(), databasePath); err != nil {
-				t.Errorf("fail Command Receipts: %v", err)
+			if err := fail(t.Context(), databasePath); err != nil {
+				t.Errorf("install the record fault: %v", err)
 			}
 		}
 	}
@@ -121,8 +138,8 @@ func TestDegradedRejectionRecordFailureRetries(t *testing.T) {
 	if !queued {
 		t.Fatal("the rejection did not stay queued after its record failed")
 	}
-	if err := storetest.AllowCommandEvidence(t.Context(), databasePath); err != nil {
-		t.Fatalf("allow Command Receipts: %v", err)
+	if err := allow(t.Context(), databasePath); err != nil {
+		t.Fatalf("remove the record fault: %v", err)
 	}
 	if recovered, err := service.Recover(t.Context()); err != nil || !recovered {
 		t.Fatalf("recover = %t, %v", recovered, err)
