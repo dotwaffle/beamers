@@ -201,6 +201,49 @@ func TestOpenInstallationLogsAKeptFailedDatabase(t *testing.T) {
 	}
 }
 
+// TestFailedRecoveryReportsTheKeptFailedDatabase guards that a rollback
+// which moved the installed database to the failed database path, and then
+// cannot put the original database back, still reports the failed
+// database. The original database is in a directory without write
+// permission, so its rename fails.
+func TestFailedRecoveryReportsTheKeptFailedDatabase(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("the superuser ignores directory permissions")
+	}
+	stopped := stopUpgradeCutover(t, upgradeInstalled)
+	blocked := filepath.Join(filepath.Dir(stopped.dataDir), ".installation.blocked")
+	if err := os.Mkdir(blocked, 0o700); err != nil {
+		t.Fatalf("create blocked directory: %v", err)
+	}
+	journal := stopped.journal
+	original := filepath.Join(blocked, "original.db")
+	if err := os.Rename(journal.OriginalDatabase, original); err != nil {
+		t.Fatalf("move original database: %v", err)
+	}
+	journal.OriginalDatabase = original
+	if err := writeUpgradeJournal(upgradeJournalPath(stopped.dataDir), journal, false); err != nil {
+		t.Fatalf("rewrite upgrade journal: %v", err)
+	}
+	if err := os.Chmod(blocked, 0o500); err != nil {
+		t.Fatalf("protect blocked directory: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(blocked, 0o700) })
+
+	var logs bytes.Buffer
+	err := RecoverUpgrade(stopped.dataDir, slog.New(slog.NewTextHandler(&logs, nil)))
+	if err == nil {
+		t.Fatal("recovery that cannot put the original database back succeeded")
+	}
+	if _, statErr := os.Stat(journal.FailedDatabase); statErr != nil {
+		t.Fatalf("failed database: %v", statErr)
+	}
+	if !strings.Contains(logs.String(), "kept the failed database") ||
+		!strings.Contains(logs.String(), journal.FailedDatabase) {
+		t.Errorf("recovery log = %q, want the path of the failed database", logs.String())
+	}
+}
+
 // TestPrepareUpgradeRecoversAnInterruptedUpgradeFirst guards that a new
 // upgrade rolls back an interrupted cutover before it plans, so that it
 // does not plan from the staged database.

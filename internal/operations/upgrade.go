@@ -682,37 +682,20 @@ func logKeptFailedDatabase(logger *slog.Logger, path string) {
 // rollbackUpgrade puts the original database back and removes the state of
 // the cutover. A database that the cutover installed moves to the failed
 // database path in the quarantine root, which stays for inspection.
-// rollbackUpgrade returns that path, or an empty path when it kept no
-// failed database.
+// rollbackUpgrade returns that path when the failed database exists, also
+// together with an error, or an empty path when it kept no failed database.
 func rollbackUpgrade(path string, journal upgradeJournal, cause error) (string, error) {
-	databasePath := filepath.Join(journal.DataDir, "beamers.db")
-	originalExists, err := upgradePathExists(journal.OriginalDatabase)
-	if err != nil {
-		return "", errors.Join(cause, err)
-	}
-	databaseExists, err := upgradePathExists(databasePath)
-	if err != nil {
-		return "", errors.Join(cause, err)
-	}
-	if originalExists {
-		if databaseExists {
-			if err = renameUpgradePath(databasePath, journal.FailedDatabase); err != nil {
-				return "", errors.Join(cause, err)
-			}
-		}
-		if err = renameUpgradePath(journal.OriginalDatabase, databasePath); err != nil {
-			return "", errors.Join(cause, err)
-		}
-	}
+	restoreErr := restoreOriginalUpgradeDatabase(journal)
 	failedKept, err := upgradePathExists(journal.FailedDatabase)
-	if err != nil {
-		return "", errors.Join(cause, err)
-	}
 	var failedDatabase string
-	var quarantineErr error
-	if failedKept {
+	if err == nil && failedKept {
 		failedDatabase = journal.FailedDatabase
-	} else {
+	}
+	if restoreErr != nil || err != nil {
+		return failedDatabase, errors.Join(cause, restoreErr, err)
+	}
+	var quarantineErr error
+	if failedDatabase == "" {
 		quarantineErr = removeEmptyUpgradeQuarantine(journal)
 	}
 	cleanupErr := errors.Join(
@@ -724,6 +707,26 @@ func rollbackUpgrade(path string, journal upgradeJournal, cause error) (string, 
 		cleanupErr = errors.Join(cleanupErr, syncErr)
 	}
 	return failedDatabase, errors.Join(cause, cleanupErr)
+}
+
+// restoreOriginalUpgradeDatabase moves an installed database to the failed
+// database path, and then moves the original database back into place.
+func restoreOriginalUpgradeDatabase(journal upgradeJournal) error {
+	databasePath := filepath.Join(journal.DataDir, "beamers.db")
+	originalExists, err := upgradePathExists(journal.OriginalDatabase)
+	if err != nil || !originalExists {
+		return err
+	}
+	databaseExists, err := upgradePathExists(databasePath)
+	if err != nil {
+		return err
+	}
+	if databaseExists {
+		if renameErr := renameUpgradePath(databasePath, journal.FailedDatabase); renameErr != nil {
+			return renameErr
+		}
+	}
+	return renameUpgradePath(journal.OriginalDatabase, databasePath)
 }
 
 // removeEmptyUpgradeQuarantine removes the quarantine root after a rollback
