@@ -268,10 +268,12 @@ func TestLaneOverrideNeedsEveryLaneInItsLocation(t *testing.T) {
 			strings.Contains(rejection.Message, "Workshops") {
 			t.Fatalf("receipt rejection = %+v, want the Location refusal", rejection)
 		}
-		if _, err = service.ActivateUrgentNotice(
-			t.Context(), operator, fixture.laneNotice(talks, "lane-one-of-two"),
-		); !errors.Is(err, overrides.ErrScopeDenied) {
-			t.Fatalf("replay = %v, want %v", err, overrides.ErrScopeDenied)
+		// A replay restores the refusal from its code, so it returns the
+		// plain sentinel, not the Location refusal.
+		_, err = service.ActivateUrgentNotice(t.Context(), operator, fixture.laneNotice(talks, "lane-one-of-two"))
+		if !errors.Is(err, overrides.ErrScopeDenied) || errors.As(err, &refusal) ||
+			err.Error() != store.ErrDisplayOverrideScope.Error() {
+			t.Fatalf("replay = %v, want the plain %v", err, overrides.ErrScopeDenied)
 		}
 	})
 
@@ -339,11 +341,19 @@ func TestLaneOverrideNeedsEveryLaneInItsLocation(t *testing.T) {
 		if err != nil || len(listed) != 0 {
 			t.Fatalf("active Overrides for one of two Lanes = %+v, %v; want none", listed, err)
 		}
-		if _, err = service.Clear(t.Context(), partial, overrides.ClearInput{
+		_, err = service.Clear(t.Context(), partial, overrides.ClearInput{
 			EventID: fixture.eventID, OverrideID: activated.ID, ExpectedRevision: activated.Revision,
 			CommandID: "clear-lane-partial",
-		}); !errors.Is(err, overrides.ErrScopeDenied) {
-			t.Fatalf("clear with one of two Lanes = %v, want %v", err, overrides.ErrScopeDenied)
+		})
+		var refusal *store.DisplayOverrideLocationScopeError
+		if !errors.As(err, &refusal) || refusal.LocationName != mainHall ||
+			!errors.Is(err, overrides.ErrScopeDenied) {
+			t.Fatalf("clear with one of two Lanes = %v, want the Location refusal", err)
+		}
+		rejection := fixture.receiptRejection(t, "clear-lane-partial")
+		if rejection == nil || rejection.Code != "override_scope_denied" ||
+			!strings.Contains(rejection.Message, `Location "`+mainHall+`"`) {
+			t.Fatalf("Clear receipt rejection = %+v, want the Location refusal", rejection)
 		}
 		clearOverride(t, service, operator, activated, "clear-lane-both")
 	})
