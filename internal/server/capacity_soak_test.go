@@ -1294,10 +1294,11 @@ func prepareCapacityFixture(tb testing.TB, envelope capacityEnvelope) capacityFi
 			EventID:   event.ID,
 			CommandID: "capacity-publish-rundown",
 			Confirmation: rundown.PublishConfirmation{
-				DraftRevision:     preview.DraftRevision,
-				PublishedRevision: preview.PublishedRevision,
-				ChangeIDs:         preview.ChangeIDs,
-				Fingerprint:       preview.Fingerprint,
+				DraftRevision:      preview.DraftRevision,
+				PublishedRevision:  preview.PublishedRevision,
+				ChangeIDs:          preview.ChangeIDs,
+				Fingerprint:        preview.Fingerprint,
+				AffectedDisplayIDs: preview.AffectedDisplayIDs,
 			},
 		},
 	); err != nil {

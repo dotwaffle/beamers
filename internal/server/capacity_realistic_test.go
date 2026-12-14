@@ -228,10 +228,11 @@ func prepareRealisticCapacityFixture(tb testing.TB) capacityFixture {
 			EventID:   event.ID,
 			CommandID: "realistic-publish-rundown",
 			Confirmation: rundown.PublishConfirmation{
-				DraftRevision:     preview.DraftRevision,
-				PublishedRevision: preview.PublishedRevision,
-				ChangeIDs:         preview.ChangeIDs,
-				Fingerprint:       preview.Fingerprint,
+				DraftRevision:      preview.DraftRevision,
+				PublishedRevision:  preview.PublishedRevision,
+				ChangeIDs:          preview.ChangeIDs,
+				Fingerprint:        preview.Fingerprint,
+				AffectedDisplayIDs: preview.AffectedDisplayIDs,
 			},
 		},
 	); err != nil {
@@ -800,10 +801,11 @@ func BenchmarkCapacityRealisticDisplaySnapshotFanoutAfterPublish(b *testing.B) {
 				EventID:   fixture.eventID,
 				CommandID: fmt.Sprintf("realistic-refresh-publish-%d", iteration),
 				Confirmation: rundown.PublishConfirmation{
-					DraftRevision:     preview.DraftRevision,
-					PublishedRevision: preview.PublishedRevision,
-					ChangeIDs:         preview.ChangeIDs,
-					Fingerprint:       preview.Fingerprint,
+					DraftRevision:      preview.DraftRevision,
+					PublishedRevision:  preview.PublishedRevision,
+					ChangeIDs:          preview.ChangeIDs,
+					Fingerprint:        preview.Fingerprint,
+					AffectedDisplayIDs: preview.AffectedDisplayIDs,
 				},
 			},
 		); publishErr != nil {
