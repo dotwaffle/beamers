@@ -141,22 +141,20 @@ func (queries *Queries) PublishPreview(
 	if !canReadEvent(actor, input.EventID) {
 		return PublishPreview{}, ErrEventAccessDenied
 	}
-	state, err := queries.storage.Rundown().LoadPublishState(actor.Context(ctx), input.EventID)
+	// One read transaction gives the selection state and the impact, so
+	// that both describe the same Draft and Published Rundown.
+	loaded, err := queries.storage.Rundown().LoadPublishPreview(actor.Context(ctx), input.EventID)
 	if err != nil {
 		return PublishPreview{}, err
 	}
-	preview, err := formPublishPreview(state, input.ChangeIDs, true)
+	preview, err := formPublishPreview(loaded.State, input.ChangeIDs, true)
 	if err != nil {
 		return PublishPreview{}, err
 	}
 	if len(preview.ChangeIDs) == 0 {
 		return preview, nil
 	}
-	impact, err := queries.storage.Rundown().LoadPublishImpact(actor.Context(ctx), input.EventID)
-	if err != nil {
-		return PublishPreview{}, err
-	}
-	if err := addPublishImpact(&preview, impact); err != nil {
+	if err := addPublishImpact(&preview, loaded.Impact); err != nil {
 		return PublishPreview{}, err
 	}
 	return preview, nil

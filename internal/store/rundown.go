@@ -816,40 +816,67 @@ type PublishImpactState struct {
 	ShownLocationIDs map[int][]int
 }
 
-// LoadPublishImpact returns the Published Rundown and the Display routes
-// that the Publish Preview impact uses, from one read transaction.
-func (view RundownReader) LoadPublishImpact(
+// PublishPreviewState is what a Publish Preview reads: the selection
+// state and the impact, from one read transaction.
+type PublishPreviewState struct {
+	State PublishState
+	// Impact is empty when no Draft Change is Effective, because a Preview
+	// without an Effective change selects nothing and has no impact.
+	Impact PublishImpactState
+}
+
+// LoadPublishPreview returns the Publish state and the Publish impact
+// from one read transaction, so that both describe the same Draft and
+// Published Rundown.
+func (view RundownReader) LoadPublishPreview(
 	ctx context.Context,
 	eventID int,
-) (PublishImpactState, error) {
-	if err := requireActor(ctx, "SQLite.LoadPublishImpact"); err != nil {
-		return PublishImpactState{}, err
+) (PublishPreviewState, error) {
+	if err := requireActor(ctx, "SQLite.LoadPublishPreview"); err != nil {
+		return PublishPreviewState{}, err
 	}
 
-	return withReadTx(ctx, view.s.readClient(), "Publish Preview impact",
-		func(transaction *ent.Tx) (PublishImpactState, error) {
+	return withReadTx(ctx, view.s.readClient(), "Publish Preview",
+		func(transaction *ent.Tx) (PublishPreviewState, error) {
 			client := transaction.Client()
-			published, err := loadCrewRundown(ctx, client, eventID)
+			state, err := loadPublishState(ctx, client, eventID, true)
 			if err != nil {
-				return PublishImpactState{}, err
+				return PublishPreviewState{}, err
 			}
-			displays, err := loadPublishImpactDisplays(ctx, client, eventID)
-			if err != nil {
-				return PublishImpactState{}, err
+			result := PublishPreviewState{State: state}
+			if !slices.ContainsFunc(state.Changes, func(change PendingDraftChange) bool {
+				return change.Status == draftchange.StatusEffective.String()
+			}) {
+				return result, nil
 			}
-			shown, err := loadDisplaySessions(ctx, client, published.Sessions)
-			if err != nil {
-				return PublishImpactState{}, err
-			}
-			result := PublishImpactState{
-				Published: published, Displays: displays,
-				ShownLocationIDs: make(map[int][]int, len(shown)),
-			}
-			for _, item := range shown {
-				result.ShownLocationIDs[item.ID] = item.LocationIDs
-			}
-			return result, nil
+			result.Impact, err = loadPublishImpact(ctx, client, eventID)
+			return result, err
 		})
+}
+
+// loadPublishImpact reads the Published Rundown and the Display routes
+// that the Publish impact uses.
+func loadPublishImpact(ctx context.Context, client *ent.Client, eventID int) (PublishImpactState, error) {
+	published, err := loadCrewRundown(ctx, client, eventID)
+	if err != nil {
+		return PublishImpactState{}, err
+	}
+	displays, err := loadPublishImpactDisplays(ctx, client, eventID)
+	if err != nil {
+		return PublishImpactState{}, err
+	}
+	shown, err := loadDisplaySessions(ctx, client, published.Sessions)
+	if err != nil {
+		return PublishImpactState{}, err
+	}
+	result := PublishImpactState{
+		Published: published, Displays: displays,
+		ShownLocationIDs: make(map[int][]int, len(shown)),
+	}
+	for _, item := range shown {
+		result.ShownLocationIDs[item.ID] = item.LocationIDs
+	}
+	return result, nil
 }
 
 func loadPublishImpactDisplays(
