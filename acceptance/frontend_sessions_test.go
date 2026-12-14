@@ -406,8 +406,8 @@ func TestBrowserPreviewsAdjustsCancelsAndReinstatesSession(t *testing.T) {
 			)
 		}
 	}
-	reinstatement := frontendNamedValues(
-		reinstatePreview.body,
+	reinstatement := frontendFormValues(
+		t, reinstatePreview.body, reinstateSessionForm,
 		"session_id",
 		"expected_live_state_revision",
 		"forecast_start",
@@ -441,8 +441,8 @@ func TestBrowserPreviewsAdjustsCancelsAndReinstatesSession(t *testing.T) {
 		"reinstate-session-" + strconv.FormatInt(sessionID, 10) + "-confirmed": "Confirm Reinstate",
 	})
 
-	staleReinstatement := frontendNamedValues(
-		unconfirmedReinstatement.body,
+	staleReinstatement := frontendFormValues(
+		t, unconfirmedReinstatement.body, reinstateSessionForm,
 		"session_id",
 		"expected_live_state_revision",
 		"forecast_start",
@@ -470,8 +470,8 @@ func TestBrowserPreviewsAdjustsCancelsAndReinstatesSession(t *testing.T) {
 			"-confirmed": "review and confirm",
 	})
 
-	hardBoundaryReinstatement := frontendNamedValues(
-		staleReinstate.body,
+	hardBoundaryReinstatement := frontendFormValues(
+		t, staleReinstate.body, reinstateSessionForm,
 		"session_id",
 		"expected_live_state_revision",
 		"forecast_start",
@@ -507,8 +507,8 @@ func TestBrowserPreviewsAdjustsCancelsAndReinstatesSession(t *testing.T) {
 			"-hard-boundary-confirmed": "Confirm Hard Boundary movement",
 	})
 
-	reinstatement = frontendNamedValues(
-		missingReinstateHardBoundary.body,
+	reinstatement = frontendFormValues(
+		t, missingReinstateHardBoundary.body, reinstateSessionForm,
 		"session_id",
 		"expected_live_state_revision",
 		"forecast_start",
@@ -546,6 +546,11 @@ func frontendFormValues(t *testing.T, body, marker string, names ...string) url.
 	t.Fatalf("page has no form with %q: %q", marker, body)
 	return nil
 }
+
+// reinstateSessionForm marks the Reinstate Session confirmation form. A page
+// holds a form for each Session, so the values of the confirmation must come
+// from this form alone.
+const reinstateSessionForm = `name="action" value="reinstate-session"`
 
 // adjustTargetForm marks the Adjust Target confirmation form.
 const adjustTargetForm = `name="action" value="adjust-target"`
