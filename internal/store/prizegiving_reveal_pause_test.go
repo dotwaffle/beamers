@@ -288,8 +288,10 @@ func TestEmergencyRevealReconcileFailureKeepsTheAlert(t *testing.T) {
 		t.Run(write, func(t *testing.T) {
 			fixture := newRevealPauseFixture(t)
 			failed := errors.New("injected Reveal pause failure")
+			faults := 0
 			revealPauseFault = func(sessionID int, got string) error {
 				if sessionID == fixture.ceremony.ID && got == write {
+					faults++
 					return failed
 				}
 				return nil
@@ -318,9 +320,13 @@ func TestEmergencyRevealReconcileFailureKeepsTheAlert(t *testing.T) {
 			}
 			_ = urgentTx.Rollback()
 
+			faults = 0
 			activateTx := beginCommand(t, fixture.installation, fixture.producerContext(t))
 			if _, err = activateTx.Displays().ActivatePriorityOverride(fixture.producerContext(t), params); err != nil {
 				t.Fatalf("Emergency Alert with a failed reconcile: %v", err)
+			}
+			if faults != 1 {
+				t.Fatalf("Emergency reconcile faults = %d, want 1", faults)
 			}
 			if err = activateTx.Commit(); err != nil {
 				t.Fatalf("commit Emergency Alert: %v", err)

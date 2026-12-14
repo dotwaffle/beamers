@@ -335,3 +335,48 @@ func TestDegradedClearAcceptedDuringTheWriterWaitIsPaired(t *testing.T) {
 	}
 	requireDegradedClearEvidence(t, fixture, clearInput)
 }
+
+// TestDegradedClearWithAConflictingCommandIDIsNotPaired accepts a degraded
+// clear whose command ID an earlier durable command already used. The
+// activation persists alone and stays active. The clear then records its
+// conflict on its own path.
+func TestDegradedClearWithAConflictingCommandIDIsNotPaired(t *testing.T) {
+	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
+	fixture.AddProgramDisplay(t, 0)
+	fixture.TakeAndReveal(t, 0)
+	startedAt := fixture.Clock.Now()
+	service := newOverrideService(t, fixture)
+	usedCommandID := fixture.CommandID("used")
+	if _, err := service.ActivateUrgentNotice(t.Context(), fixture.Actor, PriorityInput{
+		EventID: fixture.EventID, Target: Target{Type: store.DisplayOverrideTargetEvent},
+		Text: "Banner", Presentation: string(store.DisplayOverrideOverlay), DurationSeconds: 60,
+		CommandID: usedCommandID,
+	}); err != nil {
+		t.Fatalf("activate the Urgent Notice: %v", err)
+	}
+	activated := acceptDegradedAlert(t, fixture, service, startedAt)
+	fixture.Clock.Set(startedAt.Add(2 * time.Second))
+	if _, err := service.Clear(t.Context(), fixture.Actor, ClearInput{
+		EventID: fixture.EventID, OverrideID: activated.ID, ExpectedRevision: activated.Revision,
+		Confirmed: true, ConfirmationMethod: "Keyboard", CommandID: usedCommandID,
+	}); err != nil {
+		t.Fatalf("clear degraded Emergency Alert: %v", err)
+	}
+	fixture.Clock.Set(startedAt.Add(2500 * time.Millisecond))
+	if recovered, err := service.Recover(t.Context()); err != nil || !recovered {
+		t.Fatalf("recover = %t, %v", recovered, err)
+	}
+	if revision := fixture.Count(t,
+		`SELECT revision FROM display_overrides WHERE id = ? AND cleared_at IS NULL`, activated.ID,
+	); revision != 1 {
+		t.Fatalf("persisted degraded Emergency Alert revision = %d, want active at 1", revision)
+	}
+	requirePausedFrom(t, fixture, startedAt.Add(2500*time.Millisecond))
+}
+
+func requirePausedFrom(t *testing.T, fixture *prizegivingtest.Fixture, pausedAt time.Time) {
+	t.Helper()
+	if state := revealState(t, fixture); !state.RevealPausedAt.Equal(pausedAt) {
+		t.Fatalf("stored Reveal = %+v, want paused from %s", state, pausedAt)
+	}
+}
