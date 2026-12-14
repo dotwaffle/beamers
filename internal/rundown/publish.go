@@ -46,8 +46,10 @@ type PublishPreview struct {
 	AffectedStructure     []string      `json:"affected_structure,omitempty"`
 	AffectedLanes         []string      `json:"affected_lanes,omitempty"`
 	AffectedDisplays      []string      `json:"affected_displays,omitempty"`
-	// AffectedDisplayIDs gives the IDs of AffectedDisplays in order. The
-	// Fingerprint covers them.
+	// AffectedDisplayIDs gives the IDs of the Displays in AffectedDisplays,
+	// in ID order. The two lists are sorted independently, so an index in
+	// one does not name the same Display in the other. The Fingerprint
+	// covers the IDs.
 	AffectedDisplayIDs []int `json:"affected_display_ids,omitempty"`
 	// selection holds the fingerprint values of the selection, without
 	// the impact.
