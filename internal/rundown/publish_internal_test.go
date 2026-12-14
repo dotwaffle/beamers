@@ -433,3 +433,41 @@ func TestPublishImpactClassifiesEachView(t *testing.T) {
 		}
 	}
 }
+
+// TestPublishImpactRoutesLocationAndTrackChanges pins that a changed
+// Location reaches each Display assigned there, whatever its View, and no
+// Display elsewhere. It also pins that a changed Track counts as a change
+// of each Session in the Track.
+func TestPublishImpactRoutesLocationAndTrackChanges(t *testing.T) {
+	published := store.CrewRundownState{Sessions: []store.PublishedSession{{
+		ID: 9, AudienceVisibility: "Public", LocationIDs: []int{10}, TrackIDs: []int{5},
+	}}}
+	displays := []store.PublishImpactDisplay{
+		{ID: 1, Name: "Signage here", LocationID: 10, ViewKey: displayviews.LocationSignage},
+		{ID: 2, Name: "Overview here", LocationID: 10, ViewKey: displayviews.EventOverview},
+		{ID: 3, Name: "Signage elsewhere", LocationID: 20, ViewKey: displayviews.LocationSignage},
+		{ID: 4, Name: "Overview elsewhere", LocationID: 20, ViewKey: displayviews.EventOverview},
+	}
+	for name, test := range map[string]struct {
+		change DraftChange
+		want   []string
+	}{
+		"a Location rename": {
+			DraftChange{ID: 4, TargetType: "Location", TargetID: 10, FactKey: "name"},
+			[]string{"Display #1 Signage here", "Display #2 Overview here"},
+		},
+		"a Track rename": {
+			DraftChange{ID: 4, TargetType: "Track", TargetID: 5, FactKey: "name"},
+			[]string{"Display #1 Signage here", "Display #2 Overview here", "Display #4 Overview elsewhere"},
+		},
+	} {
+		preview := PublishPreview{ChangeIDs: []int{4}, Changes: []DraftChange{test.change}}
+		err := addPublishImpact(&preview, store.PublishImpactState{Published: published, Displays: displays})
+		if err != nil {
+			t.Fatalf("form %s impact: %v", name, err)
+		}
+		if !slices.Equal(preview.AffectedDisplays, test.want) {
+			t.Errorf("impact of %s = %v, want %v", name, preview.AffectedDisplays, test.want)
+		}
+	}
+}
