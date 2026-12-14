@@ -266,6 +266,13 @@ func (service *Service) persistDegradedCommand(
 					pending.actor.Context(ctx), params,
 				)
 				if persistErr != nil {
+					// The durable record wins over the outcome that memory
+					// accepted. The persist returns each refusal before its
+					// first write, and nothing before it writes, so the
+					// refusal commits alone, as on the durable path.
+					if rejection, rejected := overrideRejection(persistErr); rejected {
+						return command.Reject(store.DisplayOverride{}, rejection, persistErr), nil
+					}
 					return command.Execution[store.DisplayOverride]{}, persistErr
 				}
 				if paired != nil {
@@ -285,27 +292,20 @@ func (service *Service) persistDegradedCommand(
 	if err == nil {
 		service.telemetry.revealReconcileFailed(ctx, operationDegradedPersist, persisted)
 	}
-	if errors.Is(err, ErrCommandConflict) {
-		return nil
+	if !degradedDrained(err) {
+		return err
 	}
-	// A receipt that existed before this persist records a rejection. The
-	// receipt stays, and the entry is done, whatever its own rejection.
-	if command.Replayed(err) {
-		return nil
-	}
-	return degradedRejectionErr(pending, err)
+	return nil
 }
 
-// degradedRejectionErr returns nil when err is the rejection that pending
-// carries and a committed receipt records it. A rejection that Execute
-// joined with a failure to record it or to commit is returned, so the
-// entry stays queued and recovery retries it.
-func degradedRejectionErr(pending degradedCommand, err error) error {
-	if pending.rejection.Code != "" && command.Recorded(err) &&
-		errors.Is(err, overrideRejectionError(pending.rejection.Code)) {
-		return nil
-	}
-	return err
+// degradedDrained reports whether the persist of a queued command is done.
+// It is done when the command succeeded, or when a committed Command
+// Receipt records its refusal or its conflict, whatever outcome memory
+// accepted. An error that Execute did not record keeps the entry queued,
+// and recovery retries it. A refusal that Execute joined with a failure to
+// record it or to commit is not recorded.
+func degradedDrained(err error) bool {
+	return err == nil || command.Recorded(err)
 }
 
 // degradedPersistHook, when set, runs before a degraded command persist
@@ -471,7 +471,7 @@ func (service *Service) activateDegradedEmergency(
 		actor,
 		input.CommandID,
 		"ActivateEmergencyAlert",
-		string(input.Target.Type),
+		receiptTargetType(input.Target.Type),
 		displayTargetID(input.Target),
 		input,
 	)
@@ -541,6 +541,27 @@ func (service *Service) activateDegradedEmergency(
 	})
 	notify = true
 	return activated, nil
+}
+
+// receiptTargetType returns the receipt target type of a degraded
+// activation. A queued refusal of an unknown target type must still commit
+// its Command Receipt, so an unknown type, which can be empty or too long
+// for the receipt, is recorded as "unresolved". Recovery otherwise retries
+// a receipt that can never be saved, and the queue never drains.
+func receiptTargetType(targetType TargetType) string {
+	switch targetType {
+	case store.DisplayOverrideTargetEvent,
+		store.DisplayOverrideTargetPublic,
+		store.DisplayOverrideTargetCrew,
+		store.DisplayOverrideTargetLocation,
+		store.DisplayOverrideTargetLane,
+		store.DisplayOverrideTargetProgramChannel,
+		store.DisplayOverrideTargetDisplayGroup,
+		store.DisplayOverrideTargetDisplay:
+		return string(targetType)
+	default:
+		return "unresolved"
+	}
 }
 
 func (service *Service) clearDegradedEmergency(
