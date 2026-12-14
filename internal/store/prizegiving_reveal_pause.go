@@ -63,6 +63,21 @@ func (transaction *CommandTx) reconcilePrizegivingRevealPauses(
 // reconcile.
 const revealCoverageSavepoint = "reveal_coverage"
 
+// reconcileOverrideRevealPauses reconciles the Reveal coverage after a
+// write of a Replace Override of kind. An Emergency Alert reconciles in a
+// savepoint, so a reconcile failure does not fail the alert.
+func (transaction *CommandTx) reconcileOverrideRevealPauses(
+	ctx context.Context,
+	eventID int,
+	now time.Time,
+	kind DisplayOverrideKind,
+) error {
+	if kind == DisplayOverrideEmergencyAlert {
+		return transaction.reconcileEmergencyRevealPauses(ctx, eventID, now)
+	}
+	return transaction.reconcilePrizegivingRevealPauses(ctx, eventID, now)
+}
+
 // reconcileEmergencyRevealPauses runs the reconcile for an Emergency Alert
 // write in a savepoint. A failed reconcile rolls back to the savepoint, so
 // the Prizegiving and Session revisions stay equal, and the Emergency

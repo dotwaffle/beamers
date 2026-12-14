@@ -826,11 +826,9 @@ func (view DisplaysTx) ActivatePriorityOverride(
 		return DisplayOverride{}, opaqueError("activate priority Display Override", err)
 	}
 	if params.Presentation == DisplayOverrideReplace {
-		reconcile := view.tx.reconcilePrizegivingRevealPauses
-		if params.Kind == DisplayOverrideEmergencyAlert {
-			reconcile = view.tx.reconcileEmergencyRevealPauses
-		}
-		if err := reconcile(ctx, params.EventID, params.WriterAt); err != nil {
+		if err := view.tx.reconcileOverrideRevealPauses(
+			ctx, params.EventID, params.WriterAt, params.Kind,
+		); err != nil {
 			return DisplayOverride{}, err
 		}
 	}
@@ -1073,11 +1071,9 @@ func (view DisplaysTx) ClearDisplayOverride(
 		}
 	}
 	if DisplayOverridePresentation(found.Presentation.String()) == DisplayOverrideReplace {
-		reconcile := view.tx.reconcilePrizegivingRevealPauses
-		if DisplayOverrideKind(found.Kind.String()) == DisplayOverrideEmergencyAlert {
-			reconcile = view.tx.reconcileEmergencyRevealPauses
-		}
-		if err := reconcile(ctx, eventID, writerAt); err != nil {
+		if err := view.tx.reconcileOverrideRevealPauses(
+			ctx, eventID, writerAt, DisplayOverrideKind(found.Kind.String()),
+		); err != nil {
 			return DisplayOverride{}, err
 		}
 	}
