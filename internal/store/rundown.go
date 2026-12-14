@@ -672,8 +672,8 @@ func (transaction *CommandTx) publishSessionFacts(ctx context.Context, id int, c
 	if submissionChanged && identity.SubmitterAccountID != nil {
 		overrides.AddPresentationSubmissionRevision(1)
 	}
-	if clearsForecastLocations(identity, current.locationIDs, published.locationIDs) {
-		overrides.ClearForecastLocationIds()
+	if clearsForecastPlacement(identity, current, published) {
+		overrides.ClearForecastLaneIds().ClearForecastLocationIds()
 		clearOverrides = true
 	}
 	if clearOverrides {
@@ -684,14 +684,16 @@ func (transaction *CommandTx) publishSessionFacts(ctx context.Context, id int, c
 	return nil
 }
 
-// clearsForecastLocations reports whether a Publish clears the forecast
-// Locations that a Reinstate gave a Session. A Publish that changes the
-// Published Locations of the Session clears them, so that Displays show
-// the Session at its new Published Locations. A Publish that keeps the
-// Locations keeps the forecast placement. A Live or Ended Session keeps
-// its forecast Locations, because its Run Snapshot gives its Locations.
-func clearsForecastLocations(identity *ent.Session, before, after []int) bool {
-	if len(identity.ForecastLocationIds) == 0 {
+// clearsForecastPlacement reports whether a Publish clears the forecast
+// Lanes and Locations that a Reinstate gave a Session. A Publish that
+// changes the Published Lanes or the Published Locations of the Session
+// clears both lists, so that the placement is all forecast or all
+// Published, and Displays show the Session at its new Published
+// placement. A Publish that changes neither keeps both lists. A Live or
+// Ended Session keeps both lists, because its Run Snapshot gives its
+// Lanes and Locations.
+func clearsForecastPlacement(identity *ent.Session, before, after sessionFacts) bool {
+	if len(identity.ForecastLaneIds) == 0 && len(identity.ForecastLocationIds) == 0 {
 		return false
 	}
 	switch identity.Lifecycle {
@@ -699,7 +701,8 @@ func clearsForecastLocations(identity *ent.Session, before, after []int) bool {
 	default:
 		return false
 	}
-	return !sameIDSet(before, after)
+	return !sameIDSet(before.laneIDs, after.laneIDs) ||
+		!sameIDSet(before.locationIDs, after.locationIDs)
 }
 
 // sameIDSet reports whether two ID lists hold the same IDs.
