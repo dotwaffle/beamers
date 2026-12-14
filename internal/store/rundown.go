@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1158,7 +1159,20 @@ func loadCrewRundown(ctx context.Context, client *ent.Client, eventID int) (Crew
 			ForecastStart: forecastStart, ForecastEnd: forecastEnd,
 		})
 	}
+	sortPublishedSessions(result.Sessions)
 	return result, nil
+}
+
+// sortPublishedSessions puts Sessions in Published order: by Planned Start,
+// then by Session ID. The Session query has no ORDER BY, so every reader of
+// a loaded Rundown depends on this order and not on the row order of SQLite.
+func sortPublishedSessions(sessions []PublishedSession) {
+	slices.SortFunc(sessions, func(first, second PublishedSession) int {
+		if order := first.PlannedStart.Compare(second.PlannedStart); order != 0 {
+			return order
+		}
+		return cmp.Compare(first.ID, second.ID)
+	})
 }
 
 func loadPublishedLocations(

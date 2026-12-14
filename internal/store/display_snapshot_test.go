@@ -324,6 +324,43 @@ func TestProgramChannelSelectionAgreesForTheDisplayAndTheCrewList(t *testing.T) 
 	}
 }
 
+// TestProgramChannelFallbackIsTheFirstSessionInPublishedOrder pins the
+// Program Channel of a Location with no Live Session. The Sessions are
+// created so that their ID order differs from their Planned Start order.
+// The Display Snapshot and the crew Displays list must both name the first
+// Session in Published order, not the first one that the database returns.
+func TestProgramChannelFallbackIsTheFirstSessionInPublishedOrder(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 8, 21, 10, 0, 0, 0, time.UTC)
+	client := openEntTestClient(t)
+	installationStore := &SQLite{client: client, reader: client}
+	ctx := hostMaintenanceContext(t.Context())
+	fixture := buildProgramChannelFixture(t, client)
+	createProgramSession(t, client, fixture.eventID,
+		fixture.competition(0, start.Add(2*time.Hour), time.Time{}))
+	createProgramSession(t, client, fixture.eventID,
+		fixture.competition(1, start.Add(3*time.Hour), time.Time{}))
+	want := createProgramSession(t, client, fixture.eventID,
+		fixture.competition(1, start, time.Time{}))
+
+	snapshot, err := installationStore.Displays().LoadDisplaySnapshot(
+		ctx, fixture.credentialHash, start.Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("load Display Snapshot: %v", err)
+	}
+	if snapshot.ProgramChannelID != want {
+		t.Fatalf("Display Snapshot Program Channel = %d, want the first in Published order %d",
+			snapshot.ProgramChannelID, want)
+	}
+	_, statuses, err := installationStore.Displays().ListDisplayStatuses(ctx)
+	if err != nil {
+		t.Fatalf("list Display statuses: %v", err)
+	}
+	if len(statuses) != 1 || statuses[0].ProgramChannelID != want {
+		t.Fatalf("crew list Program Channels = %+v, want %d as on the Display", statuses, want)
+	}
+}
+
 // TestDisplayLaneNamesFollowThePublishedLocationOfEachLane pins the Lane
 // names of a Session shared by two Locations. A Display names only the
 // Lanes that are Published in its own Location, also after a Publish
