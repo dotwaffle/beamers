@@ -103,10 +103,27 @@ func TestProjectStageTimerIncludesCrewOnlyLiveSessionWithoutAudienceProjection(t
 	}
 }
 
+// permutations returns every order of items. Order tests use it, so that no
+// input order can match the wanted order by chance.
+func permutations[T any](items []T) [][]T {
+	if len(items) <= 1 {
+		return [][]T{slices.Clone(items)}
+	}
+	var result [][]T
+	for index := range items {
+		rest := slices.Concat(items[:index], items[index+1:])
+		for _, tail := range permutations(rest) {
+			result = append(result, append([]T{items[index]}, tail...))
+		}
+	}
+	return result
+}
+
 // TestProjectStageTimersShowsEveryLiveSessionInOrder pins one Stage Timer
 // for each Live Session in the Location. Lanes in one Location share it, so
 // two Sessions there can be Live during an overrun. The timers follow Actual
-// Start, and the lower Session ID comes first when two start together.
+// Start, and the lower Session ID comes first when two start together. The
+// test projects every order of the input.
 func TestProjectStageTimersShowsEveryLiveSessionInOrder(t *testing.T) {
 	t.Parallel()
 
@@ -121,30 +138,32 @@ func TestProjectStageTimersShowsEveryLiveSessionInOrder(t *testing.T) {
 			ActualStart: actualStart,
 		}
 	}
-	found := store.DisplaySnapshotState{
-		LocationID: 7,
-		ViewKey:    displayviews.StageTimer,
-		Sessions: []store.DisplaySessionState{
-			live(4, "Current", start.Add(time.Minute), 7),
-			live(9, "Overrun", start, 7),
-			live(2, "Other Room", start.Add(-time.Minute), 8),
-			live(6, "Tied", start.Add(time.Minute), 7),
-			{ID: 1, Lifecycle: "Scheduled", LocationIDs: []int{7}},
-		},
+	sessions := []store.DisplaySessionState{
+		live(4, "Current", start.Add(time.Minute), 7),
+		live(9, "Overrun", start, 7),
+		live(2, "Other Room", start.Add(-time.Minute), 8),
+		live(6, "Tied", start.Add(time.Minute), 7),
+		{ID: 1, Lifecycle: "Scheduled", LocationIDs: []int{7}},
 	}
-	timers, err := projectStageTimers(found, displayviews.DefaultConfiguration())
-	if err != nil {
-		t.Fatalf("project Stage Timers: %v", err)
-	}
-	var got []int
-	for _, timer := range timers {
-		got = append(got, timer.SessionID)
-	}
-	if want := []int{9, 4, 6}; !slices.Equal(got, want) {
-		t.Fatalf("Stage Timer Sessions = %v, want %v", got, want)
-	}
-	if timers[0].LaneName != "Overrun Lane" || timers[1].Title != "Current" {
-		t.Errorf("first Stage Timers = %+v, want each with its own title and Lane", timers[:2])
+	for _, order := range permutations(sessions) {
+		found := store.DisplaySnapshotState{LocationID: 7, ViewKey: displayviews.StageTimer, Sessions: order}
+		timers, err := projectStageTimers(found, displayviews.DefaultConfiguration())
+		if err != nil {
+			t.Fatalf("project Stage Timers: %v", err)
+		}
+		var got, input []int
+		for _, timer := range timers {
+			got = append(got, timer.SessionID)
+		}
+		for _, session := range order {
+			input = append(input, session.ID)
+		}
+		if want := []int{9, 4, 6}; !slices.Equal(got, want) {
+			t.Fatalf("Stage Timer Sessions from %v = %v, want %v", input, got, want)
+		}
+		if timers[0].LaneName != "Overrun Lane" || timers[1].Title != "Current" {
+			t.Fatalf("first Stage Timers = %+v, want each with its own title and Lane", timers[:2])
+		}
 	}
 }
 

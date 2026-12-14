@@ -194,7 +194,8 @@ func TestDisplayNowNextExcludesInactiveSessions(t *testing.T) {
 // there can be Live. A View that follows its Location shows each one as Now,
 // by Actual Start and then Session ID, with its Lane name, and then the next
 // Session. With one Live Session the cards stay the first two Sessions. The
-// Event-wide Timeline also keeps the first two.
+// Event-wide Timeline also keeps the first two. The overrun cases take every
+// order of the input.
 func TestDisplayNowNextShowsEveryLiveSessionInTheLocation(t *testing.T) {
 	t.Parallel()
 
@@ -223,8 +224,14 @@ func TestDisplayNowNextShowsEveryLiveSessionInTheLocation(t *testing.T) {
 	}
 	want := "9:now:Lane A 4:now:Lane B 7:now:Lane C 3:next:"
 	for _, viewKey := range []string{displayviews.LocationSignage, displayviews.CrewOverview} {
-		if got := cards(viewKey, overrun...); got != want {
-			t.Errorf("%s Now / Next cards = %q, want %q", viewKey, got, want)
+		for _, order := range permutations(overrun) {
+			if got := cards(viewKey, order...); got != want {
+				var input []int
+				for _, session := range order {
+					input = append(input, session.ID)
+				}
+				t.Fatalf("%s Now / Next cards from %v = %q, want %q", viewKey, input, got, want)
+			}
 		}
 	}
 	if got := cards(displayviews.Timeline, overrun...); got != "9:now: 4:next:" {
