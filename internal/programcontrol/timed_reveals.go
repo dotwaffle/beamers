@@ -342,8 +342,8 @@ func (reconciler *timedRevealReconciler) fail(
 }
 
 // nextWait returns the wait until the next scan: the earliest deadline of
-// a pending timed Reveal, 1 s while a Reveal is held, the retry time of a
-// present Ceremony, or the safety rescan. It is never negative.
+// a pending timed Reveal, at most 1 s while a Reveal is paused, the retry
+// time of a present Ceremony, or the safety rescan. It is never negative.
 func (reconciler *timedRevealReconciler) nextWait(
 	scan store.TimedRevealScan,
 	present map[int]bool,
@@ -357,11 +357,19 @@ func (reconciler *timedRevealReconciler) nextWait(
 			if state.Status != prizegivingvalue.StageRevealing || state.RevealStartedAt.IsZero() {
 				continue
 			}
+			paused := state.RevealPausedDuration
 			if !state.RevealPausedAt.IsZero() {
+				// A write can end a pause before its horizon, and such a
+				// write does not wake the reconciler. A stored pause is
+				// therefore checked each second.
 				wait = min(wait, timedRevealHeldCheck)
-				continue
+				// A pause until cleared ends only at a write.
+				if state.RevealCoveredUntil.IsZero() {
+					continue
+				}
+				paused += state.RevealCoveredUntil.Sub(state.RevealPausedAt)
 			}
-			deadline := state.RevealStartedAt.Add(state.RevealDuration + state.RevealPausedDuration)
+			deadline := state.RevealStartedAt.Add(state.RevealDuration + paused)
 			wait = min(wait, deadline.Sub(wall)-elapsed)
 		}
 	}

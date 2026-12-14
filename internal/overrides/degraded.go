@@ -159,8 +159,10 @@ func overrideExpired(found store.DisplayOverride, at time.Time) bool {
 	return !found.UntilCleared && !found.ExpiresAt.After(at)
 }
 
-// Recover persists process-owned Emergency Alert state and evidence in original
-// command order after authoritative storage becomes writable again.
+// Recover persists process-owned Emergency Alert state and evidence after
+// authoritative storage becomes writable again. It persists the commands in
+// their original order, with one exception: a clear is recorded in the
+// transaction of its activation, before the commands between the two.
 func (service *Service) Recover(ctx context.Context) (bool, error) {
 	service.recoveryMu.Lock()
 	defer service.recoveryMu.Unlock()
@@ -207,6 +209,9 @@ func (service *Service) persistDegradedCommand(
 	ctx context.Context,
 	pending degradedCommand,
 ) error {
+	if degradedPersistHook != nil {
+		degradedPersistHook(pending)
+	}
 	_, err := command.Execute(
 		pending.actor.Context(ctx),
 		command.Plan[store.DisplayOverride]{
@@ -238,11 +243,33 @@ func (service *Service) persistDegradedCommand(
 						overrideRejectionError(pending.rejection.Code),
 					), nil
 				}
+				// BEGIN IMMEDIATE holds the writer. The writer clock and the
+				// pending clear are read together under degradedMu, so the
+				// persist sees each clear accepted before this time. A
+				// degraded alert pauses a Reveal only from this time.
+				service.degradedMu.Lock()
+				writerAt := service.now().UTC()
+				paired := service.pendingClearLocked(pending)
+				service.degradedMu.Unlock()
+				paired, pairErr := freshPairedClear(ctx, transaction, paired)
+				if pairErr != nil {
+					return command.Execution[store.DisplayOverride]{}, pairErr
+				}
+				params := store.PersistDegradedEmergencyAlertParams{
+					Outcome: pending.outcome, WriterAt: writerAt,
+				}
+				if paired != nil {
+					params.Clear = paired.outcome
+				}
 				if _, persistErr := transaction.Displays().PersistDegradedEmergencyAlert(
-					pending.actor.Context(ctx),
-					pending.outcome,
+					pending.actor.Context(ctx), params,
 				); persistErr != nil {
 					return command.Execution[store.DisplayOverride]{}, persistErr
+				}
+				if paired != nil {
+					if recordErr := recordPairedClear(ctx, transaction, *paired); recordErr != nil {
+						return command.Execution[store.DisplayOverride]{}, recordErr
+					}
 				}
 				encoded, encodeErr := json.Marshal(pending.outcome)
 				if encodeErr != nil {
@@ -256,11 +283,89 @@ func (service *Service) persistDegradedCommand(
 	if errors.Is(err, ErrCommandConflict) {
 		return nil
 	}
-	if pending.rejection.Code != "" &&
+	// A receipt that existed before this persist records a rejection. The
+	// receipt stays, and the entry is done, whatever its own rejection.
+	if command.Replayed(err) {
+		return nil
+	}
+	return degradedRejectionErr(pending, err)
+}
+
+// degradedRejectionErr returns nil when err is the rejection that pending
+// carries and a committed receipt records it. A rejection that Execute
+// joined with a failure to record it or to commit is returned, so the
+// entry stays queued and recovery retries it.
+func degradedRejectionErr(pending degradedCommand, err error) error {
+	if pending.rejection.Code != "" && command.Recorded(err) &&
 		errors.Is(err, overrideRejectionError(pending.rejection.Code)) {
 		return nil
 	}
 	return err
+}
+
+// degradedPersistHook, when set, runs before a degraded command persist
+// waits for the writer. Tests use it to accept a command in that wait.
+var degradedPersistHook func(pending degradedCommand)
+
+// pendingClearLocked returns the clear of a pending activation when the
+// synchronized degraded state holds it. It returns nil for a clear, and for
+// an activation that is still active. The caller holds degradedMu.
+func (service *Service) pendingClearLocked(pending degradedCommand) *degradedCommand {
+	if pending.kind != degradedActivate || pending.rejection.Code != "" || pending.conflict {
+		return nil
+	}
+	for _, later := range service.degradedPending {
+		if later.kind == degradedClear && later.rejection.Code == "" && !later.conflict &&
+			later.outcome.ID == pending.outcome.ID {
+			return &later
+		}
+	}
+	return nil
+}
+
+// freshPairedClear checks the command identity of a paired clear before
+// the persist applies either effect. A clear whose identity already has a
+// receipt, or conflicts with one, is not paired, because the durable
+// record wins. The alert then persists active and pauses a Reveal from
+// its persist time. The clear persists on its own, and replays or records
+// its conflict there.
+func freshPairedClear(
+	ctx context.Context,
+	transaction *store.CommandTx,
+	paired *degradedCommand,
+) (*degradedCommand, error) {
+	if paired == nil {
+		return nil, nil
+	}
+	_, retry, err := transaction.LookupReceipt(
+		systemactor.NewContext(ctx, systemactor.CommandReplay), paired.identity,
+	)
+	if errors.Is(err, store.ErrCommandConflict) || err == nil && retry {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return paired, nil
+}
+
+// recordPairedClear records the Command Receipt and the Audit Entry of a
+// paired clear in the transaction of its activation. The clear and its
+// evidence then commit together. Recovery later finds the receipt and
+// replays the clear.
+func recordPairedClear(
+	ctx context.Context,
+	transaction *store.CommandTx,
+	paired degradedCommand,
+) error {
+	encoded, err := json.Marshal(paired.outcome)
+	if err != nil {
+		return errors.New("encode recovered Emergency clear outcome")
+	}
+	return transaction.RecordOutcomeWithAudit(
+		systemactor.NewContext(ctx, systemactor.CommandReplay),
+		paired.identity, string(encoded), false, store.AuditDetails{},
+	)
 }
 
 func (service *Service) previewDegradedEmergency(

@@ -170,6 +170,7 @@ func TestPrizegivingPlanAssignmentIsUniqueAndLockIsImmutable(t *testing.T) {
 		},
 		7,
 		now.Add(time.Minute),
+		now.Add(time.Minute),
 	)
 	if err != nil {
 		t.Fatalf("lock Prizegiving plan: %v", err)
@@ -379,6 +380,7 @@ func TestPrizegivingDefaultsOrderAndPreviewUsesLockedSources(t *testing.T) {
 			Template:         plan.Template,
 		},
 		7,
+		now,
 		now,
 	)
 	if err != nil {

@@ -188,6 +188,9 @@ type PublishParams struct {
 	ExpectedPublishedRevision int
 	ChangeIDs                 []int
 	Now                       time.Time
+	// WriterAt is the clock that the writer reads inside the transaction.
+	// The Reveal coverage reconcile uses it.
+	WriterAt time.Time
 }
 
 // PublishResult is the minimal durable outcome of Publish.
@@ -267,6 +270,11 @@ func (view RundownTx) Publish(ctx context.Context, params PublishParams) (Publis
 	}
 	if err != nil {
 		return PublishResult{}, opaqueError("advance Published revisions", err)
+	}
+	if pauseErr := view.tx.reconcilePrizegivingRevealPauses(
+		ctx, params.EventID, params.WriterAt,
+	); pauseErr != nil {
+		return PublishResult{}, pauseErr
 	}
 	changeIDs := append([]int(nil), params.ChangeIDs...)
 	sort.Ints(changeIDs)

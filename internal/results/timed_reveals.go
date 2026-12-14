@@ -436,6 +436,7 @@ func OutstandingInScan(entry store.TimedRevealCeremony) []ResultItemRef {
 			RevealDuration:       state.RevealDuration,
 			RevealPausedAt:       state.RevealPausedAt,
 			RevealPausedDuration: state.RevealPausedDuration,
+			RevealCoveredUntil:   state.RevealCoveredUntil,
 			RevealCompletedAt:    state.RevealCompletedAt,
 			SkippedAt:            state.SkippedAt,
 		})

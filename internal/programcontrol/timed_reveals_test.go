@@ -545,28 +545,87 @@ func TestWakeDuringAScanIsKept(t *testing.T) {
 	}
 }
 
+// TestPausedRevealWaitsForItsHorizon pauses the Reveal of A under an
+// Override that expires with no write. The reconciler checks the paused
+// Reveal each second, and waits for the exact completion after the
+// horizon.
+func TestPausedRevealWaitsForItsHorizon(t *testing.T) {
+	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
+	fixture.AddProgramDisplay(t, 0)
+	fixture.TakeAndReveal(t, 0)
+	revealedAt := fixture.Clock.Now()
+	fixture.Clock.Set(revealedAt.Add(time.Second))
+	fixture.ReplaceProgramOutput(t, 0, 1500*time.Millisecond)
+	run := startReconciler(t, fixture, runOptions{scanLimit: 50})
+	waits := run.drive(10 * time.Second)
+	// The derived completion is at 3.5 s of run time: 2 s of the Reveal
+	// remain when the coverage ends at 1.5 s. The pause is checked each
+	// second. After its horizon, the wait is the exact completion.
+	if len(waits) < 3 || !slices.Equal(waits[:3], []time.Duration{
+		time.Second, time.Second, 1500 * time.Millisecond,
+	}) {
+		t.Fatalf("waits = %v, want 1 s, 1 s and 1.5 s first", waits)
+	}
+	requireTimes(t, "passes", run.passTimes(fixture.Ceremonies[0].ID), seconds(3.5))
+	requirePublished(t, fixture, 0, 1)
+}
+
+// TestPausedRevealWaitsForAHorizonUnderASecond pauses the Reveal of A
+// with 200 ms left, under an Override that expires after 300 ms. The
+// completion comes 500 ms later, sooner than the check each second, so
+// the reconciler waits for it.
+func TestPausedRevealWaitsForAHorizonUnderASecond(t *testing.T) {
+	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
+	fixture.AddProgramDisplay(t, 0)
+	fixture.TakeAndReveal(t, 0)
+	revealedAt := fixture.Clock.Now()
+	fixture.Clock.Set(revealedAt.Add(revealDuration - 200*time.Millisecond))
+	fixture.ReplaceProgramOutput(t, 0, 300*time.Millisecond)
+	run := startReconciler(t, fixture, runOptions{scanLimit: 50})
+	waits := run.drive(5 * time.Second)
+	if len(waits) == 0 || waits[0] != 500*time.Millisecond {
+		t.Fatalf("waits = %v, want 500 ms first", waits)
+	}
+	requireTimes(t, "passes", run.passTimes(fixture.Ceremonies[0].ID), seconds(0.5))
+	requirePublished(t, fixture, 0, 1)
+}
+
+// TestPausedRevealClearedEarlyPublishesWithinASecond pauses the Reveal of A
+// under an Override of 5 minutes. A clear 1 s later ends the pause with no
+// wake, and the next check each second finds the completion.
+func TestPausedRevealClearedEarlyPublishesWithinASecond(t *testing.T) {
+	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
+	fixture.AddProgramDisplay(t, 0)
+	fixture.TakeAndReveal(t, 0)
+	revealedAt := fixture.Clock.Now()
+	fixture.Clock.Set(revealedAt.Add(time.Second))
+	cover := fixture.ReplaceProgramOutput(t, 0, 5*time.Minute)
+	run := startReconciler(t, fixture, runOptions{scanLimit: 50})
+	run.drive(70*time.Second, timedEvent{at: time.Second, action: func() {
+		fixture.ClearOverride(t, cover)
+	}})
+	// The Reveal paused for 1 s, so it completes at 3 s of run time.
+	requireTimes(t, "passes", run.passTimes(fixture.Ceremonies[0].ID), seconds(3))
+	requirePublished(t, fixture, 0, 1)
+}
+
 // TestHeldRevealIsCheckedEachSecond pauses the Reveal of A under an
-// Override that expires with no write.
+// Override until cleared. Only a write can end that pause.
 func TestHeldRevealIsCheckedEachSecond(t *testing.T) {
 	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
 	fixture.AddProgramDisplay(t, 0)
 	fixture.TakeAndReveal(t, 0)
 	revealedAt := fixture.Clock.Now()
 	fixture.Clock.Set(revealedAt.Add(time.Second))
-	fixture.ReplaceProgramOutput(t, 0, 2*time.Second)
-	run := startReconciler(t, fixture, runOptions{scanLimit: 50})
-	waits := run.drive(10 * time.Second)
+	fixture.ReplaceProgramOutput(t, 0, 0)
+	run := startReconciler(t, fixture, runOptions{scanLimit: 5})
+	waits := run.drive(3 * time.Second)
 	if len(waits) < 3 || waits[0] != time.Second || waits[1] != time.Second {
 		t.Fatalf("waits = %v, want 1 s while held", waits)
 	}
-	requireTimes(t, "scans", run.scanTimes()[:3], seconds(0, 1, 2))
-	passes := run.passTimes(fixture.Ceremonies[0].ID)
-	// The derived completion is at 4 s of run time: 2 s of the Reveal
-	// remain when the coverage ends at 2 s.
-	if len(passes) != 1 || passes[0] > 5*time.Second {
-		t.Fatalf("passes = %v, want one at most 1 s after the completion", passes)
+	if passes := run.passTimes(fixture.Ceremonies[0].ID); len(passes) != 0 {
+		t.Fatalf("passes = %v, want none while held", passes)
 	}
-	requirePublished(t, fixture, 0, 1)
 }
 
 func TestCompletionNotificationEdges(t *testing.T) {

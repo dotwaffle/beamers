@@ -300,6 +300,46 @@ func AllowCommandEvidence(ctx context.Context, path string) error {
 	})
 }
 
+// FailCommandCommits makes the commit of each transaction that inserts a
+// Command Receipt fail. Each insert adds a row that breaks a deferred
+// foreign key, so SQLite refuses the COMMIT after every write succeeded.
+func FailCommandCommits(ctx context.Context, path string) error {
+	return mutateSchema(path, func(database *sql.DB) error {
+		for _, statement := range []string{
+			`CREATE TABLE fail_command_commit_target (id INTEGER PRIMARY KEY)`,
+			`CREATE TABLE fail_command_commit (
+	target_id INTEGER REFERENCES fail_command_commit_target (id) DEFERRABLE INITIALLY DEFERRED
+)`,
+			`CREATE TRIGGER fail_command_commit
+AFTER INSERT ON command_receipts
+BEGIN
+	INSERT INTO fail_command_commit (target_id) VALUES (-1);
+END`,
+		} {
+			if _, err := database.ExecContext(ctx, statement); err != nil {
+				return fmt.Errorf("install Command commit failure: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// AllowCommandCommits removes the test-only Command commit failure.
+func AllowCommandCommits(ctx context.Context, path string) error {
+	return mutateSchema(path, func(database *sql.DB) error {
+		for _, statement := range []string{
+			"DROP TRIGGER fail_command_commit",
+			"DROP TABLE fail_command_commit",
+			"DROP TABLE fail_command_commit_target",
+		} {
+			if _, err := database.ExecContext(ctx, statement); err != nil {
+				return fmt.Errorf("remove Command commit failure: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
 // HideEventThemeRevisions renames the Event Theme Revision table, so every
 // lookup of an active Event Theme fails while other reads keep working.
 func HideEventThemeRevisions(ctx context.Context, path string) error {

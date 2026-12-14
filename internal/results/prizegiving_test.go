@@ -194,81 +194,42 @@ func TestPrizegivingRevealCompletionAndSkipActionsAreMonotonic(t *testing.T) {
 	}
 }
 
-func TestPrizegivingRevealPausePreservesElapsedPresentationTime(t *testing.T) {
+// TestPrizegivingRevealPauseEndsAtItsHorizon checks that the Results state
+// carries the coverage horizon, so a stored pause ends at the horizon with
+// no write.
+func TestPrizegivingRevealPauseEndsAtItsHorizon(t *testing.T) {
 	t.Parallel()
 	startedAt := time.Date(2026, 8, 21, 14, 0, 0, 0, time.UTC)
-	current := ResultItemStageState{
-		Status:          ResultItemRevealing,
-		RevealStartedAt: startedAt,
-		RevealDuration:  5 * time.Second,
-	}
-
-	paused := SetPrizegivingRevealPaused(
-		current,
-		true,
-		startedAt.Add(2*time.Second),
-	)
-	if paused.RevealPausedAt != startedAt.Add(2*time.Second) ||
-		paused.RevealPausedDuration != 0 {
-		t.Fatalf("paused Reveal = %+v", paused)
+	paused := ResultItemStageState{
+		Status:             ResultItemRevealing,
+		RevealStartedAt:    startedAt,
+		RevealDuration:     5 * time.Second,
+		RevealPausedAt:     startedAt.Add(2 * time.Second),
+		RevealCoveredUntil: startedAt.Add(12 * time.Second),
 	}
 	if effective := prizegivingStageStateEffectiveAt(
 		paused,
-		startedAt.Add(time.Minute),
-	); effective.Status != ResultItemRevealing {
-		t.Fatalf("paused elapsed Reveal = %+v", effective)
-	}
-
-	resumed := SetPrizegivingRevealPaused(
-		paused,
-		false,
-		startedAt.Add(12*time.Second),
-	)
-	if !resumed.RevealPausedAt.IsZero() ||
-		resumed.RevealPausedDuration != 10*time.Second {
-		t.Fatalf("resumed Reveal = %+v", resumed)
+		startedAt.Add(11*time.Second),
+	); effective.Status != ResultItemRevealing ||
+		effective.RevealPausedAt != paused.RevealPausedAt {
+		t.Fatalf("paused Reveal before its horizon = %+v", effective)
 	}
 	if effective := prizegivingStageStateEffectiveAt(
-		resumed,
+		paused,
 		startedAt.Add(14*time.Second),
-	); effective.Status != ResultItemRevealing {
-		t.Fatalf("early resumed Reveal = %+v", effective)
+	); effective.Status != ResultItemRevealing ||
+		!effective.RevealPausedAt.IsZero() ||
+		!effective.RevealCoveredUntil.IsZero() ||
+		effective.RevealPausedDuration != 10*time.Second {
+		t.Fatalf("resumed Reveal = %+v", effective)
 	}
 	completed := prizegivingStageStateEffectiveAt(
-		resumed,
+		paused,
 		startedAt.Add(15*time.Second),
 	)
 	if completed.Status != ResultItemRevealed ||
 		completed.RevealCompletedAt != startedAt.Add(15*time.Second) {
 		t.Fatalf("completed resumed Reveal = %+v", completed)
-	}
-}
-
-func TestPrizegivingRevealPauseIgnoresResolvedStatesAndRepeatedCoverage(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 8, 21, 14, 0, 0, 0, time.UTC)
-	revealed := ResultItemStageState{Status: ResultItemRevealed}
-	if got := SetPrizegivingRevealPaused(revealed, true, now); got != revealed {
-		t.Fatalf("paused final Reveal = %+v", got)
-	}
-
-	revealing := ResultItemStageState{
-		Status: ResultItemRevealing,
-	}
-	paused := SetPrizegivingRevealPaused(revealing, true, now)
-	if got := SetPrizegivingRevealPaused(
-		paused,
-		true,
-		now.Add(time.Second),
-	); got != paused {
-		t.Fatalf("repeated full coverage = %+v", got)
-	}
-	if got := SetPrizegivingRevealPaused(
-		revealing,
-		false,
-		now,
-	); got != revealing {
-		t.Fatalf("repeated partial coverage = %+v", got)
 	}
 }
 
@@ -296,6 +257,7 @@ func prizegivingStageStateEffectiveAt(
 			RevealDuration:       state.RevealDuration,
 			RevealPausedAt:       state.RevealPausedAt,
 			RevealPausedDuration: state.RevealPausedDuration,
+			RevealCoveredUntil:   state.RevealCoveredUntil,
 		},
 		now,
 	)

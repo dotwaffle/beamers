@@ -2,103 +2,89 @@ package prizegivingvalue
 
 import (
 	"slices"
-	"sort"
 	"time"
 )
 
-// RevealCoverageInterval records when one Replace Override covered Displays.
-type RevealCoverageInterval struct {
-	DisplayIDs []int
-	StartedAt  time.Time
-	EndedAt    time.Time
-}
-
-// RevealCoverageTransition changes whether every Program consumer is covered.
-type RevealCoverageTransition struct {
-	At      time.Time
+// RevealCoverage is the Replace Override coverage of the Program Channel
+// consumers at one writer instant.
+type RevealCoverage struct {
+	// Covered is true when a Replace Override covers each consumer.
 	Covered bool
+	// Until is the coverage horizon: the earliest time at which one
+	// consumer has no covering Override left. The zero value means that the
+	// coverage continues until a write ends it.
+	Until time.Time
 }
 
-// ReconcileRevealCoverage derives full-coverage transitions after the last
-// durable Reveal pause observation.
-func ReconcileRevealCoverage(
+// RevealCoverageOverride is one active Replace Override and the consumers
+// that it covers.
+type RevealCoverageOverride struct {
+	DisplayIDs []int
+	// ExpiresAt is the end of the Override. The zero value means that the
+	// Override continues until a write clears it.
+	ExpiresAt time.Time
+}
+
+// RevealCoverageAt finds the coverage of the consumers at now. A consumer
+// is covered while an Override that names it has not expired. The horizon
+// of a consumer is the latest expiry of its covering Overrides, and the
+// horizon of the coverage is the earliest horizon of a consumer. With no
+// consumers, the result is not covered.
+func RevealCoverageAt(
 	consumerIDs []int,
-	intervals []RevealCoverageInterval,
-	pausedAt, now time.Time,
-) []RevealCoverageTransition {
+	overrides []RevealCoverageOverride,
+	now time.Time,
+) RevealCoverage {
 	if len(consumerIDs) == 0 {
-		if pausedAt.IsZero() {
-			return nil
-		}
-		return []RevealCoverageTransition{{At: now}}
+		return RevealCoverage{}
 	}
-	coveredAt := func(at time.Time) bool {
-		for _, consumerID := range consumerIDs {
-			covered := slices.ContainsFunc(
-				intervals,
-				func(interval RevealCoverageInterval) bool {
-					return !interval.StartedAt.After(at) &&
-						(interval.EndedAt.IsZero() || interval.EndedAt.After(at)) &&
-						slices.Contains(interval.DisplayIDs, consumerID)
-				},
-			)
-			if !covered {
-				return false
+	var until time.Time
+	for _, consumerID := range consumerIDs {
+		covered, consumerUntil := false, time.Time{}
+		for _, override := range overrides {
+			if !slices.Contains(override.DisplayIDs, consumerID) ||
+				!override.ExpiresAt.IsZero() && !override.ExpiresAt.After(now) {
+				continue
 			}
-		}
-		return true
-	}
-	if pausedAt.IsZero() {
-		if !coveredAt(now) {
-			return nil
-		}
-		return []RevealCoverageTransition{{At: now, Covered: true}}
-	}
-	boundaries := []time.Time{now}
-	for _, interval := range intervals {
-		for _, boundary := range []time.Time{interval.StartedAt, interval.EndedAt} {
-			if boundary.After(pausedAt) && !boundary.After(now) {
-				boundaries = append(boundaries, boundary)
+			if !covered || !consumerUntil.IsZero() &&
+				(override.ExpiresAt.IsZero() || override.ExpiresAt.After(consumerUntil)) {
+				consumerUntil = override.ExpiresAt
 			}
+			covered = true
+		}
+		if !covered {
+			return RevealCoverage{}
+		}
+		if until.IsZero() || !consumerUntil.IsZero() && consumerUntil.Before(until) {
+			until = consumerUntil
 		}
 	}
-	sort.Slice(boundaries, func(first, second int) bool {
-		return boundaries[first].Before(boundaries[second])
-	})
-	transitions := make([]RevealCoverageTransition, 0, len(boundaries))
-	currentlyCovered := true
-	var previous time.Time
-	for _, boundary := range boundaries {
-		if boundary.Equal(previous) {
-			continue
-		}
-		previous = boundary
-		covered := coveredAt(boundary)
-		if covered != currentlyCovered {
-			transitions = append(transitions, RevealCoverageTransition{
-				At: boundary, Covered: covered,
-			})
-			currentlyCovered = covered
-		}
-	}
-	return transitions
+	return RevealCoverage{Covered: true, Until: until}
 }
 
-// ReconcileRevealCoverageState applies coverage transitions without allowing a
-// Reveal that completed during an uncovered interval to restart.
-func ReconcileRevealCoverageState(
-	state StageState,
-	transitions []RevealCoverageTransition,
+// WithRevealCoverage applies the coverage at the writer instant now to a
+// timed Reveal. It first derives the state at now, so an expired pause ends
+// at its horizon and a Reveal that completes at or before now stays
+// complete. While the Reveal runs, coverage keeps the pause start, or
+// starts the pause at now, and replaces the horizon. No coverage ends a
+// pause at now.
+func (state StageState) WithRevealCoverage(
+	coverage RevealCoverage,
 	now time.Time,
 ) StageState {
-	for _, transition := range transitions {
-		if transition.Covered {
-			state = state.EffectiveAt(transition.At)
-			if state.Status != StageRevealing {
-				return state
-			}
-		}
-		state = state.WithRevealPaused(transition.Covered, transition.At)
+	state = state.EffectiveAt(now)
+	if state.Status != StageRevealing || state.RevealStartedAt.IsZero() {
+		return state
 	}
-	return state.EffectiveAt(now)
+	if !coverage.Covered {
+		return state.withPauseEnded(now)
+	}
+	if state.RevealPausedAt.IsZero() {
+		state.RevealPausedAt = now
+		if state.RevealStartedAt.After(now) {
+			state.RevealPausedAt = state.RevealStartedAt
+		}
+	}
+	state.RevealCoveredUntil = coverage.Until
+	return state
 }

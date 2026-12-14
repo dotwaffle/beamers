@@ -229,7 +229,7 @@ func (service *Service) ConfigureStageMessages(
 			}
 			return authz.Event(input.EventID), nil
 		},
-		func(transaction *store.CommandTx, _ time.Time) (StageMessageConfiguration, error) {
+		func(transaction *store.CommandTx, _ commandClock) (StageMessageConfiguration, error) {
 			if validationErr != nil {
 				return StageMessageConfiguration{}, validationErr
 			}
@@ -275,12 +275,12 @@ func (service *Service) SendStageMessage(
 				}
 				return transaction.Displays().StageMessageScope(ctx, params)
 			},
-			func(transaction *store.CommandTx, now time.Time) (Override, error) {
+			func(transaction *store.CommandTx, clock commandClock) (Override, error) {
 				if validationErr != nil {
 					return Override{}, validationErr
 				}
 				activation := params
-				activation.Now = now
+				activation.Now = clock.now
 				return transaction.Displays().ActivateStageMessage(actor.Context(ctx), activation)
 			},
 		)
@@ -316,12 +316,12 @@ func (service *Service) ActivateTechnicalDifficulties(
 				}
 				return transaction.Displays().TechnicalDifficultiesScope(ctx, params)
 			},
-			func(transaction *store.CommandTx, now time.Time) (Override, error) {
+			func(transaction *store.CommandTx, clock commandClock) (Override, error) {
 				if validationErr != nil {
 					return Override{}, validationErr
 				}
 				activation := params
-				activation.Now = now
+				activation.Now, activation.WriterAt = clock.now, clock.writerAt
 				return transaction.Displays().ActivateTechnicalDifficulties(actor.Context(ctx), activation)
 			},
 		)
@@ -410,13 +410,13 @@ func (service *Service) activatePriority(
 					ctx, priorityParams(input, kind, time.Time{}),
 				)
 			},
-			func(transaction *store.CommandTx, now time.Time) (Override, error) {
+			func(transaction *store.CommandTx, clock commandClock) (Override, error) {
 				if validationErr != nil {
 					return Override{}, validationErr
 				}
-				return transaction.Displays().ActivatePriorityOverride(
-					actor.Context(ctx), priorityParams(input, kind, now),
-				)
+				activation := priorityParams(input, kind, clock.now)
+				activation.WriterAt = clock.writerAt
+				return transaction.Displays().ActivatePriorityOverride(actor.Context(ctx), activation)
 			},
 		)
 	})
@@ -491,13 +491,13 @@ func (service *Service) Clear(
 			}
 			return transaction.Displays().ClearDisplayOverrideScope(ctx, input.EventID, input.OverrideID)
 		},
-		func(transaction *store.CommandTx, now time.Time) (Override, error) {
+		func(transaction *store.CommandTx, clock commandClock) (Override, error) {
 			if validationErr != nil {
 				return Override{}, validationErr
 			}
 			return transaction.Displays().ClearDisplayOverride(
 				actor.Context(ctx), input.EventID, input.OverrideID,
-				input.ExpectedRevision, now,
+				input.ExpectedRevision, clock.now, clock.writerAt,
 				input.Confirmed && validEmergencyConfirmation(input.ConfirmationMethod),
 			)
 		},
@@ -541,6 +541,15 @@ func validPriorityTarget(target Target) bool {
 	}
 }
 
+// commandClock holds the two clocks of one Display Override command.
+type commandClock struct {
+	// now is the identity time of the command. The Override stamps use it.
+	now time.Time
+	// writerAt is the clock that Apply reads after BEGIN IMMEDIATE holds
+	// the writer. The Reveal coverage reconcile uses it.
+	writerAt time.Time
+}
+
 // execute runs one Display Override command. scope resolves the target the
 // Capability Table judges, inside the transaction and before the application
 // runs. It returns the command's validation error where the application would
@@ -554,7 +563,7 @@ func execute[T any](
 	commandID, action, targetType, targetID string,
 	payload any,
 	scope func(context.Context, *store.CommandTx) (authz.Facts, error),
-	apply func(*store.CommandTx, time.Time) (T, error),
+	apply func(*store.CommandTx, commandClock) (T, error),
 ) (T, error) {
 	var zero T
 	if eventID <= 0 {
@@ -586,7 +595,9 @@ func execute[T any](
 			return replayed, nil
 		},
 		Apply: func(transaction *store.CommandTx) (command.Execution[T], error) {
-			result, applyErr := apply(transaction, identity.Now)
+			result, applyErr := apply(transaction, commandClock{
+				now: identity.Now, writerAt: service.now().UTC(),
+			})
 			if applyErr != nil {
 				if rejection, rejected := overrideRejection(applyErr); rejected {
 					return command.Reject(result, rejection, applyErr), nil

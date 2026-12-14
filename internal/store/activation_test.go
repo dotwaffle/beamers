@@ -23,7 +23,7 @@ func TestActivateEventCommitsGenerationReceiptAndAuditTogether(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin activation command: %v", err)
 	}
-	activated, err := transaction.Events().ActivateEvent(ctx, event.ID, event.Revision, 0, 0)
+	activated, err := transaction.Events().ActivateEvent(ctx, event.ID, event.Revision, 0, 0, time.Now())
 	if err != nil {
 		t.Fatalf("activate Event: %v", err)
 	}
@@ -79,7 +79,7 @@ func TestActivateEventRollbackLeavesNoRoutingChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin activation command: %v", err)
 	}
-	if _, activateErr := transaction.Events().ActivateEvent(ctx, event.ID, event.Revision, 0, 0); activateErr != nil {
+	if _, activateErr := transaction.Events().ActivateEvent(ctx, event.ID, event.Revision, 0, 0, time.Now()); activateErr != nil {
 		t.Fatalf("activate Event before rollback: %v", activateErr)
 	}
 	if rollbackErr := transaction.Rollback(); rollbackErr != nil {

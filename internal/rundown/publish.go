@@ -228,6 +228,8 @@ func (commands *Commands) Publish(
 				ExpectedPublishedRevision: input.Confirmation.PublishedRevision,
 				ChangeIDs:                 input.Confirmation.ChangeIDs,
 				Now:                       identity.Now,
+				// The clock is read after BEGIN IMMEDIATE holds the writer.
+				WriterAt: commands.now().UTC(),
 			})
 			if errors.Is(publishErr, store.ErrDraftRevisionConflict) {
 				return publishRejection(rejection{Code: "stale_preview", Message: ErrStalePreview.Error()})

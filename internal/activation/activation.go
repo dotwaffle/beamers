@@ -162,6 +162,8 @@ func (service *Service) Activate(
 				actor.Context(ctx), input.EventID,
 				input.Confirmation.EventRevision, input.Confirmation.PublishedRevision,
 				input.Confirmation.ActivationGeneration,
+				// The clock is read after BEGIN IMMEDIATE holds the writer.
+				service.now().UTC(),
 			)
 			if errors.Is(activateErr, store.ErrActivationRevisionConflict) {
 				return activationRejection(ErrStalePreflight), nil

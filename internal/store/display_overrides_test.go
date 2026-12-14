@@ -140,7 +140,7 @@ func TestStageMessageTargetsCrewAndReplacesCurrentMessage(t *testing.T) {
 	}
 	clearTx := beginCommand(t, installationStore, producerContext)
 	if _, err = clearTx.Displays().ClearDisplayOverride(
-		producerContext, event.ID, third.ID, third.Revision, now.Add(3*time.Second), false,
+		producerContext, event.ID, third.ID, third.Revision, now.Add(3*time.Second), now.Add(3*time.Second), false,
 	); err != nil {
 		t.Fatalf("clear replacement Stage Message: %v", err)
 	}
@@ -227,7 +227,7 @@ func TestTechnicalDifficultiesCanTargetPublicAndCrewDisplays(t *testing.T) {
 		producerContext,
 		ActivateTechnicalDifficultiesParams{
 			EventID: event.ID, TargetGroupKey: "venue",
-			UntilCleared: true, Now: now,
+			UntilCleared: true, Now: now, WriterAt: now,
 		},
 	)
 	if err != nil {
@@ -247,7 +247,7 @@ func TestTechnicalDifficultiesCanTargetPublicAndCrewDisplays(t *testing.T) {
 		producerContext,
 		ActivateTechnicalDifficultiesParams{
 			EventID: event.ID, TargetGroupKey: "venue", Text: "New message",
-			UntilCleared: true, Now: now.Add(time.Second),
+			UntilCleared: true, Now: now.Add(time.Second), WriterAt: now.Add(time.Second),
 		},
 	)
 	if err != nil {
@@ -258,7 +258,7 @@ func TestTechnicalDifficultiesCanTargetPublicAndCrewDisplays(t *testing.T) {
 	}
 	clearTx := beginCommand(t, installationStore, producerContext)
 	if _, err = clearTx.Displays().ClearDisplayOverride(
-		producerContext, event.ID, replacement.ID, replacement.Revision, now.Add(2*time.Second), false,
+		producerContext, event.ID, replacement.ID, replacement.Revision, now.Add(2*time.Second), now.Add(2*time.Second), false,
 	); err != nil {
 		t.Fatalf("clear replacement Technical Difficulties: %v", err)
 	}
@@ -357,7 +357,7 @@ func TestPersistDegradedEmergencyAlertKeepsProcessIdentityAndClearOrder(t *testi
 	activateTx := beginCommand(t, installationStore, internalContext)
 	persisted, err := activateTx.Displays().PersistDegradedEmergencyAlert(
 		internalContext,
-		activated,
+		PersistDegradedEmergencyAlertParams{Outcome: activated, WriterAt: now.Add(time.Second)},
 	)
 	if err != nil {
 		t.Fatalf("persist degraded Emergency activation: %v", err)
@@ -376,7 +376,7 @@ func TestPersistDegradedEmergencyAlertKeepsProcessIdentityAndClearOrder(t *testi
 	clearTx := beginCommand(t, installationStore, internalContext)
 	persisted, err = clearTx.Displays().PersistDegradedEmergencyAlert(
 		internalContext,
-		cleared,
+		PersistDegradedEmergencyAlertParams{Outcome: cleared, WriterAt: now.Add(2 * time.Minute)},
 	)
 	if err != nil {
 		t.Fatalf("persist degraded Emergency clear: %v", err)
@@ -438,7 +438,7 @@ func TestPriorityOverridesResolveTargetsAndRequireEmergencyConfirmation(t *testi
 			ActivatePriorityOverrideParams{
 				EventID: event.ID, Target: test.target, Kind: DisplayOverrideUrgentNotice,
 				Presentation: DisplayOverrideOverlay, Text: "Notice",
-				UntilCleared: true, Now: now,
+				UntilCleared: true, Now: now, WriterAt: now,
 			},
 		)
 		if err != nil || len(preview.Displays) != test.want {
@@ -451,7 +451,7 @@ func TestPriorityOverridesResolveTargetsAndRequireEmergencyConfirmation(t *testi
 		ActivatePriorityOverrideParams{
 			EventID: event.ID, Target: DisplayOverrideTarget{Type: DisplayOverrideTargetEvent},
 			Kind: DisplayOverrideUrgentNotice, Presentation: DisplayOverrideOverlay,
-			Text: "Urgent", UntilCleared: true, Now: now,
+			Text: "Urgent", UntilCleared: true, Now: now, WriterAt: now,
 		},
 	)
 	if err != nil {
@@ -463,7 +463,7 @@ func TestPriorityOverridesResolveTargetsAndRequireEmergencyConfirmation(t *testi
 	emergencyParams := ActivatePriorityOverrideParams{
 		EventID: event.ID, Target: DisplayOverrideTarget{Type: DisplayOverrideTargetEvent},
 		Kind: DisplayOverrideEmergencyAlert, Presentation: DisplayOverrideReplace,
-		Text: "Evacuate", UntilCleared: true, Now: now.Add(time.Second),
+		Text: "Evacuate", UntilCleared: true, Now: now.Add(time.Second), WriterAt: now.Add(time.Second),
 	}
 	emergencyPreview, err := installationStore.Displays().PreviewPriorityOverride(
 		producerContext, emergencyParams,
@@ -527,7 +527,7 @@ func TestPriorityOverridesResolveTargetsAndRequireEmergencyConfirmation(t *testi
 	unconfirmed := beginCommand(t, installationStore, producerContext)
 	if _, err = unconfirmed.Displays().ClearDisplayOverride(
 		producerContext, event.ID, emergency.ID, emergency.Revision,
-		now.Add(3*time.Second), false,
+		now.Add(3*time.Second), now.Add(3*time.Second), false,
 	); !errors.Is(err, ErrDisplayOverrideInput) {
 		t.Fatalf("unconfirmed Emergency clear error = %v", err)
 	}
@@ -535,7 +535,7 @@ func TestPriorityOverridesResolveTargetsAndRequireEmergencyConfirmation(t *testi
 	confirmed := beginCommand(t, installationStore, producerContext)
 	if _, err = confirmed.Displays().ClearDisplayOverride(
 		producerContext, event.ID, emergency.ID, emergency.Revision,
-		now.Add(3*time.Second), true,
+		now.Add(3*time.Second), now.Add(3*time.Second), true,
 	); err != nil {
 		t.Fatalf("confirmed Emergency clear: %v", err)
 	}

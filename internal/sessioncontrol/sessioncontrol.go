@@ -404,8 +404,12 @@ func (service *Service) Start(
 		sessionCommand{EventID: input.EventID, SessionID: input.SessionID, CommandID: input.CommandID,
 			Action: "StartSession", Payload: string(payload)},
 		func(transaction *store.CommandTx, now time.Time) (store.LiveSessionState, error) {
+			// The Actual Start is the arrival. The Reveal coverage
+			// reconcile uses the clock that Apply reads after the writer is
+			// held.
 			return transaction.Sessions().StartSession(
-				actor.Context(ctx), input.EventID, input.SessionID, input.ExpectedLiveStateRevision, now,
+				actor.Context(ctx), input.EventID, input.SessionID, input.ExpectedLiveStateRevision,
+				now, service.now().UTC(),
 			)
 		},
 	)
@@ -844,6 +848,8 @@ func (service *Service) Reinstate(
 					PreviewFingerprint:        input.PreviewFingerprint,
 					Confirmed:                 input.Confirmed,
 					HardBoundaryConfirmed:     input.HardBoundaryConfirmed,
+					// The clock is read after BEGIN IMMEDIATE holds the writer.
+					WriterAt: service.now().UTC(),
 				},
 			)
 			if reinstateErr != nil {

@@ -1,5 +1,7 @@
 # Stage results before Prizegiving
 
+Status: amended on 2026-12-14 for issue #284, to judge Reveal pause coverage at each write
+
 ADR 0055 supersedes this decision's voting deferral.
 The reviewed Results Draft and Prizegiving release boundaries remain in force.
 
@@ -164,3 +166,31 @@ A still-running Reveal may resume or deterministically restart under the same Di
 While a fullscreen Replace Override covers every Display consuming the Program Channel, an active timed Reveal and its Progressive release completion are paused.
 Clearing full coverage resumes the remaining duration.
 Partial coverage and Overlay Overrides do not pause it.
+A Program Channel with no consuming Display is not covered.
+
+Each write that can change coverage judges it at that write, and does not derive it from history.
+These writes are an Override activation or clear, a Display Assignment, a Session Start, End, Cancel or Reinstate, a Publish, the Prizegiving lock, a Reveal start, and Event activation.
+Each write reads its clock after it holds the database writer, and reconciles the Program Output Reveal at that time.
+While every consumer is covered, the write stores the pause start and the coverage horizon.
+The horizon is the earliest time at which a consumer loses its last covering Replace Override.
+An Until Cleared Override has no horizon.
+The horizon counts every active Replace Override that covers a consumer, also when that Display selects a different Override of the same kind.
+When coverage ends, the write adds the paused time to the Reveal and clears the pause.
+A pause that reaches its horizon ends at the horizon with no write, and a Replace Override that starts at the horizon can start a new pause.
+A Reveal that completes at the time of a write stays complete, and the write does not start a pause.
+A stored pause start never moves back, and a stored Revealed state never reverts.
+The Program Channel, the timed Reveal host, settlement, and the Ceremony End check get the effective state from the stored state and the read time only.
+
+A degraded Emergency Alert pauses a Reveal only from the time that recovery persists it, and recovery never backdates the pause.
+When the synchronized degraded state holds the clear of the alert, recovery persists the alert and its clear in one transaction, and the alert does not pause the Reveal.
+When the command ID of that clear already has a durable Command Receipt, or conflicts with one, the durable record wins.
+The alert then persists active, covers its Displays after recovery, and pauses the Reveal from its persist time.
+When a queued degraded command loses to a durable Command Receipt, a later queued command that depends on it can stop recovery.
+This is a known limit, tracked in issue #327.
+When the reconcile of an Emergency Alert fails, the alert still commits, and the next write stores the pause.
+
+A reader sees the last committed state.
+While a write that starts a pause runs, a Display or Producer read can show the Reveal as Revealed, and after the commit the read shows Revealing.
+This window is an accepted limit.
+The rule that Revealed state never reverts applies to stored state and to publications.
+The pause does not follow the in-memory degraded period, Display connection state, or a wall clock that steps back.

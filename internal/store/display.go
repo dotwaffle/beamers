@@ -214,11 +214,13 @@ func (view DisplaysReader) FindDisplayByCredential(
 	return Display{ID: found.ID, Name: found.Name, EnrolledAt: found.EnrolledAt}, nil
 }
 
-// AssignDisplay creates or replaces one Event-specific Assignment.
+// AssignDisplay creates or replaces one Event-specific Assignment. It
+// stamps the Assignment with now. The Reveal coverage reconcile uses
+// writerAt, the clock that the writer reads inside the transaction.
 func (view DisplaysTx) AssignDisplay(
 	ctx context.Context,
 	assignment DisplayAssignment,
-	now time.Time,
+	now, writerAt time.Time,
 ) (DisplayAssignment, error) {
 	if err := requireActor(ctx, "CommandTx.AssignDisplay"); err != nil {
 		return DisplayAssignment{}, err
@@ -287,7 +289,7 @@ func (view DisplaysTx) AssignDisplay(
 	if pauseErr := view.tx.reconcilePrizegivingRevealPauses(
 		ctx,
 		assignment.EventID,
-		now,
+		writerAt,
 	); pauseErr != nil {
 		return DisplayAssignment{}, pauseErr
 	}

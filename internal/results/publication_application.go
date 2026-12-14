@@ -1240,6 +1240,7 @@ func ResultItemStageStateFromProgramResult(
 		RevealDuration:       item.RevealDuration,
 		RevealPausedAt:       item.RevealPausedAt,
 		RevealPausedDuration: item.RevealPausedDuration,
+		RevealCoveredUntil:   item.RevealCoveredUntil,
 		RevealCompletedAt:    item.RevealCompletedAt,
 		SkippedAt:            item.SkippedAt,
 	}

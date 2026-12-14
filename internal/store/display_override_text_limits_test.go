@@ -51,7 +51,7 @@ func TestDisplayOverrideTextCountsCharacters(t *testing.T) {
 			name: "Technical Difficulties",
 			activate: func(producerContext context.Context, f *overrideTextFixture, transaction *CommandTx, value string) (string, error) {
 				created, err := transaction.Displays().ActivateTechnicalDifficulties(producerContext, ActivateTechnicalDifficultiesParams{
-					EventID: f.event.ID, TargetGroupKey: "venue", Text: value, UntilCleared: true, Now: overrideTextNow,
+					EventID: f.event.ID, TargetGroupKey: "venue", Text: value, UntilCleared: true, Now: overrideTextNow, WriterAt: overrideTextNow,
 				})
 				return created.Text, err
 			},
@@ -62,7 +62,7 @@ func TestDisplayOverrideTextCountsCharacters(t *testing.T) {
 				created, err := transaction.Displays().ActivatePriorityOverride(producerContext, ActivatePriorityOverrideParams{
 					EventID: f.event.ID, Target: DisplayOverrideTarget{Type: DisplayOverrideTargetEvent},
 					Kind: DisplayOverrideUrgentNotice, Presentation: DisplayOverrideOverlay,
-					Text: value, UntilCleared: true, Now: overrideTextNow,
+					Text: value, UntilCleared: true, Now: overrideTextNow, WriterAt: overrideTextNow,
 				})
 				return created.Text, err
 			},

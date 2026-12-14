@@ -1,5 +1,7 @@
 # Unify temporary content as Overrides
 
+Status: amended on 2026-12-14 for issue #284, to judge Reveal pause coverage at each write
+
 Urgent messages, technical-difficulties slides, and similar temporary content use one typed Override mechanism.
 An Override targets the Event, selected Locations or Lanes, or individual Displays; chooses a presentation such as fullscreen or lower third; and restores each Display's assigned View when cleared.
 Fixed type priorities prevent routine content from hiding urgent information.
@@ -26,7 +28,8 @@ Overlay composes a banner or lower third over the otherwise visible lower-priori
 This allows an Urgent Notice to appear above a technical-difficulties replacement while an Emergency Alert still suppresses everything below it.
 
 A fullscreen Replace Override pauses an active timed Result Reveal only when it covers every Display consuming that Program Channel.
-Clearing the coverage resumes the Reveal from its remaining duration.
+Each write that can change this coverage judges it at the time of the write, and stores the time at which the coverage ends.
+Clearing the coverage, or reaching that stored time, resumes the Reveal from its remaining duration.
 Partial coverage and Overlay Overrides do not pause it.
 Session timing and other Event clocks continue normally beneath every Override.
 

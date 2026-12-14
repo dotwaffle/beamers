@@ -121,10 +121,12 @@ func TestEndAfterExpiredCoverage(t *testing.T) {
 	}
 }
 
-// TestEndKeepsTheStoredResolvedCheck uses the schedule of
-// TestEndAfterExpiredCoverage under AtCeremonyEnd. The channel shows A as
-// Revealed, but End checks the stored state.
-func TestEndKeepsTheStoredResolvedCheck(t *testing.T) {
+// TestEndAgreesWithTheChannelAfterExpiredCoverage uses the schedule of
+// TestEndAfterExpiredCoverage under AtCeremonyEnd. The Override pauses A at
+// T+1 s until its expiry at T+3 s, and no write follows. The channel and
+// End both derive A from the stored pause and its horizon, so both find A
+// Revealed at T+D+3 s, and the AtCeremonyEnd publication holds A.
+func TestEndAgreesWithTheChannelAfterExpiredCoverage(t *testing.T) {
 	fixture := prizegivingtest.Open(t, prizegivingtest.Options{Policy: results.ResultsAtCeremonyEnd})
 	fixture.AddProgramDisplay(t, 0)
 	resolveB(t, fixture)
@@ -132,26 +134,28 @@ func TestEndKeepsTheStoredResolvedCheck(t *testing.T) {
 	revealedAt := fixture.Clock.Now()
 	fixture.Clock.Set(revealedAt.Add(time.Second))
 	fixture.ReplaceProgramOutput(t, 0, 2*time.Second)
-	fixture.Clock.Set(revealedAt.Add(revealDuration + 3*time.Second))
-	passes := countPasses(t)
-	state := fixture.Current(t, 0)
-	if output := state.Channel.Output.Result; output == nil || output.Status != "Revealed" {
-		t.Fatalf("Program Output = %+v, want Revealed", output)
+	if stored := fixture.StoredStates(t, 0); stored[len(stored)-1].RevealPausedAt.IsZero() {
+		t.Fatalf("the Override did not pause the Reveal: %+v", stored)
+	}
+	// A completes at T+D+2 s.
+	fixture.Clock.Set(revealedAt.Add(revealDuration + 2*time.Second - time.Nanosecond))
+	if output := fixture.Current(t, 0).Channel.Output.Result; output == nil || output.Status != "Revealing" {
+		t.Fatalf("Program Output before completion = %+v, want Revealing", output)
 	}
 	_, err := fixture.Sessions.End(t.Context(), fixture.Actor, fixture.EndInput(t, ceremonyID(fixture)))
 	if !errors.Is(err, sessioncontrol.ErrPrizegivingResultsUnresolved) {
-		t.Fatalf("End = %v, want %v", err, sessioncontrol.ErrPrizegivingResultsUnresolved)
+		t.Fatalf("End before completion = %v, want %v", err, sessioncontrol.ErrPrizegivingResultsUnresolved)
 	}
-	if passes.Load() != 0 || fixture.Publication(t, 0).Revision != 0 {
-		t.Fatalf("passes = %d, publication = %+v, want none", passes.Load(), fixture.Publication(t, 0))
+	fixture.Clock.Set(revealedAt.Add(revealDuration + 3*time.Second))
+	passes := countPasses(t)
+	if output := fixture.Current(t, 0).Channel.Output.Result; output == nil || output.Status != "Revealed" {
+		t.Fatalf("Program Output = %+v, want Revealed", output)
 	}
-	if got := fixture.Lifecycle(t, ceremonyID(fixture)); got != "Live" {
-		t.Fatalf("Ceremony lifecycle = %s, want Live", got)
-	}
-	// An Override write reconciles the pause and stores the resolved state.
-	fixture.ReplaceProgramOutput(t, 0, 2*time.Second)
 	if _, err = fixture.Sessions.End(t.Context(), fixture.Actor, fixture.EndInput(t, ceremonyID(fixture))); err != nil {
-		t.Fatalf("End after the reconciliation: %v", err)
+		t.Fatalf("End with no reconciling write: %v", err)
+	}
+	if passes.Load() != 0 {
+		t.Fatalf("passes = %d, want none under AtCeremonyEnd", passes.Load())
 	}
 	publication := fixture.Publication(t, 0)
 	if publication.Status != "Final" || len(publication.Items) != 2 {
