@@ -110,6 +110,12 @@ type NewEventPage struct {
 	Error         string
 }
 
+// planningIDList writes IDs as one comma-separated form value. One value
+// keeps a form with many IDs under the parameter limit of the server.
+func planningIDList(ids []int) string {
+	return planningPresets(ids)
+}
+
 func planningPresets(values []int) string {
 	parts := make([]string, 0, len(values))
 	for _, value := range values {
@@ -874,6 +880,7 @@ templ Planning(page PlanningPage) {
 									for _, changeID := range page.PublishPreview.ChangeIDs {
 										<input type="hidden" name="change_id" value={ strconv.Itoa(changeID) }/>
 									}
+									<input type="hidden" name="affected_display_ids" value={ planningIDList(page.PublishPreview.AffectedDisplayIDs) }/>
 									<label for="publish-note">Publish note</label>
 									<textarea
 										id="publish-note"

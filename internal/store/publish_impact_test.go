@@ -69,7 +69,7 @@ func TestPublishImpactLoadsTheShownLocationsOfASession(t *testing.T) {
 		)).
 		SaveX(ctx)
 
-	impact, err := installationStore.Rundown().LoadPublishImpact(ctx, fixture.eventID)
+	impact, err := loadPublishImpact(ctx, installationStore.readClient(), fixture.eventID)
 	if err != nil {
 		t.Fatalf("load Publish impact: %v", err)
 	}

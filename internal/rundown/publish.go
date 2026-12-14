@@ -46,6 +46,14 @@ type PublishPreview struct {
 	AffectedStructure     []string      `json:"affected_structure,omitempty"`
 	AffectedLanes         []string      `json:"affected_lanes,omitempty"`
 	AffectedDisplays      []string      `json:"affected_displays,omitempty"`
+	// AffectedDisplayIDs gives the IDs of the Displays in AffectedDisplays,
+	// in ID order. The two lists are sorted independently, so an index in
+	// one does not name the same Display in the other. The Fingerprint
+	// covers the IDs.
+	AffectedDisplayIDs []int `json:"affected_display_ids,omitempty"`
+	// selection holds the fingerprint values of the selection, without
+	// the impact.
+	selection []string
 }
 
 // PublishConfirmation is the exact normalized Preview approved by a Producer.
@@ -54,6 +62,9 @@ type PublishConfirmation struct {
 	PublishedRevision int    `json:"published_revision"`
 	ChangeIDs         []int  `json:"change_ids"`
 	Fingerprint       string `json:"fingerprint"`
+	// AffectedDisplayIDs are the Display IDs of the confirmed Preview. A
+	// Publish whose impact names another Display is stale.
+	AffectedDisplayIDs []int `json:"affected_display_ids,omitempty"`
 }
 
 // PublishInput contains one confirmed Publish command.
@@ -141,22 +152,20 @@ func (queries *Queries) PublishPreview(
 	if !canReadEvent(actor, input.EventID) {
 		return PublishPreview{}, ErrEventAccessDenied
 	}
-	state, err := queries.storage.Rundown().LoadPublishState(actor.Context(ctx), input.EventID)
+	// One read transaction gives the selection state and the impact, so
+	// that both describe the same Draft and Published Rundown.
+	loaded, err := queries.storage.Rundown().LoadPublishPreview(actor.Context(ctx), input.EventID)
 	if err != nil {
 		return PublishPreview{}, err
 	}
-	preview, err := formPublishPreview(state, input.ChangeIDs, true)
+	preview, err := formPublishPreview(loaded.State, input.ChangeIDs, true)
 	if err != nil {
 		return PublishPreview{}, err
 	}
 	if len(preview.ChangeIDs) == 0 {
 		return preview, nil
 	}
-	impact, err := queries.storage.Rundown().LoadPublishImpact(actor.Context(ctx), input.EventID)
-	if err != nil {
-		return PublishPreview{}, err
-	}
-	if err := addPublishImpact(&preview, impact); err != nil {
+	if err := addPublishImpact(&preview, loaded.Impact); err != nil {
 		return PublishPreview{}, err
 	}
 	return preview, nil
@@ -198,7 +207,19 @@ func (commands *Commands) Publish(
 				return command.Execution[PublishResult]{}, loadErr
 			}
 			preview, previewErr := formPublishPreview(state, input.Confirmation.ChangeIDs, false)
-			if previewErr != nil || len(preview.ValidationFailures) > 0 || !confirmationMatches(input.Confirmation, preview) {
+			if previewErr != nil || len(preview.ValidationFailures) > 0 {
+				return publishRejection(rejection{Code: "stale_preview", Message: ErrStalePreview.Error()})
+			}
+			// A Reinstate or a Display reassignment changes the impact but
+			// neither Rundown revision, so the impact is formed again here.
+			impact, impactErr := transaction.Rundown().LoadPublishImpact(actor.Context(ctx), input.EventID)
+			if impactErr != nil {
+				return command.Execution[PublishResult]{}, impactErr
+			}
+			if addErr := addPublishImpact(&preview, impact); addErr != nil {
+				return command.Execution[PublishResult]{}, addErr
+			}
+			if !confirmationMatches(input.Confirmation, preview) {
 				return publishRejection(rejection{Code: "stale_preview", Message: ErrStalePreview.Error()})
 			}
 			stored, publishErr := transaction.Rundown().Publish(actor.Context(ctx), store.PublishParams{
@@ -383,7 +404,8 @@ func formPublishPreview(state store.PublishState, requested []int, explain bool)
 		preview.AffectedStructure = append(preview.AffectedStructure, targetType)
 	}
 	sort.Strings(preview.AffectedStructure)
-	preview.Fingerprint = command.PayloadHash(fingerprintValues...)
+	preview.selection = fingerprintValues
+	preview.Fingerprint = publishFingerprint(fingerprintValues, nil)
 	failures, err := state.SessionFailures(changeIDs, explain)
 	if err != nil {
 		return PublishPreview{}, err
@@ -727,11 +749,29 @@ func addPublishImpact(preview *PublishPreview, impact store.PublishImpactState) 
 				preview.AffectedDisplays,
 				identityLabel("Display", display.ID, display.Name),
 			)
+			preview.AffectedDisplayIDs = append(preview.AffectedDisplayIDs, display.ID)
 		}
 	}
 	sort.Strings(preview.AffectedLanes)
 	sort.Strings(preview.AffectedDisplays)
+	slices.Sort(preview.AffectedDisplayIDs)
+	preview.AffectedDisplayIDs = slices.Compact(preview.AffectedDisplayIDs)
+	preview.Fingerprint = publishFingerprint(preview.selection, preview.AffectedDisplayIDs)
 	return nil
+}
+
+// publishFingerprint binds a selection and the Display IDs of its impact.
+// The marker keeps each fingerprint apart from one that a Preview made
+// before the Fingerprint covered the Displays, so a confirmation that
+// holds such a fingerprint is stale.
+func publishFingerprint(selection []string, displayIDs []int) string {
+	values := make([]string, 0, len(selection)+1+len(displayIDs))
+	values = append(values, selection...)
+	values = append(values, "affected_display_ids")
+	for _, id := range displayIDs {
+		values = append(values, strconv.Itoa(id))
+	}
+	return command.PayloadHash(values...)
 }
 
 // isPublicSession reports whether a Session is Public before or after the
@@ -812,11 +852,28 @@ func draftTargetIDs(targets []publishImpactTarget) []int {
 	return ids
 }
 
+// confirmationMatches reports whether a confirmation still holds for a
+// Preview formed in the Publish transaction. The fingerprint binds the
+// confirmed Display IDs to the confirmed selection. The Preview can name
+// fewer Displays than the confirmation, but not another Display, so that
+// a Publish never changes a Display that the Producer did not confirm.
 func confirmationMatches(confirmation PublishConfirmation, preview PublishPreview) bool {
+	confirmed := slices.Compact(slices.Sorted(slices.Values(confirmation.AffectedDisplayIDs)))
 	return confirmation.DraftRevision == preview.DraftRevision &&
 		confirmation.PublishedRevision == preview.PublishedRevision &&
-		confirmation.Fingerprint == preview.Fingerprint &&
-		slices.Equal(confirmation.ChangeIDs, preview.ChangeIDs)
+		slices.Equal(confirmation.ChangeIDs, preview.ChangeIDs) &&
+		confirmation.Fingerprint == publishFingerprint(preview.selection, confirmed) &&
+		containsEach(confirmed, preview.AffectedDisplayIDs)
+}
+
+// containsEach reports whether the sorted IDs hold each of the wanted IDs.
+func containsEach(sorted, wanted []int) bool {
+	for _, id := range wanted {
+		if _, found := slices.BinarySearch(sorted, id); !found {
+			return false
+		}
+	}
+	return true
 }
 
 func canReadEvent(actor auth.Account, eventID int) bool {
