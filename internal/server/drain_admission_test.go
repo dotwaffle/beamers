@@ -2,13 +2,18 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
+	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/dotwaffle/beamers/internal/operations"
+	"github.com/dotwaffle/beamers/internal/prizegivingtest"
 	"github.com/dotwaffle/beamers/internal/programcontrol"
 )
 
@@ -278,14 +283,53 @@ func TestAdmissionDuringDrainStartsNoReconciler(t *testing.T) {
 }
 
 // TestChannelReadIsServedDuringTheDrain checks that the in-flight drain
-// does not refuse the Program channel read, because the read commits
-// nothing. The request has no session, so the route refuses it for that
-// reason and not for the drain.
+// serves the Program channel read of a signed-in operator, because the read
+// commits nothing. The timed Reveal of A completed and is not published, so
+// a read that published it would change the evidence.
 func TestChannelReadIsServedDuringTheDrain(t *testing.T) {
-	application := newReconcilerTestApplication(t)
-	application.beginInFlightDrain()
-	answer := serveMaintenanceProbe(t, application, http.MethodGet, "/crew/program/7/channel?event_id=1")
-	if answer.maintenance != "" || answer.status == http.StatusServiceUnavailable {
-		t.Fatalf("channel read during the drain = %+v, want no maintenance answer", answer)
+	clock := prizegivingtest.Start.Add(time.Minute)
+	found := newTimedRevealApplication(t, newEventLog(), func() time.Time { return clock })
+	fixture := found.fixture
+	token := fixture.CrewSession(t, clock.Add(time.Hour))
+	before := readEvidence(t, fixture)
+	found.beginInFlightDrain()
+	ceremony := fixture.Ceremonies[0].ID
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+		fmt.Sprintf("/crew/program/%d/channel?event_id=%d", ceremony, fixture.EventID), http.NoBody)
+	request.TLS = &tls.ConnectionState{}
+	request.Header.Set(clientBuildHeader, "test")
+	request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: token})
+	response := httptest.NewRecorder()
+	found.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("channel read during the drain = %d %s, want 200", response.Code, response.Body.String())
+	}
+	var answer programJSONChannelAnswer
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("decode the channel read: %v", err)
+	}
+	output := answer.Channel.ProgramOutput
+	if answer.Channel.SessionID != ceremony || output == nil || output.Result == nil ||
+		output.Result.Status != "Revealed" {
+		t.Fatalf("channel = %+v, want Ceremony %d with A Revealed on Program Output", answer.Channel, ceremony)
+	}
+	if after := readEvidence(t, fixture); after != before {
+		t.Fatalf("evidence after the read = %+v, want %+v", after, before)
+	}
+}
+
+// evidence is what a write by the channel read would change.
+type evidence struct {
+	receipts, audits, publications int
+	states                         string
+}
+
+func readEvidence(t *testing.T, fixture *prizegivingtest.Fixture) evidence {
+	t.Helper()
+	return evidence{
+		receipts:     fixture.Count(t, `SELECT count(*) FROM command_receipts`),
+		audits:       fixture.Count(t, `SELECT count(*) FROM audit_entries`),
+		publications: fixture.Count(t, `SELECT count(*) FROM results_publications`),
+		states:       fmt.Sprintf("%+v", fixture.StoredStates(t, 0)),
 	}
 }
