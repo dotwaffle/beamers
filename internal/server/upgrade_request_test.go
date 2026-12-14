@@ -145,8 +145,8 @@ func TestApplyOvertakenByAShutdownLeavesTheUpgrade(t *testing.T) {
 	if got := receiveUpgradeAnswer(ctx, t, waiting.held); got.panicked != nil {
 		t.Errorf("held preview panicked: %v", got.panicked)
 	}
-	if got := receiveUpgradeAnswer(ctx, t, waiting.applied); got.code != http.StatusConflict ||
-		!strings.Contains(got.body, errApplicationClosing.Error()) {
+	if got := receiveUpgradeAnswer(ctx, t, waiting.applied); got.panicked != nil ||
+		got.code != http.StatusConflict || !strings.Contains(got.body, errApplicationClosing.Error()) {
 		t.Fatalf("apply = %d %q, panic %v; want 409 %q",
 			got.code, got.body, got.panicked, errApplicationClosing)
 	}
@@ -177,8 +177,8 @@ func TestCanceledApplyWaitKeepsTheUpgradePrepared(t *testing.T) {
 	application, token := newPreparedUpgradeApplication(t, true, nil)
 	waiting := startApplyBehindAHeldPreview(ctx, applyContext, t, application, token)
 	cancelApply()
-	if got := receiveUpgradeAnswer(ctx, t, waiting.applied); got.code != http.StatusConflict ||
-		!strings.Contains(got.body, context.Canceled.Error()) {
+	if got := receiveUpgradeAnswer(ctx, t, waiting.applied); got.panicked != nil ||
+		got.code != http.StatusConflict || !strings.Contains(got.body, context.Canceled.Error()) {
 		t.Fatalf("canceled apply = %d %q, panic %v; want 409 %q",
 			got.code, got.body, got.panicked, context.Canceled)
 	}
