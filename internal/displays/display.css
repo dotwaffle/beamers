@@ -312,11 +312,11 @@ body {
 	font-size: var(--display-text-lead);
 	font-weight: 700;
 }
-.display-region[data-widget="now-next"]:has(.display-session-lane) [data-slot="now"] {
+.display-region[data-widget="now-next"]:has([data-slot="now"] ~ [data-slot="now"]) [data-slot="now"] {
 	position: relative;
 	padding-block-end: calc(var(--display-progress-size) + clamp(0.5rem, 1vw, 1rem));
 }
-.display-region[data-widget="now-next"]:has(.display-session-lane) [data-slot="now"] h3 {
+.display-region[data-widget="now-next"]:has([data-slot="now"] ~ [data-slot="now"]) [data-slot="now"] h3 {
 	font-size: var(--display-text-h3);
 }
 
@@ -605,6 +605,46 @@ body {
 .display-layout-crew-overview .display-stage-timers [data-stage-timer-clock] {
 	font-size: clamp(2.5rem, calc(12vw / var(--display-timer-count, 2)), 8rem);
 }
+/* On Crew Overview the stacked blocks and the Now card of each Live Session
+ * share the height of the View. So the View is held to the viewport, and
+ * each block and card is compact. Without the bound, the grid grew past the
+ * viewport and the second block was off the screen. A block keeps its title,
+ * Lane name, direction, clock, emphasis label, notice, and progress. A card
+ * keeps its kicker, Lane name, title, and progress, and the kicker NOW still
+ * says which cards are Live. A title or Lane name keeps to one line. The
+ * times, status line, badge, and details of a card give way. A neutral
+ * unavailable notice has no kicker, so it keeps its text. The Now / Next
+ * Region takes height from the rotating Schedule. */
+.display-layout-crew-overview:has(.display-stage-timers) {
+	grid-template-rows: auto minmax(0, 3fr) minmax(0, 1fr);
+	height: 100vh;
+	height: 100dvh;
+}
+.display-layout-crew-overview .display-stage-timer {
+	grid-template-columns: minmax(0, 1fr);
+}
+.display-layout-crew-overview .display-stage-timer
+	:is([data-timer-direction], [data-timer-emphasis-label], .display-stage-timer-lane) {
+	margin-block-end: 0.15em;
+	font-size: var(--display-text-lead);
+}
+.display-layout-crew-overview .display-stage-timer > h2:first-child {
+	margin-block-end: 0.1em;
+}
+.display-layout-crew-overview :is(.display-stage-timer > h2, .display-stage-timer-lane),
+.display-layout-crew-overview [data-widget="now-next"]:has([data-slot="now"] ~ [data-slot="now"])
+	[data-slot] > :is(h3, .display-session-lane) {
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.display-layout-crew-overview [data-widget="now-next"]:has([data-slot="now"] ~ [data-slot="now"])
+	:is(.display-times, .display-badge),
+.display-layout-crew-overview [data-widget="now-next"]:has([data-slot="now"] ~ [data-slot="now"])
+	[data-slot]:has(> .display-kicker) > p:not(.display-kicker, .display-session-lane) {
+	display: none;
+}
 
 /* Session times.
  *
@@ -822,5 +862,26 @@ html[data-connection="connected"] #display-connection {
 			"now-next now-next" minmax(0, 1fr)
 			"schedule schedule" minmax(0, 1fr)
 			/ minmax(0, 1fr) auto;
+	}
+}
+
+/* On a narrower panel, Crew Overview stacks its Regions in full-width rows.
+ * The Stage Timer blocks then sit side by side again, and the Now / Next
+ * cards share the row in columns. */
+@media (max-aspect-ratio: 8/5) {
+	.display-layout-crew-overview:has(.display-stage-timers) {
+		grid-template-rows: auto minmax(0, 3fr) minmax(0, 2fr) minmax(0, 1fr);
+	}
+	.display-layout-crew-overview .display-stage-timers {
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+	}
+	.display-layout-crew-overview .display-region[data-widget="now-next"]:has([data-slot="now"] ~ [data-slot="now"]) {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+		align-content: start;
+		column-gap: clamp(1rem, 2vw, 3rem);
+	}
+	.display-layout-crew-overview .display-region[data-widget="now-next"]:has([data-slot="now"] ~ [data-slot="now"]) > h2 {
+		grid-column: 1 / -1;
 	}
 }
