@@ -1939,9 +1939,9 @@ func publishFormInput(request *http.Request, eventID int) (rundown.PublishInput,
 	if err != nil {
 		return rundown.PublishInput{}, formValidationError("change_id", "must identify Draft changes")
 	}
-	displayIDs, err := positiveFormIDs(request.Form["affected_display_id"])
+	displayIDs, err := confirmedDisplayIDs(request.Form.Get("affected_display_ids"))
 	if err != nil {
-		return rundown.PublishInput{}, formValidationError("affected_display_id", "must identify Displays")
+		return rundown.PublishInput{}, formValidationError("affected_display_ids", "must identify Displays")
 	}
 	return rundown.PublishInput{
 		EventID: eventID, CommandID: request.Form.Get("command_id"),
@@ -2215,6 +2215,49 @@ func nonnegativeFormInt(request *http.Request, field string) (int, error) {
 		return 0, formValidationError(field, "must be a nonnegative integer")
 	}
 	return parsed, nil
+}
+
+// maxConfirmedDisplayIDs bounds the Display IDs of one Publish
+// confirmation. It is far above the Displays of a venue, and a list of
+// that many IDs fits the Planning form body limit.
+const maxConfirmedDisplayIDs = 50000
+
+// errConfirmedDisplayIDs means a Publish confirmation holds a malformed
+// list of Display IDs.
+var errConfirmedDisplayIDs = errors.New("invalid confirmed Display IDs")
+
+// confirmedDisplayIDs parses the Display IDs of a Publish confirmation.
+// The Preview writes them as one comma-separated value, so the parser
+// accepts only that form: digits and commas, each ID positive and only
+// once, and at most maxConfirmedDisplayIDs IDs. An empty value is an empty
+// list.
+func confirmedDisplayIDs(value string) ([]int, error) {
+	if value == "" {
+		return nil, nil
+	}
+	parts := strings.Split(value, ",")
+	if len(parts) > maxConfirmedDisplayIDs {
+		return nil, errConfirmedDisplayIDs
+	}
+	seen := make(map[int]struct{}, len(parts))
+	ids := make([]int, 0, len(parts))
+	for _, part := range parts {
+		if part == "" || strings.ContainsFunc(part, func(character rune) bool {
+			return character < '0' || character > '9'
+		}) {
+			return nil, errConfirmedDisplayIDs
+		}
+		id, err := strconv.Atoi(part)
+		if err != nil || id <= 0 {
+			return nil, errConfirmedDisplayIDs
+		}
+		if _, repeated := seen[id]; repeated {
+			return nil, errConfirmedDisplayIDs
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids, nil
 }
 
 func commaSeparatedInts(value string) ([]int, error) {
