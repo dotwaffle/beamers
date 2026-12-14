@@ -178,6 +178,22 @@ func (fixture *publishDisplayFixture) shows(credential string, sessionID int) bo
 	})
 }
 
+// lanesOf returns the Lane IDs that the Display Snapshot of a credential
+// gives the Session, or nil when it does not show the Session.
+func (fixture *publishDisplayFixture) lanesOf(credential string, sessionID int) []int {
+	fixture.t.Helper()
+	snapshot, err := fixture.displays.Current(fixture.t.Context(), credential)
+	if err != nil {
+		fixture.t.Fatalf("read the Display Snapshot: %v", err)
+	}
+	for _, found := range snapshot.Sessions {
+		if found.ID == sessionID {
+			return found.LaneIDs
+		}
+	}
+	return nil
+}
+
 // reinstate cancels a Scheduled Session and reinstates it in Lane "B" and
 // Location "hall-b".
 func (fixture *publishDisplayFixture) reinstate(name string) {
@@ -227,9 +243,10 @@ func (fixture *publishDisplayFixture) reinstateCanceled(name string, liveStateRe
 // TestPublishOfALocationChangeMovesAReinstatedSession pins that a Publish
 // that changes the Locations of a reinstated Session clears its forecast
 // Locations. The Session leaves the Location of its Reinstate, B, and the
-// Displays show it at its new Published Location, C. The Publish impact
-// names the Displays of both Locations. A Publish that keeps the Locations
-// keeps the forecast Locations.
+// Displays show it at its new Published Location, C, and its Published
+// Lane, A, because the Publish clears the forecast Lanes too. The Publish
+// impact names the Displays of both Locations. A Publish that keeps the
+// Lanes and Locations keeps the forecast placement.
 func TestPublishOfALocationChangeMovesAReinstatedSession(t *testing.T) {
 	fixture := openPublishDisplayFixture(t)
 	hallB, hallBCredential := fixture.display("Hall B Signage", fixture.places["hall-b"])
@@ -246,6 +263,9 @@ func TestPublishOfALocationChangeMovesAReinstatedSession(t *testing.T) {
 	})))
 	if !fixture.shows(hallBCredential, moved) || fixture.shows(hallCCredential, moved) {
 		t.Fatalf("after a title Publish, want the reinstated Session in Hall B only")
+	}
+	if got := fixture.lanesOf(hallBCredential, moved); !slices.Equal(got, []int{fixture.places["B"]}) {
+		t.Fatalf("after a title Publish, Lanes = %v, want the forecast Lane %d", got, fixture.places["B"])
 	}
 
 	preview := fixture.preview(fixture.edit("move-to-hall-c", rundown.EditDraftInput{
@@ -271,6 +291,68 @@ func TestPublishOfALocationChangeMovesAReinstatedSession(t *testing.T) {
 	}
 	if !fixture.shows(hallCCredential, moved) {
 		t.Errorf("after the Publish, the Display in Hall C does not show the Session")
+	}
+	if got := fixture.lanesOf(hallCCredential, moved); !slices.Equal(got, []int{fixture.places["A"]}) {
+		t.Errorf("after the Publish, Lanes = %v, want the Published Lane %d", got, fixture.places["A"])
+	}
+}
+
+// TestPublishOfALaneChangeClearsTheForecastPlacementOfAReinstatedSession
+// pins that a Publish that changes only the Lanes of a reinstated Session
+// clears both forecast lists. The Session leaves Hall B, where its Reinstate
+// put it, and the Displays show it at its Published Location, Hall A, in
+// its new Published Lane, A2. The Publish impact names the Displays of
+// both Locations.
+func TestPublishOfALaneChangeClearsTheForecastPlacementOfAReinstatedSession(t *testing.T) {
+	fixture := openPublishDisplayFixture(t)
+	fixture.publish("publish-lane-a2", fixture.preview(fixture.edit("create-lane-a2", rundown.EditDraftInput{
+		Lanes: []rundown.LaneDraftInput{{Ref: "lane-a2", Name: "Lane A2", Location: rundown.TargetRef{ID: fixture.places["hall-a"]}}},
+	})))
+	crew, err := fixture.queries.CrewRundown(t.Context(), fixture.producer, fixture.eventID)
+	if err != nil {
+		t.Fatalf("read the Published Rundown: %v", err)
+	}
+	laneA2 := 0
+	for _, found := range crew.Lanes {
+		if found.Name == "Lane A2" {
+			laneA2 = found.ID
+		}
+	}
+	if laneA2 == 0 {
+		t.Fatalf("Published Lanes = %+v, want Lane A2", crew.Lanes)
+	}
+	hallA, hallACredential := fixture.display("Hall A Signage", fixture.places["hall-a"])
+	hallB, hallBCredential := fixture.display("Hall B Signage", fixture.places["hall-b"])
+	activateSessionControlEvent(t, fixture.storage, fixture.producer, fixture.eventID)
+	fixture.reinstate("cancelable")
+	moved := fixture.sessions["cancelable"]
+	if !fixture.shows(hallBCredential, moved) || fixture.shows(hallACredential, moved) {
+		t.Fatalf("before the Publish, want the reinstated Session in Hall B only")
+	}
+
+	preview := fixture.preview(fixture.edit("swap-lane", rundown.EditDraftInput{
+		Sessions: []rundown.SessionDraftInput{{
+			ID:           moved,
+			AddLanes:     []rundown.TargetRef{{ID: laneA2}},
+			RemoveLanes:  []rundown.TargetRef{{ID: fixture.places["A"]}},
+			UpdateFields: []string{"add_lanes", "remove_lanes"},
+		}},
+	}))
+	for _, id := range []int{hallA, hallB} {
+		if !affects(preview, id) {
+			t.Errorf("Publish impact = %v, want Display %d", preview.AffectedDisplayIDs, id)
+		}
+	}
+	fixture.publish("publish-swap-lane", preview)
+
+	if fixture.shows(hallBCredential, moved) {
+		t.Errorf("after the Publish, the Display in Hall B shows the Session")
+	}
+	if !fixture.shows(hallACredential, moved) {
+		t.Fatalf("after the Publish, the Display in Hall A does not show the Session")
+	}
+	if got := fixture.lanesOf(hallACredential, moved); !slices.Equal(got, []int{laneA2}) {
+		t.Errorf("after the Publish, Lanes = %v, want the Published Lane %d", got, laneA2)
 	}
 }
 
