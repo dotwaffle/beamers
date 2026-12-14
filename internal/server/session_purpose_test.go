@@ -144,6 +144,7 @@ func purposeTestAnswer(t *testing.T, recorder *httptest.ResponseRecorder) string
 // public session, a Crew route accepts only a Crew session, and a public
 // session token gains nothing when it travels in the Crew cookie.
 func TestPlainHTTPSignInNeverCarriesCrewAuthority(t *testing.T) {
+	t.Parallel()
 	handler := purposeTestRoutes(t, interfacePolicy{
 		listenerAddress: &net.TCPAddr{IP: net.IPv4zero, Port: 8080},
 	})
@@ -178,6 +179,7 @@ func TestPlainHTTPSignInNeverCarriesCrewAuthority(t *testing.T) {
 		{"both sessions on a Crew route", "https://beamers.test/crew", []*http.Cookie{public, crew}, "administrator"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			got := purposeTestAnswer(t, purposeTestRequest(t, handler, http.MethodGet, test.target, test.cookies...))
 			if got != test.want {
 				t.Fatalf("answer = %q, want %q", got, test.want)

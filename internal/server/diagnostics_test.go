@@ -441,6 +441,7 @@ func localRequest(t *testing.T, path string) *http.Request {
 // serves unauthenticated diagnostics and pprof only to a direct local client.
 // A reverse proxy on the same host connects from a loopback address too.
 func TestLocalDiagnosticsRefuseForwardedRequests(t *testing.T) {
+	t.Parallel()
 	application, _, _, _ := newDiagnosticsTestApplication(
 		t,
 		&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080},
@@ -458,6 +459,7 @@ func TestLocalDiagnosticsRefuseForwardedRequests(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			for path, want := range map[string]int{
 				"/diagnostics":  http.StatusNotFound,
 				"/debug/pprof/": http.StatusUnauthorized,
