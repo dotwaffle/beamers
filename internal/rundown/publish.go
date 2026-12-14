@@ -16,6 +16,7 @@ import (
 	"github.com/dotwaffle/beamers/internal/auth"
 	"github.com/dotwaffle/beamers/internal/authz"
 	"github.com/dotwaffle/beamers/internal/command"
+	"github.com/dotwaffle/beamers/internal/displayviews"
 	"github.com/dotwaffle/beamers/internal/revisioncache"
 	"github.com/dotwaffle/beamers/internal/store"
 )
@@ -151,15 +152,11 @@ func (queries *Queries) PublishPreview(
 	if len(preview.ChangeIDs) == 0 {
 		return preview, nil
 	}
-	published, err := queries.storage.LoadCrewRundown(actor.Context(ctx), input.EventID)
+	impact, err := queries.storage.Rundown().LoadPublishImpact(actor.Context(ctx), input.EventID)
 	if err != nil {
 		return PublishPreview{}, err
 	}
-	displays, err := queries.storage.Rundown().LoadPublishImpactDisplays(actor.Context(ctx), input.EventID)
-	if err != nil {
-		return PublishPreview{}, err
-	}
-	if err := addPublishImpact(&preview, published, displays); err != nil {
+	if err := addPublishImpact(&preview, impact); err != nil {
 		return PublishPreview{}, err
 	}
 	return preview, nil
@@ -419,15 +416,96 @@ type publishImpactTarget struct {
 	Ref string `json:"Ref"`
 }
 
-func addPublishImpact(
-	preview *PublishPreview,
-	published store.CrewRundownState,
-	displays []store.PublishImpactDisplay,
-) error {
+// publishDisplayRoutes collects the routes from a Publish to the Displays
+// it changes. They are kept apart from the Lane impact, because a Display
+// shows a Session by its explicit Locations, not by the Locations of its
+// Lanes.
+type publishDisplayRoutes struct {
+	// locations holds each Location whose Displays all change: a changed
+	// Location, and each Location of a changed Lane, because a Lane-targeted
+	// Override resolves to the Location of the Lane.
+	locations map[int]struct{}
+	// sessionLocations holds each Location where a changed Session is
+	// shown, before or after the Publish.
+	sessionLocations map[int]struct{}
+	// shown gives the Locations where a Published Session is shown now.
+	shown map[int][]int
+	// session is true when a Session changes, and publicSession when a
+	// Session that is Public before or after the Publish changes.
+	session, publicSession bool
+}
+
+// viewSessions says which changed Sessions reach a Display of a View.
+type viewSessions int
+
+const (
+	// everySession is a View that shows each Session of the Event.
+	everySession viewSessions = iota
+	// publicSessions is a View that shows each Public Session of the Event.
+	publicSessions
+	// locationSessions is a View that shows only the Sessions in the
+	// Location of its Display.
+	locationSessions
+)
+
+// viewSessionScopes follows the Display presentation (internal/displays)
+// and the Display Snapshot. A View that is not here counts as one that
+// shows each Session, so that the impact does not undercount.
+var viewSessionScopes = map[string]viewSessions{
+	displayviews.Timeline:      everySession,
+	displayviews.EventOverview: publicSessions,
+	// Now/Next and the rotating schedule show the Sessions in the Location.
+	displayviews.LocationSignage: locationSessions,
+	displayviews.CrewOverview:    locationSessions,
+	// The Stage Timer shows the Live Session in the Location. A Publish
+	// cannot change a Live Session, but the changed Session can go Live
+	// later.
+	displayviews.StageTimer: locationSessions,
+	// The Program Channel is a Session in the Location.
+	displayviews.CompetitionOutput: locationSessions,
+}
+
+// addSession routes a changed Session. A Display shows the Session in its
+// current Display Locations, which a Run Snapshot or a forecast placement
+// can set, and after the Publish in its new Locations.
+func (routes *publishDisplayRoutes) addSession(session, previous store.PublishedSession, public bool) {
+	routes.session = true
+	routes.publicSession = routes.publicSession || public
+	for _, ids := range [][]int{session.LocationIDs, previous.LocationIDs, routes.shown[session.ID]} {
+		for _, id := range ids {
+			routes.sessionLocations[id] = struct{}{}
+		}
+	}
+}
+
+func (routes *publishDisplayRoutes) reaches(display store.PublishImpactDisplay) bool {
+	if _, ok := routes.locations[display.LocationID]; ok {
+		return true
+	}
+	scope, known := viewSessionScopes[display.ViewKey]
+	switch {
+	case !known || scope == everySession:
+		return routes.session
+	case scope == publicSessions:
+		return routes.publicSession
+	default:
+		_, ok := routes.sessionLocations[display.LocationID]
+		return ok
+	}
+}
+
+func addPublishImpact(preview *PublishPreview, impact store.PublishImpactState) error {
+	published := impact.Published
+	routes := publishDisplayRoutes{
+		locations:        make(map[int]struct{}),
+		sessionLocations: make(map[int]struct{}),
+		shown:            impact.ShownLocationIDs,
+	}
 	type sessionCreation struct {
-		Lanes     []publishImpactTarget `json:"Lanes"`
-		Locations []publishImpactTarget `json:"Locations"`
-		Tracks    []publishImpactTarget `json:"Tracks"`
+		AudienceVisibility string                `json:"AudienceVisibility"`
+		Lanes              []publishImpactTarget `json:"Lanes"`
+		Locations          []publishImpactTarget `json:"Locations"`
+		Tracks             []publishImpactTarget `json:"Tracks"`
 	}
 	type laneCreation struct {
 		Location publishImpactTarget `json:"Location"`
@@ -443,6 +521,9 @@ func addPublishImpact(
 		publishedSessionIDs[session.ID] = struct{}{}
 	}
 	previousSessions := make(map[int]store.PublishedSession)
+	// publicSessionIDs holds each Session that a selected change makes
+	// Public or that was Public before the change.
+	publicSessionIDs := make(map[int]struct{})
 	laneIDs := make(map[int]struct{})
 	locationIDs := make(map[int]struct{})
 	trackIDs := make(map[int]struct{})
@@ -458,8 +539,14 @@ func addPublishImpact(
 			}
 			session = store.PublishedSession{
 				ID: change.TargetID, LaneIDs: draftTargetIDs(created.Lanes),
-				LocationIDs: draftTargetIDs(created.Locations),
-				TrackIDs:    draftTargetIDs(created.Tracks),
+				LocationIDs:        draftTargetIDs(created.Locations),
+				TrackIDs:           draftTargetIDs(created.Tracks),
+				AudienceVisibility: created.AudienceVisibility,
+			}
+			// A creation without a visibility counts as Public, so that
+			// the impact does not undercount the Event Overview.
+			if session.AudienceVisibility == "" {
+				session.AudienceVisibility = string(AudiencePublic)
 			}
 			sessions[session.ID] = session
 		}
@@ -470,6 +557,15 @@ func addPublishImpact(
 			previous.LocationIDs = slices.Clone(session.LocationIDs)
 			previous.TrackIDs = slices.Clone(session.TrackIDs)
 			previousSessions[session.ID] = previous
+		}
+		if change.FactKey == "audience_visibility" {
+			public, err := touchesPublic(change)
+			if err != nil {
+				return err
+			}
+			if public {
+				publicSessionIDs[session.ID] = struct{}{}
+			}
 		}
 		family, encodedID, membership := strings.Cut(change.FactKey, ":")
 		list := sessionMembers(&session, family)
@@ -494,6 +590,9 @@ func addPublishImpact(
 				if added != nil {
 					added[id] = struct{}{}
 				}
+				if family == "locations" {
+					routes.sessionLocations[id] = struct{}{}
+				}
 			}
 			continue
 		}
@@ -507,6 +606,9 @@ func addPublishImpact(
 		}
 		if present && added != nil {
 			added[id] = struct{}{}
+		}
+		if present && family == "locations" {
+			routes.sessionLocations[id] = struct{}{}
 		}
 		*list = setMembership(*list, id, present)
 		sessions[session.ID] = session
@@ -545,6 +647,7 @@ func addPublishImpact(
 		switch change.TargetType {
 		case "Lane":
 			laneIDs[change.TargetID] = struct{}{}
+			routes.locations[laneLocations[change.TargetID]] = struct{}{}
 			if change.FactKey == "location" {
 				var previousLocationID int
 				if err := json.Unmarshal(
@@ -554,15 +657,18 @@ func addPublishImpact(
 					return fmt.Errorf("decode Lane %d previous Location impact: %w", change.TargetID, err)
 				}
 				locationIDs[previousLocationID] = struct{}{}
+				routes.locations[previousLocationID] = struct{}{}
 				// A second move supersedes the first, so the previous value
 				// can be a Draft Location. The Lane leaves its Published
 				// Location too.
 				if publishedLocationID, ok := publishedLaneLocations[change.TargetID]; ok {
 					locationIDs[publishedLocationID] = struct{}{}
+					routes.locations[publishedLocationID] = struct{}{}
 				}
 			}
 		case "Location":
 			locationIDs[change.TargetID] = struct{}{}
+			routes.locations[change.TargetID] = struct{}{}
 		case "Track":
 			trackIDs[change.TargetID] = struct{}{}
 		case "Session":
@@ -580,8 +686,11 @@ func addPublishImpact(
 			for _, id := range previous.LocationIDs {
 				locationIDs[id] = struct{}{}
 			}
+			routes.addSession(session, previous, isPublicSession(session, publicSessionIDs))
 		}
 	}
+	// No View shows a Track. A Track change counts as a change of each
+	// Session in the Track, so it can name a Display that does not change.
 	for _, session := range sessions {
 		if !intersects(session.TrackIDs, trackIDs) {
 			continue
@@ -592,6 +701,7 @@ func addPublishImpact(
 		for _, id := range session.LocationIDs {
 			locationIDs[id] = struct{}{}
 		}
+		routes.addSession(session, previousSessions[session.ID], isPublicSession(session, publicSessionIDs))
 	}
 	// A Location can hold more than one Lane. Find each affected Location
 	// first, so that each Lane in an affected Location is affected, in any
@@ -611,8 +721,8 @@ func addPublishImpact(
 			preview.AffectedLanes = append(preview.AffectedLanes, identityLabel("Lane", laneID, ""))
 		}
 	}
-	for _, display := range displays {
-		if _, ok := locationIDs[display.LocationID]; ok {
+	for _, display := range impact.Displays {
+		if routes.reaches(display) {
 			preview.AffectedDisplays = append(
 				preview.AffectedDisplays,
 				identityLabel("Display", display.ID, display.Name),
@@ -622,6 +732,33 @@ func addPublishImpact(
 	sort.Strings(preview.AffectedLanes)
 	sort.Strings(preview.AffectedDisplays)
 	return nil
+}
+
+// isPublicSession reports whether a Session is Public before or after the
+// Publish. The visibility of a Session in the impact is its Published one,
+// or the one of its creation.
+func isPublicSession(session store.PublishedSession, publicSessionIDs map[int]struct{}) bool {
+	_, changedPublic := publicSessionIDs[session.ID]
+	return changedPublic || session.AudienceVisibility == string(AudiencePublic)
+}
+
+// touchesPublic reports whether a visibility change has Public as its
+// previous or its new value. The previous value can be a Draft value that
+// the change supersedes.
+func touchesPublic(change DraftChange) (bool, error) {
+	for _, encoded := range []string{change.PreviousValueJSON, change.CurrentValueJSON} {
+		if encoded == "" {
+			continue
+		}
+		var visibility string
+		if err := json.Unmarshal([]byte(encoded), &visibility); err != nil {
+			return false, fmt.Errorf("decode Session %d visibility impact: %w", change.TargetID, err)
+		}
+		if visibility == string(AudiencePublic) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func intersects(ids []int, selected map[int]struct{}) bool {

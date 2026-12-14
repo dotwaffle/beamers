@@ -768,23 +768,66 @@ type DraftRundownState struct {
 	Sessions          []PublishedSession
 }
 
-// PublishImpactDisplay is one Display routed through an Event Location.
+// PublishImpactDisplay is one Display Assignment of an Event.
 type PublishImpactDisplay struct {
 	ID         int
 	Name       string
 	LocationID int
+	ViewKey    string
 }
 
-// LoadPublishImpactDisplays returns Event Display routes used by Publish Preview.
-func (view RundownReader) LoadPublishImpactDisplays(
+// PublishImpactState is what the Publish Preview impact reads.
+type PublishImpactState struct {
+	Published CrewRundownState
+	Displays  []PublishImpactDisplay
+	// ShownLocationIDs gives, for each Published Session, the Locations
+	// where the Display Snapshot shows it now. A Run Snapshot or a forecast
+	// placement replaces the Published Locations there.
+	ShownLocationIDs map[int][]int
+}
+
+// LoadPublishImpact returns the Published Rundown and the Display routes
+// that the Publish Preview impact uses, from one read transaction.
+func (view RundownReader) LoadPublishImpact(
 	ctx context.Context,
 	eventID int,
-) ([]PublishImpactDisplay, error) {
-	if err := requireActor(ctx, "SQLite.LoadPublishImpactDisplays"); err != nil {
-		return []PublishImpactDisplay(nil), err
+) (PublishImpactState, error) {
+	if err := requireActor(ctx, "SQLite.LoadPublishImpact"); err != nil {
+		return PublishImpactState{}, err
 	}
 
-	assignments, err := view.s.client.DisplayAssignment.Query().
+	return withReadTx(ctx, view.s.readClient(), "Publish Preview impact",
+		func(transaction *ent.Tx) (PublishImpactState, error) {
+			client := transaction.Client()
+			published, err := loadCrewRundown(ctx, client, eventID)
+			if err != nil {
+				return PublishImpactState{}, err
+			}
+			displays, err := loadPublishImpactDisplays(ctx, client, eventID)
+			if err != nil {
+				return PublishImpactState{}, err
+			}
+			shown, err := loadDisplaySessions(ctx, client, published.Sessions)
+			if err != nil {
+				return PublishImpactState{}, err
+			}
+			result := PublishImpactState{
+				Published: published, Displays: displays,
+				ShownLocationIDs: make(map[int][]int, len(shown)),
+			}
+			for _, item := range shown {
+				result.ShownLocationIDs[item.ID] = item.LocationIDs
+			}
+			return result, nil
+		})
+}
+
+func loadPublishImpactDisplays(
+	ctx context.Context,
+	client *ent.Client,
+	eventID int,
+) ([]PublishImpactDisplay, error) {
+	assignments, err := client.DisplayAssignment.Query().
 		Where(displayassignment.EventIDEQ(eventID)).
 		WithDisplay().
 		Order(ent.Asc(displayassignment.FieldDisplayID)).
@@ -799,7 +842,7 @@ func (view RundownReader) LoadPublishImpactDisplays(
 		}
 		result = append(result, PublishImpactDisplay{
 			ID: assignment.DisplayID, Name: assignment.Edges.Display.Name,
-			LocationID: assignment.LocationID,
+			LocationID: assignment.LocationID, ViewKey: assignment.ViewKey,
 		})
 	}
 	return result, nil
