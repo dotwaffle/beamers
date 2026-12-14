@@ -212,7 +212,7 @@ func (service *Service) persistDegradedCommand(
 		degradedPersistHook(pending)
 	}
 	var persisted store.DisplayOverride
-	_, err := command.Execute(
+	value, err := command.Execute(
 		pending.actor.Context(ctx),
 		command.Plan[store.DisplayOverride]{
 			Storage:  service.storage,
@@ -295,6 +295,7 @@ func (service *Service) persistDegradedCommand(
 	if !degradedDrained(err) {
 		return err
 	}
+	service.logSupersededOutcome(ctx, pending, value, err)
 	return nil
 }
 

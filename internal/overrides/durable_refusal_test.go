@@ -21,8 +21,22 @@ import (
 func TestRecoveryRecordsTheClearOfAnAlertThatLostToARefusal(t *testing.T) {
 	fixture := prizegivingtest.Open(t, prizegivingtest.Options{})
 	fixture.AddProgramDisplay(t, 0)
-	startedAt := fixture.Clock.Now()
 	service := newOverrideService(t, fixture)
+	lost, clearInput, later, _ := queueAlertThatLosesToARefusal(t, fixture, service)
+	requireRecoveryRecordsTheClear(t, fixture, service, lost, clearInput, "override_not_found", later)
+}
+
+// queueAlertThatLosesToARefusal queues the schedule of
+// TestRecoveryRecordsTheClearOfAnAlertThatLostToARefusal. It returns the
+// alert that loses, the input of its clear, the later alert, and the
+// command ID of the activation that loses.
+func queueAlertThatLosesToARefusal(
+	t *testing.T,
+	fixture *prizegivingtest.Fixture,
+	service *Service,
+) (lost Override, clearInput ClearInput, later Override, activationCommandID string) {
+	t.Helper()
+	startedAt := fixture.Clock.Now()
 	input := previewDegradedAlert(t, fixture, service, startedAt)
 	if recovered, err := service.Recover(t.Context()); err != nil || recovered || service.Degraded() {
 		t.Fatalf("recover a preview-only degradation = %t, %v, degraded %t", recovered, err, service.Degraded())
@@ -37,9 +51,9 @@ func TestRecoveryRecordsTheClearOfAnAlertThatLostToARefusal(t *testing.T) {
 		t.Fatalf("degraded retry of the refused activation: %v", err)
 	}
 	fixture.Clock.Set(startedAt.Add(2 * time.Second))
-	clearInput := clearDegradedAlert(t, fixture, service, lost)
-	later := acceptDegradedAlert(t, fixture, service, startedAt.Add(2*time.Second))
-	requireRecoveryRecordsTheClear(t, fixture, service, lost, clearInput, "override_not_found", later)
+	clearInput = clearDegradedAlert(t, fixture, service, lost)
+	later = acceptDegradedAlert(t, fixture, service, startedAt.Add(2*time.Second))
+	return lost, clearInput, later, input.CommandID
 }
 
 // TestRecoveryRecordsTheClearOfAnAlertThatLostToAConflict accepts a
