@@ -146,7 +146,7 @@ Record the role, destination path, authorized controls present, unauthorized con
 Across the role-to-workflow matrix, Enrollment, Crew control, and Display, review:
 
 - Keyboard order, operation, traps, and visible focus.
-- VoiceOver plus one desktop screen reader appropriate to the deployment.
+- VoiceOver and NVDA.
 - Labels, instructions, validation errors, and status announcements.
 - Touch targets and touch-only operation.
 - Reflow and legibility at 200% and 400% zoom.
