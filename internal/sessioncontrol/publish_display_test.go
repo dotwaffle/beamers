@@ -348,3 +348,35 @@ func TestPublishAcceptsAPreviewWhoseImpactShrank(t *testing.T) {
 
 	fixture.publish("publish-shrunk", preview)
 }
+
+// TestPublishRefusesAPreviewWhoseDisplaysWereSwapped pins that the
+// confirmation covers which Displays change, not only how many. Display A
+// is in the affected Location and Display B is not. After the Preview the
+// two swap their Locations, so the impact names B in place of A. The
+// Publish is stale, and it leaves the Published revision and the Draft
+// change as they were.
+func TestPublishRefusesAPreviewWhoseDisplaysWereSwapped(t *testing.T) {
+	fixture := openPublishDisplayFixture(t)
+	first, _ := fixture.display("Display A", fixture.places["hall-a"])
+	second, _ := fixture.display("Display B", fixture.places["hall-b"])
+	preview := fixture.retitle("cancelable")
+	if !affects(preview, first) || affects(preview, second) {
+		t.Fatalf("Publish impact = %v, want Display A and not Display B", preview.AffectedDisplays)
+	}
+	fixture.assign(first, "swap-a-to-hall-b", fixture.places["hall-b"])
+	fixture.assign(second, "swap-b-to-hall-a", fixture.places["hall-a"])
+
+	if err := fixture.confirm("publish-swapped", preview); !errors.Is(err, rundown.ErrStalePreview) {
+		t.Fatalf("Publish after the swap = %v, want %v", err, rundown.ErrStalePreview)
+	}
+	// The change is still Effective: a Preview of it again selects it at
+	// the same revisions.
+	current := fixture.preview(preview.ChangeIDs)
+	if current.DraftRevision != preview.DraftRevision ||
+		current.PublishedRevision != preview.PublishedRevision ||
+		!slices.Equal(current.ChangeIDs, preview.ChangeIDs) {
+		t.Errorf("Preview after the refusal = revisions %d/%d, changes %v; want %d/%d, %v",
+			current.DraftRevision, current.PublishedRevision, current.ChangeIDs,
+			preview.DraftRevision, preview.PublishedRevision, preview.ChangeIDs)
+	}
+}
