@@ -249,7 +249,11 @@ templ FrameMain(snapshot Snapshot, bindAt time.Time) {
 	} else {
 		<main class={ displayPageClass(snapshot) } style={ displayThemeStyle(snapshot) } { frameMainAttributes(snapshot)... } { entryFrameAttributes(ctx, snapshot, bindAt)... }>
 			for _, region := range snapshot.Composition.Layout.Regions {
-				@displayRegion(snapshot, bindAt, region.Name, region.Widget, region.Persistent)
+				if displayStageTimerGroup(snapshot, region.Widget) {
+					@displayStageTimerRegion(snapshot, bindAt, region.Name, region.Persistent)
+				} else {
+					@displayRegion(snapshot, bindAt, region.Name, region.Widget, region.Persistent)
+				}
 			}
 		</main>
 	}
@@ -302,14 +306,12 @@ templ displayRegion(snapshot Snapshot, bindAt time.Time, name string, widget str
 			<p>Location Signage</p>
 		} else if widget == "now-next" {
 			<h2>Now / Next</h2>
-			for index, session := range displayNowNext(snapshot.Sessions, snapshot.At) {
-				if index < 2 {
-					@displaySessionRegion(session, bindAt, false, false, displayNowNextSlot(index))
-				}
+			for _, card := range displayNowNextCards(snapshot) {
+				@displaySessionRegion(card.Session, bindAt, false, false, card.Slot, card.Lane)
 			}
 		} else if widget == "rotation" {
 			for index, session := range snapshot.Sessions {
-				@displaySessionRegion(session, bindAt, true, index > 0, "rotation")
+				@displaySessionRegion(session, bindAt, true, index > 0, "rotation", "")
 			}
 			if len(snapshot.Sessions) == 0 {
 				<p>No public Event information is currently scheduled.</p>
@@ -342,21 +344,8 @@ templ displayRegion(snapshot Snapshot, bindAt time.Time, name string, widget str
 		} else if widget == "clock" {
 			<time data-display-clock data-time-zone={ displayTimeZone(snapshot) } { displayClockAttributes(bindAt)... }>{ displayClockText(snapshot, bindAt) }</time>
 		} else if widget == "stage-timer" {
-			if timer, ok := displayStageTimer(snapshot, bindAt); ok {
-				<h2>{ timer.Title }</h2>
-				<p data-timer-direction>{ timer.Direction }</p>
-				<time data-stage-timer-clock data-timer-mode={ string(timer.Mode) } data-timer-anchor={ bindTime(timer.Anchor) } datetime={ bindTime(timer.Anchor) }>{ timer.Text }</time>
-				for _, threshold := range timer.Thresholds {
-					<span hidden data-threshold-at={ bindTime(threshold.At) } data-threshold-emphasis={ threshold.Emphasis }></span>
-				}
-				<p data-timer-emphasis-label>{ timer.EmphasisLabel }</p>
-				if timer.AdjustmentNotice != "" {
-					<p data-timer-adjustment-notice data-expires-at={ bindTime(timer.AdjustmentNoticeExpiresAt) } hidden?={ timer.AdjustmentNoticeHidden }>{ timer.AdjustmentNotice }</p>
-				}
-				if !timer.ForecastEnd.IsZero() {
-					<p>Forecast End: <time datetime={ bindTime(timer.ForecastEnd) }>{ timer.DisplayForecastEnd }</time></p>
-				}
-				@displayProgressBar(timer.SpanStart, timer.SpanEnd, bindAt)
+			if timers := displayStageTimers(snapshot, bindAt); len(timers) > 0 {
+				@displayStageTimerContent(timers[0], bindAt, "")
 			} else {
 				<h2>Stage Timer</h2>
 				<p>No Session is live at this Location.</p>
@@ -370,6 +359,48 @@ templ displayRegion(snapshot Snapshot, bindAt time.Time, name string, widget str
 			}
 		}
 	</section>
+}
+
+// displayStageTimerRegion renders a Stage Timer Region with more than one
+// Live Session. Each Session gets its own section, which the client binds as
+// one Stage Timer, in the order of the Snapshot. The Lane name tells the
+// sections apart.
+templ displayStageTimerRegion(snapshot Snapshot, bindAt time.Time, name string, persistent bool) {
+	<div
+		class="display-region display-stage-timers"
+		data-region={ name }
+		data-widget="stage-timer"
+		data-persistent={ displayPersistent(persistent) }
+		style={ displayStageTimerGroupStyle(snapshot) }
+	>
+		for _, timer := range displayStageTimers(snapshot, bindAt) {
+			<section class="display-stage-timer" data-widget="stage-timer" { displayStageTimerAttributes(timer, bindAt)... }>
+				@displayStageTimerContent(timer, bindAt, timer.LaneName)
+			</section>
+		}
+	</div>
+}
+
+// displayStageTimerContent renders the content of one Stage Timer. A nonempty
+// laneName follows the title.
+templ displayStageTimerContent(timer stageTimerPresentation, bindAt time.Time, laneName string) {
+	<h2>{ timer.Title }</h2>
+	if laneName != "" {
+		<p class="display-stage-timer-lane">{ laneName }</p>
+	}
+	<p data-timer-direction>{ timer.Direction }</p>
+	<time data-stage-timer-clock data-timer-mode={ string(timer.Mode) } data-timer-anchor={ bindTime(timer.Anchor) } datetime={ bindTime(timer.Anchor) }>{ timer.Text }</time>
+	for _, threshold := range timer.Thresholds {
+		<span hidden data-threshold-at={ bindTime(threshold.At) } data-threshold-emphasis={ threshold.Emphasis }></span>
+	}
+	<p data-timer-emphasis-label>{ timer.EmphasisLabel }</p>
+	if timer.AdjustmentNotice != "" {
+		<p data-timer-adjustment-notice data-expires-at={ bindTime(timer.AdjustmentNoticeExpiresAt) } hidden?={ timer.AdjustmentNoticeHidden }>{ timer.AdjustmentNotice }</p>
+	}
+	if !timer.ForecastEnd.IsZero() {
+		<p>Forecast End: <time datetime={ bindTime(timer.ForecastEnd) }>{ timer.DisplayForecastEnd }</time></p>
+	}
+	@displayProgressBar(timer.SpanStart, timer.SpanEnd, bindAt)
 }
 
 templ displayTimelineBlock(session Session) {
@@ -409,6 +440,7 @@ templ displaySessionRegion(
 	rotationPage bool,
 	collapsed bool,
 	slot string,
+	lane string,
 ) {
 	<article data-rotation-page?={ rotationPage } hidden?={ collapsed } data-slot={ slot } data-lifecycle={ session.Lifecycle } data-session-id={ displaySessionID(session) } { displayRotationKeyAttributes(session, rotationPage)... }>
 		if session.Unavailable {
@@ -416,6 +448,9 @@ templ displaySessionRegion(
 		} else {
 			if slot == "now" || slot == "next" {
 				<p class="display-kicker">{ displaySessionKicker(session) }</p>
+			}
+			if lane != "" {
+				<p class="display-session-lane">{ lane }</p>
 			}
 			<h3>{ session.Title }</h3>
 			if displayLifecycleBadge(session) {

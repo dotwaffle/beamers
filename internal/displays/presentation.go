@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -104,11 +105,8 @@ func frameMainAttributes(snapshot Snapshot) templ.Attributes {
 
 // displayRegionAttributes adds the Region attributes of a Widget.
 //
-// A rotation Region names its interval. A Stage Timer Region names the
-// Session and its Live State Revision as evidence for the capacity generator.
-// When the frame is bound, it also carries the emphasis and the overtime
-// state at the bind instant. The client sets these on the Region, so the
-// emphasis rules frame the same element on first paint and after a frame.
+// A rotation Region names its interval. A Stage Timer Region with one Live
+// Session carries the attributes of displayStageTimerAttributes.
 func displayRegionAttributes(snapshot Snapshot, widget string, bindAt time.Time) templ.Attributes {
 	switch widget {
 	case displayviews.WidgetRotation:
@@ -116,22 +114,46 @@ func displayRegionAttributes(snapshot Snapshot, widget string, bindAt time.Time)
 			"data-rotation-seconds": strconv.Itoa(snapshot.Composition.Layout.RotationSeconds),
 		}
 	case displayviews.WidgetStageTimer:
-		timer, ok := displayStageTimer(snapshot, bindAt)
-		if !ok {
+		timers := displayStageTimers(snapshot, bindAt)
+		if len(timers) == 0 {
 			return nil
 		}
-		attributes := templ.Attributes{
-			"data-session-id":          strconv.Itoa(snapshot.StageTimer.SessionID),
-			"data-live-state-revision": strconv.Itoa(snapshot.StageTimer.LiveStateRevision),
-		}
-		if !bindAt.IsZero() {
-			attributes["data-timer-emphasis"] = timer.Emphasis
-			attributes["data-timer-overtime"] = displayPersistent(timer.Overtime)
-		}
-		return attributes
+		return displayStageTimerAttributes(timers[0], bindAt)
 	default:
 		return nil
 	}
+}
+
+// displayStageTimerAttributes are the attributes of the element that holds
+// one Stage Timer. They name the Session and its Live State Revision as
+// evidence for the capacity generator. When the frame is bound, they also
+// carry the emphasis and the overtime state at the bind instant. The client
+// sets these on the same element, so the emphasis rules frame the same
+// element on first paint and after a frame.
+func displayStageTimerAttributes(timer stageTimerPresentation, bindAt time.Time) templ.Attributes {
+	attributes := templ.Attributes{
+		"data-session-id":          strconv.Itoa(timer.SessionID),
+		"data-live-state-revision": strconv.Itoa(timer.LiveStateRevision),
+	}
+	if !bindAt.IsZero() {
+		attributes["data-timer-emphasis"] = timer.Emphasis
+		attributes["data-timer-overtime"] = displayPersistent(timer.Overtime)
+	}
+	return attributes
+}
+
+// displayStageTimerGroup reports whether a Region shows more than one Stage
+// Timer. Such a Region holds one section for each Live Session, and the
+// client binds each section as it binds a Stage Timer Region. The Region
+// itself is then not a section, so the client does not bind it.
+func displayStageTimerGroup(snapshot Snapshot, widget string) bool {
+	return widget == displayviews.WidgetStageTimer && len(snapshot.StageTimers) > 1
+}
+
+// displayStageTimerGroupStyle gives the stylesheet the number of Stage
+// Timers, which sizes each clock.
+func displayStageTimerGroupStyle(snapshot Snapshot) templ.SafeCSS {
+	return templ.SafeCSS("--display-timer-count:" + strconv.Itoa(len(snapshot.StageTimers)))
 }
 
 // projectTimeline positions Sessions on their Event-day axes. Geometry is
@@ -399,7 +421,7 @@ func displayProgressAttributes(start, end, bindAt time.Time) templ.Attributes {
 	}
 }
 
-// displaySessionKicker labels a Now / Next card the same way client.js does:
+// displaySessionKicker labels a Now / Next card the same way client.js did:
 // NOW only claims a Session that is actually Live, otherwise the card names
 // when the Session is expected instead of implying it is already running.
 func displaySessionKicker(session Session) string {
@@ -447,14 +469,63 @@ func displayLifecycleBadge(session Session) bool {
 	return session.Lifecycle == "Live" || session.Lifecycle == "Canceled"
 }
 
-// displayNowNextSlot ranks the two Sessions a Now / Next Region shows. The rank
-// drives presentation only: read from across a room, two equally weighted
-// Sessions leave the viewer working out which one is actually running.
-func displayNowNextSlot(index int) string {
-	if index == 0 {
-		return "now"
+// nowNextCard is one card of a Now / Next Region. Lane is set only when
+// more than one Session in the Location is Live, to tell the cards apart.
+type nowNextCard struct {
+	Session Session
+	Slot    string
+	Lane    string
+}
+
+// displayNowNextCards picks the cards of a Now / Next Region. The slot ranks
+// the cards. It drives presentation only: read from across a room, two
+// equally weighted Sessions leave the viewer working out which one is
+// actually running.
+//
+// Usually the Region shows the first two Sessions, as Now and Next. Lanes in
+// one Location share it, so during an overrun more than one Session there
+// can be Live. A View that follows its Location then shows each Live Session
+// as Now, in the order of liveOrder and with its Lane name, and then the
+// next Session that is not Live. A suppressed Session counts as Live by
+// its private state, and shows only its notice. Timeline is an Event-wide
+// View, so its Region keeps the first two Sessions.
+func displayNowNextCards(snapshot Snapshot) []nowNextCard {
+	candidates := displayNowNext(snapshot.Sessions, snapshot.At)
+	var live []Session
+	if snapshot.ViewKey == displayviews.LocationSignage || snapshot.ViewKey == displayviews.CrewOverview {
+		for _, session := range candidates {
+			if session.live {
+				live = append(live, session)
+			}
+		}
 	}
-	return "next"
+	if len(live) < 2 {
+		cards := make([]nowNextCard, 0, 2)
+		for index, session := range candidates[:min(2, len(candidates))] {
+			slot := "next"
+			if index == 0 {
+				slot = "now"
+			}
+			cards = append(cards, nowNextCard{Session: session, Slot: slot})
+		}
+		return cards
+	}
+	slices.SortFunc(live, func(first, second Session) int {
+		return liveOrder(first.liveStart, first.liveID, second.liveStart, second.liveID)
+	})
+	cards := make([]nowNextCard, 0, len(live)+1)
+	for _, session := range live {
+		cards = append(cards, nowNextCard{
+			Session: session, Slot: "now", Lane: strings.Join(session.LaneNames, ", "),
+		})
+	}
+	for _, session := range candidates {
+		if !session.live {
+			cards = append(cards, nowNextCard{Session: session, Slot: "next"})
+			break
+		}
+	}
+	return cards
 }
 
 func displayNowNext(sessions []Session, now time.Time) []Session {
@@ -463,7 +534,7 @@ func displayNowNext(sessions []Session, now time.Time) []Session {
 		if session.Lifecycle == "Canceled" || session.Lifecycle == "Ended" {
 			continue
 		}
-		if session.Lifecycle != "Live" &&
+		if !session.live &&
 			!session.ForecastEnd.IsZero() &&
 			!session.ForecastEnd.After(now) {
 			continue
@@ -474,7 +545,10 @@ func displayNowNext(sessions []Session, now time.Time) []Session {
 }
 
 type stageTimerPresentation struct {
+	SessionID                 int
+	LiveStateRevision         int
 	Title                     string
+	LaneName                  string
 	Mode                      stagetimer.Mode
 	Direction                 string
 	Text                      string
@@ -500,21 +574,28 @@ type thresholdPresentation struct {
 	Emphasis string
 }
 
-// displayStageTimer presents the Stage Timer. The values that change with
+// displayStageTimers presents each Stage Timer, in the order of the
+// Snapshot.
+func displayStageTimers(snapshot Snapshot, bindAt time.Time) []stageTimerPresentation {
+	result := make([]stageTimerPresentation, 0, len(snapshot.StageTimers))
+	for _, timer := range snapshot.StageTimers {
+		result = append(result, displayStageTimer(snapshot, timer, bindAt))
+	}
+	return result
+}
+
+// displayStageTimer presents one Stage Timer. The values that change with
 // time (text, direction, emphasis, overtime and the expiry of the
 // adjustment notice) are filled only when the frame is bound.
-func displayStageTimer(snapshot Snapshot, bindAt time.Time) (stageTimerPresentation, bool) {
-	if snapshot.StageTimer == nil {
-		return stageTimerPresentation{}, false
-	}
-	timer := snapshot.StageTimer
+func displayStageTimer(snapshot Snapshot, timer StageTimer, bindAt time.Time) stageTimerPresentation {
 	title := timer.Title
 	if title == "" {
 		title = "Live Session"
 	}
 	result := stageTimerPresentation{
+		SessionID: timer.SessionID, LiveStateRevision: timer.LiveStateRevision,
 		SpanStart: timer.SpanStart, SpanEnd: timer.SpanEnd,
-		Title: title, Mode: timer.Mode, Anchor: timer.Anchor,
+		Title: title, LaneName: timer.LaneName, Mode: timer.Mode, Anchor: timer.Anchor,
 		AdjustmentNotice:          timerAdjustmentNotice(timer.AdjustmentSeconds),
 		AdjustmentNoticeExpiresAt: timer.AdjustmentNoticeExpiresAt,
 	}
@@ -537,7 +618,7 @@ func displayStageTimer(snapshot Snapshot, bindAt time.Time) (stageTimerPresentat
 		result.DisplayForecastEnd = timer.ForecastEnd.In(zone).Format(publictime.TimeLayout)
 	}
 	if bindAt.IsZero() {
-		return result, true
+		return result
 	}
 	frame := stagetimer.FrameAt(stagetimer.Timer{
 		SessionID:  timer.SessionID,
@@ -558,7 +639,7 @@ func displayStageTimer(snapshot Snapshot, bindAt time.Time) (stageTimerPresentat
 	result.Text = frame.Text
 	result.Overtime = frame.Overtime
 	result.AdjustmentNoticeHidden = !bindAt.Before(timer.AdjustmentNoticeExpiresAt)
-	return result, true
+	return result
 }
 
 // displayProgramOutputTitle names the Program Output, as the client did.

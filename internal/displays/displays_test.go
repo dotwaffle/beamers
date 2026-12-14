@@ -578,7 +578,7 @@ func TestStageTimerProjectionFollowsTheLayout(t *testing.T) {
 	}
 
 	for _, viewKey := range []string{displayviews.StageTimer, displayviews.CrewOverview} {
-		timer, ok, err := projectStageTimer(state(viewKey), displayviews.DefaultConfiguration())
+		timer, ok, err := onlyStageTimer(state(viewKey), displayviews.DefaultConfiguration())
 		if err != nil {
 			t.Fatalf("project Stage Timer for %q: %v", viewKey, err)
 		}
@@ -588,7 +588,7 @@ func TestStageTimerProjectionFollowsTheLayout(t *testing.T) {
 	}
 
 	// A View without a Stage Timer Region still gets nothing to render.
-	if _, ok, err := projectStageTimer(
+	if _, ok, err := onlyStageTimer(
 		state(displayviews.EventOverview),
 		displayviews.DefaultConfiguration(),
 	); err != nil || ok {

@@ -277,7 +277,8 @@ body {
  * introduces. Regions whose heading carries real content -- a Location name, a
  * Program Output title -- are deliberately excluded. */
 .display-region[data-widget="now-next"] > h2:first-child,
-.display-region[data-widget="stage-timer"] > h2:first-child {
+.display-region[data-widget="stage-timer"] > h2:first-child,
+.display-stage-timer > h2:first-child {
 	font-size: var(--display-text-caption);
 	font-weight: 700;
 	letter-spacing: 0.08em;
@@ -299,6 +300,24 @@ body {
 
 .display-region [data-slot="next"] h3 {
 	font-size: var(--display-text-lead);
+}
+
+/* Lanes in one Location share it, so during an overrun Now / Next holds a Now
+ * card for each Live Session. The Lane name tells the cards apart. The titles
+ * of those cards step down one level, so that the cards fit the Region. Each
+ * of those cards holds its own progress bar along its bottom edge, so the
+ * bars do not overlap at the bottom of the Region. */
+.display-session-lane {
+	margin-block: 0 0.2em;
+	font-size: var(--display-text-lead);
+	font-weight: 700;
+}
+.display-region[data-widget="now-next"]:has([data-slot="now"] ~ [data-slot="now"]) [data-slot="now"] {
+	position: relative;
+	padding-block-end: calc(var(--display-progress-size) + clamp(0.5rem, 1vw, 1rem));
+}
+.display-region[data-widget="now-next"]:has([data-slot="now"] ~ [data-slot="now"]) [data-slot="now"] h3 {
+	font-size: var(--display-text-h3);
 }
 
 /* Kicker: NOW only claims a card that is actually Live; a card can hold the
@@ -549,6 +568,88 @@ body {
 	font-size: clamp(3rem, 12vw, 14rem);
 }
 
+/* Lanes in one Location share it, so during an overrun more than one Session
+ * there can be Live. The Stage Timer Region then holds one block for each,
+ * side by side. A block that has no room for its minimum width wraps to a
+ * new row.
+ * The clock shrinks with the number of blocks, but never below 2.5rem, which
+ * is above the minimum of every step of the type scale. The Lane name tells
+ * the blocks apart, so it is a heading step, not a caption. Each block holds
+ * its own progress bar along its bottom edge, so the bars do not overlap. */
+.display-region.display-stage-timers {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+	grid-auto-rows: minmax(0, 1fr);
+	place-items: stretch;
+	gap: clamp(1rem, 2vw, 3rem);
+}
+.display-stage-timer {
+	position: relative;
+	display: grid;
+	align-content: center;
+	justify-items: center;
+	min-width: 0;
+	padding-block-end: calc(var(--display-progress-size) + clamp(0.5rem, 1vw, 1rem));
+	text-align: center;
+}
+.display-stage-timer-lane {
+	font-size: var(--display-text-h3);
+	font-weight: 700;
+}
+.display-stage-timers [data-stage-timer-clock] {
+	font-size: clamp(2.5rem, calc(22vw / var(--display-timer-count, 2)), 14rem);
+}
+/* The Crew Overview Region is narrower, so its blocks have a smaller minimum
+ * width and clock. They sit side by side: stacked, each block had less
+ * height than its lines, and Chromium then sized the title and Lane name to
+ * no height. */
+.display-layout-crew-overview .display-stage-timers {
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+}
+.display-layout-crew-overview .display-stage-timers [data-stage-timer-clock] {
+	font-size: clamp(2.5rem, calc(9vw / var(--display-timer-count, 2)), 8rem);
+}
+/* On Crew Overview the blocks and the Now card of each Live Session share
+ * the height of the View. So the View is held to the viewport, and
+ * each block and card is compact. Without the bound, the grid grew past the
+ * viewport and the second block was off the screen. A block keeps its title,
+ * Lane name, direction, clock, emphasis label, notice, and progress. A card
+ * keeps its kicker, Lane name, title, and progress, and the kicker NOW still
+ * says which cards are Live. A title or Lane name keeps to one line. The
+ * times, status line, badge, and details of a card give way. A neutral
+ * unavailable notice has no kicker, so it keeps its text. The Now / Next
+ * Region takes height from the rotating Schedule. */
+.display-layout-crew-overview:has(.display-stage-timers) {
+	grid-template-rows: auto minmax(0, 3fr) minmax(0, 1fr);
+	height: 100vh;
+	height: 100dvh;
+}
+.display-layout-crew-overview .display-stage-timer {
+	grid-template-columns: minmax(0, 1fr);
+}
+.display-layout-crew-overview .display-stage-timer
+	:is([data-timer-direction], [data-timer-emphasis-label], .display-stage-timer-lane) {
+	margin-block-end: 0.15em;
+	font-size: var(--display-text-lead);
+}
+.display-layout-crew-overview .display-stage-timer > h2:first-child {
+	margin-block-end: 0.1em;
+}
+.display-layout-crew-overview :is(.display-stage-timer > h2, .display-stage-timer-lane),
+.display-layout-crew-overview [data-widget="now-next"]:has([data-slot="now"] ~ [data-slot="now"])
+	[data-slot] > :is(h3, .display-session-lane) {
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.display-layout-crew-overview [data-widget="now-next"]:has([data-slot="now"] ~ [data-slot="now"])
+	:is(.display-times, .display-badge),
+.display-layout-crew-overview [data-widget="now-next"]:has([data-slot="now"] ~ [data-slot="now"])
+	[data-slot]:has(> .display-kicker) > p:not(.display-kicker, .display-session-lane) {
+	display: none;
+}
+
 /* Session times.
  *
  * Two rows rather than one line: run together, start and end wrapped
@@ -765,5 +866,24 @@ html[data-connection="connected"] #display-connection {
 			"now-next now-next" minmax(0, 1fr)
 			"schedule schedule" minmax(0, 1fr)
 			/ minmax(0, 1fr) auto;
+	}
+}
+
+/* On a narrower panel, Crew Overview stacks its Regions in full-width rows.
+ * The Now / Next cards then share their row in columns. The Stage Timer and
+ * Now / Next rows keep at least the height of their content, and the
+ * rotating Schedule gets what remains. */
+@media (max-aspect-ratio: 8/5) {
+	.display-layout-crew-overview:has(.display-stage-timers) {
+		grid-template-rows: auto minmax(min-content, 3fr) minmax(min-content, 2fr) minmax(0, 1fr);
+	}
+	.display-layout-crew-overview .display-region[data-widget="now-next"]:has([data-slot="now"] ~ [data-slot="now"]) {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+		align-content: start;
+		column-gap: clamp(1rem, 2vw, 3rem);
+	}
+	.display-layout-crew-overview .display-region[data-widget="now-next"]:has([data-slot="now"] ~ [data-slot="now"]) > h2 {
+		grid-column: 1 / -1;
 	}
 }

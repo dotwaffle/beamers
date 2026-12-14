@@ -1159,6 +1159,91 @@ test("disconnected operation keeps the frame, its clocks, timers and rotation", 
   assert.equal(browser.acknowledgments.length, acknowledged + 1);
 });
 
+// Lanes in one Location share it, so during an overrun two Sessions there
+// are Live. The frame holds one Stage Timer section for each, and the client
+// binds each section on its own: its own clock and its own emphasis.
+test("each Live Session in the Location gets its own Stage Timer", async () => {
+  const browser = await startBrowser({entry: "standby", frames: [{fixture: "stage-timer-two-live"}]});
+  const main = browser.document.querySelector("main");
+  const sections = main.querySelectorAll("section[data-widget=stage-timer]");
+  assert.deepEqual(sections.map((section) => section.getAttribute("data-session-id")), ["41", "45"]);
+  const clocks = () => sections.map(
+    (section) => section.querySelector("time[data-stage-timer-clock]").textContent,
+  );
+  const emphasis = () => sections.map((section) => section.getAttribute("data-timer-emphasis"));
+  assert.deepEqual(clocks(), ["45:00", "20:00"]);
+  assert.deepEqual(emphasis(), ["normal", "normal"]);
+
+  // The second Session reaches its attention threshold at 09:45, and the
+  // first one is then still far from its target.
+  await browser.advance(15 * 60000);
+  assert.deepEqual(clocks(), ["30:00", "05:00"]);
+  assert.deepEqual(emphasis(), ["normal", "attention"]);
+  assert.deepEqual(
+    sections.map((section) => section.querySelector("p[data-timer-emphasis-label]").textContent),
+    ["", "Attention"],
+  );
+});
+
+test("each Stage Timer drops its notice and goes into overtime on its own", async () => {
+  const browser = await startBrowser({entry: "standby", frames: [{fixture: "stage-timer-two-live"}]});
+  const sections = browser.document.querySelector("main").querySelectorAll("section[data-widget=stage-timer]");
+  const notices = () => sections.map(
+    (section) => String(section.querySelector("p[data-timer-adjustment-notice]").hidden),
+  );
+  const overtime = () => sections.map((section) => section.getAttribute("data-timer-overtime"));
+  const directions = () => sections.map(
+    (section) => section.querySelector("p[data-timer-direction]").textContent,
+  );
+  const clocks = () => sections.map(
+    (section) => section.querySelector("time[data-stage-timer-clock]").textContent,
+  );
+  assert.deepEqual(notices(), ["false", "false"]);
+
+  // The notice of the first block expires at 09:30:03, and the notice of
+  // the second block at 09:30:05.
+  await browser.advance(3000);
+  assert.deepEqual(notices(), ["true", "false"]);
+  await browser.advance(2000);
+  assert.deepEqual(notices(), ["true", "true"]);
+  assert.deepEqual(overtime(), ["false", "false"]);
+
+  // The target of the second block is 09:50, and the target of the first
+  // block is 10:15.
+  await browser.advance(20 * 60000);
+  assert.deepEqual(overtime(), ["false", "true"]);
+  assert.deepEqual(directions(), ["Remaining", "Overtime"]);
+  assert.deepEqual(clocks(), ["24:55", "+00:05"]);
+  await browser.advance(25 * 60000);
+  assert.deepEqual(overtime(), ["true", "true"]);
+  assert.deepEqual(directions(), ["Overtime", "Overtime"]);
+});
+
+test("Crew Overview binds a Stage Timer and a Now card for each Live Session", async () => {
+  const browser = await startBrowser({entry: "standby", frames: [{fixture: "crew-overview-two-live"}]});
+  const main = browser.document.querySelector("main");
+  const sections = main.querySelectorAll("section[data-widget=stage-timer]");
+  assert.deepEqual(
+    sections.map((section) => section.querySelector("time[data-stage-timer-clock]").textContent),
+    ["45:00", "20:00"],
+  );
+  const now = main.querySelectorAll("article[data-slot=now]");
+  assert.deepEqual(now.map((card) => card.getAttribute("data-session-id")), ["41", "45"]);
+  assert.deepEqual(
+    now.map((card) => card.querySelector("div.display-progress").style.properties.get("--display-progress")),
+    ["0.4", "0.3333333333333333"],
+  );
+});
+
+test("one Live Session keeps one Stage Timer", async () => {
+  const browser = await startBrowser({entry: "standby", frames: [{fixture: "stage-timer"}]});
+  const main = browser.document.querySelector("main");
+  const sections = main.querySelectorAll("section[data-widget=stage-timer]");
+  assert.deepEqual(sections.map((section) => section.getAttribute("data-region")), ["timer"]);
+  assert.equal(main.querySelectorAll("time[data-stage-timer-clock]").length, 1);
+  assert.equal(sections[0].querySelector("time[data-stage-timer-clock]").textContent, "45:00");
+});
+
 test("a backward clock correction never repeats a countdown second", async () => {
   const anchor = Date.parse("2026-08-21T10:15:00.000Z");
   const browser = await startBrowser({

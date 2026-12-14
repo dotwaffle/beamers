@@ -48,8 +48,10 @@ type frameFixtureState struct {
 	captured capturedState
 }
 
-func liveDisplaySession(id int, title string, start, end time.Time, locationID int) store.DisplaySessionState {
-	session := scheduledDisplaySession(id, title, start, end, locationID)
+// liveDisplaySession is a Live Session in Location 7, the Location of the
+// fixture Displays.
+func liveDisplaySession(id int, title string, start, end time.Time) store.DisplaySessionState {
+	session := scheduledDisplaySession(id, title, start, end, 7)
 	session.Lifecycle = "Live"
 	session.LiveStateRevision = 4
 	session.ActualStart = start
@@ -69,7 +71,7 @@ func liveDisplaySession(id int, title string, start, end time.Time, locationID i
 // Together they carry every row of the binding contract.
 func frameFixtureStates() []frameFixtureState {
 	at := frameFixtureAt
-	live := liveDisplaySession(41, "Opening Keynote", at.Add(-30*time.Minute), at.Add(45*time.Minute), 7)
+	live := liveDisplaySession(41, "Opening Keynote", at.Add(-30*time.Minute), at.Add(45*time.Minute))
 	live.TimerTitle = "Keynote"
 	live.TargetAdjustmentSeconds = 300
 	live.TargetAdjustedAt = at.Add(-2 * time.Second)
@@ -94,6 +96,20 @@ func frameFixtureStates() []frameFixtureState {
 	}
 	elapsed := view(displayviews.StageTimer)
 	elapsed.Sessions[0].TimingPolicy = "ManualEnd"
+	// Lanes in one Location share it, so during an overrun a second Session
+	// there is Live as well. It started later, so its timer comes second.
+	overrun := liveDisplaySession(45, "Lightning Talks", at.Add(-10*time.Minute), at.Add(20*time.Minute))
+	overrun.TimerTitle = "Lightning Talks"
+	overrun.LaneNames = []string{"Side Stage"}
+	// Its adjustment is later than the one of the first Session, so the two
+	// adjustment notices expire at different instants.
+	overrun.TargetAdjustmentSeconds = 60
+	overrun.TargetAdjustedAt = at
+	twoLive := view(displayviews.StageTimer)
+	twoLive.Sessions = append(twoLive.Sessions, overrun)
+	twoLive.Sessions[0].LaneNames = []string{"Main Stage"}
+	crewTwoLive := twoLive
+	crewTwoLive.ViewKey = displayviews.CrewOverview
 	program := view(displayviews.CompetitionOutput)
 	program.ProgramChannelID = 2
 	program.ProgramOutputRevision = 9
@@ -139,6 +155,8 @@ func frameFixtureStates() []frameFixtureState {
 		{name: "urgent-notice-replace", captured: capturedState{found: replace}},
 		{name: "technical-difficulties", captured: capturedState{found: difficulties}},
 		{name: "overlays", captured: capturedState{found: overlays}},
+		{name: "stage-timer-two-live", captured: capturedState{found: twoLive}},
+		{name: "crew-overview-two-live", captured: capturedState{found: crewTwoLive}},
 	}
 }
 
@@ -219,8 +237,11 @@ func TestFrameNextRefreshNamesTheNearestRenderedBoundary(t *testing.T) {
 		"event-overview": at.Add(15 * time.Minute),
 		"timeline":       at.Add(15 * time.Minute),
 		// A Stage Timer has no Session widget, and its text is bound.
-		"stage-timer":            {},
-		"stage-timer-elapsed":    {},
+		"stage-timer":          {},
+		"stage-timer-elapsed":  {},
+		"stage-timer-two-live": {},
+		// The overrunning Session at the Side Stage ends first.
+		"crew-overview-two-live": at.Add(20 * time.Minute),
 		"crew-overview":          at.Add(45 * time.Minute),
 		"competition-output":     {},
 		"standby":                {},
@@ -343,7 +364,7 @@ func TestLayoutWidgetsFindSessionWidgets(t *testing.T) {
 // at its Forecast End, which must be a boundary.
 func TestFrameRedactedLiveSessionSetsItsForecastEnd(t *testing.T) {
 	at := frameFixtureAt
-	live := liveDisplaySession(41, "Rehearsal", at.Add(-30*time.Minute), at.Add(10*time.Minute), 7)
+	live := liveDisplaySession(41, "Rehearsal", at.Add(-30*time.Minute), at.Add(10*time.Minute))
 	live.AudienceVisibility = "CrewOnly"
 	for _, viewKey := range []string{displayviews.LocationSignage, displayviews.Timeline} {
 		captured := capturedState{found: store.DisplaySnapshotState{

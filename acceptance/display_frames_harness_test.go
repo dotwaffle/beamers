@@ -9,6 +9,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -245,7 +248,9 @@ func readDisplayMarkup(t *testing.T, state *displaySnapshotState) {
 				state.Composition.Layout.Key = attributes["data-layout"]
 				state.ProgramOutputRevision = attributes["data-program-output-revision"]
 				state.ProgramOutput.Kind = attributes["data-program-output-kind"]
-			case "section":
+			case "section", "div":
+				// A Stage Timer Region that holds more than one block
+				// is a div.
 				if name, ok := attributes["data-region"]; ok {
 					widget = attributes["data-widget"]
 					state.Composition.Layout.Regions = append(state.Composition.Layout.Regions, displayRegionState{
@@ -267,6 +272,58 @@ func readDisplayMarkup(t *testing.T, state *displaySnapshotState) {
 				inProgramTitle = false
 			}
 		}
+	}
+}
+
+// readDisplayFrameFixture reads the markup of a golden frame fixture of the
+// displays package.
+func readDisplayFrameFixture(t *testing.T, name string) displaySnapshotState {
+	t.Helper()
+	encoded, err := os.ReadFile(filepath.Join(
+		"..", "internal", "displays", "testdata", "frames", name+".json",
+	))
+	if err != nil {
+		t.Fatalf("read frame fixture %s: %v", name, err)
+	}
+	var fixture struct {
+		Main     string `json:"main"`
+		Overlays string `json:"overlays"`
+	}
+	if err = json.Unmarshal(encoded, &fixture); err != nil {
+		t.Fatalf("decode frame fixture %s: %v", name, err)
+	}
+	return displaySnapshotState{Main: fixture.Main, Overlays: fixture.Overlays}
+}
+
+// TestReadDisplayMarkupKeepsTheStageTimerGroup checks that a frame with
+// a Stage Timer for each of two Live Sessions reads as the same Layout as
+// the frame with one Live Session.
+func TestReadDisplayMarkupKeepsTheStageTimerGroup(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ one, two string }{
+		{"stage-timer", "stage-timer-two-live"},
+		{"crew-overview", "crew-overview-two-live"},
+	} {
+		t.Run(test.two, func(t *testing.T) {
+			t.Parallel()
+			one := readDisplayFrameFixture(t, test.one)
+			readDisplayMarkup(t, &one)
+			two := readDisplayFrameFixture(t, test.two)
+			readDisplayMarkup(t, &two)
+			if !slices.ContainsFunc(two.Composition.Layout.Regions, func(region displayRegionState) bool {
+				return region.Widget == "stage-timer"
+			}) {
+				t.Fatalf("%s Regions %v have no Stage Timer", test.two, two.Composition.Layout.Regions)
+			}
+			if !slices.Equal(one.Composition.Layout.Regions, two.Composition.Layout.Regions) ||
+				one.Composition.Layout.Key != two.Composition.Layout.Key {
+				t.Fatalf(
+					"%s Layout %s %v, want %s %v",
+					test.two, two.Composition.Layout.Key, two.Composition.Layout.Regions,
+					one.Composition.Layout.Key, one.Composition.Layout.Regions,
+				)
+			}
+		})
 	}
 }
 

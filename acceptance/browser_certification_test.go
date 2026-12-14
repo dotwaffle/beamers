@@ -21,10 +21,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	displayui "github.com/dotwaffle/beamers/internal/displays"
 )
 
 //go:embed browser_audit.js
 var browserAuditJavaScript string
+
+//go:embed browser_display_fit.js
+var browserDisplayFitJavaScript string
 
 type webDriver struct {
 	client         *http.Client
@@ -901,6 +906,10 @@ func TestBrowserCertification(t *testing.T) {
 	assertResponsivePageZoom(t, crewDriver, origin+"/backstage/events/1/results", 1280, 4)
 	assertBackstageNavigationModes(t, crewDriver, origin)
 	certifyDisplayThemePreview(t, crewDriver, origin)
+	// The fit of the Crew Overview was measured only in Chromium.
+	if config.Engine == "chromium" {
+		certifyCrewOverviewFitsTwoLiveSessions(t, crewDriver, origin)
+	}
 	report.Pages = append(
 		report.Pages,
 		certifyInteractivePage(t, crewDriver, origin+"/backstage", "backstage"),
@@ -2448,6 +2457,63 @@ func certifyDisplayThemePreview(t *testing.T, driver *webDriver, origin string) 
 	)
 	if err != nil || !ready {
 		t.Fatalf("certify Display Theme Preview = %t, %v", ready, err)
+	}
+}
+
+// certifyCrewOverviewFitsTwoLiveSessions renders the Crew Overview frame
+// fixture with two Live Sessions at two panel sizes. Each Stage Timer clock,
+// each Now card, and the Next card must stay inside the viewport and inside
+// its Region. The frame is a srcdoc frame of the public Schedule page, so it
+// gets the served Display stylesheet and fonts under the policy of that
+// page. The check fails if the viewport of the frame is not the panel size.
+func certifyCrewOverviewFitsTwoLiveSessions(t *testing.T, driver *webDriver, origin string) {
+	t.Helper()
+	fixture := readDisplayFrameFixture(t, "crew-overview-two-live")
+	document := `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">` +
+		`<link rel="stylesheet" href="` + displayui.StylesheetPath() + `"></head><body>` +
+		fixture.Main + fixture.Overlays + `</body></html>`
+	if err := driver.navigate(t.Context(), origin+"/events/beamconf-2099/schedule"); err != nil {
+		t.Fatalf("navigate to the Crew Overview fit page: %v", err)
+	}
+	const frame = `const frame = document.querySelector("iframe[data-display-fit]");`
+	for _, size := range []struct{ width, height int }{{1280, 720}, {1920, 1080}} {
+		if err := driver.execute(
+			t.Context(),
+			`document.querySelector("iframe[data-display-fit]")?.remove();`+
+				`const frame = document.createElement("iframe");`+
+				`frame.dataset.displayFit = "";`+
+				`frame.style.cssText = "position: fixed; inset: 0 auto auto 0; border: 0; "+`+
+				`"box-sizing: content-box; max-width: none; max-height: none; "+`+
+				`"width: " + arguments[1] + "px; height: " + arguments[2] + "px;";`+
+				`frame.srcdoc = arguments[0];`+
+				`document.body.append(frame);`,
+			document, size.width, size.height,
+		); err != nil {
+			t.Fatalf("open the %dx%d Crew Overview: %v", size.width, size.height, err)
+		}
+		if err := driver.waitFor(
+			t.Context(),
+			15*time.Second,
+			frame+`const page = frame?.contentDocument;`+
+				`if (!page || page.readyState !== "complete" || !page.querySelector("main")) return false;`+
+				`if (page.styleSheets.length !== 1 || page.styleSheets[0].cssRules.length === 0) return false;`+
+				`page.fonts.load('16px "Open Sans"'); page.fonts.load('16px "Chakra Petch"');`+
+				`return page.fonts.status === "loaded" && `+
+				`page.fonts.check('16px "Open Sans"') && page.fonts.check('16px "Chakra Petch"');`,
+		); err != nil {
+			t.Fatalf("load the %dx%d Crew Overview: %v", size.width, size.height, err)
+		}
+		problems, err := driver.evaluateString(
+			t.Context(),
+			frame+`return (`+browserDisplayFitJavaScript+`)(frame, `+
+				strconv.Itoa(size.width)+`, `+strconv.Itoa(size.height)+`);`,
+		)
+		if err != nil {
+			t.Fatalf("measure the %dx%d Crew Overview: %v", size.width, size.height, err)
+		}
+		if problems != "" {
+			t.Fatalf("%dx%d Crew Overview: %s", size.width, size.height, problems)
+		}
 	}
 }
 

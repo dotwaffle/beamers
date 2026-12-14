@@ -352,13 +352,17 @@ The built-in catalog is:
 
 - Event Overview for multi-Lane Schedule and rotating Event information.
 - Location Signage with roughly 70 percent rotating content plus persistent Location, Now/Next, and digital clock.
-- Stage Timer with live target, countdown or elapsed time, overtime, Emphasis, adjustment notices, and Stage Messages.
+- Stage Timer with live target, countdown or elapsed time, overtime, Emphasis, and adjustment notices for each Live Session in the Location, and Stage Messages.
 - Competition Output for Competition and Results Program Output.
 - Timeline for the Event day as proportional blocks with a persistent Now/Next summary and clock.
-- Crew Overview for current Session timing and progress, the next Session, and a compact Schedule, without controls.
+- Crew Overview for the timing and progress of each Live Session in the Location, the next Session, and a compact Schedule, without controls.
 - Standby for an enrolled but unassigned or idle Display.
 
 Location Signage does not disclose a Crew Only Session; it shows only that the Location is unavailable and until when.
+Lanes in one Location share it, so during an overrun more than one Session there can be Live.
+Location Signage and Crew Overview then show each Live Session as Now, ordered by Actual Start, with its Lane name.
+On Location Signage, a Crew Only Live Session keeps its place in that order, but shows only the neutral unavailable notice.
+The Timeline Now/Next summary covers the whole Event, so it keeps the first two Sessions.
 Version one guarantees landscape 16:9 Layouts from 720p through 4K and safe degradation on 16:10.
 
 Displays run in borderless browser or kiosk mode, with Chromium as the reference implementation.
@@ -375,6 +379,10 @@ Beamers does not offer a renderer-neutral Display snapshot for other clients (AD
 
 A Program Channel is a logical live presentation channel, not necessarily a video signal.
 It has one Control Owner at a time and feeds one or more Views or Displays.
+A Competition Output Display shows the Program Channel of one Competition or locked Ceremony in its Location.
+When more than one of them is Live there, the one with the latest Actual Start wins, and the higher Session ID breaks a tie.
+When none is Live, the first one in Published order wins.
+The crew Displays list names the same Program Channel.
 Version-one Program Items are Competition Slides, Results Slides, and Standby; Beamers is not a generic slide switcher.
 
 Preview is crew-only.
