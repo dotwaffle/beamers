@@ -533,13 +533,17 @@ func (application *application) applyPreparedUpgrade(
 	drained := application.drained
 	backupSections := application.closeBackupGateLocked()
 	application.mu.Unlock()
-	if !waitClosed(ctx, drained) || !waitClosed(ctx, backupSections) {
-		application.mu.Lock()
-		application.upgradeApplying = false
-		application.mu.Unlock()
-		return operations.UpgradeResult{}, context.Cause(ctx)
+	if waitClosed(ctx, drained) {
+		waitClosed(ctx, backupSections)
 	}
 	application.mu.Lock()
+	// A wait can return on its channel although ctx ended at the same time,
+	// so check ctx here, under the lock, before the apply takes the upgrade.
+	if cause := context.Cause(ctx); cause != nil {
+		application.upgradeApplying = false
+		application.mu.Unlock()
+		return operations.UpgradeResult{}, cause
+	}
 	if application.closing {
 		// A shutdown started during the wait. The prepared upgrade stays in
 		// the application, and the shutdown closes it.

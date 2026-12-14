@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -210,6 +212,45 @@ func TestCanceledApplyWaitKeepsTheUpgradePrepared(t *testing.T) {
 	case <-waiting.applyStarted:
 		t.Error("the canceled apply started the upgrade")
 	default:
+	}
+}
+
+// TestApplyWithAnEndedContextKeepsTheUpgrade guards that an apply whose
+// context ended does not take the prepared upgrade, also when its waits
+// can return on their channels. No request is active and no Backup section
+// is open, so each wait has both of its cases ready. The apply refuses with
+// the cancel each time, and the upgrade stays prepared. The test replaces
+// applyUpgrade, so it does not run in parallel.
+func TestApplyWithAnEndedContextKeepsTheUpgrade(t *testing.T) {
+	application, _ := newPreparedUpgradeApplication(t, true, nil)
+	started := 0
+	previous := applyUpgrade
+	applyUpgrade = func(
+		context.Context, *operations.Upgrade, operations.UpgradeApproval,
+	) (operations.UpgradeResult, error) {
+		started++
+		// Give the upgrade back, so that each attempt finds it again.
+		return operations.UpgradeResult{}, fmt.Errorf("%w: test", operations.ErrUpgradeNotStarted)
+	}
+	t.Cleanup(func() { applyUpgrade = previous })
+	ended, end := context.WithCancel(t.Context())
+	end()
+	// Each wait chooses at random between its ready cases, so try often
+	// enough to reach each choice.
+	for range 64 {
+		if _, err := application.applyPreparedUpgrade(ended, operations.UpgradeApproval{}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("apply with an ended context: error = %v, want %v", err, context.Canceled)
+		}
+	}
+	if started != 0 {
+		t.Errorf("the upgrade started %d times with an ended context, want 0", started)
+	}
+	application.mu.Lock()
+	kept, applying := application.upgrade, application.upgradeApplying
+	application.mu.Unlock()
+	if kept == nil || applying {
+		t.Errorf("application after the refusals: upgrade %p, applying %t; want the upgrade, not applying",
+			kept, applying)
 	}
 }
 
