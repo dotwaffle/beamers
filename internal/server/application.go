@@ -484,6 +484,10 @@ var applyUpgrade = func(
 	return upgrade.Apply(ctx, approval)
 }
 
+// waitShutdownDrain is the wait of a shutdown for the tracked requests. A
+// test replaces it to see when the shutdown starts to wait.
+var waitShutdownDrain = waitClosed
+
 // errApplicationClosing means a shutdown started, so no Restore and no
 // upgrade can begin.
 var errApplicationClosing = errors.New("the service is shutting down")
@@ -648,10 +652,7 @@ func (application *application) shutdown(ctx context.Context) error {
 	active, drained := application.active, application.drained
 	application.mu.Unlock()
 	if active > 0 {
-		select {
-		case <-drained:
-		case <-ctx.Done():
-		}
+		waitShutdownDrain(ctx, drained)
 	}
 	application.mu.Lock()
 	reconciling := application.installation

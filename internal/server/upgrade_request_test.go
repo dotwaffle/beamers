@@ -52,11 +52,12 @@ func TestUpgradeRequestAfterTheShutdownBudgetAnswersAnError(t *testing.T) {
 }
 
 // TestShutdownWaitsForAnUpgradeRequest guards that the upgrade shell
-// tracks its requests. A shutdown cancels a running upgrade request and
-// waits for it before it closes the prepared upgrade. The request that the
-// cancel woke still finds the upgrade open, and answers with the error of
-// the cancel. The test replaces holdUpgradeRequest, so it does not run in
-// parallel.
+// tracks its requests, and that a shutdown waits for them. The shutdown
+// cancels a running upgrade request and starts its drain wait while the
+// request is held. The upgrade stays open until the request ends, and the
+// wait ends because the request ended. The request answers with the error
+// of the cancel. The test replaces holdUpgradeRequest and
+// waitShutdownDrain, so it does not run in parallel.
 func TestShutdownWaitsForAnUpgradeRequest(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -75,6 +76,16 @@ func TestShutdownWaitsForAnUpgradeRequest(t *testing.T) {
 		close(woke)
 		waitClosed(ctx, release)
 	})
+	drainWaiting := make(chan struct{})
+	drainWaitingOnce := sync.OnceFunc(func() { close(drainWaiting) })
+	var drainEnded bool
+	previousWait := waitShutdownDrain
+	waitShutdownDrain = func(ctx context.Context, drained <-chan struct{}) bool {
+		drainWaitingOnce()
+		drainEnded = waitClosed(ctx, drained)
+		return drainEnded
+	}
+	t.Cleanup(func() { waitShutdownDrain = previousWait })
 	requests := newUpgradeRequestGroup(t, cancel, releaseOnce)
 	answer := requests.serveHeld(ctx, application, http.MethodGet, "/admin/upgrade", token)
 	requireClosedWithin(ctx, t, reached, "the upgrade request reaches the hold")
@@ -86,9 +97,11 @@ func TestShutdownWaitsForAnUpgradeRequest(t *testing.T) {
 	})
 	requireClosedWithin(ctx, t, woke, "the shutdown wakes the upgrade request")
 	select {
+	case <-drainWaiting:
 	case <-shutdownDone:
-		t.Fatal("the shutdown ended while an upgrade request held the prepared upgrade")
-	default:
+		t.Fatal("the shutdown ended without a wait for the held upgrade request")
+	case <-ctx.Done():
+		t.Fatal("the shutdown did not start its drain wait")
 	}
 	requireUpgradeLocksHeld(ctx, t, application.config.DataDir)
 	releaseOnce()
@@ -103,6 +116,9 @@ func TestShutdownWaitsForAnUpgradeRequest(t *testing.T) {
 	requireClosedWithin(ctx, t, shutdownDone, "the shutdown ends after the upgrade request")
 	if shutdownErr != nil {
 		t.Fatalf("shutdown: %v", shutdownErr)
+	}
+	if !drainEnded {
+		t.Fatal("the drain wait of the shutdown ended before the upgrade request")
 	}
 }
 
