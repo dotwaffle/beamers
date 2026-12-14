@@ -49,10 +49,11 @@ type DisplayOverrideLocationScopeError struct {
 }
 
 // Error implements error. A refused command records this text in its
-// Command Receipt.
+// Command Receipt. The Location name goes between literal quotation marks
+// without escapes, so a name that holds a quotation mark shows as written.
 func (err *DisplayOverrideLocationScopeError) Error() string {
 	return fmt.Sprintf(
-		"%s: an Override on a Lane reaches every Display in Location %q, "+
+		"%s: an Override on a Lane reaches every Display in Location \"%s\", "+
 			"so it needs a grant on every Lane in that Location",
 		ErrDisplayOverrideScope, err.LocationName,
 	)

@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -614,16 +613,15 @@ func (handlers overrideHandlers) writePriorityPreview(
 // overrideLocationScopeMessage returns the crew message for the refusal of
 // a Lane-targeted Override to an actor who holds the Lane but not every
 // other Lane in its Location. It returns false for every other error, which
-// keeps its usual message.
+// keeps its usual message. The Location name goes between literal quotation
+// marks without escapes.
 func overrideLocationScopeMessage(err error) (string, bool) {
 	var refusal *store.DisplayOverrideLocationScopeError
 	if !errors.As(err, &refusal) {
 		return "", false
 	}
-	return fmt.Sprintf(
-		"This Override reaches every Display in Location %q. It needs a grant on every Lane there.",
-		refusal.LocationName,
-	), true
+	return "This Override reaches every Display in Location \"" + refusal.LocationName +
+		"\". It needs a grant on every Lane there.", true
 }
 
 func (handlers overrideHandlers) listActiveOverrides(

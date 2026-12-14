@@ -29,7 +29,7 @@ import (
 
 // laneLocationFixture is an active Event with three Locations:
 //
-//   - "Main Hall" holds the Lanes "Talks" and "Workshops";
+//   - `Main "Hall"` holds the Lanes "Talks" and "Workshops";
 //   - "Annex" holds only the Lane "Annex Stage";
 //   - "Studio" holds the Lane "Studio Stage" and the retired Lane "Legacy".
 //
@@ -43,6 +43,10 @@ type laneLocationFixture struct {
 	displayIDs   map[string]int
 	database     string
 }
+
+// mainHall is the name of the Location with two Lanes. It holds quotation
+// marks, which a refusal shows as written.
+const mainHall = `Main "Hall"`
 
 func newLaneLocationFixture(t *testing.T) *laneLocationFixture {
 	t.Helper()
@@ -76,7 +80,7 @@ func newLaneLocationFixture(t *testing.T) *laneLocationFixture {
 	if _, err = installation.RundownCommands().EditDraft(t.Context(), producer, rundown.EditDraftInput{
 		EventID: event.ID, CommandID: "lane-location-edit-draft",
 		Locations: []rundown.LocationDraftInput{
-			{Ref: "hall", Name: "Main Hall"},
+			{Ref: "hall", Name: mainHall},
 			{Ref: "annex", Name: "Annex"},
 			{Ref: "studio", Name: "Studio"},
 		},
@@ -247,22 +251,22 @@ func TestLaneOverrideNeedsEveryLaneInItsLocation(t *testing.T) {
 		operator := fixture.operator("Talks", "Annex Stage", "Studio Stage")
 		preview, err := service.PreviewUrgentNotice(t.Context(), operator, fixture.laneNotice(talks, ""))
 		var refusal *store.DisplayOverrideLocationScopeError
-		if !errors.As(err, &refusal) || refusal.LocationName != "Main Hall" {
-			t.Fatalf("preview = %+v, %v; want the Main Hall refusal", preview, err)
+		if !errors.As(err, &refusal) || refusal.LocationName != mainHall {
+			t.Fatalf("preview = %+v, %v; want the Location refusal", preview, err)
 		}
 		_, err = service.ActivateUrgentNotice(t.Context(), operator, fixture.laneNotice(talks, "lane-one-of-two"))
 		if !errors.As(err, &refusal) || !errors.Is(err, overrides.ErrScopeDenied) {
-			t.Fatalf("activate = %v, want the Main Hall refusal", err)
+			t.Fatalf("activate = %v, want the Location refusal", err)
 		}
 		if active := fixture.activeDisplayIDs(t); len(active) != 0 {
 			t.Fatalf("active Overrides after the refusal = %v, want none", active)
 		}
 		rejection := fixture.receiptRejection(t, "lane-one-of-two")
 		if rejection == nil || rejection.Code != "override_scope_denied" ||
-			!strings.Contains(rejection.Message, `Location "Main Hall"`) ||
+			!strings.Contains(rejection.Message, `Location "`+mainHall+`"`) ||
 			!strings.Contains(rejection.Message, "every Lane") ||
 			strings.Contains(rejection.Message, "Workshops") {
-			t.Fatalf("receipt rejection = %+v, want the Main Hall refusal", rejection)
+			t.Fatalf("receipt rejection = %+v, want the Location refusal", rejection)
 		}
 		if _, err = service.ActivateUrgentNotice(
 			t.Context(), operator, fixture.laneNotice(talks, "lane-one-of-two"),
@@ -327,8 +331,8 @@ func TestLaneOverrideNeedsEveryLaneInItsLocation(t *testing.T) {
 			t.Fatalf("activate with both Lanes: %v", err)
 		}
 		if active := fixture.activeDisplayIDs(t); len(active) != 1 ||
-			len(active[0]) != 1 || active[0][0] != fixture.displayIDs["Main Hall"] {
-			t.Fatalf("active Override Displays = %v, want the Main Hall Display", active)
+			len(active[0]) != 1 || active[0][0] != fixture.displayIDs[mainHall] {
+			t.Fatalf("active Override Displays = %v, want the Display of the hall", active)
 		}
 		partial := fixture.operator("Talks")
 		listed, err := service.ListActive(t.Context(), partial, fixture.eventID)
@@ -391,7 +395,7 @@ func TestLaneOverrideRouteNamesTheLocation(t *testing.T) {
 	}
 	beamers := httptestServer(t, fixture.application)
 	client := submissionBrowserClient(t, beamers.URL, session.Token)
-	const want = `This Override reaches every Display in Location "Main Hall". It needs a grant on every Lane there.`
+	const want = `This Override reaches every Display in Location "` + mainHall + `". It needs a grant on every Lane there.`
 
 	body, err := json.Marshal(map[string]any{
 		"target":       map[string]any{"type": "Lane", "id": fixture.laneIDs["Talks"]},
@@ -442,8 +446,8 @@ func TestLaneOverrideRouteNamesTheLocation(t *testing.T) {
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	status, text = readResponse(t, client, request)
 	if status != http.StatusForbidden ||
-		!strings.Contains(text, "This Override reaches every Display in Location &#34;Main Hall&#34;.") {
-		t.Fatalf("control form = %d, want %d and the Main Hall refusal in:\n%s", status, http.StatusForbidden, text)
+		!strings.Contains(text, "This Override reaches every Display in Location &#34;Main &#34;Hall&#34;&#34;.") {
+		t.Fatalf("control form = %d, want %d and the Location refusal in:\n%s", status, http.StatusForbidden, text)
 	}
 	if rejection := fixture.receiptRejection(t, "lane-route-form"); rejection == nil ||
 		rejection.Code != "override_scope_denied" {
