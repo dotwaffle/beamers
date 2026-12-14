@@ -1,15 +1,28 @@
-(frame) => {
+(frame, width, height) => {
   const page = frame.contentDocument;
   const view = frame.contentWindow;
+  if (view.innerWidth !== width || view.innerHeight !== height) {
+    return `the frame viewport is ${view.innerWidth}x${view.innerHeight}, want ${width}x${height}`;
+  }
   // The fixture leaves each Stage Timer for the client to paint. Paint the
   // largest state that a block can show: overtime past one hour, at the
-  // urgent threshold.
+  // urgent threshold, with a Forecast End line.
   for (const timer of page.querySelectorAll('section[data-widget="stage-timer"]')) {
     timer.setAttribute("data-timer-emphasis", "urgent");
     timer.setAttribute("data-timer-overtime", "true");
     timer.querySelector("[data-stage-timer-clock]").textContent = "+1:23:45";
     timer.querySelector("[data-timer-direction]").textContent = "Overtime";
     timer.querySelector("[data-timer-emphasis-label]").textContent = "Urgent";
+    if (![...timer.children].some((child) => child.textContent.startsWith("Forecast End"))) {
+      const forecastEnd = page.createElement("p");
+      forecastEnd.textContent = "Forecast End: 2026-08-21 12:15";
+      const progress = timer.querySelector(".display-progress");
+      if (progress) {
+        progress.before(forecastEnd);
+      } else {
+        timer.append(forecastEnd);
+      }
+    }
   }
   // A title and a Lane name can hold 200 characters.
   const longest = "Wide Words ".repeat(19) + "Last";

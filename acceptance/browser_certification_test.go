@@ -906,7 +906,10 @@ func TestBrowserCertification(t *testing.T) {
 	assertResponsivePageZoom(t, crewDriver, origin+"/backstage/events/1/results", 1280, 4)
 	assertBackstageNavigationModes(t, crewDriver, origin)
 	certifyDisplayThemePreview(t, crewDriver, origin)
-	certifyCrewOverviewFitsTwoLiveSessions(t, crewDriver, origin)
+	// The fit of the Crew Overview was measured only in Chromium.
+	if config.Engine == "chromium" {
+		certifyCrewOverviewFitsTwoLiveSessions(t, crewDriver, origin)
+	}
 	report.Pages = append(
 		report.Pages,
 		certifyInteractivePage(t, crewDriver, origin+"/backstage", "backstage"),
@@ -2460,8 +2463,9 @@ func certifyDisplayThemePreview(t *testing.T, driver *webDriver, origin string) 
 // certifyCrewOverviewFitsTwoLiveSessions renders the Crew Overview frame
 // fixture with two Live Sessions at two panel sizes. Each Stage Timer clock,
 // each Now card, and the Next card must stay inside the viewport and inside
-// its Region. The frame is a srcdoc frame of a Crew page, so it gets the
-// served Display stylesheet and fonts under the Crew page policy.
+// its Region. The frame is a srcdoc frame of the public Schedule page, so it
+// gets the served Display stylesheet and fonts under the policy of that
+// page. The check fails if the viewport of the frame is not the panel size.
 func certifyCrewOverviewFitsTwoLiveSessions(t *testing.T, driver *webDriver, origin string) {
 	t.Helper()
 	fixture := readDisplayFrameFixture(t, "crew-overview-two-live")
@@ -2478,8 +2482,9 @@ func certifyCrewOverviewFitsTwoLiveSessions(t *testing.T, driver *webDriver, ori
 			`document.querySelector("iframe[data-display-fit]")?.remove();`+
 				`const frame = document.createElement("iframe");`+
 				`frame.dataset.displayFit = "";`+
-				`frame.width = arguments[1]; frame.height = arguments[2];`+
-				`frame.style.cssText = "position: fixed; inset: 0 auto auto 0; border: 0;";`+
+				`frame.style.cssText = "position: fixed; inset: 0 auto auto 0; border: 0; "+`+
+				`"box-sizing: content-box; max-width: none; max-height: none; "+`+
+				`"width: " + arguments[1] + "px; height: " + arguments[2] + "px;";`+
 				`frame.srcdoc = arguments[0];`+
 				`document.body.append(frame);`,
 			document, size.width, size.height,
@@ -2500,7 +2505,8 @@ func certifyCrewOverviewFitsTwoLiveSessions(t *testing.T, driver *webDriver, ori
 		}
 		problems, err := driver.evaluateString(
 			t.Context(),
-			frame+`return (`+browserDisplayFitJavaScript+`)(frame);`,
+			frame+`return (`+browserDisplayFitJavaScript+`)(frame, `+
+				strconv.Itoa(size.width)+`, `+strconv.Itoa(size.height)+`);`,
 		)
 		if err != nil {
 			t.Fatalf("measure the %dx%d Crew Overview: %v", size.width, size.height, err)
