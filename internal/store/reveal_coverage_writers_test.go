@@ -44,6 +44,36 @@ var revealCoverageWriters = map[string][]string{
 		"CommandTx.publishCreatedLocation", "CommandTx.publishCreatedLocationFacts",
 		"CommandTx.publishLocationFacts",
 	},
+	// The Locations and Lanes of a Published Session, and changes to the
+	// Published versions.
+	"AddLaneIDs":                           {"CommandTx.applySessionDraftFact", "CommandTx.createSessionDraft", "CommandTx.createSessionVersion", "CommandTx.updateSessionMemberships"},
+	"AddLanes":                             {"CommandTx.draftOverlaps", "CommandTx.updateSessionMemberships", "CommandTx.validateDraftReferences", "sessionDraftProspect.apply"},
+	"AddLocationIDs":                       {"CommandTx.applySessionDraftFact", "CommandTx.createSessionDraft", "CommandTx.createSessionVersion", "CommandTx.updateSessionMemberships"},
+	"AddLocations":                         {"CommandTx.draftOverlaps", "CommandTx.updateSessionMemberships", "CommandTx.validateDraftReferences", "sessionDraftProspect.apply"},
+	"ClearLanes":                           {"CommandTx.applySessionDraftFact"},
+	"ClearLocations":                       {"CommandTx.applySessionDraftFact"},
+	"RemoveLaneIDs":                        {"CommandTx.applySessionDraftFact", "CommandTx.updateSessionMemberships"},
+	"RemoveLanes":                          {"CommandTx.draftOverlaps", "CommandTx.updateSessionMemberships", "CommandTx.validateDraftReferences", "sessionDraftProspect.apply"},
+	"RemoveLocationIDs":                    {"CommandTx.applySessionDraftFact", "CommandTx.updateSessionMemberships"},
+	"RemoveLocations":                      {"CommandTx.draftOverlaps", "CommandTx.updateSessionMemberships", "CommandTx.validateDraftReferences", "sessionDraftProspect.apply"},
+	"SessionPublishedVersion.Update":       nil,
+	"SessionPublishedVersion.UpdateOne":    nil,
+	"SessionPublishedVersion.UpdateOneID":  nil,
+	"SessionPublishedVersion.Delete":       nil,
+	"SessionPublishedVersion.DeleteOne":    nil,
+	"SessionPublishedVersion.DeleteOneID":  nil,
+	"LanePublishedVersion.Update":          nil,
+	"LanePublishedVersion.UpdateOne":       nil,
+	"LanePublishedVersion.UpdateOneID":     nil,
+	"LanePublishedVersion.Delete":          nil,
+	"LanePublishedVersion.DeleteOne":       nil,
+	"LanePublishedVersion.DeleteOneID":     nil,
+	"LocationPublishedVersion.Update":      nil,
+	"LocationPublishedVersion.UpdateOne":   nil,
+	"LocationPublishedVersion.UpdateOneID": nil,
+	"LocationPublishedVersion.Delete":      nil,
+	"LocationPublishedVersion.DeleteOne":   nil,
+	"LocationPublishedVersion.DeleteOneID": nil,
 	// The Prizegiving lock and the Active Event.
 	"SetLocked":                {"ResultsTx.LockPrizegivingPlan"},
 	"SetNillableLocked":        nil,
@@ -127,6 +157,8 @@ var revealCoverageExempt = map[string]string{
 	"CommandTx.EditDraft":             "it sets the Location of a Draft, and only a Publish changes routing",
 	"CommandTx.applyLaneDraftFact":    "it sets the Location of a Lane Draft, and only a Publish changes routing",
 	"CommandTx.updateLaneDraft":       "it sets the Location of a Lane Draft, and only a Publish changes routing",
+	"CommandTx.applySessionDraftFact": "it sets the Locations and Lanes of a Session Draft, and only a Publish changes routing",
+	"sessionDraftProspect.apply":      "it sets the Locations and Lanes of an unsaved Session Draft prospect",
 }
 
 // storeSource is the call graph of the store package. It has these
@@ -137,6 +169,10 @@ var revealCoverageExempt = map[string]string{
 //     literal can be left uncalled. A marker inside one counts.
 //   - A helper in another package is not visible. A writer in another
 //     package that does not go through the store is not found.
+//   - A client and builder marker matches only the selector chain. A writer
+//     that stores an ent client in a local variable, such as
+//     assignments := transaction.transaction.DisplayAssignment, and calls
+//     assignments.DeleteOneID, is not found.
 type storeSource struct {
 	writers map[string][]string
 	callees map[string]map[string]struct{}
