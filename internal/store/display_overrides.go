@@ -1092,7 +1092,8 @@ type PersistDegradedEmergencyAlertParams struct {
 	// Clear is the clear of an activation that the synchronized degraded
 	// state already holds. It is zero when the activation is still active.
 	// The activation is then persisted already cleared, so it never adds
-	// coverage. Its own clear persists later as a repeat of this one.
+	// coverage. The caller records the Command Receipt of the clear in the
+	// same transaction.
 	Clear DisplayOverride
 	// WriterAt is the clock that the writer reads inside the transaction.
 	// A degraded Emergency Alert pauses a Reveal only from this time.
@@ -1144,9 +1145,7 @@ func validDegradedEmergencyAlert(outcome DisplayOverride) bool {
 		outcome.TargetGroupKey == displayOverrideTargetKey(outcome.Target)
 }
 
-// clearDegradedEmergencyAlert persists one degraded clear. A clear that an
-// earlier activation persist already stored is a repeat, and it changes
-// nothing.
+// clearDegradedEmergencyAlert persists one degraded clear.
 func (transaction *CommandTx) clearDegradedEmergencyAlert(
 	ctx context.Context,
 	outcome DisplayOverride,
@@ -1161,11 +1160,6 @@ func (transaction *CommandTx) clearDegradedEmergencyAlert(
 	if found.EventID != outcome.EventID ||
 		DisplayOverrideKind(found.Kind.String()) != DisplayOverrideEmergencyAlert {
 		return displayOverride(found), ErrDisplayOverrideRevision
-	}
-	if found.ClearedAt != nil &&
-		found.ClearedAt.Equal(outcome.ClearedAt) &&
-		found.Revision == outcome.Revision {
-		return displayOverride(found), nil
 	}
 	if found.Revision+1 != outcome.Revision || found.ClearedAt != nil {
 		return displayOverride(found), ErrDisplayOverrideRevision

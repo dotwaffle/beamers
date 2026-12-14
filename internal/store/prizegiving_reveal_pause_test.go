@@ -385,10 +385,9 @@ func TestDegradedEmergencyAlertPausesFromItsPersistTime(t *testing.T) {
 }
 
 // TestDegradedEmergencyActivationWithItsClearAddsNoCoverage persists an
-// activation whose clear the degraded state already holds. Recovery stops
-// before the clear persists, and an unrelated write reconciles in that
-// window. The activation adds no coverage, and the clear then persists as
-// a repeat.
+// activation whose clear the degraded state already holds. An unrelated
+// write then reconciles. The activation adds no coverage. The row is
+// already cleared, so the store refuses a second persist of the clear.
 func TestDegradedEmergencyActivationWithItsClearAddsNoCoverage(t *testing.T) {
 	t.Parallel()
 	fixture := newRevealPauseFixture(t)
@@ -401,10 +400,15 @@ func TestDegradedEmergencyActivationWithItsClearAddsNoCoverage(t *testing.T) {
 	assertRevealPause(t, fixture.client, fixture.ceremony.ID, time.Time{}, 0)
 	fixture.activateTechnicalDifficulties(t, "left", fixture.startedAt.Add(4*time.Second))
 	assertRevealPause(t, fixture.client, fixture.ceremony.ID, time.Time{}, 0)
-	fixture.persistDegraded(t, PersistDegradedEmergencyAlertParams{
-		Outcome: cleared, WriterAt: fixture.startedAt.Add(5 * time.Second),
-	})
-	assertRevealPause(t, fixture.client, fixture.ceremony.ID, time.Time{}, 0)
+	repeatTx := beginCommand(t, fixture.installation, fixture.hostContext(t))
+	if _, err := repeatTx.Displays().PersistDegradedEmergencyAlert(
+		fixture.hostContext(t), PersistDegradedEmergencyAlertParams{
+			Outcome: cleared, WriterAt: fixture.startedAt.Add(5 * time.Second),
+		},
+	); !errors.Is(err, ErrDisplayOverrideRevision) {
+		t.Fatalf("repeat of the persisted clear = %v, want %v", err, ErrDisplayOverrideRevision)
+	}
+	_ = repeatTx.Rollback()
 	stored := fixture.client.DisplayOverride.GetX(fixture.hostContext(t), alert.ID)
 	if stored.Revision != 2 || stored.ClearedAt == nil || !stored.ClearedAt.Equal(cleared.ClearedAt) {
 		t.Fatalf("persisted degraded Emergency Alert = %+v", stored)
