@@ -1185,6 +1185,40 @@ test("each Live Session in the Location gets its own Stage Timer", async () => {
   );
 });
 
+test("each Stage Timer drops its notice and goes into overtime on its own", async () => {
+  const browser = await startBrowser({entry: "standby", frames: [{fixture: "stage-timer-two-live"}]});
+  const sections = browser.document.querySelector("main").querySelectorAll("section[data-widget=stage-timer]");
+  const notices = () => sections.map(
+    (section) => String(section.querySelector("p[data-timer-adjustment-notice]").hidden),
+  );
+  const overtime = () => sections.map((section) => section.getAttribute("data-timer-overtime"));
+  const directions = () => sections.map(
+    (section) => section.querySelector("p[data-timer-direction]").textContent,
+  );
+  const clocks = () => sections.map(
+    (section) => section.querySelector("time[data-stage-timer-clock]").textContent,
+  );
+  assert.deepEqual(notices(), ["false", "false"]);
+
+  // The notice of the first block expires at 09:30:03, and the notice of
+  // the second block at 09:30:05.
+  await browser.advance(3000);
+  assert.deepEqual(notices(), ["true", "false"]);
+  await browser.advance(2000);
+  assert.deepEqual(notices(), ["true", "true"]);
+  assert.deepEqual(overtime(), ["false", "false"]);
+
+  // The target of the second block is 09:50, and the target of the first
+  // block is 10:15.
+  await browser.advance(20 * 60000);
+  assert.deepEqual(overtime(), ["false", "true"]);
+  assert.deepEqual(directions(), ["Remaining", "Overtime"]);
+  assert.deepEqual(clocks(), ["24:55", "+00:05"]);
+  await browser.advance(25 * 60000);
+  assert.deepEqual(overtime(), ["true", "true"]);
+  assert.deepEqual(directions(), ["Overtime", "Overtime"]);
+});
+
 test("Crew Overview binds a Stage Timer and a Now card for each Live Session", async () => {
   const browser = await startBrowser({entry: "standby", frames: [{fixture: "crew-overview-two-live"}]});
   const main = browser.document.querySelector("main");

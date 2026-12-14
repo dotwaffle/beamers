@@ -101,6 +101,10 @@ func frameFixtureStates() []frameFixtureState {
 	overrun := liveDisplaySession(45, "Lightning Talks", at.Add(-10*time.Minute), at.Add(20*time.Minute))
 	overrun.TimerTitle = "Lightning Talks"
 	overrun.LaneNames = []string{"Side Stage"}
+	// Its adjustment is later than the one of the first Session, so the two
+	// adjustment notices expire at different instants.
+	overrun.TargetAdjustmentSeconds = 60
+	overrun.TargetAdjustedAt = at
 	twoLive := view(displayviews.StageTimer)
 	twoLive.Sessions = append(twoLive.Sessions, overrun)
 	twoLive.Sessions[0].LaneNames = []string{"Main Stage"}
