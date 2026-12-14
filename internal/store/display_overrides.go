@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -119,23 +120,89 @@ type DisplayOverrideTarget struct {
 	Key  string                    `json:"key,omitempty"`
 }
 
-// DegradedEmergencyIDFloor returns a process-local ID starting point above all
-// durable Display Overrides from earlier incidents.
-func (view DisplaysReader) DegradedEmergencyIDFloor(ctx context.Context) (int, error) {
-	if err := requireActor(ctx, "SQLite.DegradedEmergencyIDFloor"); err != nil {
+// ReserveDegradedEmergencyIDs reserves count Display Override IDs for the
+// degraded Emergency Alerts of one process. It returns the floor, and the
+// reserved block is (floor, floor+count].
+//
+// The floor is above each Display Override row, above each block that an
+// earlier call reserved, and above degradedEmergencyIDFloor. The call sets
+// the AUTOINCREMENT sequence of display_overrides to the end of the block
+// in one write transaction. A durable Override then gets an ID above the
+// block, and a later call reserves the next block. A Restore of an older
+// Backup sets the sequence back to the value in that Backup.
+func (installationStore *SQLite) ReserveDegradedEmergencyIDs(
+	ctx context.Context,
+	count int,
+) (floor int, returnErr error) {
+	if err := requireActor(ctx, "SQLite.ReserveDegradedEmergencyIDs"); err != nil {
 		return 0, err
 	}
+	if count <= 0 {
+		return 0, errors.New("degraded Emergency Alert ID block size must be positive")
+	}
 
-	found, err := view.s.client.DisplayOverride.Query().
-		Order(ent.Desc(displayoverride.FieldID)).
-		First(ctx)
-	if ent.IsNotFound(err) {
-		return degradedEmergencyIDFloor, nil
-	}
+	transaction, err := installationStore.client.Tx(ctx)
 	if err != nil {
-		return 0, opaqueError("load degraded Emergency Alert identity floor", err)
+		return 0, opaqueError("begin degraded Emergency Alert ID reservation", err)
 	}
-	return max(degradedEmergencyIDFloor, found.ID), nil
+	defer func() {
+		if returnErr != nil {
+			returnErr = errors.Join(returnErr, transaction.Rollback())
+		}
+	}()
+	used, err := highestDisplayOverrideID(ctx, transaction)
+	if err != nil {
+		return 0, opaqueError("load degraded Emergency Alert ID floor", err)
+	}
+	floor = max(degradedEmergencyIDFloor, used)
+	if floor > math.MaxInt-count {
+		return 0, errors.New("degraded Emergency Alert identity space is exhausted")
+	}
+	end := floor + count
+	// sqlite_sequence has no unique key, so the write is an update, or an
+	// insert when no row of display_overrides has used the sequence yet.
+	updated, err := transaction.ExecContext(ctx,
+		`UPDATE sqlite_sequence SET seq = ? WHERE name = 'display_overrides'`, end)
+	if err != nil {
+		return 0, opaqueError("reserve degraded Emergency Alert IDs", err)
+	}
+	if changed, rowsErr := updated.RowsAffected(); rowsErr != nil {
+		return 0, opaqueError("reserve degraded Emergency Alert IDs", rowsErr)
+	} else if changed == 0 {
+		if _, err = transaction.ExecContext(ctx,
+			`INSERT INTO sqlite_sequence (name, seq) VALUES ('display_overrides', ?)`, end,
+		); err != nil {
+			return 0, opaqueError("reserve degraded Emergency Alert IDs", err)
+		}
+	}
+	if err = transaction.Commit(); err != nil {
+		return 0, opaqueError("commit degraded Emergency Alert ID reservation", err)
+	}
+	return floor, nil
+}
+
+// highestDisplayOverrideID returns the highest Display Override ID that a
+// row or the AUTOINCREMENT sequence of display_overrides holds, or zero.
+func highestDisplayOverrideID(ctx context.Context, transaction *ent.Tx) (_ int, returnErr error) {
+	const highest = `
+SELECT MAX(
+	COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'display_overrides'), 0),
+	COALESCE((SELECT MAX(id) FROM display_overrides), 0)
+)`
+	rows, err := transaction.QueryContext(ctx, highest)
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		returnErr = errors.Join(returnErr, rows.Close())
+	}()
+	var used int
+	if rows.Next() {
+		if scanErr := rows.Scan(&used); scanErr != nil {
+			return 0, scanErr
+		}
+	}
+	return used, rows.Err()
 }
 
 // StageMessageEmphasis changes accessible styling without changing priority.

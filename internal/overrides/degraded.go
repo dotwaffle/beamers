@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
-	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -519,8 +518,8 @@ func (service *Service) activateDegradedEmergency(
 			key, actor, identity, ErrRevision,
 		)
 	}
-	if service.nextDegradedID == math.MaxInt {
-		return Override{}, errors.New("degraded Emergency Alert identity space is exhausted")
+	if service.nextDegradedID >= service.degradedIDLimit {
+		return Override{}, errors.New("degraded Emergency Alert ID block is exhausted")
 	}
 	service.nextDegradedID++
 	activated := store.DisplayOverride{
@@ -787,11 +786,7 @@ func (service *Service) activateDurably(
 		}
 		return Override{}, auth.ErrStorageDegraded
 	}
-	activated, err := activate()
-	if err == nil && activated.ID > 0 {
-		service.nextDegradedID = max(service.nextDegradedID, activated.ID)
-	}
-	return activated, err
+	return activate()
 }
 
 // Degraded reports whether Emergency Alert commands are being retained in

@@ -162,7 +162,7 @@ var entrypointDeclarations = map[string][]entrypointActor{
 	"SQLite.CreateFederatedSession":                       {actorPublicVisitor, actorViewer, actorHostMaintenance},
 	"SQLite.CreateWebAuthnSession":                        {actorPublicVisitor, actorViewer, actorHostMaintenance},
 	"SQLite.VerifyWebAuthnCredential":                     {actorViewer},
-	"SQLite.DegradedEmergencyIDFloor":                     {actorViewer, actorHostMaintenance},
+	"SQLite.ReserveDegradedEmergencyIDs":                  {actorHostMaintenance},
 	"SQLite.FavoriteSessionIDs":                           {actorPublicVisitor, actorHostMaintenance},
 	"SQLite.FindAccountCredential":                        {actorPublicVisitor, actorViewer, actorHostMaintenance},
 	"SQLite.FindAccountSession":                           {actorPublicVisitor, actorViewer, actorHostMaintenance},
